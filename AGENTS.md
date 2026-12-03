@@ -43,4 +43,13 @@ Workspace-wide instructions for coding and documentation agents operating across
 - For library or framework docs, use the `context7` MCP (or `astro-docs` in the site repo) instead of guessing or broad web searches.
 - Keep replies short: what changed, the result of the checks, and what's next. No step-by-step narration.
 
+## Right model for the job (Claude agents in `.claude/agents/`)
+
+- Reading, searching, summarizing logs or results: `explorer` / `results-analyst` (Haiku, cheapest).
+- Everyday implementation: the thread's default model (Gemini 4 Hydrogen in T3 Code; Sonnet when Claude runs it).
+- Reviews before commit: `code-reviewer`, `security-auditor`, plus `risk-checker` (AlgoTrading) or `compliance-reviewer` (insurance), all Sonnet.
+- Strategy and backtest audits: `quant-auditor` (Opus). Expensive, so use it only when a result could change a trading decision.
+- Never use the most expensive model to read files or run commands; hand that to `explorer`.
+- Agents that can't call Claude agents (Gemini, Cursor): treat the matching `.claude/agents/<name>.md` as a checklist and apply it yourself before committing.
+
 <!-- nis-context:end -->
