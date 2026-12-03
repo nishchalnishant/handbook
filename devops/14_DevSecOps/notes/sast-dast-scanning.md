@@ -1,4 +1,7 @@
 ---
+module: "DevSecOps & Supply Chain Security"
+topic: "SAST, DAST, SCA & Image Scanning"
+status: "unread"
 description: DevSecOps SAST, DAST, SCA, container image scanning, and shift-left security pipeline patterns for senior engineers.
 ---
 

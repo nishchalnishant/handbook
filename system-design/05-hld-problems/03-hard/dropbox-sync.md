@@ -1,3 +1,12 @@
+---
+module: "System Design / HLD Problems"
+topic: "Hard"
+tags: ["05-hld-problems", "system-design", "hard", "dropbox", "file-sync", "delta-sync", "conflict-resolution"]
+status: "unread"
+---
+
+# Design Dropbox File Sync
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** Content-addressed chunk storage (SHA256) enables deduplication and delta sync simultaneously — the chunk hash tells you both what to skip uploading and whether a chunk already exists globally.
 
----
-module: 05-hld-problems
-topic: Hard
-status: unread
-tags: [05-hld-problems, system-design, hard, dropbox, file-sync, delta-sync, conflict-resolution]
----
-# Design Dropbox File Sync
 
 > **Difficulty**: Hard | **Asked at**: Dropbox, Box, Google, Apple
 

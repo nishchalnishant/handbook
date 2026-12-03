@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "atm", "state-pattern", "strategy", "template-method"]
+status: "unread"
+---
+
+# Design an ATM System
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -11,13 +20,6 @@
 >
 > **Key takeaway:** Like the Vending Machine, ATM requires the State pattern. But it adds complexity via integration with an external `BankService` (which must handle the actual balance check and deduction via atomic transactions).
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, atm, state-pattern, strategy, template-method]
----
-# Design an ATM System
 
 > **Difficulty**: Medium  
 > **Asked at**: Amazon, Goldman Sachs  

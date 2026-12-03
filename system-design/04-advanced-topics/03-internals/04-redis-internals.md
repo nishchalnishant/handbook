@@ -1,143 +1,184 @@
-> [!NOTE]
-> ** 5-Minute Summary**
->
-> **What this covers:** How Redis works under the hood, and why it is the fastest database on Earth.
->
-> **Key topics:**
-> - **The Core Secret:** Redis stores 100% of its data in RAM (Memory), not on a physical Hard Drive. This makes it 100,000x faster than a normal database.
-> - **Single-Threaded Magic:** Redis only processes one command at a time. It doesn't use multiple CPU cores. This sounds slow, but it actually eliminates all "traffic jams" (Locking), making it incredibly fast.
-> - **Persistence (RDB vs AOF):** Because RAM forgets everything when the power goes out, Redis has to secretly back up its data to the hard drive.
->   - *RDB:* Takes a massive snapshot of the RAM every 5 minutes. (Fast, but you might lose 4 minutes of data).
->   - *AOF:* Writes every single command to a log file. (Safe, but a bit slower).
->
-> **Key takeaway:** Redis is essentially a giant "Dictionary" (Key-Value store) that lives in RAM. It is perfect for Caching, Leaderboards (Sorted Sets), and Rate Limiting.
-
 ---
-module: 04-advanced-topics
-status: unread
-tags: [04-advanced-topics, system-design, internals, caching]
----
-# Redis Internals - System Design Guide
-
-> This guide explains the internal magic of Redis using simple analogies.
-
+module: "System Design / Advanced Topics"
+topic: "Redis Internals"
+subtopic: "Single-threaded event loop, data structures, RDB/AOF persistence, eviction, replication, Cluster slots"
+prerequisites: ["../../02-building-blocks/02-performance/01-caching-layer.md", "01-index-structures.md"]
+difficulty: "intermediate"
+tags: ["redis", "caching", "persistence", "cluster", "eviction", "internals"]
+status: "unread"
 ---
 
-## Why Should I Care?
+# Redis Internals
 
-If you try to read a user's profile from a standard PostgreSQL database, the computer has to physically spin a metal disk, find the data, and send it to you. This takes 10 milliseconds.
+```mermaid
+flowchart LR
+    C["Clients (many sockets)"] --> EL["Event loop (epoll)"]
+    EL --> CMD["Command execution (single thread)"]
+    CMD --> MEM["In-memory dict + data structures"]
+    CMD --> AOF["AOF buffer (fsync policy)"]
+    MEM -->|"fork() + copy-on-write"| RDB["RDB snapshot"]
+    CMD --> REP["Replication stream to replicas"]
+```
 
-If you read the same profile from **Redis**, it takes 0.1 milliseconds. It is 100 times faster.
+## 1. The Problem & Intuition
 
-Why? Because Redis doesn't use the hard drive. It keeps everything in RAM.
-> ** Analogy:**
-> - **Hard Drive:** A giant filing cabinet in the basement. It holds a million files, but you have to walk downstairs to get them.
-> - **RAM:** A sticky note on your forehead. It only holds 10 files, but you can read it instantly.
+Reading a profile from a disk-backed database costs milliseconds because of disk seeks, buffer-pool management and lock coordination. If hot data fits in RAM, the work shrinks to a hash lookup measured in microseconds. Redis takes that to its logical end: all data lives in memory, in purpose-built data structures, and commands execute on a **single thread**. That sounds like a waste of a 64-core machine, but locks and context switches are what cost multi-threaded in-memory stores their throughput; with one executor, every command is atomic for free and a single core can serve on the order of 100,000 operations per second.
 
-Because Redis is so fast, almost every major company uses it to **Cache** their most popular data, completely bypassing their slow databases.
+The price is that RAM is finite and volatile. Everything interesting about Redis internals follows from three questions: what happens when memory fills (eviction), what happens when the power fails (RDB and AOF), and what happens when one core or one node is not enough (replication and Cluster).
 
----
+## 2. First-Principles Mechanics
 
-## The Single-Threaded Secret
+### Event loop and threading
 
-If you buy a massive, 64-core CPU server to run Redis... Redis will only use exactly **1 core**.
+Redis multiplexes thousands of client sockets with `epoll`/`kqueue`: the OS reports which sockets are readable, the loop reads a command, executes it to completion, and writes the reply. Because data is in RAM, a typical command takes microseconds, so the single thread keeps up. Modern Redis (6+) can use extra I/O threads for socket reads and writes, and background threads for lazy freeing and fsync, but **command execution remains single-threaded**. Consequence: one slow command blocks every client.
 
-Wait, isn't that a bad thing? Why doesn't it use all 64 cores?
+### Data structures
 
-> ** Analogy:** Imagine a busy kitchen with 64 chefs (64 Cores). They are all trying to use the exact same salt shaker (A specific variable in RAM).
-> If Chef 1 reaches for the salt, Chef 2 has to wait. If Chef 2 reaches for it, Chef 3 has to wait. You have to install a "Lock" on the salt shaker. Managing these Locks wastes a massive amount of time (Context Switching and Lock Contention).
+The keyspace is a hash table (`dict`) with incremental rehashing: when it grows, buckets migrate gradually so no single operation stalls. Values are typed objects with compact encodings: strings (SDS; short ones embedded), lists (listpack/quicklist), hashes and sets (listpack when small, hash table when large), sorted sets (skiplist plus hash table, giving O(log N) rank and range operations, ideal for leaderboards), plus streams, bitmaps and HyperLogLog. Small collections use packed encodings to save memory, then convert when they pass size thresholds.
 
-Redis says: "Instead of 64 chefs fighting, let's just hire 1 insanely fast Chef (A Single Thread)."
-The 1 Chef just rapidly cooks every meal, in order, one by one. There are no fights. There are no Locks.
+### Persistence: RDB and AOF
 
-Because manipulating RAM is so fast, that 1 Single Thread can process **100,000 requests per second** all by itself!
-*(Note: Modern Redis uses other cores for background tasks like networking, but the actual data manipulation is strictly single-threaded).*
-
----
-
-## Persistence (What if the power goes out?)
-
-RAM is volatile. If you unplug a Redis server, all the data vanishes instantly.
-To prevent a total disaster, Redis quietly backs up the RAM to the physical Hard Drive in the background. It offers two ways to do this:
-
-### 1. RDB (Redis Database Backup) - The Polaroid Camera
-- **How it works:** Every 5 minutes, Redis takes a massive snapshot (like a Polaroid photo) of the entire RAM and saves it to the hard drive.
-- **Pros:** It's very efficient and doesn't slow down the single thread.
-- **Cons:** If the server loses power at 4:59... you just permanently lost the last 4 minutes and 59 seconds of data.
-
-### 2. AOF (Append-Only File) - The Court Stenographer
-- **How it works:** Every single time a user writes data (`SET name "Alice"`), Redis instantly scribbles that exact command into a log file on the hard drive.
-- **Pros:** You never lose data. If the power goes out, you just reboot, read the log file, and replay the commands to rebuild the RAM.
-- **Cons:** It forces Redis to write to the physical hard drive constantly, which is slightly slower.
-
----
-
-## Interview Questions to Practice
-
-1. **"Redis is single-threaded. How does it handle 100,000 concurrent connections without blocking?"**
-   *Answer:* It uses an Event Loop with I/O Multiplexing (like `epoll` or `kqueue`). The OS notifies the single thread whenever a socket is ready to be read from or written to. Because all data is in RAM, processing a command takes microseconds, allowing the single thread to quickly service the next event without getting bogged down by Locks or Thread Context Switching.
-2. **"What happens to data in Redis if the server loses power?"**
-   *Answer:* Because Redis stores data in RAM, any data not written to disk will be lost. To mitigate this, Redis provides two persistence mechanisms: RDB (point-in-time snapshots) and AOF (an append-only log of every write operation). If AOF is configured to sync every second, you will lose a maximum of 1 second of data.
-3. **"In System Design, what are the most common use cases for Redis?"**
-   *Answer:* The most common is Caching (using Cache-Aside) to reduce database load. Other massive use cases include Distributed Locks (using Redlock to prevent race conditions), Rate Limiting (using `INCR` commands and TTL), and Real-time Leaderboards (using Redis Sorted Sets, which are mathematically perfect for ranking).
-
----
-
-# 🎯 SDE-3 Deep Dive
-
-RAM + single-thread + RDB/AOF is the intro. Seniors are probed on **eviction and the memory ceiling, how Redis scales past one node (replication + Cluster), the atomicity guarantees that make it a coordination primitive, and the failure modes** (Redlock caveat, persistence latency spikes).
-
-## What happens when RAM fills — eviction is a design decision
-
-Redis is bounded by RAM, so `maxmemory` + `maxmemory-policy` is a first-class choice:
-
-| Policy | Behavior | Use for |
+| | RDB snapshot | AOF (append-only file) |
 |---|---|---|
-| `noeviction` | Reject writes when full | Redis-as-database (can't lose data) |
-| `allkeys-lru` / `allkeys-lfu` | Evict least-recently/frequently-used across all keys | Pure cache |
-| `volatile-lru` / `volatile-ttl` | Evict only keys with a TTL | Mixed cache + persistent keys |
+| Mechanism | `fork()` child writes a point-in-time dump using copy-on-write | Every write command appended to a log, replayed on restart |
+| Data at risk | Everything since the last snapshot (minutes) | `always`: none; `everysec` (default): about 1 s; `no`: OS decides |
+| Restart speed | Fast (load binary dump) | Slower (replay), mitigated by AOF rewrite |
+| Cost | `fork()` stall and copy-on-write memory growth | fsync latency, log growth until rewrite |
 
-The senior point: **using Redis as a cache and a data store in the same instance is a trap** — an eviction policy that protects the cache can drop your "persistent" keys, or `noeviction` can reject cache writes. Separate instances. Also: Redis LRU/LFU is **approximate** (samples a few keys), not exact, to stay O(1).
+Production setups often enable both: AOF for durability, RDB for fast backups. AOF rewrite compacts the log by writing the current state instead of the full command history.
 
-## Scaling past one node
+### Eviction (`maxmemory`)
 
-- **Replication (primary → replicas):** async by default → a failover can **lose the last few writes** (the replica was behind). Read scaling via replicas, but reads are eventually consistent.
-- **Redis Sentinel:** monitors + automates failover for a single primary (HA, not sharding).
-- **Redis Cluster:** shards the keyspace across **16384 hash slots**; each primary owns a slot range. This is how you scale writes/memory. The catch: **multi-key operations only work if all keys are in the same slot** — you force that with **hash tags** (`{user123}:profile`, `{user123}:cart` hash to the same slot). Cross-slot transactions/Lua aren't allowed.
+| Policy | Behaviour | Use for |
+|---|---|---|
+| `noeviction` | Reject writes when full | Redis as a database |
+| `allkeys-lru` / `allkeys-lfu` | Evict least recently or frequently used keys | Pure cache |
+| `volatile-lru` / `volatile-ttl` | Evict only keys that have a TTL | Mixed cache and persistent keys |
 
-## Atomicity — why Redis is a coordination primitive
+LRU and LFU are **approximate**: Redis samples a few keys (default 5) and evicts the best candidate, keeping it O(1). Mixing cache and source-of-truth data in one instance is a trap: the eviction policy that protects the cache can delete persistent keys, and `noeviction` can reject cache writes. Use separate instances.
 
-Because command execution is single-threaded, **each command is atomic**. Beyond that:
+### Replication, Sentinel, Cluster
 
-- **Lua scripts / `MULTI`-`EXEC`** run to completion with nothing interleaved — this is how you make check-and-set atomic (e.g., rate limiters, `GETSET`, atomic token-bucket refills). See [`../../02-building-blocks/02-performance/02-rate-limiting.md`](../../02-building-blocks/02-performance/02-rate-limiting.md).
-- Redis "transactions" (`MULTI`/`EXEC`) are **not rollback transactions** — a command that errors at runtime doesn't roll back the others. They're atomicity + isolation, not the ACID "A."
+Replication is asynchronous by default: the primary streams its command log to replicas, so a failover can lose the last few acknowledged writes, and replica reads are eventually consistent. **Sentinel** monitors a primary and promotes a replica (HA, not sharding). **Redis Cluster** shards the keyspace into **16,384 hash slots** (`CRC16(key) mod 16384`); each primary owns a range of slots. Multi-key commands, transactions and Lua scripts only work when all keys are in one slot, which you force with **hash tags** (`{user123}:profile`, `{user123}:cart`).
 
-## The failure modes seniors must name
+### Atomicity
 
-- **Redlock is contested:** Redis's own distributed-lock algorithm is not a safe fencing mechanism under GC pauses / clock skew (Kleppmann's critique). For correctness-critical locks, use **fencing tokens** ([`../../02-building-blocks/04-coordination/02-distributed-locks.md`](../../02-building-blocks/04-coordination/02-distributed-locks.md)) or a CP store (etcd/ZooKeeper). Redis locks are fine for *efficiency* (avoid duplicate work), not for *correctness* (prevent double-spend).
-- **AOF `fsync=always` tanks throughput;** the default `everysec` risks ~1s of data on crash. **`fork()` for RDB/AOF-rewrite causes latency spikes** — copy-on-write can double memory and stall on huge datasets. This is why a big Redis on a memory-tight box gets latency blips at snapshot time.
-- **Single-threaded means one slow command blocks everything:** `KEYS *`, a big `SORT`, or an O(N) `LRANGE` on a giant list stalls *all* clients. Use `SCAN` (cursored) instead of `KEYS`, and watch for big-O-N commands.
-- **Hot key / big key:** a single hot key can't be sharded (it's one slot on one core) — cap it with client-side caching or key-splitting.
+Each command is atomic. Lua scripts and `MULTI`/`EXEC` run without interleaving, which is how rate limiters and token buckets perform check-and-set safely ([Rate limiting](../../02-building-blocks/02-performance/02-rate-limiting.md)). `MULTI`/`EXEC` is isolation without rollback: a command that fails at runtime does not undo the others.
 
-## Interview probes you should survive
+## 3. Worked Numerical / Trace Example
 
-- *"Redis is single-threaded — what's the risk of `KEYS *` in prod?"* → It's O(N) and blocks the one thread, stalling every other client for the scan. Use `SCAN`.
-- *"How does Redis Cluster handle a transaction across two keys?"* → Only if both keys map to the same hash slot; force it with a hash tag `{tag}`. Cross-slot multi-key ops are rejected.
-- *"Can you use Redis for a distributed lock guarding money?"* → For efficiency yes; for correctness, no — Redlock isn't safe under pauses/clock skew. Use fencing tokens or a CP coordinator.
-- *"Your Redis has latency spikes every few minutes — cause?"* → Likely the `fork()` for RDB snapshot / AOF rewrite (copy-on-write stalls, memory pressure). Tune save points, use a replica for snapshots, or ensure memory headroom.
-- *"You're using one Redis as cache + source of truth and lost data — why?"* → LRU/LFU eviction dropped keys under memory pressure; a cache eviction policy will discard your "persistent" data. Separate the instances.
+### Memory per key (10 million small string keys)
 
----
+Key `user:000001234` style, 20 bytes; value 100 bytes. Approximate costs on a 64-bit build with jemalloc size classes (verify with `MEMORY USAGE key`; encodings vary by version):
 
-## Applied In
+```text
+Key string (SDS): 3-byte header + 20 + 1 NUL = 24 B  -> jemalloc class 32 B
+redisObject      : 16 B
+Value (raw SDS)  : 3 + 100 + 1 = 104 B                -> jemalloc class 112 B
+dictEntry        : 24 B (key ptr, value ptr, next)    -> class 32 B
+Per key subtotal : 32 + 16 + 112 + 32                 = 192 B
+Hash table slots : 10M keys -> 2^24 = 16,777,216 buckets x 8 B = 134 MB total
 
-This concept is used by **5 problems** in this repo:
+Total: 10,000,000 x 192 B = 1.92 GB, plus 0.134 GB buckets = ~2.05 GB
+Raw payload (120 B x 10M) = 1.2 GB, so overhead is roughly 70%
+```
 
-**High-Level Design**
+During an incremental rehash both old and new tables exist briefly, and an RDB `fork()` under heavy writes can inflate memory toward 2x through copy-on-write. Plan for about 2.1 GB of live data, but provision 4 GB or more of RAM and set `maxmemory` below physical memory. Values of 44 bytes or less use an embedded string and save a separate allocation.
 
-- [Design a Leaderboard](../../05-hld-problems/01-easy/leaderboard.md)
-- [Design a Rate Limiter](../../05-hld-problems/01-easy/rate-limiter.md)
-- [Design Twitter / News Feed](../../05-hld-problems/02-medium/twitter-news-feed.md)
-- [Design a Distributed Cache](../../05-hld-problems/03-hard/distributed-cache.md)
-- [Design a Real-Time Gaming Leaderboard](../../05-hld-problems/03-hard/realtime-gaming-leaderboard.md)
+### Cluster slot routing trace
 
+```text
+Key "{user123}:cart" -> hash tag "user123" -> CRC16 mod 16384 = slot 5649 (illustrative)
+Slot 5649 owned by Primary B (range 5461-10922).
+Client sends GET to Primary A -> A replies "MOVED 5649 B:6379"
+Client updates its slot map, retries on B. Later requests go straight to B.
+```
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```text
+# redis.conf essentials
+maxmemory 4gb
+maxmemory-policy allkeys-lfu
+appendonly yes
+appendfsync everysec
+save 900 1
+save 300 10
+```
+
+Atomic token-bucket style limiter in Lua (runs without interleaving):
+
+```lua
+-- KEYS[1] = counter key, ARGV[1] = limit, ARGV[2] = window seconds
+local current = redis.call('INCR', KEYS[1])
+if current == 1 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+end
+if current > tonumber(ARGV[1]) then
+  return 0
+end
+return 1
+```
+
+```python
+import redis
+
+r = redis.Redis(host="localhost", port=6379)
+LIMITER = open("limiter.lua").read()
+allow = r.register_script(LIMITER)
+
+def is_allowed(user_id: str, limit: int = 100, window: int = 60) -> bool:
+    return allow(keys=[f"rl:{user_id}"], args=[limit, window]) == 1
+
+# Never KEYS * in production; iterate with a cursor
+for key in r.scan_iter(match="rl:*", count=1000):
+    pass
+```
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Latency spikes every few minutes | p99 jumps during snapshots | `fork()` plus copy-on-write for RDB/AOF rewrite on a large dataset | Memory headroom, snapshot on a replica, tune save points |
+| Whole server stalls | All clients slow at once | O(N) command (`KEYS *`, big `SORT`, huge `LRANGE`) on the single thread | Use `SCAN`, cap collection sizes, review slowlog |
+| Data silently disappears | "Persistent" keys missing | Eviction policy dropped them under memory pressure | Separate cache and data instances, `noeviction` for data |
+| Lost writes on failover | Recent writes absent after promotion | Asynchronous replication | `WAIT`, accept the window, or use a CP store |
+| Throughput dips with `fsync always` | Write latency rises | Per-command disk sync | `everysec` unless zero loss is required |
+| Hot key | One shard saturated, others idle | A key lives on one slot on one core | Client-side cache, key splitting, replicas for reads |
+| Unsafe distributed lock | Two holders after GC pause or clock skew | Redlock lacks fencing guarantees | Fencing tokens, or a CP coordinator ([Distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md)) |
+
+What breaks first in practice is memory, not CPU: unbounded keys without TTLs, large values, and fork-time copy-on-write push the box into eviction or the OOM killer long before one core saturates. Redis locks are fine for efficiency (avoid duplicate work) but not for correctness (prevent double-spend).
+
+## 6. Interview Angles
+
+**[Easy] Redis is single-threaded. How does it serve 100,000 connections?**
+An event loop with I/O multiplexing (`epoll`): the OS signals ready sockets, and the thread executes each microsecond-scale command to completion with no locks or context switches.
+**Cross-questions to expect:** Why doesn't it use more cores? What do I/O threads do in Redis 6+?
+**Trap:** Saying the whole process is single-threaded; persistence and lazy-free use background threads.
+
+**[Medium] What happens to data if the server loses power, and how do you choose between RDB and AOF?**
+Anything not on disk is lost. RDB gives compact periodic snapshots (may lose minutes); AOF logs every write (`everysec` loses about 1 s, `always` almost nothing but is slower). Many deployments use both. Both rely on `fork()` at times, causing copy-on-write memory growth.
+**Cross-questions to expect:** What is AOF rewrite? Why does a snapshot cause latency spikes?
+**Trap:** Treating RDB as free; the `fork()` on a large dataset can stall the server.
+
+**[Hard] How would you scale Redis beyond one node, and what constraints appear?**
+Replicas scale reads (eventually consistent, asynchronous). Sentinel automates failover for one primary. Redis Cluster shards 16,384 slots across primaries to scale writes and memory; multi-key operations require keys in the same slot via hash tags, and cross-slot transactions or Lua are rejected. Hot keys cannot be sharded, so they need client caching or splitting.
+**Cross-questions to expect:** What does a client do on `MOVED` versus `ASK`? How is resharding done online? How do you avoid lost writes on failover?
+**Trap:** Forgetting that replication is asynchronous and failover can lose acknowledged writes.
+
+**[Medium] Can you use Redis for a distributed lock guarding money?**
+Only for efficiency. Redlock is not safe under GC pauses or clock skew; correctness needs fencing tokens or a CP system (etcd, ZooKeeper).
+**Cross-questions to expect:** What is a fencing token? How does a lock lease expire safely?
+**Trap:** Citing Redlock as a correctness guarantee.
+
+## 7. Takeaways & Connections
+
+- Speed comes from RAM plus a single execution thread (no locks, atomic commands); the cost is that one slow command stalls everyone.
+- Memory per key is far above payload size; estimate about 190 bytes of overhead-plus-data for a 20-byte key and 100-byte value, and leave fork headroom.
+- Choose eviction deliberately; never mix cache and primary data on one instance.
+- RDB is snapshots, AOF is a log; both depend on `fork()` and fsync policy.
+- Cluster scales by 16,384 slots; hash tags enable multi-key operations.
+
+Related: [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Rate limiting](../../02-building-blocks/02-performance/02-rate-limiting.md), [Distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [Consistent hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Index structures](01-index-structures.md).
+
+Applied in: [Leaderboard](../../05-hld-problems/01-easy/leaderboard.md), [Rate limiter](../../05-hld-problems/01-easy/rate-limiter.md), [Twitter news feed](../../05-hld-problems/02-medium/twitter-news-feed.md), [Distributed cache](../../05-hld-problems/03-hard/distributed-cache.md), [Real-time gaming leaderboard](../../05-hld-problems/03-hard/realtime-gaming-leaderboard.md).

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Interview Questions"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 33 — Interview Questions
 
 ## 1. Learning Objectives

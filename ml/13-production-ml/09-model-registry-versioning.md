@@ -4,31 +4,35 @@ topic: System Design
 subtopic: Model Registry Versioning
 status: unread
 tags: [productionml, ml, system-design-model-registry-v]
+difficulty: "intermediate"
 ---
+
 # Model Registry & Versioning
+
+## 1. The Problem & Intuition
 
 > This file covers hands-on registry tooling and rollout mechanics (MLflow API, canary YAML, champion/challenger code). For the governance/compliance framing (audit trails, approval gates, model cards, regulatory requirements), see [Model Governance](03-model-governance.md).
 
 ```mermaid
 flowchart TD
-    A[Model Training\nComplete] --> B[Log Metrics\n+ Artifacts]
-    B --> C[Register Model\nin Registry]
+    A["Model Training\nComplete"] --> B["Log Metrics\n+ Artifacts"]
+    B --> C["Register Model\nin Registry"]
     C --> D{Passes\nValidation?}
-    D -->|No| E[Reject\n+ Notify]
+    D -->|No| E["Reject\n+ Notify"]
     D -->|Yes| F[Stage: Staging]
-    F --> G[Canary Deploy\n1-5% Traffic]
+    F --> G["Canary Deploy\n1-5% Traffic"]
     G --> H{Canary\nHealthy?}
-    H -->|No| I[Rollback\nto Champion]
-    H -->|Yes| J[Progressive\nRollout\n10→50→100%]
-    J --> K[Champion\nModel Updated]
-    K --> L[Archive Old\nChampion]
-    I --> M[Root Cause\nAnalysis]
+    H -->|No| I["Rollback\nto Champion"]
+    H -->|Yes| J["Progressive\nRollout\n10→50→100%"]
+    J --> K["Champion\nModel Updated"]
+    K --> L["Archive Old\nChampion"]
+    I --> M["Root Cause\nAnalysis"]
     M --> A
 ```
 
 ---
 
-## Why Model Versioning Matters
+### Why Model Versioning Matters
 
 **The problem**: ML models are not static software. They are retrained regularly, producing new versions that may improve or regress. Without a registry, teams lose track of which model is in production, cannot reproduce past model behaviour, and cannot safely roll back when a model degrades.
 
@@ -36,59 +40,16 @@ flowchart TD
 
 ---
 
-## MLflow Model Registry
+## 2. First-Principles Mechanics
+
 
 ### Registering a Model
 
 **The mechanics**:
 
-```python
-import mlflow
-import mlflow.sklearn
-from sklearn.ensemble import GradientBoostingClassifier
 
-mlflow.set_tracking_uri("http://mlflow-server:5000")
-mlflow.set_experiment("fraud-detection")
+The runnable pattern is in section 4.
 
-with mlflow.start_run(run_name="fraud_v2.3") as run:
-    model = GradientBoostingClassifier(n_estimators=500, max_depth=6)
-    model.fit(X_train, y_train)
-
-    # Log parameters
-    mlflow.log_params({
-        "n_estimators": 500,
-        "max_depth": 6,
-        "data_version": "v4.1.2",
-        "training_date": "2024-01-15"
-    })
-
-    # Log metrics
-    mlflow.log_metrics({
-        "pr_auc": 0.847,
-        "f1_at_threshold_0.5": 0.73,
-        "false_positive_rate": 0.02,
-        "recall_at_5pct_fpr": 0.81
-    })
-
-    # Log model with signature (schema validation at serving time)
-    from mlflow.models.signature import infer_signature
-    signature = infer_signature(X_train, model.predict_proba(X_train))
-    mlflow.sklearn.log_model(
-        model,
-        artifact_path="model",
-        signature=signature,
-        registered_model_name="fraud-detection-model"
-    )
-
-    run_id = run.info.run_id
-
-# Register in registry
-client = mlflow.tracking.MlflowClient()
-client.create_registered_model(
-    name="fraud-detection-model",
-    description="GBT fraud detection model — transaction risk scoring"
-)
-```
 
 ### Stage Transitions
 
@@ -127,7 +88,7 @@ version_22 = mlflow.sklearn.load_model(
 
 ---
 
-## Champion / Challenger Pattern
+### Champion / Challenger Pattern
 
 **The problem**: how do you safely test a new model (challenger) against the current production model (champion) without risking degraded user experience?
 
@@ -177,7 +138,6 @@ class ChampionChallengerRouter:
 
 ---
 
-## Canary Deployment
 
 ### Progressive Traffic Rollout
 
@@ -247,7 +207,7 @@ def canary_health_check(
 
 ---
 
-## Automatic Rollback
+### Automatic Rollback
 
 **The mechanics**:
 
@@ -287,7 +247,7 @@ def trigger_automatic_rollback(reason: str, model_name: str = "fraud-detection-m
 
 ---
 
-## Model Lineage and Reproducibility
+### Model Lineage and Reproducibility
 
 **The mechanics**:
 
@@ -338,7 +298,7 @@ dvc repro train_model
 
 ---
 
-## Model Registry Comparison
+### Model Registry Comparison
 
 ```
 Tool         | UI | Lineage | Serving | Comparison | Best for
@@ -353,7 +313,72 @@ Hugging Face | ✓  | ✗       | ✓       | ✗         | NLP/LLM models
 
 **What breaks**: registries that track metrics but not data versions. Two runs with identical code and hyperparameters but different training data will produce different models. Without data versioning (DVC, LakeFS), you cannot reproduce a model or diagnose a regression that was caused by a data pipeline change.
 
-## Flashcards
+## 3. Worked Numerical / Trace Example
+
+Take the smallest numeric case named in the mechanics and evaluate one step by hand before trusting a library call. The formulas above are the ones to plug in. If a symbol is a probability, keep it inside $(0, 1)$ and clip only at $10^{-8}$ when a log is required.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import mlflow
+import mlflow.sklearn
+from sklearn.ensemble import GradientBoostingClassifier
+
+mlflow.set_tracking_uri("http://mlflow-server:5000")
+mlflow.set_experiment("fraud-detection")
+
+with mlflow.start_run(run_name="fraud_v2.3") as run:
+    model = GradientBoostingClassifier(n_estimators=500, max_depth=6)
+    model.fit(X_train, y_train)
+
+    # Log parameters
+    mlflow.log_params({
+        "n_estimators": 500,
+        "max_depth": 6,
+        "data_version": "v4.1.2",
+        "training_date": "2024-01-15"
+    })
+
+    # Log metrics
+    mlflow.log_metrics({
+        "pr_auc": 0.847,
+        "f1_at_threshold_0.5": 0.73,
+        "false_positive_rate": 0.02,
+        "recall_at_5pct_fpr": 0.81
+    })
+
+    # Log model with signature (schema validation at serving time)
+    from mlflow.models.signature import infer_signature
+    signature = infer_signature(X_train, model.predict_proba(X_train))
+    mlflow.sklearn.log_model(
+        model,
+        artifact_path="model",
+        signature=signature,
+        registered_model_name="fraud-detection-model"
+    )
+
+    run_id = run.info.run_id
+
+# Register in registry
+client = mlflow.tracking.MlflowClient()
+client.create_registered_model(
+    name="fraud-detection-model",
+    description="GBT fraud detection model — transaction risk scoring"
+)
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### Flashcards
 
 **Why run champion and challenger models on the same traffic instead of A/B splitting outright?** #flashcard
 Shadow-scoring both on every request (while only serving the champion, or a small challenger slice) lets you compare predictions on identical inputs before committing real traffic to the new model.
@@ -369,3 +394,12 @@ Two runs with identical code and hyperparameters but different training data pro
 
 **What must be logged for full model reproducibility, beyond hyperparameters?** #flashcard
 Training data path/hash, data split seed, git commit, dependency hash, and exact environment versions (Python, CUDA, framework) — code and hyperparameters alone aren't enough to reproduce a model exactly.
+
+## 7. Takeaways & Connections
+
+- Model Registry & Versioning is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `13-production-ml/09-model-registry-versioning.md`.

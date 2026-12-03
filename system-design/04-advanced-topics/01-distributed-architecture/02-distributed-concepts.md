@@ -1,137 +1,212 @@
-> [!NOTE]
-> ** 5-Minute Summary**
->
-> **What this covers:** How multiple computers make a decision when the network breaks and they can't talk to each other.
->
-> **Key topics:**
-> - **The Problem:** You have 3 database servers. Server A thinks your password is "Dog". Server B thinks your password is "Cat". Who is right?
-> - **Quorum (Majority Rules):** The computers hold a vote. To make any decision, a strict majority (more than 50%) of the servers must agree.
-> - **Split Brain:** What happens if the network cable between New York and London is cut? Both cities think the other city died, and both cities try to become the "Boss". They start writing conflicting data!
-> - **Clock Drift:** Time is an illusion in distributed systems. You cannot trust a computer's internal clock to figure out which event happened first.
->
-> **Key takeaway:** Distributed systems require complex voting mechanisms to ensure data isn't corrupted during a network failure. You must design systems that can survive when half the computers suddenly stop responding.
-
 ---
-module: 04-advanced-topics
-status: unread
-tags: [04-advanced-topics, system-design, distributed-systems]
----
-# Core Distributed Concepts - System Design Guide
-
-> This guide explains how computers agree on things using simple analogies.
-
+module: "System Design / Advanced Topics"
+topic: "Distributed Toolkit"
+subtopic: "Quorums, split-brain defenses, leases and fencing tokens, failure detection, Lamport and vector clocks, idempotency keys"
+prerequisites: ["01-distributed-systems.md"]
+difficulty: "intermediate"
+tags: ["quorum", "split-brain", "fencing-token", "lease", "vector-clock", "lamport", "idempotency"]
+status: "unread"
 ---
 
-## Why Should I Care?
+# Distributed Toolkit
 
-Imagine 3 friends (Alice, Bob, and Charlie) are trying to agree on where to eat for lunch.
-They are standing in a circle talking. Alice says "Pizza!" Bob says "Tacos!" Charlie says "Pizza!" Pizza wins. (This is a working distributed system).
+```mermaid
+flowchart TD
+    A["Leader A (old, paused)"] -->|"write token=33"| R["Storage"]
+    B["Leader B (new, elected)"] -->|"write token=34"| R
+    R -->|"rejects token 33 < 34"| A
+    R -->|"accepts token 34"| B
+```
 
-Now, imagine Alice is in New York, Bob is in London, and Charlie is in Tokyo. They can only communicate via text messages.
-Alice texts Bob: "Pizza?"
-Bob's phone dies. Alice waits for 10 minutes. Did Bob's phone die? Or did the cell tower break? Or is Bob just thinking really hard? Alice has absolutely no way to know!
+## 1. The Problem & Intuition
 
-This is the fundamental nightmare of Distributed Systems. When a computer stops responding, you cannot know *why* it stopped responding. You have to write code to handle the silence.
+[Why Distribution Is Hard](01-distributed-systems.md) established that a node cannot tell a dead peer from a slow one, and that clocks cannot be trusted. Real systems still have to make decisions: which replica holds the latest write, who is the leader, whether two writes conflict, whether a retried request was already applied. Each question has a standard mechanism, and this lesson is that toolkit.
 
----
+Take the failure that motivates most of it. Server A is the leader. A long GC pause freezes it for 20 seconds; followers time out and elect B. A wakes up, still believes it is leader, and writes to shared storage. Two leaders now write at once (split brain) and data corrupts. "Use an odd number of nodes" prevents two *elections* from succeeding but does not stop a deposed leader from acting on stale belief. Closing that gap requires quorums, leases, and fencing tokens working together.
 
-## Quorum (Majority Rules)
+## 2. First-Principles Mechanics
 
-If you have 5 database servers, how many of them need to successfully save your data before you can tell the user "Profile Saved!"?
+### Quorums
 
-- **Option A (Wait for all 5):** The system is perfectly accurate, but incredibly slow. If just 1 server is broken, the entire system is frozen.
-- **Option B (Wait for 1):** The system is lightning fast. But if that 1 server immediately catches on fire, your data is lost forever.
-- **Option C (Quorum):** You wait for a strict majority (More than 50%).
+Waiting for all N replicas is accurate but one dead node freezes the system; waiting for one is fast but loses data if it fails. A **quorum** is a strict majority, `floor(N/2) + 1`. With N=5, quorum is 3: any two quorums overlap in at least one node, so two disjoint groups can never both make decisions, and the cluster tolerates 2 failures.
 
-> ** Analogy:** Supreme Court voting. If you have 5 judges, you need at least 3 to agree to pass a law.
+Leaderless stores (Dynamo, Cassandra) expose the dial directly with N replicas, W write acks, and R read acks:
 
-In a 5-server cluster, a **Quorum** is 3.
-As long as 3 servers say "I saved the profile!", you can tell the user "Success!" and ignore the other 2 servers.
-This means you can have 2 servers completely explode, and your business stays online!
+```text
+R + W > N   => read set and write set overlap in >= 1 up-to-date replica
+```
 
----
+| Config (N=3) | Behavior |
+|---|---|
+| W=3, R=1 | Fast reads; a single dead replica blocks writes |
+| W=1, R=3 | Fast writes; slow, fragile reads |
+| W=2, R=2 | Balanced default; tolerates 1 failure on both paths |
+| R+W <= N | Low latency but stale reads possible (the freshness guarantee is dropped) |
 
-## Split Brain (The Two Kings)
+Quorum overlap alone is not linearizability. Concurrent writes still need read-repair and conflict resolution, and sloppy quorum with hinted handoff trades freshness for availability.
 
-Imagine you have a 4-server cluster. Server A is the "Leader" (The King). It takes all the Writes. Servers B, C, and D are followers.
+### Odd node counts
 
-Suddenly, a construction worker accidentally cuts the network cable dividing the building in half.
-- Server A and B are stuck on the Left side.
-- Server C and D are stuck on the Right side.
+A 4-node cluster split 2/2 leaves neither side with a majority, so it freezes; and 4 nodes tolerate no more failures than 3 (quorum 3 each). Odd counts (3, 5, 7) give the best failure tolerance per node: 3 tolerates 1, 5 tolerates 2, 7 tolerates 3. A split always leaves at most one majority side, which continues while the minority pauses.
 
-Server C and D can't talk to Server A anymore. They think Server A is dead! So they hold an election, and declare Server C the new King.
+### Split-brain defenses in production
 
-**The Disaster:** You now have two Kings (Server A and Server C) accepting new Writes at the exact same time. The database is literally splitting in half. When the network cable is fixed, the two databases will smash together and permanently corrupt all your data. This is called **Split Brain**.
+- **Witness (tiebreaker) node:** a lightweight voter that holds no data, giving a two-site deployment a majority.
+- **Leases:** leadership is granted for a bounded time (say 10 s) and must be renewed. If the leader cannot renew, it must stop acting when the lease expires. Leases substitute bounded time for unbounded waiting, and they assume clocks drift by less than the lease margin.
+- **Fencing tokens:** every lease or lock grant carries a monotonically increasing number. The *resource* rejects any request with a token lower than the highest seen. This is what actually stops a paused zombie leader, because it does not rely on the zombie noticing it lost (see [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md)).
+- **STONITH:** the survivor forcibly powers off the suspected-dead node before taking over.
 
-**The Fix:** This is why you NEVER have an even number of servers! You must always have an odd number (3, 5, 7).
-If you have 5 servers, and the network cuts them into groups of 3 and 2... the group of 2 will say: "We don't have a Quorum (Majority). We are not legally allowed to elect a King." They will safely pause themselves until the network is fixed.
+### Failure detection
 
----
+A timeout cannot separate a crashed node from a slow one, so every detector is a trade. Aggressive timeouts give fast failover and false positives (healthy but slow nodes evicted, causing flapping); conservative timeouts are stable but slow to react. **Phi-accrual detectors** (Cassandra) output a continuous suspicion level adapted to observed heartbeat variance rather than a boolean.
 
-## ⏰ Clock Drift (Time is an Illusion)
+### Logical clocks
 
-If User A posts a comment at 12:00:01 on Server 1, and User B posts a comment at 12:00:02 on Server 2... how do we know who posted first?
+- **Lamport clock:** each node keeps a counter; increment on every local event, attach it to messages, and on receipt set `counter = max(local, received) + 1`. If A happened-before B then `L(A) < L(B)`, but the converse is false, so Lamport cannot tell concurrency from causality.
+- **Vector clock:** one counter per node. Vector `V1` dominates `V2` if every entry is >= and at least one is greater. If neither dominates, the events are **concurrent**, which is a true conflict needing a merge (last-write-wins, app-level merge, or a CRDT). Dynamo uses this to detect sibling writes.
 
-We just look at the timestamps, right? **WRONG.**
+Use Lamport when you need *a* consistent total order; vector clocks when you must detect real conflicts.
 
-In a distributed system, you cannot trust the clock on the motherboard. Because of heat, physics, and battery issues, Server 1's clock might drift forward by 5 seconds over the course of a year.
-Server 1 thinks it's 12:00:05. Server 2 thinks it's 12:00:00.
+### Idempotency keys
 
-If you use internal clocks to sort data, the database will save the comments in the wrong order!
-To fix this, distributed systems use **Logical Clocks (Lamport Timestamps)**. Instead of using "Time", every message just carries an incrementing counter (Event 1, Event 2, Event 3).
+Because delivery is at-least-once, an operation must be safe to repeat. The client attaches a unique key; the server records `key -> result` atomically with the effect and returns the stored result on replay. Full treatment, including key scoping, TTLs, and in-flight request handling, is in [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md). Agreement across nodes (leader election, replicated logs) is the job of [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md).
 
----
+## 3. Worked Numerical / Trace Example
 
-## Interview Questions to Practice
+### Quorum sizing for N=5
 
-1. **"What is a Quorum in a distributed system, and why is it used?"**
-   *Answer:* A Quorum is the minimum number of nodes in a distributed cluster that must agree on an operation (like a read or a write) for it to be considered successful. Usually `(N/2) + 1`. It is used to provide high availability and fault tolerance, allowing the system to continue working even if a minority of nodes fail or become unreachable.
-2. **"What is the Split-Brain problem?"**
-   *Answer:* It occurs when a network partition divides a cluster into two or more groups of nodes that cannot communicate with each other. If both groups independently elect a leader and accept writes, the data will diverge, causing irrecoverable conflicts when the network heals.
-3. **"Why do distributed systems require odd numbers of nodes (3, 5, 7) instead of even numbers?"**
-   *Answer:* Odd numbers prevent ties during a network partition. If a 4-node cluster splits down the middle (2 and 2), neither side has a strict majority, leading to a split-brain or a total system freeze. With 5 nodes, a split will always leave one side with a majority (3 and 2), allowing the majority side to continue functioning safely.
+```text
+quorum = floor(5/2) + 1 = 3
+tolerated failures = 5 - 3 = 2
+partition 3|2: majority side (3) keeps serving; minority side (2) pauses
+partition 4-node 2|2: neither side has 3 of 4 -> total freeze
+R=3, W=3: 3 + 3 = 6 > 5 -> every read intersects the latest write
+R=2, W=2: 4 <= 5 -> a read can miss the newest write (stale)
+```
 
----
+### Vector clock trace (three nodes A, B, C)
 
-# 🎯 SDE-3 Deep Dive
+```text
+A writes x          A:[1,0,0]
+B receives, writes  B:[1,1,0]   (dominates A's: causal successor)
+C (never saw B) writes concurrently from A:[1,0,0] -> C:[1,0,1]
+Compare B:[1,1,0] vs C:[1,0,1]: B has 1>0 in slot 2, C has 1>0 in slot 3.
+Neither dominates -> CONCURRENT -> siblings kept, merge needed.
+Lamport would have assigned numbers like 2 and 2 or 3 and 2 and implied an order that does not exist.
+```
 
-Quorum + split-brain + clock drift is the vocabulary. Seniors get pushed on **tunable quorum math (R+W>N), how split-brain is actually prevented in practice (fencing, witnesses), the failure-detection problem underneath it all, and vector clocks vs Lamport for real causality.**
+### Fencing in action
 
-## Quorum is tunable, not just "majority"
+```text
+t=0   A holds lock, token=33
+t=5   A hits a 20 s GC pause; lease expires
+t=15  B acquires lock, token=34, writes to storage (highest seen = 34)
+t=25  A wakes, still thinks it holds the lock, writes with token=33
+      storage: 33 < 34 -> REJECT. Corruption avoided.
+```
 
-Leaderless systems (Dynamo/Cassandra) expose quorum as **N (replicas), W (write acks), R (read acks)**. The consistency rule is **R + W > N** — it guarantees the read set and write set overlap in ≥1 up-to-date replica, so a read sees the latest write:
+## 4. Minimal Code / Config / Execution Pattern
 
-- `W=N, R=1` — fast reads, slow/fragile writes (write-once-read-many).
-- `W=1, R=N` — fast writes, slow reads.
-- `W=R=quorum` (e.g., N=3, W=R=2) — balanced, the common default.
-- `R+W ≤ N` — you've chosen speed and *dropped* the freshness guarantee (possible stale reads). Naming this trade is the senior signal.
+Lamport and vector clocks, plus a fenced resource:
 
-But quorum alone doesn't give linearizability — concurrent writes still need **read-repair + conflict resolution** (LWW / version vectors), and edge cases (sloppy quorum + hinted handoff for availability) weaken it further.
+```python
+class Lamport:
+    def __init__(self):
+        self.t = 0
 
-## Preventing split-brain in practice
+    def tick(self):
+        self.t += 1
+        return self.t
 
-"Use odd numbers" is the theory; production adds mechanisms:
+    def receive(self, remote_t):
+        self.t = max(self.t, remote_t) + 1
+        return self.t
 
-- **Witness / tiebreaker node:** a lightweight arbiter that only votes, so a 2-node app tier + 1 witness gets you majority without a third full replica.
-- **Fencing tokens:** even after a correct election, the *old* leader may not know it lost (GC pause). The new leader gets a monotonically increasing token; the shared resource **rejects any write with a stale token** — this is what actually stops a zombie leader from corrupting data ([`../03-internals/02-consensus-protocols.md`](../03-internals/02-consensus-protocols.md), [`../../02-building-blocks/04-coordination/02-distributed-locks.md`](../../02-building-blocks/04-coordination/02-distributed-locks.md)).
-- **STONITH** ("shoot the other node in the head"): the surviving side forcibly power-fences the suspected-dead node before taking over, so it can't resurrect as a second writer.
 
-## The problem under everything: you can't detect failure
+def compare(v1, v2):
+    """Return 'before', 'after', 'equal', or 'concurrent' for equal-length vectors."""
+    le = all(a <= b for a, b in zip(v1, v2))
+    ge = all(a >= b for a, b in zip(v1, v2))
+    if le and ge:
+        return "equal"
+    if le:
+        return "before"
+    if ge:
+        return "after"
+    return "concurrent"
 
-Alice-can't-tell-if-Bob-is-dead-or-slow is the **failure detection** problem, and it's fundamental. Practical systems use **timeouts + heartbeats**, accepting that a timeout can't distinguish a crashed node from a slow/partitioned one. This forces a choice:
 
-- **Aggressive timeout** → fast failover but **false positives** (evict a healthy-but-slow node, causing needless churn / flapping).
-- **Conservative timeout** → stable but slow to react to real failures.
-- **Phi-accrual failure detectors** (Cassandra) output a *suspicion level* instead of a boolean, adapting the threshold to observed network variance — the sophisticated answer.
+class FencedStore:
+    def __init__(self):
+        self.max_token = 0
+        self.data = {}
 
-## Ordering: Lamport vs vector clocks
+    def write(self, token, key, value):
+        if token < self.max_token:
+            raise PermissionError(f"stale token {token} < {self.max_token}")
+        self.max_token = token
+        self.data[key] = value
 
-Lamport timestamps give a *total order* but **can't tell you whether two events were concurrent or causally related** — if `L(A) < L(B)`, A might have caused B or might just be unrelated. **Vector clocks** (one counter per node) *can* detect concurrency: if neither vector dominates the other, the events are **concurrent** → a genuine conflict that needs resolution (LWW or app-level merge / CRDT). This is exactly how Dynamo detects sibling writes. Use Lamport when you only need *a* consistent order; vector clocks when you must detect real conflicts.
 
-## Interview probes you should survive
+assert compare([1, 1, 0], [1, 0, 1]) == "concurrent"
+assert compare([1, 0, 0], [1, 1, 0]) == "before"
+```
 
-- *"With N=3, what R and W give you consistent reads?"* → Any R+W>3 (e.g., W=2,R=2). It forces the read and write quorums to overlap on a fresh replica. R+W≤N trades freshness for latency.
-- *"Odd node counts prevent split-brain — but the old leader kept writing after a GC pause. How do you stop corruption?"* → Fencing tokens: the resource rejects writes carrying a stale (lower) token, so the deposed leader can't commit.
-- *"A healthy node keeps getting evicted from the cluster — why?"* → Failure detector timeout too aggressive; a slow/GC-pausing node trips it (false positive). Loosen the timeout or use a phi-accrual detector.
-- *"How do you know two writes actually conflict vs one caused the other?"* → Vector clocks: incomparable vectors ⇒ concurrent ⇒ conflict. Lamport timestamps can't distinguish this.
-- *"Why isn't quorum enough for strong consistency?"* → Concurrent writes can still create divergent versions; you need read-repair and conflict resolution, and sloppy-quorum/hinted-handoff further weakens freshness.
+The idempotency record in SQL (the unique constraint is the dedupe mechanism):
+
+```sql
+CREATE TABLE idempotency_keys (
+    key         TEXT PRIMARY KEY,
+    request_hash TEXT NOT NULL,
+    response    JSONB,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- In the same transaction as the effect:
+-- INSERT INTO idempotency_keys(key, request_hash) VALUES ($1, $2) ON CONFLICT DO NOTHING;
+-- If 0 rows inserted, a prior attempt exists: return its stored response.
+```
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Split brain | Two leaders accept writes, data diverges | Partition with no majority rule; or deposed leader unaware | Quorum elections, leases, fencing tokens, STONITH |
+| Zombie leader writes | Corrupt data after GC pause | Leader acts on expired lease | Resource-side fencing (reject stale tokens) |
+| Flapping membership | Healthy node repeatedly evicted | Failure-detector timeout too aggressive | Longer timeouts or phi-accrual detector |
+| Stale quorum reads | Read misses recent write | `R + W <= N`, or sloppy quorum | Raise R/W, use read-repair |
+| Silent lost update | One concurrent write overwrites another | Last-write-wins with skewed clocks | Vector clocks, CRDTs, or app merge |
+| Double effect | Repeated charge or email | Retry without idempotency key | Key plus atomic key-and-effect commit |
+
+**What breaks first in practice:** leases and timeouts. Teams tune them against average latency, then a GC pause, VM migration, or noisy neighbour exceeds the margin and a "dead" leader returns. Systems without fencing fail silently here; systems with fencing fail loudly and safely.
+
+## 6. Interview Angles
+
+**[Easy] What is a quorum and why use odd cluster sizes?**
+The minimum number of nodes, `floor(N/2)+1`, that must agree. It lets the cluster tolerate a minority of failures. Odd sizes avoid ties: a 2/2 split of 4 nodes freezes, and 4 tolerate no more failures than 3.
+
+**Cross-questions to expect:** How many failures does a 7-node cluster tolerate? (3.) What happens to the minority side of a partition? (It pauses or serves stale reads, per CP/AP choice.)
+
+**Trap:** Believing more nodes always means better write performance; quorum writes get slower with N.
+
+**[Medium] With N=3, which R and W give consistent reads, and is that enough for strong consistency?**
+Any `R + W > 3`, for example W=2, R=2, so read and write sets overlap on a fresh replica. It is not enough for linearizability: concurrent writes can diverge, so read-repair and conflict resolution are required, and sloppy quorums weaken the guarantee further.
+
+**Cross-questions to expect:** What do you give up with W=1, R=1? (Freshness.) How do you detect conflicting siblings? (Vector clocks.)
+
+**Trap:** Equating "quorum" with "linearizable".
+
+**[Hard] The old leader kept writing after a GC pause even though a new one was elected. How do you prevent corruption?**
+Fencing tokens: each lock or lease grant carries a monotonically increasing token, and the protected resource rejects any request whose token is lower than the highest it has seen. The zombie's write with token 33 is refused after token 34 was accepted. Leases bound how long a leader may act but cannot stop a paused process, so enforcement must live at the resource.
+
+**Cross-questions to expect:** Why not just use a bigger timeout? (A pause can exceed any bound.) Does Redis-based locking give fencing? (Not by itself; the lock service must issue monotonic tokens and the resource must check them.)
+
+**Trap:** Answering "use an odd number of nodes"; that addresses elections, not a stale leader acting after losing one.
+
+## 7. Takeaways & Connections
+
+- Quorum overlap (`R + W > N`, or majority) is the basic way to get agreement without waiting for everyone.
+- Leases bound time; fencing tokens enforce safety at the resource; together they neutralize zombie leaders.
+- Failure detectors always trade false positives against detection speed.
+- Lamport clocks give order; vector clocks give concurrency detection.
+- Idempotency keys turn at-least-once delivery into effectively-once processing.
+- Back: [Why Distribution Is Hard](01-distributed-systems.md). Related: [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md), [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [Event-Driven Architecture](04-event-driven-architecture.md).

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Drill 08 — Generics and enums"
+subtopic: "drills/d08"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Drill 08 — Generics and enums
 
 `<T>` is not scary. It means "I will tell you the type later."

@@ -1,3 +1,10 @@
+---
+module: "System Design"
+topic: "Start Here"
+tags: ["system-design"]
+status: "unread"
+---
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "4-Year Interview Glossary"
+subtopic: "Reference"
+status: unread
+---
 # 4-Year DevOps, MLOps, and Cloud Interview Glossary
 
 This glossary focuses on terms that are realistic for a 4-year DevOps, Cloud, Kubernetes, Terraform, and MLOps interview. The goal is not to memorize every tool name, but to explain important concepts with production context, common mistakes, and interview-ready talking points.

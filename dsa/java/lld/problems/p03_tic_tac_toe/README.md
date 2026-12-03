@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Tic-Tac-Toe"
+subtopic: "lld/problems/p03_tic_tac_toe"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Tic-Tac-Toe
 
 > **Difficulty**: Easy  |  **Asked at**: Amazon, Apple, Airbnb
@@ -30,7 +39,7 @@ This folder now holds a **worked solution**. That makes the order matter:
 
 4. The original source key, for a third opinion:
 
-   `../../../../SystemDesign/06-lld/06-problems/01-core-problems/03-design-tic-tac-toe.md`
+   `../../../../system-design/06-lld/06-problems/01-core-problems/03-design-tic-tac-toe.md`
 
 Reading either before you attempt turns production practice back into
 reading — which is the exact gap this repo exists to close.

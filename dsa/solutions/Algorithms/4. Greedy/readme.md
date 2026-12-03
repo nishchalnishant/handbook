@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Greedy Algorithms Overview"
+subtopic: "Algorithms/4. Greedy"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Greedy Algorithms Overview
 
 Greedy algorithms make the locally optimal choice at each step with the hope of finding a global optimum.

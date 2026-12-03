@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "05 Splitwise — THE SCRIPT, run end to end"
+subtopic: "lld/05_splitwise"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # 05 Splitwise — THE SCRIPT, run end to end
 
 Procedure: `notes/THE_SCRIPT.md`. Decision tree: `notes/TEXT_TO_CODE.md`.

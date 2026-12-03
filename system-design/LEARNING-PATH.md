@@ -1,3 +1,10 @@
+---
+module: "System Design"
+topic: "Learning Path"
+tags: ["system-design"]
+status: "unread"
+---
+
 # Learning Path
 
 Three tracks for interview prep, based on where you are. Each track is a sequence — earlier topics give you vocabulary for later ones. The estimated hours assume active reading with note-taking, not passive skimming.

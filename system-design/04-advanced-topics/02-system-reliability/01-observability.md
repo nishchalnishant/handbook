@@ -1,302 +1,206 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** How to build a system you can actually debug at 3 AM — the three observability pillars in depth, plus SLO/SLI/error budgets and the RED/USE methodologies that staff engineers apply to on-call incidents.
->
-> **Key topics:**
-> - **Three pillars:** metrics, logs, distributed traces — what each tells you and when to use each
-> - **RED method** — Rate, Errors, Duration — for service-level health
-> - **USE method** — Utilization, Saturation, Errors — for resource-level health
-> - **SLI / SLO / SLA / Error Budget** — the contract that governs when to ship vs when to fix
-> - **Distributed tracing** — how Trace IDs flow across services, sampling strategies
-> - **Structured logging** — why `grep` on plain text doesn't scale
-> - **Alerting** — what makes a good alert vs noise
->
-> **Key takeaway:** Observability is not a tool you bolt on after launch. It's a design constraint. Every RPC should emit a span. Every background job should emit a metric. Every error should emit a structured log with a correlation ID.
-
 ---
-module: 04-advanced-topics
-status: unread
-tags: [04-advanced-topics, system-design, reliability]
----
-# Observability and Reliability
-
+module: "System Design / Advanced Topics"
+topic: "Observability: Metrics, Logs, SLOs and Alerting"
+subtopic: "RED and USE methods, metric types and cardinality, structured logs, SLI/SLO/SLA, error budgets, burn-rate alerts"
+prerequisites: ["../01-distributed-architecture/03-microservices.md"]
+difficulty: "intermediate"
+tags: ["observability", "metrics", "logging", "slo", "error-budget", "alerting", "reliability"]
+status: "unread"
 ---
 
-## The Three Pillars
+# Observability: Metrics, Logs, SLOs and Alerting
 
-When a distributed system breaks, three questions must be answerable in minutes:
-1. **What** is broken? (Metrics)
-2. **Where** in the call chain did it break? (Traces)
-3. **Why** did it break? (Logs)
-
-These map to the three observability pillars: **Metrics, Traces, Logs**.
-
----
-
-## Pillar 1: Metrics
-
-Metrics are numeric time-series: a single number sampled repeatedly over time.
-
-```
-http_request_total{service="payments", status="500"} → 42 (at T=14:02)
-http_request_total{service="payments", status="500"} → 87 (at T=14:03)
+```mermaid
+flowchart LR
+    A["Alert (SLO burn rate)"] --> B["Metrics (RED / USE): which service?"]
+    B --> C["Traces: which hop?"]
+    C --> D["Logs (by trace_id): which error?"]
+    D --> E["Mitigate, then fix"]
 ```
 
-### The RED Method (for services)
+## 1. The Problem & Intuition
 
-For every **service** you own, instrument these three metrics:
+At 3 AM a pager fires and the only fact you have is "users see errors". A distributed system answers three different questions with three different tools. Metrics tell you **what** is broken and how badly, because they are cheap aggregated numbers you can graph and alert on. Traces tell you **where** in the call chain the time or the error lives. Logs tell you **why**, because they hold the specific event with its payload and stack trace. A team that has only one of the three debugs by guesswork: metrics alone say "payments is slow" with no hint why, and grepping logs across 100 services without a correlation key is a needle hunt.
 
-| Letter | Metric | Example |
+The second half of the problem is deciding *when to wake a human*. Alerting on "CPU > 80%" pages people for things users never notice, and alerting on "error rate > 1%" fires either after the damage is done or on every blip. The fix is to define reliability as a number users care about (the SLO), treat the allowed failure as a budget, and alert on how fast that budget burns. This lesson covers metrics, logs, SLO math and alerting. Distributed tracing and OpenTelemetry have their own lesson: [Distributed Tracing & Telemetry](03-telemetry-tracing.md).
+
+Observability is a design constraint, not an add-on: every RPC emits a span, every background job emits a metric, every error emits a structured log carrying a correlation ID, and SLOs are set before launch.
+
+## 2. First-Principles Mechanics
+
+### Metrics: RED for services, USE for resources
+
+A metric is one number sampled over time, for example `http_requests_total{service="payments", status="500"}` reading 42 at 14:02 and 87 at 14:03. Two checklists tell you what to instrument.
+
+| Method | Applies to | Signals |
 |---|---|---|
-| **R**ate | Requests per second | `http_requests_total / 60s` |
-| **E**rrors | Error rate (%) | `5xx_count / total_count * 100` |
-| **D**uration | Latency distribution (p50/p99/p999) | `http_request_duration_seconds` |
+| **RED** | Every request-serving service | **R**ate (req/s), **E**rrors (5xx / total), **D**uration (latency distribution: p50/p99/p999) |
+| **USE** | Every resource (CPU, disk, NIC, thread pool, connection pool) | **U**tilization (% time busy), **S**aturation (work queued), **E**rrors (failed operations) |
 
-Why p99, not mean? The mean hides outliers. If 99% of requests take 10ms but 1% take 10 seconds, the mean might be 110ms — looks fine, but 1% of users see a broken experience. At 10K req/sec, that's 100 users/sec with a broken experience.
+Use percentiles, not the mean. If 99% of requests take 10 ms and 1% take 10 s, the mean is 0.99 x 10 + 0.01 x 10,000 = 109.9 ms, which looks healthy, yet at 10K req/s that is 100 users every second with a broken experience. Saturation is the leading indicator of an outage (a run queue greater than zero means latency is about to climb); utilization lags. A resource at 100% utilization is by definition saturated.
 
-### The USE Method (for resources)
-
-For every **resource** (CPU, disk, network, thread pool, connection pool), instrument:
-
-| Letter | Metric | Example |
+| Metric type | Behavior | Example |
 |---|---|---|
-| **U**tilization | % of time the resource is busy | CPU: 85% |
-| **S**aturation | Work queued waiting for the resource | Run queue length > 0 |
-| **E**rrors | Failed operations on the resource | Disk write errors |
+| Counter | Only increases (rate it with `rate()`) | `requests_total` |
+| Gauge | Goes up and down | `active_connections`, `memory_used_bytes` |
+| Histogram | Counts observations per bucket | `request_duration_seconds_bucket` |
+| Summary | Client-side pre-computed quantiles | `request_duration_p99` |
 
-A resource at 100% utilization is saturated — requests queue up and latency spikes. Saturation is the leading indicator of an impending outage; utilization is the lagging one.
+Prefer histograms: bucket counts can be summed across instances and then turned into a quantile, whereas pre-computed summary quantiles cannot be aggregated (the average of p99s is not the p99).
 
-### Metric Types
+**Cardinality trap.** Each unique label combination is a separate time series held in memory by Prometheus. Putting `user_id` or `order_id` in labels creates millions of series and OOMs the server. Keep labels low-cardinality (service, method, status code, region) and send high-cardinality identifiers to logs and traces, which are built for them.
 
-| Type | Description | Example |
+### Structured logs
+
+Logs are immutable event records. Free text like `Payment failed for user 42` forces regexes; JSON makes each field queryable and joinable. Always include `trace_id` (the key linking a log line to its trace), `service` and `version`, `level`, and a UTC ISO-8601 timestamp. Levels in production: ERROR (broken, needs attention), WARN (degraded, may become an error), INFO (significant business events such as order placed), DEBUG (off in production). The aggregation pipeline is typically `service -> shipper (Fluentd/Filebeat) -> Kafka -> Elasticsearch/Loki -> Kibana/Grafana`.
+
+### SLI, SLO, SLA and the error budget
+
+| Term | Meaning | Example |
 |---|---|---|
-| Counter | Monotonically increasing | `requests_total` |
-| Gauge | Point-in-time value (can go up or down) | `active_connections`, `memory_used_bytes` |
-| Histogram | Distribution of values in buckets | `request_duration_seconds_bucket` |
-| Summary | Pre-computed quantiles (client-side) | `request_duration_p99` |
+| **SLI** | A measured indicator of user-visible behavior | Fraction of requests with latency < 300 ms |
+| **SLO** | Internal target for the SLI | SLI >= 99.9% over 30 days |
+| **SLA** | Contract with penalties, set looser than the SLO so there is a buffer | 99.5% uptime or a credit |
+| **Error budget** | 1 - SLO: failure you may spend | 0.1% of 43,200 min = 43.2 min/month |
 
-**Use histograms over summaries** when possible — histograms can be aggregated across instances; pre-computed summaries can't.
+Good SLIs: availability (`successful / total`), latency (`under_threshold / total`), and correctness (`valid_responses / total`, for data pipelines). Pick thresholds from measured behavior, not aspiration; a 99.99% SLO on a service that runs at 99.5% is fiction. The budget turns "be reliable" into a ship-or-fix rule: healthy budget means ship aggressively, nearly exhausted budget means freeze launches and do reliability work (and pause [chaos experiments](02-chaos-engineering.md), which spend the same budget).
 
-### Tooling
+### Burn-rate alerting
 
-- **Collection:** Prometheus (pull-based), Datadog, Cloudwatch
-- **Visualization:** Grafana (queries Prometheus), Datadog dashboards
-- **Alerting:** PagerDuty, OpsGenie (receive alerts from Prometheus Alertmanager or Datadog)
+A static threshold either fires after the budget is gone or fires on noise. Burn rate is the speed of consumption relative to the allowed rate: burn rate = observed error rate / (1 - SLO). At 1x you exactly exhaust the budget at the end of the window. Page when a *long* window proves the burn is sustained **and** a *short* window proves it is still happening, which kills stale alerts.
 
----
+| Burn rate | Budget used | Time to exhaust 30-day budget | Action |
+|---|---|---|---|
+| 14.4x | 2% in 1 h | 30 d / 14.4 = ~50 h | Page now (1 h and 5 min windows) |
+| 6x | 5% in 6 h | 5 days | Page (6 h and 30 min windows) |
+| 5x | -- | 6 days | Ticket |
+| 1x | 100% in 30 d | 30 days | No alert |
 
-## Pillar 2: Distributed Traces
+### What makes a good alert
 
-In a monolith, a request's entire execution is on one machine — a stack trace suffices. In microservices, one user request fans out across 10+ services. A trace stitches that journey together.
+Actionable (if nothing can be done at 3 AM, do not page), symptomatic (alert on users seeing errors, not on "CPU is high"), and quiet (alert fatigue means on-call ignores the pager and your observability is broken). Anti-patterns: utilization-threshold paging, alerting on every handled exception, and one threshold for both peak and trough traffic.
 
-### How Tracing Works
+## 3. Worked Numerical / Trace Example
 
-A **Trace** represents one end-to-end request. It contains a tree of **Spans** — one per service call. Every span records:
-- Service name
-- Operation name
-- Start time + duration
-- Status (OK / error)
-- Tags/attributes (user_id, http.status_code, db.query)
-- Parent span ID (to reconstruct the tree)
+**Budget arithmetic.** A 99.9% availability SLO over 30 days (43,200 min) gives 0.001 x 43,200 = 43.2 min. Tightening it shrinks the budget fast:
 
-```
-Trace ID: abc123
-│
-├─ Span: API Gateway          (0ms → 5ms)
-│   ├─ Span: Auth Service     (1ms → 3ms)    ← fast
-│   └─ Span: Payment Service  (3ms → 4500ms) ← slow!
-│       └─ Span: DB Query     (3ms → 4490ms) ← root cause
-```
+| SLO | Budget / 30 days | Budget / year |
+|---|---|---|
+| 99% | 432 min (7.2 h) | 3.65 days |
+| 99.9% | 43.2 min | 8.76 h |
+| 99.95% | 21.6 min | 4.38 h |
+| 99.99% | 4.32 min | 52.6 min |
 
-The trace immediately shows the Payment Service is slow, and the DB query inside it is the culprit.
+**Spending it.** Day 10 incident: 15 min down, remaining 43.2 - 15 = 28.2 min. Day 15 incident: 30 min, remaining 28.2 - 30 = -1.8 min, so the budget is exhausted and launches freeze until the window recovers.
 
-### Propagation
+**SLI calculation.** Of 1,000,000 requests, 999,100 succeed: SLI = 999,100 / 1,000,000 = 99.91%, which meets the 99.9% SLO (error rate 0.09% against 0.1% allowed, a burn rate of 0.9x).
 
-The first service generates a `Trace-ID` (e.g., a UUID) and passes it downstream as an HTTP header:
+**Burn-rate trace.** At 99.9%, allowed error rate is 0.1%. A bad deploy raises errors to 3% for 12 minutes. Burn rate = 3% / 0.1% = 30x, so the 14.4x page rule fires on the 5-minute window within minutes. The incident consumes 30 x 12 min / (30 d x 1440 min) = 360 / 43,200 = 0.83% of the monthly budget. (Equivalently, 12 min x 3% = 0.36 min of full-outage-equivalent, 0.83% of 43.2 min.) A 1.44% steady error rate is exactly the 14.4x threshold at 99.9%.
 
-```
-X-B3-TraceId: abc123def456
-X-B3-SpanId: 789xyz
-X-B3-ParentSpanId: 456abc
-```
+## 4. Minimal Code / Config / Execution Pattern
 
-Every service extracts the trace context, creates a child span, and passes the updated context to the next hop. All spans with the same `Trace-ID` are assembled into the trace by the tracing backend.
-
-**Standards:** OpenTelemetry (W3C `traceparent` header) is the current standard, replacing Zipkin's B3 and Jaeger's formats.
-
-### Sampling
-
-Tracing 100% of traffic is expensive in storage and processing. Most systems use **head-based sampling**: decide at the first service whether to trace this request (e.g., 1% of traffic). The decision propagates downstream.
-
-**Tail-based sampling** (Jaeger, Honeycomb): collect all spans, then decide which complete traces to store — allowing you to always retain traces for errors or slow requests, even if they're rare. More useful but more complex.
-
-**Rule of thumb:** 1% sampling for P50 traffic patterns, always-on for errors and requests >P99 latency.
-
-### Tooling
-
-- **Instrumentation:** OpenTelemetry SDK (language-native)
-- **Collection/Storage:** Jaeger, Zipkin, Honeycomb, Tempo
-- **Integrated:** Datadog APM, AWS X-Ray, Google Cloud Trace
-
----
-
-## Pillar 3: Structured Logs
-
-Logs are immutable records of discrete events. The key upgrade from naive logging is **structure**: instead of free-form text, emit JSON so logs are machine-queryable.
+Instrument RED with a Prometheus client (histogram, low-cardinality labels):
 
 ```python
-# Unstructured (don't do this at scale)
-logger.error(f"Payment failed for user {user_id}: {error}")
+import time
+from prometheus_client import Counter, Histogram, start_http_server
 
-# Structured (queryable, correlatable)
-logger.error("payment_failed", extra={
-    "user_id": user_id,
-    "payment_id": payment_id,
-    "error_code": error.code,
-    "trace_id": current_trace_id(),   # ← key: correlates to traces
-    "duration_ms": elapsed,
-})
+REQUESTS = Counter("http_requests_total", "Requests", ["service", "method", "status"])
+LATENCY = Histogram(
+    "http_request_duration_seconds",
+    "Request latency",
+    ["service", "method"],
+    buckets=(0.01, 0.05, 0.1, 0.3, 0.5, 1, 2.5, 5, 10),
+)
+
+def handle(method: str, fn):
+    start = time.perf_counter()
+    status = "200"
+    try:
+        return fn()
+    except Exception:
+        status = "500"
+        raise
+    finally:
+        LATENCY.labels("payments", method).observe(time.perf_counter() - start)
+        REQUESTS.labels("payments", method, status).inc()
+
+if __name__ == "__main__":
+    start_http_server(9100)  # exposes /metrics
 ```
 
-**Always include:**
-- `trace_id` / `correlation_id` — links log to the distributed trace
-- `service` and `version` — which deployment produced this log
-- `level` (ERROR/WARN/INFO/DEBUG) — filter signal from noise
-- Timestamps in UTC ISO-8601
+Structured log with the correlation key:
 
-**Log levels in production:**
-- ERROR: something is broken; requires attention
-- WARN: degraded state; may become an error
-- INFO: significant business events (order placed, payment completed)
-- DEBUG: disabled in production; too verbose
+```python
+import json, logging, sys
 
-### Log Aggregation
+logger = logging.getLogger("payments")
+logger.addHandler(logging.StreamHandler(sys.stdout))
 
-In a cluster of 100 services, logs ship to a central store. Pipeline:
+def log_event(level: int, event: str, trace_id: str, **fields):
+    logger.log(level, json.dumps({"event": event, "trace_id": trace_id,
+                                  "service": "payments", "version": "2.3.1", **fields}))
 
-```
-Service → Log shipper (Fluentd/Filebeat) → Aggregator (Kafka) → Storage (Elasticsearch/Loki) → UI (Kibana/Grafana)
+log_event(logging.ERROR, "payment_failed", "abc123", error_code="TIMEOUT", duration_ms=5000)
 ```
 
-**Cardinality trap:** Never put high-cardinality values (user_id, order_id) in metric labels — it creates millions of time series and OOMs Prometheus. Put high-cardinality data in logs and traces, not metrics.
+Multi-window, multi-burn-rate alert for a 99.9% SLO (Prometheus rules):
 
----
-
-## SLI, SLO, SLA, Error Budget
-
-This is the framework that governs reliability decisions at Staff level.
-
-### Definitions
-
-| Term | Definition | Example |
-|---|---|---|
-| **SLI** (Service Level Indicator) | A quantitative measure of service behavior | % of requests with latency < 200ms |
-| **SLO** (Service Level Objective) | A target value for an SLI | SLI ≥ 99.9% over 30 days |
-| **SLA** (Service Level Agreement) | A contractual commitment to customers, with penalties | 99.9% uptime or 10% credit |
-| **Error Budget** | 1 − SLO = how much failure is allowed | 0.1% = 43.2 min/month downtime |
-
-### How to Set SLOs
-
-Start with SLIs that reflect user happiness. For most services, the most impactful SLIs are:
-1. **Availability:** `successful_requests / total_requests`
-2. **Latency:** `requests_under_threshold / total_requests` (e.g., threshold = 300ms)
-3. **Correctness:** `valid_responses / total_responses` (for data pipelines)
-
-Choose thresholds by measuring actual behavior and setting targets just above current p50–p75 performance — not aspirational numbers. A 99.99% SLO on a service currently running at 99.5% is a lie.
-
-### Error Budget and the Ship vs. Fix Decision
-
-An error budget is the operationalization of reliability: it converts a fuzzy policy ("be reliable") into a concrete number ("we have 43 minutes of downtime budget this month").
-
-**When error budget is healthy:** Ship features aggressively. The budget absorbs incident risk.
-
-**When error budget is nearly exhausted:** Freeze feature launches. Focus on reliability work (postmortems, infrastructure hardening, test coverage).
-
-```
-Monthly error budget for 99.9% SLO = 0.1% × 43,200 min = 43.2 min
-
-Incident on Day 10: 15 min downtime → budget remaining: 28.2 min
-Incident on Day 15: 30 min downtime → budget exhausted
-→ No feature deployments until next month
+```yaml
+groups:
+  - name: slo-burn
+    rules:
+      - alert: HighErrorBudgetBurn
+        expr: |
+          (sum(rate(http_requests_total{status=~"5.."}[1h])) / sum(rate(http_requests_total[1h])) > 14.4 * 0.001)
+          and
+          (sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m])) > 14.4 * 0.001)
+        for: 2m
+        labels: {severity: page}
+        annotations: {summary: "Burning 2% of the monthly budget per hour"}
 ```
 
-### Multi-Window, Multi-Burn-Rate Alerts
+## 5. Failure Modes, Tradeoffs & Reality
 
-A simple threshold alert ("alert if error rate > 1%") fires too late (after the budget is gone) or too often (on momentary spikes). 
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Cardinality explosion | Prometheus OOM, slow queries | `user_id`/`order_id` in metric labels | Move IDs to logs/traces; allow-list label keys |
+| Mean-latency blindness | Dashboards green, users complain | Averages hide the tail | Alert on p99/p999 from histograms |
+| Alert fatigue | On-call ignores pages | Cause-based or static-threshold alerts | Symptom-based SLO burn-rate alerts; delete non-actionable alerts |
+| Uncorrelated logs | Cannot follow one request across services | No `trace_id` in log lines | Inject trace context into the logger |
+| Unaggregatable quantiles | Fleet p99 is wrong | Using client-side summaries | Use histograms and compute quantiles server-side |
+| Fiction SLO | Budget always blown or never used | Target set aspirationally | Set from measured p50-p75 behavior, review quarterly |
+| Monitor shares fate with system | Dashboards die during the outage | Observability stack on same infra | Isolate the monitoring plane; see [Blast Radius Isolation](05-blast-radius-isolation.md) |
 
-**Burn rate alerts** measure how fast you're consuming the error budget:
+**What breaks first in practice:** not the tooling but the signal quality. Teams ship dashboards before SLOs, accumulate hundreds of cause-based alerts, and then discover during the first real incident that nobody trusts the pager and logs lack a correlation ID. Prometheus cardinality is the second casualty: one well-meaning `user_id` label takes the monitoring system down at exactly the moment you need it. Cost is the third: 100% trace and DEBUG-log retention is unaffordable, so sampling and retention tiers must be designed up front.
 
-| Burn rate | Meaning | Alert severity |
-|---|---|---|
-| 1× | Consuming budget at exactly the allowed rate | No alert |
-| 5× | 5× budget consumption — exhausted in 6 days | Ticket |
-| 14.4× | Budget exhausted in 2 hours | Page on-call immediately |
+## 6. Interview Angles
 
-Use two windows (short + long) to reduce false positives:
-- Long window catches sustained degradation.
-- Short window catches sudden spikes.
-- Alert only if both windows exceed the burn rate threshold.
+**[Easy] What is the difference between an SLO and an SLA?**
+An SLO is an internal engineering target for an SLI (99.9% availability). An SLA is a customer-facing contract with penalties, deliberately set looser (say 99.5%) so the team has a buffer before owing credits. SLOs drive team behavior; SLAs drive money.
+**Cross-questions to expect:** What is an SLI for a batch pipeline? How do you pick the threshold? What is the error budget?
+**Trap:** Treating them as synonyms, or setting the SLA tighter than the SLO.
 
----
+**[Medium] Walk me through debugging a sudden spike in 500 errors.**
+Start from RED metrics: which service has the elevated error rate and since when. Check what changed (deploy, config, flag). Open a trace of a failing request to find the hop returning the error, then pull structured logs for that `trace_id` for the message and stack trace. If a deploy correlates, roll back first and diagnose afterwards (see [Incident Response](06-incident-response.md)).
+**Cross-questions to expect:** What if there is no trace? What if the error rate is 1% but latency is fine? How would you have detected it sooner?
+**Trap:** Diving into logs before bounding the blast radius with metrics.
 
-## Alerting Principles
+**[Medium] Why not put `user_id` as a Prometheus label?**
+Each label value creates a new time series stored in memory; millions of users mean millions of series and an OOM. High-cardinality data belongs in logs and traces; metric labels stay at service, method, status, region.
+**Cross-questions to expect:** How do you find the top offending user then? What are exemplars? What is the cost model of each pillar?
+**Trap:** Saying "add more RAM".
 
-A good alert has three properties:
+**[Hard] Your team ships a feature and burns 20% of the monthly error budget in one day. What now?**
+Halt launches, identify whether it was rollout, config, or capacity, and roll back or fix the cause. Compute burn rate to see how long the remaining 80% lasts at the current rate. If the budget drops below the policy threshold (say 50%), shift priorities to reliability until it recovers. Add a detection or auto-rollback item so the next regression is caught at 1-2% burn.
+**Cross-questions to expect:** Who decides to freeze? How do you handle SLOs for a dependency you do not own? Why two windows in the alert?
+**Trap:** Blaming the feature owner instead of fixing the missing canary or alert.
 
-1. **Actionable:** If you can't do anything about it at 3 AM, don't page for it.
-2. **Symptomatic, not causal:** Alert on "users are seeing errors" (SLO breach), not "CPU is high" (may be fine).
-3. **Non-noisy:** Alert fatigue kills incident response. If the on-call ignores alerts, your observability is broken.
+## 7. Takeaways & Connections
 
-**Anti-patterns:**
-- Alerting on utilization thresholds (CPU > 80%) instead of user-facing symptoms
-- Alerting on every exception (most exceptions are handled gracefully)
-- Using the same alert threshold for 3 AM and 3 PM (traffic patterns differ)
-
----
-
-## Designing for Observability
-
-Observability is a first-class design concern, not an afterthought.
-
-**At service design time:**
-- Every RPC / API call emits a span with status + latency.
-- Every background job emits job start/end metrics + error count.
-- Every external dependency call (DB, cache, downstream service) emits a span.
-- Every error emits a structured log with trace_id.
-
-**At infrastructure design time:**
-- Ship logs from all instances to a central aggregator (Elasticsearch, Loki).
-- Expose Prometheus `/metrics` endpoint from every service.
-- Run a distributed tracing collector (Jaeger, Tempo) sidecar or as a cluster daemon.
-- Set SLOs before launch; build dashboards around them.
-
----
-
-## Interview Questions to Practice
-
-1. **"Walk me through how you'd debug a sudden spike in 500 errors."**
-   *Open the metrics dashboard (RED method): which service has elevated error rate? Open the distributed trace for a failing request: which span returned the error? Open the structured logs for that service during the incident window: what's the error message and stack trace? Resolution usually comes from the logs; traces tell you where to look.*
-
-2. **"What's the difference between an SLO and an SLA?"**
-   *An SLO is an internal engineering target (99.9% availability). An SLA is a customer-facing contractual commitment, usually set lower than the SLO (99.5%), so the team has a buffer before compensating customers. SLAs have financial penalties; SLOs drive internal team behavior.*
-
-3. **"Your team ships a feature and your error budget burns 20% in one day. What do you do?"**
-   *Immediately halt feature launches until the incident is understood. Run a postmortem — was it a rollout issue, a bad config, or a capacity problem? If the feature caused it, roll back or fix it. If budget is now below 50% for the month, shift team focus from features to reliability (SLO-driven prioritization). Resume shipping once the budget is healthy and the root cause is addressed.*
-
-4. **"How does distributed tracing work when a request hits 5 microservices?"**
-   *Service 1 (API gateway) generates a Trace ID and Span ID. It passes them in the outgoing HTTP headers (X-B3-TraceId, or W3C traceparent). Each downstream service extracts the trace context, creates a child span with its own Span ID and the parent's Span ID as parent, performs its work, and emits the span to the tracing collector. The collector assembles all spans with the same Trace ID into a tree. You see the full waterfall of calls with their latencies.*
-
-5. **"What's the cardinality trap in metrics?"**
-   *Adding high-cardinality labels (user_id, order_id) to Prometheus metrics creates one time series per label value — potentially millions. Prometheus stores all active time series in memory; too many causes OOM and crashes. Rule: put high-cardinality data in logs and traces (designed for it), not metrics. Metric labels should only contain low-cardinality values: service name, status code, region, method.*
-
----
-
-## Applied In
-
-This concept is used by **1 problem** in this repo:
-
-**High-Level Design**
-
-- [Design a Metrics Monitoring System (Prometheus + Grafana)](../../05-hld-problems/03-hard/metrics-monitoring-system.md)
-
+- Metrics say what, traces say where, logs say why; the `trace_id` ties them together.
+- RED for services, USE for resources; percentiles over means; histograms over summaries; never high-cardinality labels.
+- SLO defines the target, the error budget makes it a ship-or-fix decision, burn-rate alerts with two windows make it pageable.
+- Alert on symptoms users feel, never on causes alone.
+- Next: [Chaos Engineering](02-chaos-engineering.md), [Distributed Tracing & Telemetry](03-telemetry-tracing.md), [Deployment Safety](04-deployment-safety.md), [Incident Response](06-incident-response.md).
+- Applied in: [Design a Metrics Monitoring System](../../05-hld-problems/03-hard/metrics-monitoring-system.md). Operational depth: [DevOps Observability & SRE](../../../devops/15_Observability_and_SRE/README.md). Numbers: [numbers-to-know](../../08-reference/numbers-to-know.md).

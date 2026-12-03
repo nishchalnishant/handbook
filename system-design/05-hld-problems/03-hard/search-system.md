@@ -1,3 +1,12 @@
+---
+module: "System Design / HLD Problems"
+topic: "Hard"
+tags: ["05-hld-problems", "system-design", "hard", "search-engine", "inverted-index", "tf-idf", "pagerank", "web-crawler"]
+status: "unread"
+---
+
+# Design a Web Search Engine (Google)
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** The inverted index + BM25 scoring is the core — everything else (crawling, PageRank, personalization) feeds into getting the right documents into the top-10 results.
 
----
-module: 05-hld-problems
-topic: Hard
-status: unread
-tags: [05-hld-problems, system-design, hard, search-engine, inverted-index, tf-idf, pagerank, web-crawler]
----
-# Design a Web Search Engine (Google)
 
 > **Difficulty**: Hard | **Asked at**: Google, Microsoft (Bing), Amazon
 
@@ -175,7 +177,7 @@ ranks = pages.map(lambda p: (p.page_id, 1.0 / total_pages))
 for iteration in range(50):
     # Each page distributes its rank evenly to outbound links
     contributions = links.join(ranks).flatMap(
-        lambda (from_id, (to_ids, rank)): [(to_id, rank / len(to_ids)) for to_id in to_ids]
+        lambda kv: [(to_id, kv[1][1] / len(kv[1][0])) for to_id in kv[1][0]]
     )
     ranks = contributions.reduceByKey(add).mapValues(
         lambda c: (1 - 0.85) / total_pages + 0.85 * c

@@ -4,23 +4,27 @@ topic: System Design
 subtopic: Ab Testing Experimentation
 status: unread
 tags: [productionml, ml, system-design-ab-testing-exper]
+difficulty: "intermediate"
 ---
+
 # A/B Testing & Experimentation Infrastructure for ML Systems
+
+## 1. The Problem & Intuition
 
 ```mermaid
 flowchart TD
-    A[Experiment Idea] --> B[Define Hypothesis\n& Success Metric]
-    B --> C[Power Analysis\nSample Size Calc]
+    A[Experiment Idea] --> B["Define Hypothesis\n& Success Metric"]
+    B --> C["Power Analysis\nSample Size Calc"]
     C --> D{Sufficient\nTraffic?}
-    D -->|No| E[Multi-Armed Bandit\nor Sequential Test]
-    D -->|Yes| F[Traffic Split\nAssignment]
+    D -->|No| E["Multi-Armed Bandit\nor Sequential Test"]
+    D -->|Yes| F["Traffic Split\nAssignment"]
     F --> G{Interference\nRisk?}
-    G -->|High| H[Cluster Randomization\nor Switchback]
-    G -->|Low| I[User-Level A/B Split]
+    G -->|High| H["Cluster Randomization\nor Switchback"]
+    G -->|Low| I["User-Level A/B Split"]
     H --> J[Run Experiment]
     I --> J
-    J --> K[Monitor for\nSRM / Bugs]
-    K --> L[Statistical Analysis\np-value + CI]
+    J --> K["Monitor for\nSRM / Bugs"]
+    K --> L["Statistical Analysis\np-value + CI"]
     L --> M{Significant\n& Practical?}
     M -->|Yes| N[Ship + Log Decision]
     M -->|No| O[Iterate or Kill]
@@ -31,7 +35,7 @@ flowchart TD
 
 > This file covers the infrastructure side (traffic splitting, SRM detection, interference/switchback designs, rollout mechanics). For the *observational* case — estimating an effect when you **couldn't** randomize (confounding, PSM/IPW/doubly-robust, diff-in-diff, RDD, IV) — see [Causal Inference When You Can't Randomize](07-causal-inference.md). For the rapid-fire study-design taxonomy see [Canonical Stats Questions](../01-math-foundations/05-canonical-stats-questions.md) §3 and [Statistics & Probability Rapid-Fire](../01-math-foundations/_rapid-fire.md).
 
-## Why Experimentation Infrastructure Matters
+### Why Experimentation Infrastructure Matters
 
 **The problem**: without controlled experiments, teams cannot distinguish causation from correlation. A new model that coincidentally launched during a holiday spike looks like a win. A feature that hurts a minority group gets shipped because aggregate metrics improved. Reliable decision-making requires proper experimental infrastructure.
 
@@ -39,26 +43,16 @@ flowchart TD
 
 ---
 
-## Experiment Design
+## 2. First-Principles Mechanics
+
 
 ### Hypothesis and Metric Definition
 
 **The mechanics**:
 
-```python
-# Experiment specification template
-experiment_spec = {
-    "name": "ranking_model_v2_vs_v1",
-    "hypothesis": "New ranking model increases 7-day retention by reducing irrelevant recommendations",
-    "primary_metric": "D7_retention_rate",           # business metric
-    "guardrail_metrics": ["p99_latency_ms", "error_rate"],  # must not regress
-    "secondary_metrics": ["CTR", "session_length", "revenue_per_user"],
-    "minimum_detectable_effect": 0.005,  # 0.5% relative improvement
-    "statistical_power": 0.80,
-    "significance_level": 0.05,
-    "max_duration_days": 14
-}
-```
+
+The runnable pattern is in section 4.
+
 
 ### Power Analysis and Sample Size
 
@@ -111,7 +105,6 @@ print(f"Duration: {duration_days:.1f} days")
 
 ---
 
-## Traffic Assignment
 
 ### Deterministic User Splitting
 
@@ -206,7 +199,7 @@ result = detect_srm(
 
 ---
 
-## Variance Reduction: CUPED
+### Variance Reduction: CUPED
 
 **The problem**: even with 100K users per variant, experiments take weeks because the metric has high variance. A user-level metric like "revenue per user" varies enormously (most users spend $0; some spend $500). High variance requires huge samples.
 
@@ -259,7 +252,7 @@ def cuped_analysis(
 
 ---
 
-## Interference: Network Effects
+### Interference: Network Effects
 
 **The problem**: standard A/B assumes users are independent. In social networks, marketplaces, and ride-sharing, they're not. If user A is in treatment (gets better recommendations), they might interact with user B in control — contaminating the control group.
 
@@ -294,7 +287,7 @@ def get_variant_switchback(
 
 ---
 
-## Multi-Armed Bandits: When A/B is Insufficient
+### Multi-Armed Bandits: When A/B is Insufficient
 
 **The problem**: a classic A/B test fixes traffic at 50/50 for the entire duration. If treatment is clearly better after 3 days, you've wasted 11 days sending half your traffic to a worse experience.
 
@@ -342,7 +335,7 @@ class ThompsonSamplingBandit:
 
 ---
 
-## Interleaving: Faster Ranker Comparison
+### Interleaving: Faster Ranker Comparison
 
 **The problem**: comparing two ranking models with A/B requires weeks because user-level metrics (CTR) have high variance. Interleaving mixes items from both models into a single ranked list and observes which model's items get more clicks — 100x faster signal.
 
@@ -401,7 +394,7 @@ def compute_interleaving_winner(clicks: list, attribution: dict) -> str:
 
 ---
 
-## Statistical Analysis and Decision
+### Statistical Analysis and Decision
 
 **The mechanics**:
 
@@ -446,7 +439,43 @@ SRM                      | Assignment bug                       | Always check b
 Practical vs statistical | p<0.001 but effect is tiny           | Report effect size + CI
 ```
 
-## Flashcards
+## 3. Worked Numerical / Trace Example
+
+Baseline conversion is $0.10$. You want to detect a lift to $0.11$ ($\Delta = 0.01$) at $\alpha = 0.05$ ($z_{\alpha/2} = 1.96$) and 80% power ($z_{\beta} = 0.84$). With $\bar p = 0.105$,
+
+$$n \approx \frac{2(1.96+0.84)^2 \cdot 0.105 \cdot 0.895}{0.01^2} \approx 14700$$
+
+per arm. A one-week test at 1,000 eligible users per day needs about 30 days, not a weekend.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+# Experiment specification template
+experiment_spec = {
+    "name": "ranking_model_v2_vs_v1",
+    "hypothesis": "New ranking model increases 7-day retention by reducing irrelevant recommendations",
+    "primary_metric": "D7_retention_rate",           # business metric
+    "guardrail_metrics": ["p99_latency_ms", "error_rate"],  # must not regress
+    "secondary_metrics": ["CTR", "session_length", "revenue_per_user"],
+    "minimum_detectable_effect": 0.005,  # 0.5% relative improvement
+    "statistical_power": 0.80,
+    "significance_level": 0.05,
+    "max_duration_days": 14
+}
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### Flashcards
 
 **Why is Sample Ratio Mismatch (SRM) a "stop the experiment" signal rather than just a metric to note?** #flashcard
 A significant deviation from the intended split (e.g. 48/52 instead of 50/50) means the assignment mechanism itself is broken — any treatment effect measured on top of a biased population is confounded and cannot be trusted, so the fix is to find and fix the assignment bug, not to analyze around it.
@@ -465,3 +494,12 @@ When the reward signal is immediate (clicks, purchases) and there's real busines
 
 **Why is "p < 0.001" not sufficient justification to ship a change?** #flashcard
 A tiny effect size can reach very low p-values with a large enough sample; statistical significance only says the effect is real, not that it's large enough to matter — always report effect size and confidence interval alongside p-value to judge practical significance.
+
+## 7. Takeaways & Connections
+
+- A/B Testing & Experimentation Infrastructure for ML Systems is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `04-evaluation/06-ab-testing-experimentation.md`.

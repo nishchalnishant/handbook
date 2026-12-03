@@ -1,3 +1,12 @@
+---
+module: "System Design / HLD Problems"
+topic: "Medium"
+tags: ["05-hld-problems", "system-design", "medium", "youtube", "video-streaming", "cdn", "transcoding"]
+status: "unread"
+---
+
+# Design YouTube
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** Separate the upload path (async transcoding pipeline) from the streaming path (CDN + adaptive bitrate) — these have very different throughput and latency requirements.
 
----
-module: 05-hld-problems
-topic: Medium
-status: unread
-tags: [05-hld-problems, system-design, medium, youtube, video-streaming, cdn, transcoding]
----
-# Design YouTube
 
 > **Difficulty**: Medium | **Asked at**: Google, Netflix, TikTok, Twitch
 

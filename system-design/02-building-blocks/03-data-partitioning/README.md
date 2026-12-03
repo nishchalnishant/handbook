@@ -1,3 +1,10 @@
+---
+module: "System Design / Building Blocks"
+topic: "Data Partitioning"
+tags: ["system-design", "02-building-blocks"]
+status: "unread"
+---
+
 # Data Partitioning
 
 Splitting and copying data across nodes — the heart of most hard scaling questions.

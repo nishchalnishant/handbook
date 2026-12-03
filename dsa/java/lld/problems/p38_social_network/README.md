@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design a Social Network (LinkedIn / Facebook)"
+subtopic: "lld/problems/p38_social_network"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design a Social Network (LinkedIn / Facebook)
 
 > **Difficulty**: Hard  |  **Asked at**: Meta, LinkedIn, Google, Amazon
@@ -21,7 +30,7 @@ Design a simplified social network where users send and accept mutual connection
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/06-additional-problems/38-design-social-network.md`
+   `../../../../system-design/06-lld/06-problems/05-additional-problems/38-design-social-network.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

@@ -1,85 +1,136 @@
 ---
-module: 04-advanced-topics
-topic: distributed-architecture
-status: unread
-tags: [04-advanced-topics, distributed-systems, grpc, rest, graphql, api-design, protocols]
+module: "System Design / Advanced Topics"
+topic: "gRPC vs REST vs GraphQL"
+subtopic: "API paradigms, Protobuf encoding, HTTP/2 streaming, over-fetching and N+1, DataLoader, hybrid architectures"
+prerequisites: ["03-microservices.md"]
+difficulty: "intermediate"
+tags: ["grpc", "rest", "graphql", "protobuf", "api-design", "dataloader"]
+status: "unread"
 ---
+
 # gRPC vs REST vs GraphQL
 
-Three API paradigms, each with distinct use cases. Picking the wrong one for your system adds latency, increases payload size, over-fetches data, or creates tight coupling between services.
+```mermaid
+flowchart LR
+    C["Mobile / Web client"] -->|"REST or GraphQL (JSON)"| G["API gateway / BFF"]
+    G -->|"gRPC (Protobuf over HTTP/2)"| O["Order service"]
+    G -->|"gRPC (Protobuf over HTTP/2)"| U["User service"]
+    O -->|"gRPC"| P["Payment service"]
+```
 
----
+## 1. The Problem & Intuition
 
-## REST (Representational State Transfer)
+Picking the wrong API style shows up as a specific pain: a mobile app downloads a 4 KB user object to render a name and an avatar (over-fetching), a feed screen makes 21 sequential calls (under-fetching), or an internal call path burns CPU parsing JSON at 50,000 requests per second. The three paradigms each remove one of these pains and introduce another. REST optimizes for ubiquity and cacheability, gRPC for efficient typed service-to-service calls, GraphQL for client-shaped queries. The skill being tested is matching the style to the caller (unknown public clients, internal services, or varied first-party frontends), not picking a favorite. Where these sit relative to the edge is covered in [API Gateway](../../02-building-blocks/01-networking/03-api-gateway.md), and the interview-time checklist is in [API Design Template](../../07-interview-templates/01-frameworks/03-api-design-template.md).
 
-The dominant API paradigm on the web. Built on HTTP/1.1 (or HTTP/2), uses standard verbs (GET, POST, PUT, DELETE, PATCH), and models resources as URLs.
+## 2. First-Principles Mechanics
 
-### Core Principles
+### REST
 
-- **Stateless**: Each request carries all information needed to process it; server holds no client state
-- **Resource-oriented**: URLs identify resources (`/users/123`, `/orders/456`), not actions
-- **Uniform interface**: HTTP verbs define operations; HTTP status codes communicate results
-- **Cacheable**: GET responses can be cached by clients, proxies, CDNs
+Resources are URLs, HTTP verbs are the operations (GET, POST, PUT, PATCH, DELETE), and status codes carry results. Requests are **stateless** (each carries everything needed), responses to GET are **cacheable** by browsers, proxies, and CDNs (ETag, Cache-Control), and the contract is typically JSON described by optional OpenAPI. Versioning is by URL (`/v1/`) or `Accept` header, which drifts: clients pin to v1 forever and you maintain several versions. Streaming is not native (SSE, long-polling, chunked transfer; see [WebSockets and SSE](../../02-building-blocks/01-networking/06-websockets-sse.md)).
 
-### Example
+Two structural weaknesses follow from fixed resource shapes. **Over-fetching:** `GET /users/123` returns name, email, avatar, preferences, address, and plan when the client needs two fields. **Under-fetching (N+1 round trips):** a feed of 20 posts with authors needs `GET /posts` plus 20 `GET /users/{id}` calls: 21 round trips.
+
+### gRPC
+
+Protobuf messages over HTTP/2, with a required `.proto` schema that generates client and server stubs in every major language, so a remote call looks like a local function call.
+
+- **Compact encoding:** fields are identified by number, not name, so no field-name strings travel on the wire; integers use varints. Typically 3-10x smaller and faster to parse than JSON.
+- **HTTP/2 multiplexing:** many concurrent streams on one TCP connection, binary framing, header compression, no HTTP-level head-of-line blocking.
+- **Four call modes:** unary, server streaming, client streaming, bidirectional streaming.
+- **Deadlines:** a deadline set at the edge (say 500 ms) propagates across hops, so every downstream call times out within the remaining budget instead of piling up.
+- **Evolution:** add fields with new numbers; never reuse or renumber an existing field number, since that is the breaking change.
+- **Limits:** browsers cannot speak raw gRPC (gRPC-Web needs an Envoy-style proxy), payloads are not curl-readable (use `grpcurl`), and schema changes require regenerating stubs. HTTP caching does not apply.
+
+### GraphQL
+
+A query language over a typed schema (SDL) exposed at one endpoint (`POST /graphql`). The client names exactly the fields it wants, across related types, and the server returns exactly that shape. Over-fetching and protocol-level N+1 vanish: one query fetches posts and their authors in one round trip. Versioning is additive: add fields, mark old ones with `@deprecated(reason: "...")`, and track usage until they can be removed. Real-time uses subscriptions (usually WebSocket). Introspection lets tools generate typed clients.
+
+The costs move to the server:
+
+- **Resolver N+1:** `orders { user { name } }` runs the `User` resolver once per order, so 100 orders means 100 DB queries. The fix is **DataLoader**: collect all keys requested in one tick, issue one `WHERE id IN (...)` query, and return results by key.
+- **Unbounded queries:** `user { orders { user { orders { ... } } } }` can recurse until the server dies. Enforce depth limits, complexity (cost) analysis, and timeouts.
+- **Caching:** every query is a POST with a different body, so HTTP caching does not apply by default. Use persisted queries (hash the query, cache by hash, allow GET) or application-level caches (Redis, Apollo client cache).
+
+### Comparison
+
+| | REST | gRPC | GraphQL |
+|---|---|---|---|
+| Primary use | Public APIs, web backends | Service-to-service | Flexible client queries (mobile, web) |
+| Transport | HTTP/1.1 or HTTP/2 | HTTP/2 only | HTTP/1.1 or HTTP/2 |
+| Payload | JSON (readable) | Protobuf (binary, compact) | JSON |
+| Schema | Optional (OpenAPI) | Required (.proto) | Required (SDL) |
+| Type safety | Runtime at best | Compile-time stubs | Schema validation at runtime |
+| Streaming | SSE / long-poll | Native (4 modes) | Subscriptions (WebSocket) |
+| Browser | Native | Needs gRPC-Web proxy | Native |
+| HTTP caching | Native | Not native | Needs persisted queries or app cache |
+| Over-fetching | Yes | Yes | No |
+| N+1 at protocol | Yes | Yes | No |
+| N+1 at server | No | No | Yes (DataLoader) |
+| Versioning | URL or header | Field numbers | Additive plus `@deprecated` |
+
+### When to use what
+
+- **REST:** public APIs with unknown clients, debugging by curl and Postman, CDN-cacheable content, simple CRUD.
+- **gRPC:** internal microservice calls where latency and throughput matter, bidirectional streaming (telemetry, chat), polyglot services needing a strict contract.
+- **GraphQL:** several client types needing different slices of the same hierarchical data, frontend teams iterating without backend endpoint changes, developer platforms (GitHub, Shopify).
+
+### Hybrid architectures
+
+- **gRPC inside, REST outside** (most common at scale): Mobile/Web to REST gateway or BFF (Backend for Frontend) to gRPC microservices. Internals get efficiency; the edge gets browser compatibility.
+- **GraphQL at the edge:** clients talk to a GraphQL gateway, which is a thin aggregation layer calling REST or gRPC services.
+- **REST for CRUD plus gRPC streaming:** different protocols for different access patterns of the same service.
+
+## 3. Worked Numerical / Trace Example
+
+### Protobuf vs JSON payload
+
+Encode `ChargeRequest { string order_id = 1; int64 amount_cents = 2; string currency = 3; }` with order_id `"o-111"`, amount_cents `5998`, currency `"USD"`.
+
+Each field costs a 1-byte tag `(field_number << 3) | wire_type`, then data:
+
+```text
+field 1 (string): tag 0x0A, length 5, "o-111"        -> 1 + 1 + 5 = 7 bytes
+field 2 (varint): tag 0x10, 5998 as varint:
+    5998 = 0b1011101101110 -> low 7 bits 0x6E | 0x80 = 0xEE, then 5998 >> 7 = 46 = 0x2E -> 2 bytes
+                                                       -> 1 + 2 = 3 bytes
+field 3 (string): tag 0x1A, length 3, "USD"           -> 1 + 1 + 3 = 5 bytes
+total = 7 + 3 + 5 = 15 bytes
+```
+
+The equivalent compact JSON `{"order_id":"o-111","amount_cents":5998,"currency":"USD"}` is 57 bytes: about 3.8x larger, mostly field-name text that Protobuf replaces with 1-byte tags. At 50,000 calls/s that is 750 KB/s vs 2.85 MB/s on the wire, before headers.
+
+### N+1 round trips
+
+Feed of 20 posts at a 50 ms client-to-server round trip, with sequential author fetches:
+
+```text
+REST:     1 (posts) + 20 (authors) = 21 round trips * 50 ms = 1,050 ms
+          (parallelizing the 20 calls still costs ~2 round trips = 100 ms plus connection limits)
+GraphQL:  1 request = 50 ms network + server resolver time
+Server side with DataLoader: 1 query for posts + 1 batched query for 20 authors = 2 DB queries
+          without DataLoader: 1 + 20 = 21 DB queries
+```
+
+The N+1 does not disappear in GraphQL; it moves from the network (expensive, user-visible) to the database (cheap to batch).
+
+## 4. Minimal Code / Config / Execution Pattern
+
+REST example:
 
 ```http
-# Create an order
 POST /api/v1/orders
 Content-Type: application/json
 
-{
-  "user_id": "u-123",
-  "items": [
-    { "product_id": "p-456", "quantity": 2 }
-  ],
-  "delivery_address_id": "addr-789"
-}
+{ "user_id": "u-123", "items": [{ "product_id": "p-456", "quantity": 2 }], "delivery_address_id": "addr-789" }
 
-Response 201 Created:
-{
-  "order_id": "o-111",
-  "status": "pending",
-  "total": 59.98,
-  "estimated_delivery": "2026-07-03"
-}
+201 Created
+{ "order_id": "o-111", "status": "pending", "total": 59.98, "estimated_delivery": "2026-07-03" }
 
-# Fetch the order
-GET /api/v1/orders/o-111
-Response 200 OK: { "order_id": "o-111", "status": "shipped", ... }
-
-# Update status
-PATCH /api/v1/orders/o-111
-{ "status": "cancelled" }
+GET   /api/v1/orders/o-111
+PATCH /api/v1/orders/o-111   { "status": "cancelled" }
 ```
 
-### REST Characteristics
-
-| Property | Value |
-|----------|-------|
-| **Transport** | HTTP/1.1 or HTTP/2 |
-| **Serialization** | JSON (text, human-readable), XML (rare), occasionally Protobuf |
-| **Versioning** | URL path (`/v1/`, `/v2/`) or `Accept` header |
-| **Schema** | Optional (OpenAPI/Swagger) — often unenforced at runtime |
-| **Tooling** | Excellent: curl, Postman, browser, every language has HTTP libraries |
-| **Caching** | Native HTTP caching (ETag, Cache-Control) |
-| **Streaming** | Not native; workarounds: SSE, long-polling, chunked transfer |
-
-### REST Pitfalls
-
-**Over-fetching**: `GET /users/123` returns name, email, avatar, preferences, address, subscription_plan — but the client only needs name and avatar. The excess data wastes bandwidth.
-
-**Under-fetching (N+1)**: Display a feed of 20 posts with author names. Requires `GET /posts` (1 request) + `GET /users/{user_id}` for each author (20 requests). Total: 21 HTTP round trips.
-
-**Versioning drift**: `/v1/orders` and `/v2/orders` diverge over time. Clients stay on v1 forever. Maintaining multiple versions is expensive.
-
----
-
-## gRPC (Google Remote Procedure Call)
-
-Protocol Buffers (Protobuf) over HTTP/2. Designed for service-to-service communication where performance, type safety, and bidirectional streaming matter.
-
-### Schema First: .proto File
+gRPC schema:
 
 ```protobuf
 syntax = "proto3";
@@ -91,6 +142,15 @@ service OrderService {
   rpc GetOrder (GetOrderRequest) returns (Order);
   rpc StreamOrderUpdates (GetOrderRequest) returns (stream OrderUpdate);  // server streaming
   rpc BatchGetOrders (stream GetOrderRequest) returns (stream Order);     // bidirectional
+}
+
+message OrderItem {
+  string product_id = 1;
+  int32 quantity = 2;
+}
+
+message GetOrderRequest {
+  string order_id = 1;
 }
 
 message CreateOrderRequest {
@@ -120,17 +180,16 @@ message OrderUpdate {
 }
 ```
 
-### Generated Client Usage (Java)
+Generated Java client with a deadline (propagate it, do not leave calls unbounded):
 
 ```java
-// Protobuf compiler generates this client code from the .proto file
 ManagedChannel channel = ManagedChannelBuilder
     .forAddress("order-service", 9090)
     .usePlaintext()
     .build();
 
 OrderServiceGrpc.OrderServiceBlockingStub stub =
-    OrderServiceGrpc.newBlockingStub(channel);
+    OrderServiceGrpc.newBlockingStub(channel).withDeadlineAfter(500, TimeUnit.MILLISECONDS);
 
 CreateOrderRequest request = CreateOrderRequest.newBuilder()
     .setUserId("u-123")
@@ -143,47 +202,13 @@ System.out.println("Order created: " + response.getOrderId());
 
 // Server streaming: receive real-time updates
 Iterator<OrderUpdate> updates = stub.streamOrderUpdates(
-    GetOrderRequest.newBuilder().setOrderId(response.getOrderId()).build()
-);
+    GetOrderRequest.newBuilder().setOrderId(response.getOrderId()).build());
 while (updates.hasNext()) {
-    OrderUpdate update = updates.next();
-    System.out.println("Status: " + update.getNewStatus());
+    System.out.println("Status: " + updates.next().getNewStatus());
 }
 ```
 
-### gRPC Characteristics
-
-| Property | Value |
-|----------|-------|
-| **Transport** | HTTP/2 (multiplexed, binary framing, header compression) |
-| **Serialization** | Protobuf (binary, ~3–10× smaller than JSON, ~5–10× faster to serialize) |
-| **Schema** | Required (`.proto` file); compile-time type safety |
-| **Versioning** | Field numbers in Protobuf (backward/forward compatible by convention) |
-| **Tooling** | Good for server-side; limited native browser support (needs gRPC-Web proxy) |
-| **Streaming** | Native: client streaming, server streaming, bidirectional streaming |
-| **Caching** | Not native (HTTP/2 doesn't reuse standard HTTP caching headers for RPCs) |
-
-### gRPC Advantages
-
-- **Binary efficiency**: Protobuf is compact and fast. For high-QPS internal calls, this reduces CPU and bandwidth meaningfully.
-- **Type safety**: The `.proto` file is a contract. Mismatched field types are caught at compile time, not at runtime.
-- **Bidirectional streaming**: Built on HTTP/2 multiplexing. One TCP connection supports concurrent streams in both directions — ideal for real-time updates, chat, telemetry.
-- **Code generation**: `protoc` generates client and server stubs in every major language. The client calls look like local function calls.
-- **Built-in deadlines**: gRPC propagates deadlines across service boundaries. If the frontend sets a 500ms deadline, every downstream call inherits it and times out accordingly.
-
-### gRPC Limitations
-
-- **Not browser-native**: Browsers can't send raw HTTP/2 frames directly. gRPC-Web is a workaround (adds an Envoy proxy layer) but adds operational complexity.
-- **Proto schema required**: Every change requires recompiling and deploying updated stubs to all clients and servers. Loose coupling is harder.
-- **Human-unreadable payloads**: Protobuf is binary. You can't `curl` a gRPC endpoint and read the response; you need grpcurl or BloomRPC.
-
----
-
-## GraphQL
-
-A query language for APIs. The client specifies exactly what data it needs; the server returns exactly that.
-
-### Schema (SDL)
+GraphQL schema and queries:
 
 ```graphql
 type Query {
@@ -208,6 +233,7 @@ type Order {
   items: [OrderItem!]!
   user: User!           # resolver fetches User by order.userId
   createdAt: DateTime!
+  legacyRef: String @deprecated(reason: "use id")
 }
 
 type User {
@@ -220,43 +246,29 @@ type User {
 enum OrderStatus { PENDING PROCESSING SHIPPED DELIVERED CANCELLED }
 ```
 
-### Client Queries
-
 ```graphql
-# Fetch only what the feed component needs — no over-fetching
+# Feed component: only what it renders
 query FeedQuery {
   orders(userId: "u-123", status: PENDING) {
     id
     status
     total
-    items {
-      productName
-      quantity
-    }
+    items { productName quantity }
   }
 }
 
-# A different component needs different fields — same endpoint, different query
+# Detail screen: different fields, same endpoint
 query OrderDetailQuery($orderId: ID!) {
   order(id: $orderId) {
     id
     status
     total
-    user {
-      name
-      email
-    }
-    items {
-      productId
-      productName
-      quantity
-      price
-    }
+    user { name email }
+    items { productId productName quantity price }
     createdAt
   }
 }
 
-# Real-time subscription
 subscription {
   orderUpdates(orderId: "o-111") {
     newStatus
@@ -265,129 +277,70 @@ subscription {
 }
 ```
 
-### GraphQL Characteristics
-
-| Property | Value |
-|----------|-------|
-| **Transport** | HTTP/1.1 or HTTP/2 (single endpoint: `POST /graphql`) |
-| **Serialization** | JSON |
-| **Schema** | Required (SDL); introspection allows clients to discover schema |
-| **Versioning** | Usually none — add new fields, deprecate old ones; one endpoint forever |
-| **Tooling** | Excellent: GraphiQL, Apollo Studio, Relay |
-| **Caching** | Harder (queries are POST bodies; standard HTTP caching doesn't apply by default) |
-| **Real-time** | Via subscriptions (usually WebSocket) |
-
-### GraphQL Advantages
-
-- **Eliminates over-fetching**: Mobile app requesting a user profile asks for only name + avatar; web app asks for name + avatar + preferences + address. Same endpoint, different queries.
-- **Eliminates N+1 at the protocol level**: One query can fetch posts + all their authors in a single request. No 21 HTTP round trips.
-- **No versioning**: Add `newField` to the schema. Old clients ignore it. Deprecate `oldField` without removing it. One endpoint, backward-compatible by convention.
-- **Schema introspection**: `__schema` query returns the full type system. Tools auto-generate typed clients.
-
-### GraphQL Pitfalls
-
-**N+1 at the resolver level**: `orders { user { name } }` calls the `User` resolver once per order. 100 orders = 100 DB queries for user names. Fix: DataLoader (batch-by-key: collect all user IDs, one `WHERE id IN (...)` query, return results by key).
+DataLoader and depth limiting (server-side JavaScript):
 
 ```javascript
 // Without DataLoader: N DB queries
 Order.user = async (order) => db.query("SELECT * FROM users WHERE id = ?", [order.userId])
 
-// With DataLoader: 1 batched DB query
+// With DataLoader: 1 batched DB query per tick
 const userLoader = new DataLoader(async (userIds) => {
     const users = await db.query("SELECT * FROM users WHERE id = ANY(?)", [userIds])
     return userIds.map(id => users.find(u => u.id === id))
 })
 Order.user = async (order) => userLoader.load(order.userId)
-```
 
-**Arbitrary depth queries (DoS risk)**: A malicious client can query `user { orders { user { orders { user { ... } } } } }` to unlimited depth, causing the server to join tables recursively until it dies. Mitigate with query depth limits and complexity analysis.
-
-```javascript
+// Reject abusive nesting
 import depthLimit from 'graphql-depth-limit'
 const server = new ApolloServer({
     validationRules: [depthLimit(7)],  // max 7 levels of nesting
 })
 ```
 
-**Caching complexity**: HTTP GET caching works naturally for REST (`GET /orders/123` has a cache key). For GraphQL, all queries are `POST /graphql` with different bodies — HTTP caching doesn't apply. Use persisted queries (hash the query, cache by hash) or application-level caching (Redis, Apollo Client cache).
+## 5. Failure Modes, Tradeoffs & Reality
 
----
-
-## Comparison Matrix
-
-| | REST | gRPC | GraphQL |
+| Failure Mode | Symptom | Root Cause | Fix |
 |---|---|---|---|
-| **Primary use case** | Public APIs, web backends | Service-to-service (microservices) | Flexible client queries (mobile, web) |
-| **Transport** | HTTP/1.1 or HTTP/2 | HTTP/2 only | HTTP/1.1 or HTTP/2 |
-| **Payload format** | JSON (human-readable) | Protobuf (binary, compact) | JSON |
-| **Schema** | Optional (OpenAPI) | Required (.proto) | Required (SDL) |
-| **Type safety** | None at runtime (unless JSON Schema) | Compile-time (generated stubs) | Runtime (via schema validation) |
-| **Streaming** | SSE / long-poll (not native) | Native (4 modes) | Subscriptions (WebSocket) |
-| **Browser support** | Native | Needs gRPC-Web proxy | Native |
-| **Caching** | Native HTTP caching | Not native | Complex; needs CDN-level solutions |
-| **Over-fetching** | Yes | Yes | No |
-| **N+1 at protocol** | Yes | Yes | No (one query = one request) |
-| **N+1 at server** | No | No | Yes (mitigate with DataLoader) |
-| **Versioning** | URL versioning | Field numbers (mostly compatible) | Additive; no breaking versions |
+| REST over-fetching | Slow mobile screens, wasted data | Fixed resource shapes | Sparse fieldsets, dedicated BFF endpoints, or GraphQL |
+| REST chatty clients | Dozens of calls per screen | Under-fetching across resources | Aggregation endpoint or BFF, batching |
+| Version sprawl | Many live API versions | Breaking changes shipped as new URL versions | Additive changes, deprecation policy and usage tracking |
+| gRPC from browser fails | Calls blocked or need proxy | No raw HTTP/2 framing in browsers | gRPC-Web with Envoy, or REST/GraphQL at the edge |
+| gRPC load imbalance | One backend hot | Long-lived HTTP/2 connection pinned by L4 balancer | L7 or client-side load balancing, mesh |
+| Broken Protobuf compatibility | Garbled or zeroed fields after deploy | Renumbered or retyped field | Never reuse numbers; mark removed fields `reserved` |
+| GraphQL resolver N+1 | DB QPS spikes with list size | Per-item resolvers | DataLoader batching, joins |
+| GraphQL query DoS | Server saturated by one client | Unbounded depth or cost | Depth and complexity limits, persisted-query allowlist, timeouts |
+| GraphQL cache misses | CDN offload near zero | POST bodies, per-client shapes | Persisted queries over GET, response caches by operation |
+| Cascading timeouts | Latency stacks across hops | No deadline propagation | gRPC deadlines, per-hop budgets |
 
----
+**What breaks first in practice:** GraphQL resolvers and gRPC connection balancing. A schema that looks clean generates database fan-out the first time a client asks for a list of lists, and gRPC's long-lived multiplexed connections defeat connection-level (L4) balancing, so one backend carries most traffic until you add L7 or client-side balancing. For REST, the first casualty is API versioning discipline.
 
-## When to Use What
+## 6. Interview Angles
 
-### Use REST when:
-- Building a public API (third-party developers, unknown clients)
-- Team expects to use `curl`, Postman, or standard HTTP tooling for debugging
-- Responses are naturally cacheable by CDN or browser (content pages, product listings)
-- Simple CRUD operations with clear resource boundaries
+**[Easy] Why use gRPC over REST for internal microservices?**
+Protobuf is smaller and faster to parse than JSON, HTTP/2 multiplexes many concurrent calls on one connection, bidirectional streaming is native, generated stubs give compile-time type safety, and deadlines propagate across hops. The trade-offs are no native browser support, a mandatory schema workflow, and binary payloads that are harder to debug.
 
-### Use gRPC when:
-- Service-to-service (internal microservice calls in a private network)
-- Latency and throughput are critical (high-QPS internal calls, data pipelines)
-- Need bidirectional streaming (real-time telemetry, chat between services, video frames)
-- Type safety between services matters (avoids runtime field mismatches)
-- Polyglot: services in Go, Java, Python — Protobuf generates idiomatic code for all
+**Cross-questions to expect:** How do browsers call it? (gRPC-Web proxy, or expose REST at a gateway.) How do you debug? (`grpcurl`, reflection.) What does HTTP/2 multiplexing fix? (Connection overhead and HTTP-level head-of-line blocking; TCP-level blocking remains.)
 
-### Use GraphQL when:
-- Multiple clients (mobile, web, desktop) need different subsets of the same data
-- The data model is deeply hierarchical and relational (social graph, product catalog with variants)
-- Frontend teams want to iterate quickly without backend changes (add a field to the query, not to the REST endpoint)
-- Building a developer platform where third parties write queries (GitHub API, Shopify API)
+**Trap:** Claiming gRPC is always faster; for large payloads or public clients the difference is small and tooling costs dominate.
 
----
+**[Medium] A mobile team says REST returns too much data and needs too many calls. What do you recommend?**
+GraphQL fits: clients select exact fields (no over-fetching) and one query spans related entities (no multi-call under-fetching). Be explicit about the cost: resolver N+1 (fix with DataLoader), query depth and complexity limits, and weaker HTTP caching (persisted queries). A lighter alternative is a BFF with screen-shaped REST endpoints.
 
-## Common Hybrid Architectures
+**Cross-questions to expect:** How do you cache? How do you stop expensive queries? How do you authorize per field? When is a BFF better than GraphQL?
 
-**gRPC internally + REST externally** (most common at scale):
-```
-Mobile/Web ─── REST API Gateway ──▶ BFF (Backend for Frontend) ─── gRPC ──▶ Microservices
-```
-Internal services use gRPC for performance. The BFF or API Gateway translates to REST/JSON for browsers.
+**Trap:** Saying GraphQL removes N+1 entirely; it moves it to the resolver layer.
 
-**GraphQL at the edge** (Meta, GitHub, Shopify model):
-```
-Mobile/Web ─── GraphQL API ──▶ GraphQL Gateway ─── REST/gRPC ──▶ Microservices
-```
-The GraphQL layer is a thin aggregation/translation layer. Downstream services remain REST or gRPC.
+**[Hard] Design the API layer for a product with a public developer API, a web and mobile app, and 40 internal microservices.**
+Internal: gRPC with shared `.proto` repos, deadlines, retries with idempotency, and mesh-level L7 balancing. Edge: a gateway terminating TLS, authn, and rate limiting, exposing REST for the public API (cacheable, curl-able, stable versioning) and optionally a GraphQL layer or BFFs for first-party clients that aggregates gRPC calls. Enforce schema compatibility checks in CI, propagate deadlines and trace IDs, and cap GraphQL cost. Real-time updates use server-streaming gRPC internally and WebSocket or SSE at the edge.
 
-**REST + gRPC streaming**:
-```
-Client ─── REST for CRUD ──▶ Service
-Client ─── gRPC (streaming) for real-time data ──▶ Service
-```
-Different protocols for different access patterns to the same service.
+**Cross-questions to expect:** How do you evolve a Protobuf schema safely? (Add-only, reserved numbers.) How do you version GraphQL vs REST? (Additive plus `@deprecated` vs `/v2`.) What if the BFF becomes a bottleneck? (Scale it statelessly, split per client type.)
 
----
+**Trap:** Exposing internal gRPC contracts directly to third parties, which couples their integrations to your internal schema churn.
 
-## Interview Questions to Practice
+## 7. Takeaways & Connections
 
-1. **"Why would you choose gRPC over REST for internal microservice communication?"**
-   *Protobuf binary serialization is 3–10× smaller and 5–10× faster to parse than JSON. HTTP/2 multiplexing eliminates head-of-line blocking — multiple concurrent RPC streams on one TCP connection. Native bidirectional streaming enables real-time patterns impossible in REST. Generated client stubs provide compile-time type safety, catching field mismatches before deployment. The trade-off: not browser-native, requires Proto schema discipline, and binary payloads are harder to debug.*
-
-2. **"A mobile app team complains that REST APIs return too much data and require too many calls. What would you recommend?"**
-   *GraphQL solves both problems directly. Over-fetching disappears — the mobile query specifies exactly the fields it needs. Under-fetching disappears — a single GraphQL query can fetch an order + its items + the user's name in one HTTP request, replacing 3+ REST calls. The main implementation concern is the N+1 problem at the resolver level: use DataLoader to batch database queries by key. GraphQL's introspection also lets the mobile team discover available fields without reading documentation.*
-
-3. **"What is Protobuf and why does gRPC use it instead of JSON?"**
-   *Protocol Buffers is a binary serialization format. Each field is identified by a number (not a name string), so field names aren't transmitted — the schema is compiled into both client and server. This makes payloads 3–10× smaller than JSON (no field name strings, efficient varint encoding for integers). Parsing is faster: binary parsing beats JSON string tokenization. It's also strongly typed — the compiler rejects type mismatches. The trade-off: not human-readable; need `protoc` compiler; changing field numbers is a breaking change.*
-
-4. **"How would you implement versioning in GraphQL vs REST?"**
-   *REST: increment the URL path (`/v1/`, `/v2/`). Old versions must be maintained until all clients migrate. Multiple codebaths diverge over time — high maintenance cost. GraphQL: no versioning needed. Add new fields (old clients ignore them). Deprecate old fields with `@deprecated(reason: "use newField instead")` without removing them. The schema's additive nature means one endpoint remains valid indefinitely. The risk: deprecated fields accumulate; use schema linting tools to track and eventually remove fields with no active clients.*
+- Match style to caller: REST for public and cacheable, gRPC for internal and streaming, GraphQL for varied first-party clients.
+- Protobuf wins on size via field-number tags and varints (15 vs 57 bytes in the example); HTTP/2 wins on multiplexing.
+- GraphQL moves N+1 from the network to the resolver; DataLoader, depth limits, and persisted queries are mandatory companions.
+- Hybrids are the norm: gRPC inside, REST or GraphQL at the edge through a gateway or BFF.
+- Related: [Microservices](03-microservices.md), [API Gateway](../../02-building-blocks/01-networking/03-api-gateway.md), [WebSockets and SSE](../../02-building-blocks/01-networking/06-websockets-sse.md), [API Design Template](../../07-interview-templates/01-frameworks/03-api-design-template.md), [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Deployments"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 12 — Deployments
 
 ## 1. Learning Objectives

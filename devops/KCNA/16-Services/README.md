@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Services"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 16 — Services
 
 ## 1. Learning Objectives

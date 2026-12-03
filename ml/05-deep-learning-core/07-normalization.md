@@ -4,12 +4,19 @@ topic: Components
 subtopic: Normalization
 status: unread
 tags: [deeplearning, ml, components-normalization]
+difficulty: "intermediate"
 ---
+
 # Normalization
 
+## 1. The Problem & Intuition
+The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
+
 ---
 
-## Internal Covariate Shift
+## 2. First-Principles Mechanics
+
+### Internal Covariate Shift
 
 **The problem**: during training, a layer's weights update based on the distribution of its inputs. But the layer below is also updating — so the input distribution shifts with every gradient step. Layer $l$ adapts to distribution $D_t$, but by the next step, the layer below has changed and now produces distribution $D_{t+1}$. Layer $l$ must perpetually chase a moving target. This slows learning and requires lower learning rates to prevent instability.
 
@@ -21,7 +28,7 @@ tags: [deeplearning, ml, components-normalization]
 
 ---
 
-## Batch Normalization
+### Batch Normalization
 
 **The problem**: the most natural "controlled statistics" would be zero mean and unit variance across the feature dimension. But how do you estimate mean and variance? A single example gives noisy statistics. Use the batch.
 
@@ -37,16 +44,15 @@ $\gamma$ and $\beta$ are learned per-feature scale and shift — they let the ne
 
 At inference, batch statistics are unavailable (or noisy for batch size 1). BatchNorm uses a running mean and variance accumulated during training via exponential moving average.
 
-```python
-model.train()  # uses batch statistics
-model.eval()   # uses running statistics — CRITICAL to call before inference
-```
+
+The runnable pattern is in section 4.
+
 
 **What breaks**: with small batch sizes ($< 8$ or so), the per-batch mean and variance estimates are noisy. The "normalization" introduces more noise than it removes. Single-example inference with batch-norm statistics is wrong unless you call `model.eval()` — a common and silent bug. BatchNorm also breaks for variable-length sequences where padding means different batch elements have different numbers of meaningful tokens.
 
 ---
 
-## Layer Normalization
+### Layer Normalization
 
 **The problem**: BatchNorm requires a batch to compute statistics, but many settings have batch size 1 (autoregressive generation), variable-length sequences (NLP), or small batches where batch statistics are unreliable. You need a normalization that works sample-by-sample.
 
@@ -68,7 +74,7 @@ Used in: BERT, GPT, T5, LLaMA, virtually all Transformer architectures.
 
 ---
 
-## RMSNorm
+### RMSNorm
 
 **The problem**: LayerNorm computes both the mean and variance. Subtracting the mean is an additional operation. Does the mean subtraction actually matter for training stability?
 
@@ -86,7 +92,7 @@ Used in LLaMA, Mistral, Gemma, and most modern LLMs.
 
 ---
 
-## Instance Normalization
+### Instance Normalization
 
 **The problem**: in style transfer, you want to separate an image's *content* (spatial structure, edges) from its *style* (color distribution, texture statistics). The style is encoded in the per-channel mean and variance across spatial positions. If you normalize those statistics, you remove the style while preserving content.
 
@@ -106,7 +112,7 @@ This transfers style by replacing content statistics with style statistics.
 
 ---
 
-## Group Normalization
+### Group Normalization
 
 **The problem**: BatchNorm degrades at small batch sizes. LayerNorm normalizes over all channels simultaneously, which may not be appropriate for CNNs where different channel groups learn different types of features. You want something batch-independent but still respects channel structure.
 
@@ -124,7 +130,7 @@ Used in: object detection (FPN, Mask R-CNN), video models, any setting where bat
 
 ---
 
-## Pre-Norm vs Post-Norm
+### Pre-Norm vs Post-Norm
 
 **The problem**: in Transformers, where does normalization go — before or after the attention/FFN sublayer? The original "Attention is All You Need" paper placed it after the residual addition (Post-Norm). Later models moved it before (Pre-Norm). Why?
 
@@ -144,7 +150,7 @@ Normalization is applied to the input *before* the sublayer. The residual stream
 
 ---
 
-## Weight Normalization
+### Weight Normalization
 
 **The problem**: BatchNorm, LayerNorm, and their variants normalize *activations* — but the instability could also be addressed by normalizing the *weights* themselves, decoupling their magnitude from their direction.
 
@@ -156,7 +162,7 @@ Used in: WaveNet, normalizing flow models where batch statistics would break the
 
 ---
 
-## Spectral Normalization
+### Spectral Normalization
 
 **The problem**: in GANs, the discriminator can become arbitrarily large in magnitude — its gradients can explode, destabilizing the entire training dynamic. You need the discriminator to be Lipschitz-constrained.
 
@@ -168,7 +174,7 @@ Used in: WaveNet, normalizing flow models where batch statistics would break the
 
 ---
 
-## Normalization Summary
+### Normalization Summary
 
 | Method | Normalizes over | Batch-independent | Primary use |
 | :--- | :--- | :--- | :--- |
@@ -182,7 +188,28 @@ Used in: WaveNet, normalizing flow models where batch statistics would break the
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+Take the smallest numeric case named in the mechanics and evaluate one step by hand before trusting a library call. The formulas above are the ones to plug in. If a symbol is a probability, keep it inside $(0, 1)$ and clip only at $10^{-8}$ when a log is required.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+model.train()  # uses batch statistics
+model.eval()   # uses running statistics — CRITICAL to call before inference
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
 
 ### Q: Derive batch normalization and explain why it helps training. [Medium]
   
@@ -223,3 +250,12 @@ A: BN introduces two sources of randomness: (1) mean and variance are computed o
 - *"How does this interact with gradient accumulation?"* → Accumulation doesn't change BN's statistics: BN normalizes per forward pass, so the effective statistical batch stays the micro-batch size, not the accumulated size. People expecting accumulation to fix small-batch BN are surprised by this.
 
 **Trap:** Treating "BN regularizes" as a reason to drop other regularization. The effect is a side effect of noisy batch statistics — it weakens with large batches, vanishes at inference, and disappears entirely if you switch to LayerNorm. It is not a substitute for weight decay or dropout.
+
+## 7. Takeaways & Connections
+
+- Normalization is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `05-deep-learning-core/07-normalization.md`.

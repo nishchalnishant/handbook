@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Pods"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 10 — Pods
 
 ## 1. Learning Objectives

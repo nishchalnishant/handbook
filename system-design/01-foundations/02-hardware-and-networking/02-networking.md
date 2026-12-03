@@ -1,219 +1,231 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Networking fundamentals for system design. How computers actually talk to each other across the globe.
->
-> **Key topics:**
-> - **The OSI Model:** The 7 steps data takes to get from your app to the physical wire. 
-> - **TCP vs UDP:** TCP is a certified mail delivery (reliable but slow). UDP is throwing a newspaper at a porch (unreliable but fast).
-> - **HTTP Evolution:** How we went from HTTP/1 (a single-lane road) to HTTP/3 (a multi-lane highway with flying cars).
-> - **REST vs GraphQL vs gRPC:** Different ways APIs talk. REST is a fixed restaurant menu, GraphQL is a custom order, gRPC is a walkie-talkie.
-> - **Real-Time Patterns:** WebSockets (phone call), SSE (radio broadcast), and Long Polling (waiting on hold).
-> - **DNS:** The internet's phonebook, and why changes take 48 hours to update.
->
-> **Key takeaway:** Choosing the right network protocol can be the difference between a fast, snappy app and a broken, lagging mess.
-
 ---
-module: 01-foundations
-status: unread
-tags: [01-foundations, system-design, foundations]
----
-# Networking - System Design Guide
-
-> This guide explains how data moves across the internet, using simple analogies.
-
+module: "System Design / Foundations"
+topic: "Networking for System Design"
+subtopic: "OSI layers, TCP vs UDP, handshake and slow-start cost, HTTP/1.1 to HTTP/3, REST/GraphQL/gRPC, real-time push, DNS"
+prerequisites: ["../01-system-design-basics/01-fundamentals.md", "01-storage-fundamentals.md"]
+difficulty: "beginner"
+tags: ["system-design", "networking", "tcp", "udp", "http3", "quic", "dns", "websockets", "grpc"]
+status: "unread"
 ---
 
-## 🤷‍♂️ Why Should I Care?
+# Networking for System Design
 
-Imagine you order a package from Amazon. You don't just care that it arrives; you care *how* it gets there. Did it come by a slow truck, or a fast airplane? Did you have to sign for it, or was it just dropped on your porch?
+```mermaid
+sequenceDiagram
+    participant C as "Client"
+    participant S as "Server"
+    C->>S: "SYN"
+    S->>C: "SYN-ACK"
+    C->>S: "ACK + TLS ClientHello"
+    S->>C: "ServerHello, cert, Finished"
+    C->>S: "Finished + HTTP request"
+    S->>C: "HTTP response"
+```
 
-When you build an app, your data is the package. If you don't understand networking, you might accidentally choose to send a live video feed via "slow certified mail" instead of "fast delivery", and your users will experience terrible lag. Understanding networking helps you fix slow APIs, broken connections, and dropped messages.
+## 1. The Problem & Intuition
 
----
+An engineer builds a fast API: the handler takes 5 ms. Users in Europe calling a US region still wait over half a second. The server is not slow; the request spends its time in transit. On a request path, the number of network round trips usually determines latency far more than bandwidth does, because each round trip costs a full RTT (about 0.5 ms inside a datacenter, about 150 ms across continents) and no engineering removes the speed of light.
 
-## 🧅 The OSI Model (The 7 Layers of Networking)
+Networking therefore reduces to three questions a designer must answer. How is the data delivered (reliable and ordered, or fast and lossy)? How many round trips does it take to get the first byte? And how does the client discover where to go? The sections below cover each, plus the API styles and real-time patterns built on top.
 
-**The Problem:** Your app tries to fetch data from a server, but it fails. Where is the problem? Is your code broken? Is the server's WiFi off? Did a shark bite an underwater internet cable? 
+When something breaks, the OSI model gives a debugging map: work down the layers from application to wire.
 
-To solve this, engineers split networking into 7 "Layers" (The OSI Model). When something breaks, you check layer 7 first, then layer 6, all the way down to layer 1. 
+| Layer | Examples | Role | Mail analogy |
+|---|---|---|---|
+| 7 Application | HTTP, DNS | Your API requests | Writing the letter |
+| 6 Presentation | TLS | Encryption, encoding | Translating it |
+| 5 Session | Sockets | Opening and managing a connection | Opening a courier account |
+| 4 Transport | TCP, UDP | How data is delivered | Certified vs plain delivery |
+| 3 Network | IP, BGP | Routing across networks | Planning the flight route |
+| 2 Data link | MAC, Ethernet | Hop between adjacent machines | Local truck |
+| 1 Physical | Fiber, WiFi, copper | Bits on the wire | The road |
 
-> **💡 Analogy: Mailing an international letter.**  
-> 7. **Application:** You write the letter.
-> 6. **Presentation:** You translate the letter into French.
-> 5. **Session:** You open an account with FedEx.
-> 4. **Transport:** You choose "Certified Delivery with Signature."
-> 3. **Network:** FedEx plans the flight route from New York to Paris.
-> 2. **Data Link:** The local mail truck drives it to the airport.
-> 1. **Physical:** The actual physical road the truck drives on.
+## 2. First-Principles Mechanics
 
-| OSI Layer | Protocols | What it does |
-|-----------|-----------|----------------|
-| **7. Application** | HTTP, DNS | Your actual app code and API requests. |
-| **6. Presentation** | SSL/TLS | Encrypting the data (so hackers can't read it). |
-| **5. Session** | Sockets | Opening a connection between two computers. |
-| **4. Transport** | TCP, UDP | Deciding *how* to deliver the data (reliable vs fast). |
-| **3. Network** | IP, BGP | Routing the data across the globe via IP addresses. |
-| **2. Data Link** | MAC | Sending data between two physical machines in the same room. |
-| **1. Physical** | Fiber, WiFi | The literal copper wires, radio waves, or fiber optic cables. |
+### TCP vs UDP
 
----
+**TCP** provides a reliable, ordered byte stream. It needs a handshake before data flows, retransmits lost packets, and delivers bytes strictly in order, so one lost packet stalls everything behind it. Use it when loss is unacceptable: web pages, email, database traffic. **UDP** just sends datagrams: no handshake, no retransmission, no ordering. Use it when a late packet is worse than a missing one: live video, voice, multiplayer games. (A skipped frame is better than a frozen call.)
 
-## 🚚 TCP vs UDP (How data is delivered)
+### Connection setup cost: count round trips
 
-At Layer 4 (Transport), you have to choose how your data is delivered.
+- **TCP handshake:** 1 RTT (SYN, SYN-ACK, ACK; data can ride the third packet).
+- **TLS 1.2:** 2 further RTTs, so a new HTTPS connection costs 3 RTTs before your request is even sent.
+- **TLS 1.3:** 1 RTT, with 0-RTT resumption for repeat connections (at the cost of replay risk for non-idempotent requests).
+- **QUIC (HTTP/3):** 1 RTT for a new connection, 0-RTT on resumption, because transport and crypto handshakes are merged.
 
-### TCP (Transmission Control Protocol)
-> **💡 Analogy: A Bank Transfer.**  
-> If you wire $50,000, you want the bank to confirm every single step. It takes longer, but the money is guaranteed not to vanish. 
+This is why **connection pooling and keep-alive** exist: pay the handshake once and amortize it. It is also why a design with four serial cross-region calls costs 600 ms before any compute.
 
-- **How it works:** It requires a "handshake" before sending data (Computer A: "Are you ready?" -> Computer B: "Yes!" -> Computer A: "Here is the data"). If a packet of data is lost in transit, TCP stops *everything* and resends it. 
-- **Use for:** Websites (HTTP), Emails, Text Messages, Database saves. (Anytime losing data is unacceptable).
+### TCP behaviors that bite
 
-### UDP (User Datagram Protocol)
-> **💡 Analogy: A Live Video Call.**  
-> If you are on a Zoom call and your internet stutters, you don't want the video to freeze for 5 seconds while it waits to download the missing frames. You just want it to skip the glitch and keep playing live. A missing frame is better than a delayed frame!
+- **Slow start:** TCP begins with a small congestion window (`initcwnd`, about 10 segments) and roughly doubles it each RTT. Short connections end before reaching full speed, another reason to keep connections warm. Modern stacks use BBR (models bandwidth and RTT) rather than loss-based CUBIC.
+- **Nagle plus delayed ACK:** small writes are batched, and the interaction can add about 40 ms. Latency-sensitive services set `TCP_NODELAY`.
+- **Head-of-line (HOL) blocking:** TCP delivers in order, so one lost packet blocks every byte behind it.
 
-- **How it works:** It just blasts data at the receiver as fast as possible. No handshakes, no checking if the data arrived, no resending lost data.
-- **Use for:** Live Video streaming, Multiplayer Gaming, Voice calls. (Anytime speed is more important than perfect accuracy).
+### HTTP evolution
 
----
+| Version | Transport | Key idea | Remaining problem |
+|---|---|---|---|
+| HTTP/1.1 | TCP | One request at a time per connection; browsers open about 6 connections per host | Application-level HOL blocking: a slow response blocks the ones behind it |
+| HTTP/2 | One TCP connection | Multiplexed streams, header compression | TCP-level HOL: one lost packet stalls all streams |
+| HTTP/3 | QUIC over UDP | Independent streams, 0/1-RTT handshake | Less mature middlebox/UDP support, more CPU |
 
-## 🛣️ HTTP Evolution (HTTP/1 vs 2 vs 3)
+### API styles
 
-HTTP is how web browsers talk to web servers. It has evolved over time.
+| Style | Strength | Weakness | Use for |
+|---|---|---|---|
+| REST over HTTP | Ubiquitous, cache-friendly, human-debuggable | Over-fetching and under-fetching (multiple round trips) | Public APIs, browsers |
+| GraphQL | Client picks fields; one round trip for nested data | Harder to cache; N+1 resolver problem; query-cost control needed | Mobile clients, nested resources |
+| gRPC (HTTP/2, Protobuf) | Binary, roughly 3-10x smaller than JSON, streaming, generated contracts | Not natively browser-friendly | Internal service-to-service traffic |
 
-### HTTP/1.1 (The Single-Lane Road)
-> **💡 Analogy:** A single-lane drive-thru. Car A orders, pays, and gets their food. Only then can Car B order. If Car A orders a massive feast that takes 10 minutes to cook, Car B is stuck waiting.
-- **The Problem:** "Head-of-line blocking." One slow request blocks all other requests behind it.
+### Real-time push
 
-### HTTP/2 (The Multi-Lane Highway)
-> **💡 Analogy:** A multi-lane highway. Multiple cars can drive at the same time. But, because they share the same physical road (a single TCP connection), if there is a massive crash (a dropped network packet), the *entire* highway stops while it is cleaned up.
-- **The Fix:** It allowed multiple requests to happen at the exact same time (multiplexing).
+Plain request/response cannot push. The options, in increasing capability: **short polling** (ask every N seconds; wasteful), **long polling** (server holds the request until data exists), **SSE** (one-way server-to-client stream over HTTP with automatic reconnect: scores, tickers, notifications), and **WebSocket** (full-duplex: chat, games, collaboration). WebSockets are stateful, long-lived connections, so you cannot balance them per request. You need sticky routing, a pub/sub backplane (for example Redis) so a message reaches a user connected to another server, and a plan for reconnection storms during deploys. Prefer SSE if you only need server-to-client. See [WebSockets and SSE](../../02-building-blocks/01-networking/06-websockets-sse.md) and [Load balancers](../../02-building-blocks/01-networking/01-load-balancers.md).
 
-### HTTP/3 / QUIC (The Flying Cars)
-> **💡 Analogy:** Every car gets its own personal helicopter. If one helicopter crashes, the others keep flying completely unaffected.
-- **The Fix:** HTTP/3 abandons TCP entirely and uses UDP (via a protocol called QUIC). This means if one part of a website fails to load, the rest of the website continues loading instantly without waiting!
+### DNS
 
----
+Computers route by IP (`93.184.216.34`); people use names. DNS resolves names to addresses through a hierarchy (resolver, root, TLD, authoritative) with caching at every level. Each record carries a **TTL**; resolvers may keep the answer that long. That is why DNS changes "take a while": a 24-hour TTL means some resolvers keep the old IP for up to 24 hours. Before migrating a service, lower the TTL (for example to 60 s) a few days ahead.
 
-## 🗣️ API Protocols: REST vs GraphQL vs gRPC
+DNS also acts as infrastructure: weighted or round-robin records for global load balancing (GSLB); latency or geo routing (Route 53) to the nearest healthy region; **anycast** (same IP announced from many places via BGP, how CDNs and 8.8.8.8 work). But because of TTL caching (and resolvers that ignore low TTLs), DNS is a slow failover mechanism. For fast failover use a load balancer with a stable virtual IP. See also [CDN](../../02-building-blocks/01-networking/05-cdn.md) and [Service discovery](../../02-building-blocks/01-networking/04-service-discovery.md).
 
-When your frontend talks to your backend, it needs a language. 
+## 3. Worked Numerical / Trace Example
 
-### REST
-> **💡 Analogy: A fixed restaurant menu.**  
-> You can only order what is on the menu. If you want a burger without the bun, you still get the full burger and have to throw the bun away yourself. If you want a drink, you have to make a second, separate order.
-- **Pros:** Extremely simple, works everywhere, easy to cache.
-- **Cons:** You often get too much data (Over-fetching) or have to make multiple requests to get what you want (Under-fetching).
+### A. Time to first byte, by protocol
 
-### GraphQL
-> **💡 Analogy: A custom order.**  
-> You walk into the kitchen and say exactly what you want: "I want the burger patty, but with the fries from the combo, and a shake from the kids menu." You get exactly what you asked for on one tray.
-- **Pros:** Perfect for mobile apps where downloading extra data slows down the phone. 
-- **Cons:** Harder to set up, and difficult to cache.
+Client to server RTT = 150 ms (cross-continent). Time to first response byte = handshake RTTs + 1 RTT for request/response (server compute ignored).
 
-### gRPC
-> **💡 Analogy: A military walkie-talkie.**  
-> REST and GraphQL send data as plain text (like English). gRPC sends data as compressed, binary code (like Morse Code). 
-- **Pros:** Lightning fast, and the data is 3 to 10 times smaller than REST!
-- **Cons:** Web browsers can't easily read it. 
-- **Use for:** Internal servers talking to *other* internal servers.
+| Scenario | Handshake RTTs | Total RTTs | Time to first byte |
+|---|---|---|---|
+| New TCP + TLS 1.2 | 1 + 2 = 3 | 4 | 600 ms |
+| New TCP + TLS 1.3 | 1 + 1 = 2 | 3 | 450 ms |
+| New QUIC (HTTP/3) | 1 | 2 | 300 ms |
+| QUIC 0-RTT resumption | 0 | 1 | 150 ms |
+| Reused keep-alive connection | 0 | 1 | 150 ms |
 
----
+A per-request fresh TLS 1.2 connection is four times slower than a pooled one. Terminating TLS at an edge PoP 10 ms away changes the first three rows to `4 x 10 ms = 40 ms` on the client leg, with the edge keeping a warm connection to the origin.
 
-## ⚡ Real-Time Communication
+### B. Slow start on a 1 MB response
 
-Normal APIs only work when the user *asks* for data. What if the server needs to *push* data to the user? (Like a live chat app, or a live sports score).
+With `initcwnd = 10` segments of 1,460 bytes, and the window doubling each RTT:
 
-1. **Short Polling (The Annoying Kid):** 
-   - The app asks the server "Any updates?" every 5 seconds. 
-   - *Analogy:* A kid in the backseat asking "Are we there yet?" constantly. Very wasteful.
-2. **Long Polling (Putting on hold):** 
-   - The app asks for an update, and the server puts the app "on hold" until an update actually happens. 
-3. **SSE / Server-Sent Events (The Radio Broadcast):** 
-   - The server pushes a continuous stream of data to the app. The app can listen, but cannot talk back. 
-   - *Great for:* Live sports scores, stock tickers.
-4. **WebSockets (The Phone Call):** 
-   - A fully open, two-way connection. Both the app and the server can talk and listen at the exact same time. 
-   - *Great for:* Multiplayer games, WhatsApp chat, collaborative Google Docs.
+```text
+1 MB / 1,460 B ~ 718 segments
+RTT 1 : cwnd 10  -> cumulative 10
+RTT 2 : cwnd 20  -> 30
+RTT 3 : cwnd 40  -> 70
+RTT 4 : cwnd 80  -> 150
+RTT 5 : cwnd 160 -> 310
+RTT 6 : cwnd 320 -> 630
+RTT 7 : cwnd 640 -> 1,270 >= 718   done
+```
 
----
+About 7 RTTs to deliver 1 MB, i.e. 7 x 150 ms ~ 1.05 s on a cold cross-continent connection even on a gigabit link. On a warm connection whose window has already grown, it can finish in 1-2 RTTs. Bandwidth was never the limit.
 
-## 📖 DNS (The Internet's Phonebook)
+### C. HTTP/2 vs HTTP/3 under loss
 
-**The Problem:** Computers only understand numbers (IP Addresses like `93.184.216.34`). Humans only understand words (like `google.com`). 
+100 multiplexed streams share one HTTP/2 TCP connection. A single lost packet with 150 ms RTT stalls all 100 streams until retransmission completes (at least one more RTT). Under HTTP/3 only the stream owning the lost packet waits.
 
-**The Solution:** DNS (Domain Name System). When you type `google.com`, your computer asks the DNS Phonebook, "Hey, what is the IP number for google.com?" 
+### D. Polling cost
 
-### Why do DNS changes take 48 hours?
-Imagine if every library in the world kept a copy of the phonebook to speed things up. 
-If you change your phone number, you tell the central library. But it takes time for every local library around the world to throw away their old copy and download the new one. 
+10 million clients short-polling every 5 s generate `10,000,000 / 5 = 2,000,000` requests per second, nearly all returning "no news". An SSE or WebSocket connection per client replaces that with 10 million idle sockets, but only real events cost work.
 
-This is called **TTL (Time To Live)**. If your TTL is set to 24 hours, local internet providers will wait 24 hours before checking for updates. 
-*Pro-Tip:* If you are moving your website to a new server, lower your TTL to 60 seconds a few days before you move!
+## 4. Minimal Code / Config / Execution Pattern
 
----
+A reusable pooled HTTP client plus `TCP_NODELAY` on a raw socket:
 
-## 🎤 Interview Questions to Practice
+```python
+import socket
 
-1. **"When would you choose UDP over TCP?"**
-   *Answer:* I would use UDP for live video streaming or gaming, where a dropped packet (a quick glitch) is much better than a delayed packet (the whole game freezing while waiting for old data to arrive).
-2. **"What is the difference between WebSockets and SSE?"**
-   *Answer:* SSE is a one-way street (Server pushing live scores to a client). WebSockets are a two-way street (Client and Server chatting back and forth in a multiplayer game).
-3. **"Why use gRPC instead of REST?"**
-   *Answer:* For internal microservices. gRPC uses binary data instead of text, making it much smaller and faster than REST, but it's harder for front-end web browsers to use natively.
+import requests
 
----
 
-# 🎯 SDE-3 Deep Dive
+def make_session() -> requests.Session:
+    s = requests.Session()  # keep-alive: reuses TCP+TLS connections
+    adapter = requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=100)
+    s.mount("https://", adapter)
+    return s
 
-The analogies above get you the vocabulary. Senior networking questions are about **round trips and connection cost** — because on the request path, the number of RTTs, not bandwidth, usually determines latency.
 
-## Connection setup cost: count the round trips
+def low_latency_socket(host: str, port: int) -> socket.socket:
+    sock = socket.create_connection((host, port), timeout=3)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)  # disable Nagle
+    return sock
 
-Latency is dominated by *round trips*, and each one costs a full RTT (~1ms intra-DC, ~150ms cross-continent).
 
-- **TCP handshake = 1 RTT** (SYN → SYN-ACK → ACK; you can send data on the third packet).
-- **TLS 1.2 handshake = 2 RTTs** on top of TCP. So a fresh HTTPS connection is **3 RTTs before the first byte of your request**.
-- **TLS 1.3 = 1 RTT** (and **0-RTT** resumption for repeat connections, at the cost of replay risk for non-idempotent requests).
-- **QUIC (HTTP/3) = 1 RTT** for a new connection, **0-RTT** on resumption, because it folds the transport and crypto handshakes together.
+def rtt_budget(rtt_ms: float, serial_calls: int, handshake_rtts: int = 0) -> float:
+    return (handshake_rtts + serial_calls) * rtt_ms
 
-**Why this dictates architecture:**
-- **Connection pooling / keep-alive** exists to *amortize* this. Never open a fresh TCP+TLS connection per request on a hot path — reuse pooled connections so you pay the handshake once.
-- Cross-region at 150ms RTT means **a naive design with 4 serial round trips = 600ms** before any compute. This is why you batch, pipeline, and colocate.
 
-## TCP mechanics that actually bite
+if __name__ == "__main__":
+    print(rtt_budget(150, 4))          # 600 ms of pure network for 4 serial calls
+    print(rtt_budget(150, 1, 3))       # fresh TCP+TLS 1.2 request: 600 ms
+```
 
-- **Head-of-line (HOL) blocking, two levels:**
-  - *HTTP/1.1:* one request per connection at a time → browsers open 6 connections per host as a workaround.
-  - *HTTP/2:* multiplexes streams over **one** TCP connection — but a single lost packet stalls *all* streams, because TCP delivers in order. This is TCP-level HOL blocking, and it's exactly why **HTTP/3 moved to QUIC/UDP**: independent streams, one lost packet only stalls its own stream.
-- **Slow start & congestion control:** TCP doesn't start at full speed. It ramps the congestion window exponentially from a small initial value (`initcwnd`, ~10 segments). Short connections **die before reaching full throughput** — another reason to keep connections warm. Modern stacks use **BBR** (models bandwidth+RTT) over the older loss-based **CUBIC**.
-- **Nagle's algorithm** batches small writes; combined with delayed ACKs it can add ~40ms of latency. Latency-sensitive services set `TCP_NODELAY`.
+A minimal SSE endpoint and DNS inspection:
 
-## DNS as an infrastructure primitive
+```text
+GET /events HTTP/1.1
+Accept: text/event-stream
 
-DNS is not just name→IP; it's a load-balancing and failover layer:
-- **DNS round-robin / weighted records** distribute traffic across regions or data centers (GSLB — Global Server Load Balancing).
-- **Latency/geo-based routing** (Route 53, etc.) sends users to the nearest healthy region.
-- **Anycast** advertises the *same IP* from many locations via BGP; the network routes each user to the closest one — how CDNs and public DNS resolvers (8.8.8.8) work.
-- **The failover caveat:** DNS TTL caching means DNS is a *slow* failover mechanism (minutes, and some resolvers ignore low TTLs). For fast failover you use a load balancer with a stable VIP, not DNS.
+HTTP/1.1 200 OK
+Content-Type: text/event-stream
+Cache-Control: no-cache
 
-## Protocol selection, senior framing
+data: {"score":"2-1"}
 
-| Need | Choice | Because |
-|---|---|---|
-| Browser ↔ backend, cacheable, public API | REST/HTTP | Ubiquitous, cache-friendly, human-debuggable |
-| Mobile client, over/under-fetching pain, many nested resources | GraphQL | One round trip, client picks fields — but watch the **N+1 resolver** problem and caching difficulty |
-| Internal service ↔ service, high throughput, streaming | gRPC/HTTP2 | Binary Protobuf, ~3–10× smaller, bi-directional streaming, code-gen contracts |
-| Server → client push, one-way (feeds, notifications) | **SSE** | Simple, auto-reconnect, rides plain HTTP |
-| Bidirectional realtime (chat, games, collab) | **WebSocket** | Full duplex; but stateful — pins a user to a server, complicating load balancing and scaling |
+data: {"score":"3-1"}
+```
 
-**The WebSocket scaling trap (a common senior probe):** WebSockets are *stateful long-lived connections*, so you can't load-balance them per-request. You need sticky routing, a way to push to a user connected to *another* server (a pub/sub backplane like Redis), and a plan for connection storms on redeploy. Prefer SSE if you only need server→client.
+```bash
+dig +noall +answer example.com          # see TTL on the A record
+dig +trace example.com                  # follow root -> TLD -> authoritative
+curl -w "dns=%{time_namelookup} tcp=%{time_connect} tls=%{time_appconnect} ttfb=%{time_starttransfer}\n" -o /dev/null -s https://example.com
+```
 
-## Interview probes you should survive
+## 5. Failure Modes, Tradeoffs & Reality
 
-- *"Your API is slow cross-region — how do you cut latency without moving servers?"* → Reduce round trips: TLS 1.3 / 0-RTT resumption, connection keep-alive/pooling, batch calls, and put a CDN/PoP with TLS termination near the user so the long-RTT hop is a warm connection.
-- *"HTTP/2 fixed multiplexing — why does HTTP/3 exist?"* → HTTP/2 still suffers TCP-level head-of-line blocking; one lost packet stalls all streams. QUIC over UDP gives per-stream independence plus faster (0/1-RTT) handshakes.
-- *"Why does opening a new HTTPS connection per request kill you?"* → 3 RTTs of handshake plus TCP slow start every time. Pool and reuse; the handshake should be paid once per connection, not per request.
-- *"How do you route users to the nearest datacenter?"* → GeoDNS or anycast at the edge, with health checks; keep DNS TTL low but rely on a regional LB VIP for fast failover, since DNS caching makes it slow to flip.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Connection per request | High latency, many sockets in TIME_WAIT | 3-4 RTTs of handshake plus slow start each time | Keep-alive, pooling, HTTP/2, edge TLS termination |
+| HTTP/2 HOL on lossy links | All streams stall on one drop | TCP in-order delivery | HTTP/3/QUIC, fewer large connections |
+| Nagle/delayed-ACK stall | Consistent ~40 ms added latency on small writes | Interaction of two batching algorithms | `TCP_NODELAY` |
+| Stale DNS after failover | Traffic still hits dead IP for minutes | TTL caching, resolvers ignoring low TTL | Stable VIP behind a load balancer; low TTL before migrations |
+| WebSocket redeploy storm | Millions of reconnects at once | Stateful long-lived connections | Jittered backoff, connection draining, backplane |
+| GraphQL N+1 / expensive queries | DB overload from one query | Per-field resolvers; unbounded depth | Batching (dataloader), depth/cost limits, persisted queries |
+
+**What breaks first in practice:** chatty serial calls across regions and lack of connection reuse. Latency budgets are consumed by round trips long before bandwidth saturates. When "the API is slow cross-region", count RTTs before touching code.
+
+## 6. Interview Angles
+
+**[Easy] When would you pick UDP over TCP?**
+When freshness beats completeness: live video, voice, gaming, telemetry. TCP would retransmit and stall newer data behind a lost packet. Note that reliability can be rebuilt selectively on top of UDP (QUIC does exactly this).
+**Cross-questions to expect:** Why do DNS queries use UDP? How does QUIC add reliability?
+**Trap:** Saying UDP is "unreliable so never use it". Many modern protocols run on it.
+
+**[Medium] WebSockets vs SSE vs long polling?**
+SSE is one-way server push over plain HTTP with built-in reconnect, ideal for feeds and notifications. WebSocket is full duplex for chat, games and collaboration, but stateful, so it needs sticky routing and a pub/sub backplane. Long polling is the fallback when neither is available.
+**Cross-questions to expect:** How do you scale 1M WebSocket connections? How do you deliver to a user connected on a different node?
+**Trap:** Choosing WebSocket by default when only server-to-client is needed.
+
+**[Medium] Why use gRPC instead of REST internally, and when not?**
+Binary Protobuf is smaller and faster to parse, HTTP/2 gives multiplexing and streaming, and generated stubs enforce contracts. Avoid it for public browser-facing APIs where caching, debuggability and native browser support matter.
+**Cross-questions to expect:** How does gRPC load balancing differ? (long-lived HTTP/2 connections need L7 or client-side balancing.)
+**Trap:** Forgetting that one HTTP/2 connection pins all calls to one backend behind an L4 balancer.
+
+**[Hard] Your API is slow cross-region. How do you cut latency without moving servers?**
+Cut round trips: TLS 1.3 with 0-RTT resumption, keep-alive and pooling, batching or GraphQL-style aggregation, HTTP/3, and a CDN/PoP terminating TLS near users so the long hop rides a warm connection. Cache what is cacheable at the edge.
+**Cross-questions to expect:** Risk of 0-RTT? (replay of non-idempotent requests.) Why is bandwidth not the issue? (slow start and RTT dominate small transfers.)
+**Trap:** Optimizing server code or compression when the budget is round trips.
+
+**[Hard] HTTP/2 multiplexes already. Why does HTTP/3 exist?**
+HTTP/2 still runs on one TCP connection, so a lost packet blocks all streams. QUIC makes streams independent, merges transport and TLS handshakes (0/1 RTT), and supports connection migration across networks.
+**Cross-questions to expect:** Downsides of QUIC? (UDP blocking, userspace CPU cost.)
+**Trap:** Claiming HTTP/3 removes loss; it only isolates its effect.
+
+## 7. Takeaways & Connections
+
+- Latency on the request path is dominated by round trips times distance; count RTTs, pool connections, batch calls, and terminate TLS near users.
+- TCP for correctness, UDP (or QUIC) for freshness; HTTP/3 fixes TCP-level HOL blocking.
+- REST for public, gRPC for internal, GraphQL for client-shaped nested reads; SSE before WebSocket.
+- DNS is a cache with TTLs: fine for routing, slow for failover.
+- Next: [Databases](../03-database-foundations/01-databases.md), [Load balancers](../../02-building-blocks/01-networking/01-load-balancers.md), [CDN](../../02-building-blocks/01-networking/05-cdn.md), [API gateway](../../02-building-blocks/01-networking/03-api-gateway.md), [Scaling fundamentals](../../03-scaling/01-scaling-fundamentals.md), [Global distribution](../../03-scaling/04-global-distribution.md), [Numbers to know](../../08-reference/numbers-to-know.md).
+- Security of the transport (TLS, OAuth): [Security](../04-security/01-security.md).

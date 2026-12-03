@@ -1,3 +1,10 @@
+---
+module: "System Design / Foundations"
+topic: "Hardware and Networking"
+tags: ["system-design", "01-foundations"]
+status: "unread"
+---
+
 # Hardware and Networking
 
 What the machine and the wire actually do. Read this before any latency or throughput reasoning.

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "GitHub Actions"
+subtopic: "Notes"
+status: unread
+---
 # GitHub Actions & Modern CI/CD
 
 ```
@@ -122,8 +128,6 @@ Developer pushes code → GitHub creates event → Workflow triggered → Job qu
 This document covers workflow syntax, security patterns, and advanced CI/CD architectures using GitHub Actions.
 
 ***
-
-#### 1. The Architecture
 
 #### 1. The Architecture
 *   **Workflows:** The top-level YAML file in `.github/workflows`.

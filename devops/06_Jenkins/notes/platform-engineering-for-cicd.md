@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Jenkins"
+subtopic: "Platform Engineering For Cicd"
+status: unread
+---
 # Platform Engineering for CI/CD
 
 ```

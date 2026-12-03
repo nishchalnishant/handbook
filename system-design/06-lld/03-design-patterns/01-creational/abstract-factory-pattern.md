@@ -1,3 +1,13 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Design Patterns"
+subtopic: "Creational"
+tags: ["06-lld", "system-design", "design-patterns"]
+status: "unread"
+---
+
+# Abstract Factory Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,14 +22,6 @@
 >
 > **Key takeaway:** Use Abstract Factory only when you have multiple, distinct product families and you must enforce that objects from different families are never mixed. It's rare in standard LLD problems but common in framework design.
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Creational
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
-# Abstract Factory Pattern
 
 > 🔵 **Java idiom:** Each family is defined by an `interface` (e.g. `GUIFactory` with `createButton()`, `createCheckbox()`) and each concrete factory an implementing class. **JDK equivalent:** `DocumentBuilderFactory`, `javax.xml.transform.TransformerFactory` — `newInstance()` returns a platform-specific family. **Interview gotcha:** don't confuse it with Factory Method — Abstract Factory produces a *family of related products* that must be used together; a single Factory Method produces *one* product. Name the "family consistency" constraint (a `WinButton` must never pair with a `MacCheckbox`) — that's the reason the pattern exists.
 

@@ -1,134 +1,167 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** How to hide your servers from the internet so hackers can't attack them directly.
->
-> **Key topics:**
-> - **Forward Proxy vs Reverse Proxy:** A Forward Proxy hides the *user* from the internet (like a VPN). A Reverse Proxy hides the *server* from the internet. 
-> - **Security:** Your actual servers sit behind a locked wall. The internet only talks to the Reverse Proxy.
-> - **SSL Termination:** The Reverse Proxy handles the heavy lifting of decrypting secure traffic so your servers don't have to.
-> - **Caching:** If 1,000 people ask for the same image, the Reverse Proxy saves a copy and hands it out, so your main server doesn't have to do the work 1,000 times.
->
-> **Key takeaway:** Never put your backend application server directly on the public internet. Always put a Reverse Proxy (like NGINX or HAProxy) in front of it.
-
 ---
-module: 02-building-blocks
-status: unread
-tags: [02-building-blocks, system-design, networking]
----
-# Reverse Proxies - System Design Guide
-
-> This guide explains the difference between a Forward Proxy and a Reverse Proxy using simple analogies.
-
+module: "System Design / Building Blocks"
+topic: "Reverse Proxies"
+subtopic: "Forward vs reverse proxy, TLS termination/bridging/passthrough, caching, compression, connection pooling, edge stack"
+prerequisites: ["01-load-balancers.md"]
+difficulty: "beginner"
+tags: ["reverse-proxy", "nginx", "tls-termination", "caching", "networking"]
+status: "unread"
 ---
 
-## 🤷‍♂️ Why Should I Care?
+# Reverse Proxies
 
-Imagine a famous celebrity (Your Server) is sitting in a room. If you publish their exact address on the internet, thousands of fans and stalkers will show up and overwhelm them. 
+```mermaid
+flowchart LR
+    C["Client"] --> CDN["CDN"]
+    CDN --> L4["L4 LB (NLB)"]
+    L4 --> RP["Reverse Proxy (L7: Nginx / Envoy)"]
+    RP -->|"keep-alive pool"| S1["App Server 1"]
+    RP --> S2["App Server 2"]
+```
 
-Instead, the celebrity hires a **Bodyguard (The Reverse Proxy)**. 
-The celebrity sits in a secret, locked room. Fans on the street can only walk up to the Bodyguard. The fan gives a letter to the Bodyguard, the Bodyguard inspects the letter to make sure it's safe, walks into the secret room, hands it to the celebrity, gets the reply, and walks back out to hand it to the fan. 
+## 1. The Problem & Intuition
 
-The fans never see the celebrity, and they never know the celebrity's true address. 
+If you put an application server directly on the public internet, every client holds a connection to it. Slow clients on bad mobile networks pin worker threads, an attacker learns its real IP, every instance has to carry its own TLS certificate and CPU cost, and the same `logo.png` is read from disk ten thousand times. A reverse proxy is a front desk that sits between clients and servers. Clients talk only to the proxy, and the proxy talks to backends over a private network. It can absorb slow clients, hide topology, decrypt TLS once, cache and compress, and reuse a small pool of warm connections to backends.
 
-In System Design, putting your actual application server directly on the public internet is incredibly dangerous. Hackers will find it and attack it. Instead, we use a Reverse Proxy.
+The thing to keep straight is who is hidden. A **forward proxy** sits in front of clients and hides the user from the internet (a VPN or corporate egress filter: the destination sees the proxy's IP). A **reverse proxy** sits in front of servers and hides the servers from the internet (the client thinks it is talking to `google.com`, but a proxy fetches from a hidden internal server).
 
----
+Everything below follows from one fact: because the reverse proxy sees every request, it is the cheapest place to do cross-cutting work. That also makes it a critical-path component that has to be redundant.
 
-## 🔄 Forward Proxy vs Reverse Proxy
+## 2. First-Principles Mechanics
 
-People get these two confused all the time. It all comes down to *who* is being hidden.
+### What the proxy does
 
-### 1. The Forward Proxy (Hiding the User)
-> **💡 Analogy:** A VPN (Virtual Private Network) or a Corporate Firewall. You are trying to access Facebook from your work computer, but your boss blocked it. So, you connect to a Forward Proxy in another country, and *it* connects to Facebook for you.
+- **TLS termination:** public-key handshakes and bulk encryption cost CPU. The proxy decrypts once and forwards plain HTTP over the private network, freeing backend CPU for business logic and centralizing certificate renewal.
+- **Static caching:** the proxy stores a copy of a response so the next 9,999 requests for the same file never reach the backend.
+- **Compression:** gzip or brotli at the proxy shrinks HTML/JSON for slow mobile links.
+- **Connection pooling and keep-alive:** thousands of short client connections are multiplexed onto a small pool of long-lived backend connections, which avoids connection-setup storms against the backend. This alone justifies a proxy even with one backend.
+- **Request buffering:** the proxy absorbs a slow client's upload or download so the backend thread is released quickly.
+- **Health checks and outlier ejection:** the proxy probes backends and ejects ones that return 5xx or time out, which is where reverse proxy and load balancer responsibilities merge.
 
-- **Who is hidden?** The User (The Client).
-- **How it works:** Facebook thinks it's talking to a random computer in Canada. It has no idea who you actually are. 
-
-### 2. The Reverse Proxy (Hiding the Server)
-> **💡 Analogy:** Calling a company's 1-800 Customer Service number. You think you are calling "The Company," but actually, you are talking to a receptionist who transfers you to a random employee in a back room. You don't know the employee's direct phone number.
-
-- **Who is hidden?** The Server.
-- **How it works:** The user thinks they are talking directly to `google.com`. But actually, they are talking to a Reverse Proxy, which is secretly fetching the data from a hidden internal server.
-
----
-
-## 🛡️ What else does a Reverse Proxy do?
-
-A Reverse Proxy (like NGINX) doesn't just pass messages back and forth. Because it sits at the front door, it can do a lot of heavy lifting to make your actual servers faster.
-
-### 1. SSL Termination (Decrypting Traffic)
-Encrypting and decrypting data (HTTPS) takes a lot of math and CPU power. 
-If your main server has to decrypt every single message, it will slow down. 
-Instead, the Reverse Proxy decrypts the traffic at the front door (SSL Termination). Then, it sends the plain, unencrypted message to your server over your private, secure internal network. Your server saves massive amounts of CPU power!
-
-### 2. Static Content Caching
-If 10,000 users visit your website and download the exact same `logo.png` image, your main server shouldn't have to fetch that image from the hard drive 10,000 times. 
-The Reverse Proxy can save a copy of the image (Caching). When the next 9,999 users ask for the logo, the Reverse Proxy just hands them the copy instantly. The main server doesn't even know it happened!
-
-### 3. Compression
-Before sending a massive HTML file back to the user, the Reverse Proxy can zip it up (GZIP) so it downloads faster on a mobile phone.
-
----
-
-## 🎤 Interview Questions to Practice
-
-1. **"What is the difference between a Forward Proxy and a Reverse Proxy?"**
-   *Answer:* A Forward Proxy sits in front of the *client* to hide the client's identity from the internet (like a VPN). A Reverse Proxy sits in front of the *server* to hide the server's internal IP address from the internet and protect it from direct attacks.
-2. **"Why do we use SSL Termination at the Reverse Proxy?"**
-   *Answer:* Decrypting HTTPS traffic is CPU-intensive. By having the Reverse Proxy handle the decryption, we free up CPU resources on our backend application servers to handle actual business logic. The internal traffic is then sent unencrypted over a trusted, private VPC network.
-3. **"Is a Reverse Proxy the same thing as a Load Balancer?"**
-   *Answer:* They are very similar, and modern tools (like NGINX or HAProxy) often do both! But technically, a Reverse Proxy is designed to hide and protect a server, while a Load Balancer is designed to distribute traffic across *multiple* servers.
-
----
-
-# 🎯 SDE-3 Deep Dive
-
-The above covers *what* a reverse proxy is. Seniors get asked to **place it in the request path, distinguish it from adjacent components, and reason about failure and TLS.**
-
-## The full edge stack — who does what
-
-Interviewers want you to *not* conflate these:
+### The edge stack: who does what
 
 | Layer | Job | Example |
 |---|---|---|
-| **CDN** | Cache static assets close to users, absorb DDoS at the edge | CloudFront, Cloudflare |
-| **L4 Load Balancer** | Distribute TCP/UDP connections; no HTTP awareness; fastest | AWS NLB, IPVS |
-| **L7 Reverse Proxy / LB** | Route by URL/header/cookie, terminate TLS, retry, rate-limit | NGINX, Envoy, ALB |
-| **API Gateway** | L7 proxy + auth, quotas, request transformation, per-API routing | Kong, AWS API Gateway |
+| CDN | Cache static assets near users, absorb DDoS at the edge | CloudFront, Cloudflare |
+| L4 load balancer | Distribute TCP/UDP connections; no HTTP awareness; fastest | AWS NLB, IPVS |
+| L7 reverse proxy / LB | Route by URL, header or cookie; terminate TLS; retry; per-route limits | Nginx, Envoy, ALB |
+| API gateway | L7 proxy plus auth, quotas, transformation, per-API routing | Kong, AWS API Gateway |
 
-A reverse proxy is the **L7** box. "Load balancer" and "reverse proxy" overlap because one process (NGINX/Envoy) plays both — the *distinction* is the job, not the binary.
+A reverse proxy is the L7 box. Load balancer and reverse proxy overlap because one process (Nginx, Envoy) plays both roles. The distinction is the job, not the binary: a reverse proxy hides and protects servers, a load balancer spreads traffic across several.
 
-## L4 vs L7 — the trade you must be able to state
+### L4 vs L7 tradeoff
 
-- **L4** forwards packets by IP:port. Can't see the URL, so it can't do path routing or HTTP retries — but it's cheap, low-latency, and preserves the connection end-to-end. Handles millions of connections.
-- **L7** parses the HTTP request. Enables path/host routing, sticky sessions by cookie, header rewriting, response caching, WAF, per-route rate limits — at the cost of terminating and re-originating the connection (more CPU, more latency).
-- Common pattern: **L4 in front, L7 behind** — NLB spreads connections across a fleet of Envoy instances that do the smart routing.
+L4 forwards packets by IP:port, so it cannot do path routing or HTTP retries, but it is cheap, low-latency and handles millions of connections. L7 parses HTTP, enabling path/host routing, cookie stickiness, header rewriting, caching, WAF and per-route limits, at the cost of terminating and re-originating the connection. The common pattern is L4 in front and L7 behind.
 
-## TLS termination vs passthrough vs re-encryption
+### TLS modes
 
-- **Termination:** decrypt at the proxy, plaintext to backend. Simplest, offloads CPU, lets the proxy inspect/route. Requires a *trusted* internal network.
-- **Re-encryption (TLS bridging):** decrypt at proxy, re-encrypt to backend. Needed for compliance (PCI, zero-trust) where even the internal hop must be encrypted.
-- **Passthrough:** proxy forwards encrypted bytes without decrypting (L4). The backend terminates TLS. Used when the proxy must not see plaintext, at the cost of losing L7 features.
+| Mode | What happens | When |
+|---|---|---|
+| Termination | Decrypt at proxy, plaintext to backend | Trusted internal network; simplest, offloads CPU |
+| Re-encryption (bridging) | Decrypt at proxy, re-encrypt to backend | PCI, zero-trust; internal hop must be encrypted |
+| Passthrough | Proxy forwards encrypted bytes (L4) | Proxy must not see plaintext; loses L7 features |
 
-## Failure reasoning
+## 3. Worked Numerical / Trace Example
 
-- The reverse proxy is now on the critical path → it's a **potential single point of failure**. Run it as a horizontally-scaled fleet behind an L4 LB (or an anycast VIP), never a single box.
-- **Connection pooling / keep-alive:** the proxy multiplexes many short client connections onto a small pool of long-lived backend connections, saving backends from connection-setup storms — a real reason to have one even with a single backend.
-- **Health checks + outlier ejection:** the proxy actively probes backends and ejects ones returning 5xx / timing out, which is where reverse-proxy and load-balancer responsibilities merge.
+**Connection pooling math.** An edge proxy receives 20,000 RPS from clients over short-lived connections, with an average backend response time of 50 ms. Without pooling, each request opens a backend TCP connection, which costs a handshake (about 1 RTT, 0.5 ms inside a VPC) plus a new TLS handshake if re-encrypted. By Little's law the number of in-flight requests is 20,000 * 0.050 = 1,000. With keep-alive, the proxy needs about 1,000 busy backend connections, so a pool of about 1,200 with headroom handles it. Without pooling the backend has to accept and tear down 20,000 connections per second, and under TIME_WAIT accumulation that exhausts ephemeral ports.
 
-## Interview probes you should survive
+**Cache effect.** Suppose 10,000 users fetch `/static/logo.png` (40 KB) in a minute. At a 99.99% hit rate the origin serves 1 request and the proxy serves 9,999. Origin egress drops from 10,000 * 40 KB = 400 MB to 40 KB.
 
-- *"CDN, reverse proxy, load balancer, API gateway — draw the order."* → Client → CDN → L4 LB → L7 reverse proxy / API gateway → services. Each layer sheds a different concern.
-- *"Where do you terminate TLS and why?"* → At the L7 edge for CPU offload and routing; re-encrypt to the backend if the internal network isn't trusted (zero-trust/PCI).
-- *"Your reverse proxy is a SPOF — fix it."* → Fleet of proxies behind an L4 LB or anycast VIP; health-check and auto-replace. State is externalized so any proxy can serve any request.
+**Request trace** (TLS termination, cache miss):
 
----
+```text
+Client --TLS handshake--> Proxy (cert, SNI api.example.com)
+Client --GET /logo.png--> Proxy: cache MISS
+Proxy  --GET /logo.png (keep-alive conn #17)--> App
+App    --200, Cache-Control: max-age=3600--> Proxy (stores, gzips)
+Proxy  --200 (gzip)--> Client
+Next client: Proxy cache HIT, App never sees it
+```
 
-## Applied In
+## 4. Minimal Code / Config / Execution Pattern
 
-**High-Level Design** — where the edge/reverse-proxy layer carries real design weight:
+```nginx
+proxy_cache_path /var/cache/nginx levels=1:2 keys_zone=static:50m max_size=2g inactive=60m;
 
-- [Design a CDN](../../05-hld-problems/03-hard/cdn-design.md) — edge PoPs are reverse proxies doing TLS termination + caching
-- [Design YouTube](../../05-hld-problems/02-medium/youtube.md) — static/segment caching and compression at the edge
-- [Design a URL Shortener](../../05-hld-problems/01-easy/url-shortener.md) — TLS termination and redirect handling at the proxy tier
+upstream app {
+    server 10.0.1.11:8080;
+    server 10.0.1.12:8080;
+    keepalive 128;                       # pooled backend connections
+}
+
+server {
+    listen 443 ssl http2;
+    server_name www.example.com;
+    ssl_certificate     /etc/ssl/www.crt;
+    ssl_certificate_key /etc/ssl/www.key;
+
+    gzip on;
+    gzip_types text/css application/javascript application/json;
+
+    location /static/ {
+        proxy_cache static;
+        proxy_cache_valid 200 1h;
+        proxy_cache_use_stale error timeout updating;
+        proxy_pass http://app;
+    }
+
+    location / {
+        proxy_pass http://app;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 30s;
+    }
+}
+```
+
+For TLS passthrough (L4) use the `stream` module and `ssl_preread on`. For re-encryption, `proxy_pass https://app;` with `proxy_ssl_verify on;`.
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Proxy is a SPOF | Whole site down | Single proxy on the critical path | Fleet behind L4 LB or anycast VIP, auto-replace |
+| Backend sees proxy IP | Wrong rate limits and logs | Client IP lost | `X-Forwarded-For` or PROXY protocol, trust only from the proxy |
+| Caching personalized data | One user sees another's page | Missing `Vary` or `Cache-Control: private` | Cache only public responses; key on the right headers |
+| Port exhaustion | `connect()` errors under load | No keep-alive, TIME_WAIT pileup | `keepalive` pool, HTTP/1.1 upstream |
+| Plaintext internal hop | Compliance or breach finding | TLS termination on an untrusted network | Re-encrypt or mTLS |
+| Slow-client attacks | Worker exhaustion | Slowloris on unbuffered path | Request buffering, header/body timeouts |
+
+**What breaks first in practice:** the proxy's own capacity (worker connections and file descriptors) and its health checking. Adding a proxy tier without making it a stateless, horizontally scaled fleet simply moves the single point of failure.
+
+## 6. Interview Angles
+
+**[Easy] What is the difference between a forward proxy and a reverse proxy?**
+A forward proxy sits in front of clients and hides the client from the server (VPN, egress filter). A reverse proxy sits in front of servers and hides the servers from clients, providing TLS termination, caching, compression and protection.
+
+**Cross-questions to expect:** Which is a CDN edge? (A reverse proxy.) Where does the client IP go? (`X-Forwarded-For`.)
+
+**Trap:** Saying a reverse proxy and a load balancer are identical. They overlap in tooling, not in purpose.
+
+**[Medium] Where do you terminate TLS, and why?**
+At the L7 edge, for CPU offload and so the proxy can inspect and route. If the internal network is not trusted (PCI, zero-trust), re-encrypt to the backend or use mTLS. Passthrough only when the proxy must never see plaintext, and you then lose L7 features.
+
+**Cross-questions to expect:** What does SNI do? How do you rotate certificates? What is the cost of re-encryption?
+
+**Trap:** Assuming "internal network means safe."
+
+**[Hard] Your reverse proxy is on every request path. How do you remove it as a single point of failure?**
+Run a horizontally scaled fleet of stateless proxies behind an L4 LB or anycast VIP, with health checks and auto-replacement. Externalize shared state (sessions, rate-limit counters) so any proxy can serve any request. Pool connections to backends and set timeouts and outlier ejection so a sick backend does not cascade.
+
+**Cross-questions to expect:** How does the L4 tier itself stay redundant? What about config rollout, and canarying a bad proxy config?
+
+**Trap:** Forgetting that a bad proxy config push is itself a global outage vector.
+
+## 7. Takeaways & Connections
+
+- A reverse proxy hides and protects servers and centralizes TLS, caching, compression and connection pooling.
+- It is the L7 role in the edge stack: CDN, then L4 LB, then L7 proxy or gateway, then services.
+- Pick the TLS mode from your trust model: terminate, bridge or pass through.
+- It is on the critical path, so run it as a stateless fleet.
+
+Related: [Load Balancers](01-load-balancers.md), [API Gateway](03-api-gateway.md), [CDN](05-cdn.md), [Caching Layer](../02-performance/01-caching-layer.md), [Security foundations](../../01-foundations/04-security/01-security.md).
+
+Applied in: [CDN design](../../05-hld-problems/03-hard/cdn-design.md), [YouTube](../../05-hld-problems/02-medium/youtube.md), [URL Shortener](../../05-hld-problems/01-easy/url-shortener.md).

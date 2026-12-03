@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Backtracking 🔙"
+subtopic: "Coding patterns/Backtracking"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Backtracking 🔙
 
 ## Description

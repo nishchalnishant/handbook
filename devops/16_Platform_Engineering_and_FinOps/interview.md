@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Platform Engineering and FinOps"
+subtopic: "Interview"
+status: unread
+---
 # Platform Engineering and FinOps — Interview Prep
 
 ---
@@ -443,6 +449,8 @@ For each scenario, structure your answer like this:
 
 ### Scenario 1: Flash Sale Meltdown On Kubernetes
 
+This scenario tests your ability to diagnose a Kubernetes service under sudden traffic spike — where scaling has already happened but performance hasn't recovered.
+
 ### Prompt
 
 Traffic jumped from 10k RPS to 150k RPS during a flash sale. The `checkout-service` is returning intermittent `504 Gateway Timeout` responses. The HPA has already scaled from 10 to 100 pods, but latency is still high. The database is not saturated.
@@ -479,6 +487,8 @@ Traffic jumped from 10k RPS to 150k RPS during a flash sale. The `checkout-servi
 
 ### Scenario 2: CrashLoopBackOff After Deployment
 
+This scenario tests methodical debugging of a failed deployment — separating startup failures from configuration, dependency, and resource issues.
+
 ### Prompt
 
 A new application version was deployed to Kubernetes. The new pods immediately enter `CrashLoopBackOff`, and the service has started failing health checks.
@@ -514,6 +524,8 @@ A new application version was deployed to Kubernetes. The new pods immediately e
 
 ### Scenario 3: Pod Stuck In Pending Or FailedScheduling
 
+This scenario tests Kubernetes scheduling mechanics — diagnosing resource requests, node affinity, taints/tolerations, and persistent volume zone constraints.
+
 ### Prompt
 
 A critical workload is stuck in `Pending`. No new replica becomes ready, and the deployment is below the desired replica count.
@@ -547,6 +559,8 @@ A critical workload is stuck in `Pending`. No new replica becomes ready, and the
 - Reserve dedicated nodes for critical workloads if needed
 
 ### Scenario 4: CI Pipeline Succeeds But Production Is Broken
+
+This scenario tests deployment verification and environment parity — distinguishing pipeline green status from production runtime health.
 
 ### Prompt
 
@@ -582,6 +596,8 @@ The pipeline passed, the image was deployed, but the application is broken in pr
 
 ### Scenario 5: Terraform Plan Wants To Recreate A Production Database
 
+This scenario tests Terraform state safety and blast-radius control when immutable attribute changes or drift trigger destructive resource replacement.
+
 ### Prompt
 
 You run `terraform plan` and see that a production database will be destroyed and recreated. The change was supposed to be a small update.
@@ -616,6 +632,8 @@ You run `terraform plan` and see that a production database will be destroyed an
 
 ### Scenario 6: DNS Or Service-To-Service Connectivity Failure
 
+This scenario tests service-mesh and Kubernetes networking isolation — separating CoreDNS lookups, Service Endpoints selection, and NetworkPolicy enforcement.
+
 ### Prompt
 
 One microservice cannot reach another inside Kubernetes. Users see intermittent timeouts, but the destination pods look healthy.
@@ -649,6 +667,8 @@ One microservice cannot reach another inside Kubernetes. Users see intermittent 
 - Document the dependency map between services
 
 ### Scenario 7: Monitoring Shows No Data Or Too Many Alerts
+
+This scenario tests observability pipeline troubleshooting — validating scrape targets, exporter endpoints, label cardinality, and SLO-aligned alerting rules.
 
 ### Prompt
 
@@ -699,6 +719,8 @@ If you get stuck, use this fallback structure:
 
 ### Scenario 8: Azure DevOps Pipeline OIDC/Managed Identity Authentication Failure (Azure Specific)
 
+This scenario tests workload identity federation and service connection lifecycle debugging across Azure DevOps and Microsoft Entra ID.
+
 ### Prompt
 
 A pipeline that has been deploying to an Azure Kubernetes Service (AKS) cluster for the last 6 months suddenly fails today at the `AzureCLI@2` deployment step. The error is "AADSTS7000215: Invalid client secret provided" or a failure to obtain an OIDC token. No code or pipeline definition changes have occurred in the last week.
@@ -725,6 +747,8 @@ A pipeline that has been deploying to an Azure Kubernetes Service (AKS) cluster 
 - **Long Term Fix (Best Practice):** Convert the Service Connection from using a static Client Secret to using Workload Identity Federation (OIDC). OIDC eliminates the need for managing expiring secrets entirely, as Azure DevOps and Entra ID negotiate short-lived tokens automatically.
 
 ### Scenario 9: Application Gateway 502 Bad Gateway to AKS (Azure Specific)
+
+This scenario tests Layer-7 ingress debugging between Azure Application Gateway (AGIC) and AKS pods, including health probe alignment and SNAT saturation.
 
 ### Prompt
 

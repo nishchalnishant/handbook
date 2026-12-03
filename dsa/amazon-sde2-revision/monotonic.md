@@ -1,3 +1,12 @@
+---
+module: "amazon-sde2-revision"
+topic: "Monotonic Stack — Amazon SDE-2 Reference"
+subtopic: "monotonic"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "amazon-sde2-revision"]
+status: "unread"
+---
 # Monotonic Stack — Amazon SDE-2 Reference
 
 One template. Two flavors. Everything else is a variation.

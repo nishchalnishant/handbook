@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Kubernetes"
+subtopic: "Troubleshooting"
+status: unread
+---
 # Kubernetes Troubleshooting Runbooks
 
 ```
@@ -79,7 +85,7 @@ graph TD
     B -->|CrashLoopBackOff| D[Container Crash]
     B -->|ImagePullBackOff| E[Image Issue]
     B -->|OOMKilled| F[Memory Issue]
-    B -->|Running but unhealthy| G[Probe/App Issue]
+    B -->|"Running but unhealthy"| G["Probe/App Issue"]
     C --> C1[Check: node resources, taints, PVC binding, image pull secrets]
     D --> D1[kubectl logs --previous; check exit code in describe]
     E --> E1[Check: image name, tag, registry auth, network policy]
@@ -106,7 +112,7 @@ kubectl describe pod <pod> -n <namespace>
 
 | Event Message | Cause | Fix |
 |---|---|---|
-| Insufficient cpu/memory | Nodes full | Add nodes, reduce requests, or scale down other workloads |
+|" Insufficient cpu/memory "| Nodes full | Add nodes, reduce requests, or scale down other workloads |
 | Unbound PVC | No matching PV | Check StorageClass, check PV capacity and access mode |
 | node had taint | Missing toleration | Add toleration to pod spec or remove taint from node |
 | didn't match pod affinity | Affinity too strict | Relax affinity or add `preferredDuringScheduling` |
@@ -569,8 +575,8 @@ spec:
 |-----------|--------|---------|
 | 0 | — | Success |
 | 1 | — | General application error |
-| 2 | — | Script/shell error |
-| 125 | — | Docker/runtime error |
+| 2 | — |" Script/shell error "|
+| 125 | — |" Docker/runtime error "|
 | 126 | — | Command not executable |
 | 127 | — | Command not found |
 | 130 | SIGINT | Ctrl+C (keyboard interrupt) |

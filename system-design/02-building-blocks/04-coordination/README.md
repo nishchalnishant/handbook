@@ -1,3 +1,10 @@
+---
+module: "System Design / Building Blocks"
+topic: "Coordination"
+tags: ["system-design", "02-building-blocks"]
+status: "unread"
+---
+
 # Coordination
 
 Getting independent services to agree and communicate without stepping on each other.

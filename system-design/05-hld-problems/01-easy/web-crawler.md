@@ -1,3 +1,12 @@
+---
+module: "System Design / HLD Problems"
+topic: "Easy"
+tags: ["05-hld-problems", "system-design", "easy", "web-crawler", "bfs", "politeness", "deduplication"]
+status: "unread"
+---
+
+# Design a Web Crawler
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** The URL frontier (priority queue), Bloom filter dedup, and per-domain politeness rate limits are the three critical components — get these right and the system scales horizontally.
 
----
-module: 05-hld-problems
-topic: Easy
-status: unread
-tags: [05-hld-problems, system-design, easy, web-crawler, bfs, politeness, deduplication]
----
-# Design a Web Crawler
 
 > **Difficulty**: Easy | **Asked at**: Amazon, Google, Microsoft
 

@@ -1,3 +1,12 @@
+---
+module: "dp-patterns"
+topic: "DP on Trees"
+subtopic: "DP_on_Trees"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 # DP on Trees
 
 ## Introduction

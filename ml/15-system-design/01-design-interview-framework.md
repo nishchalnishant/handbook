@@ -4,86 +4,53 @@ topic: System Design
 subtopic: Machine Learning Design Interview
 status: unread
 tags: [productionml, ml, system-design-machine-learning]
+difficulty: "intermediate"
 ---
+
 # Machine Learning Design Interview
+
+## 1. The Problem & Intuition
 
 ```mermaid
 flowchart TD
     A[ML Design Interview Question] --> B[Step 1: Clarify Requirements]
-    B --> B1[Latency budget?\nScale? Cold-start?]
-    B --> B2[Business metric\nvs ML metric?]
+    B --> B1["Latency budget?\nScale? Cold-start?"]
+    B --> B2["Business metric\nvs ML metric?"]
     B1 & B2 --> C[Step 2: Frame as ML Problem]
-    C --> C1[Label definition\nPointwise / Pairwise / Listwise?]
-    C --> C2[Static prediction\nor Dynamic?]
+    C --> C1["Label definition\nPointwise / Pairwise / Listwise?"]
+    C --> C2["Static prediction\nor Dynamic?"]
     C1 & C2 --> D[Step 3: Data Sources]
-    D --> D1[Logs / Signals\nAvailable?]
-    D --> D2[Implicit vs\nExplicit Feedback]
+    D --> D1["Logs / Signals\nAvailable?"]
+    D --> D2["Implicit vs\nExplicit Feedback"]
     D1 & D2 --> E[Step 4: Feature Engineering]
-    E --> E1[User / Item /\nContext Features]
-    E --> E2[Real-time vs\nBatch Features]
+    E --> E1["User / Item /\nContext Features"]
+    E --> E2["Real-time vs\nBatch Features"]
     E1 & E2 --> F[Step 5: Model Architecture]
     F --> F1{Latency\nBudget?}
-    F1 -->|<50ms| F2[Two-Tower + ANN\nRetrieval + Light Ranker]
-    F1 -->|<200ms| F3[Deep Ranking Model\nMMOE / Wide and Deep]
-    F1 -->|Offline| F4[Complex Ensemble\nFull Precision]
+    F1 -->|<50ms| F2["Two-Tower + ANN\nRetrieval + Light Ranker"]
+    F1 -->|<200ms| F3["Deep Ranking Model\nMMOE / Wide and Deep"]
+    F1 -->|Offline| F4["Complex Ensemble\nFull Precision"]
     F2 & F3 & F4 --> G[Step 6: Training Pipeline]
-    G --> G1[Splits / Loss /\nOptimizer Choice]
-    G --> G2[Position Bias\nCorrection?]
+    G --> G1["Splits / Loss /\nOptimizer Choice"]
+    G --> G2["Position Bias\nCorrection?"]
     G1 & G2 --> H[Step 7: Evaluation and Deployment]
-    H --> H1[Offline: PR-AUC\nNDCG / Calibration]
-    H --> H2[Online: A/B Test\nBusiness Metric]
-    H --> H3[Monitor: Drift\nLatency / SLAs]
+    H --> H1["Offline: PR-AUC\nNDCG / Calibration"]
+    H --> H2["Online: A/B Test\nBusiness Metric"]
+    H --> H3["Monitor: Drift\nLatency / SLAs"]
 
     subgraph Domains["System Design Domains"]
-        R1[Recommendation Systems\nRetrieval → Ranking → Re-rank]
-        R2[Search: BM25 + Semantic\nHybrid Retrieval]
-        R3[Fraud Detection\nGraph + Velocity Features]
-        R4[Feed Ranking\nMulti-Objective + MMoE]
-        R5[Ads: GSP Auction\nCTR / CVR / Budget Pacing]
+        R1["Recommendation Systems\nRetrieval → Ranking → Re-rank"]
+        R2["Search: BM25 + Semantic\nHybrid Retrieval"]
+        R3["Fraud Detection\nGraph + Velocity Features"]
+        R4["Feed Ranking\nMulti-Objective + MMoE"]
+        R5["Ads: GSP Auction\nCTR / CVR / Budget Pacing"]
     end
 ```
 
 ---
 
-## The Interview Framework
+## 2. First-Principles Mechanics
 
-**The problem**: candidates who jump straight to model architecture fail design interviews because they answer a different question than what's being asked. The interviewer wants to see systems thinking, not model selection.
-
-**The core insight**: ML design interviews test whether you can translate a vague product goal into a complete, defensible system — not whether you know the latest architecture.
-
-**The mechanics**: seven-step framework applied to every question:
-
-```
-1. Clarify requirements and scope
-   - "Is this for cold-start users or established ones?"
-   - "What's the latency budget — 50ms or 500ms?"
-   - "What does success look like as a business metric?"
-
-2. Frame as an ML problem
-   - What is the label? How is it defined?
-   - Pointwise score, pairwise preference, or sequence?
-
-3. Data sources and collection
-   - What logs exist? What implicit signals are available?
-
-4. Feature engineering
-   - User features, item features, context features, interaction features
-
-5. Model architecture
-   - Justify complexity vs latency vs interpretability
-
-6. Training pipeline
-   - Data splits, loss function, optimization
-
-7. Evaluation and deployment
-   - Offline metrics → online A/B test → monitoring
-```
-
-**What breaks**: this framework becomes a ritual if you recite it without tailoring. Interviewers notice when you give a generic "feature engineering: user features, item features..." without naming concrete signals for the specific product. Name real features for the real system.
-
----
-
-## Recommendation Systems
 
 ### Candidate Generation
 
@@ -95,17 +62,9 @@ flowchart TD
 
 Content-based filtering: represent items by their attributes; find items similar to user's history.
 
-```python
-# Item similarity via TF-IDF on descriptions
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
 
-tfidf = TfidfVectorizer()
-item_matrix = tfidf.fit_transform(item_descriptions)
-# For a target item i, retrieve k nearest neighbors
-similarities = cosine_similarity(item_matrix[i], item_matrix).flatten()
-top_k = similarities.argsort()[-100:][::-1]
-```
+The runnable pattern is in section 4.
+
 
 Collaborative filtering: two-tower model learns user and item embeddings; retrieve via approximate nearest neighbor (FAISS, ScaNN).
 
@@ -299,7 +258,6 @@ Contextual bandits (LinUCB): use context (user features) to decide exploration. 
 
 ---
 
-## Search System Design
 
 ### Keyword vs Semantic Search
 
@@ -373,7 +331,6 @@ serving_log = {
 
 ---
 
-## Fraud Detection
 
 ### The Core Challenge
 
@@ -466,7 +423,6 @@ Real-time pipeline: events flow through Kafka -> feature computation -> GNN scor
 
 ---
 
-## Feed Ranking
 
 ### Multi-Objective Optimization
 
@@ -568,7 +524,6 @@ def mmr_rerank(scored_items, item_embeddings, lambda_=0.5, k=20):
 
 ---
 
-## Ads Ranking
 
 ### GSP Auction Mechanics
 
@@ -730,7 +685,7 @@ class BudgetPacer:
 
 ---
 
-## Latency Constraints
+### Latency Constraints
 
 **The problem**: production ML systems have hard latency budgets. An ads system must return a ranked list in <50ms from request receipt. A 200ms ranking model that achieves +2% CTR may actually reduce revenue because slower page loads reduce click rate by 5%.
 
@@ -771,7 +726,6 @@ Optimization techniques:
 
 ---
 
-## Case Studies
 
 ### Airbnb Search Ranking
 
@@ -805,7 +759,7 @@ Optimization techniques:
 
 ---
 
-## Offline vs Online Metrics Alignment
+### Offline vs Online Metrics Alignment
 
 **The problem**: models that improve offline metrics (AUC, NDCG, PR-AUC) often do not improve online business metrics (CTR, revenue, session length). Teams spend months optimizing a model that launches and shows no improvement.
 
@@ -825,7 +779,73 @@ When offline and online diverge: investigate position bias in offline data, chec
 
 **What breaks**: A/B tests have minimum detectable effect sizes. A 0.1% revenue improvement requires millions of users to detect at 95% confidence. Teams run underpowered experiments, see "no significant difference," and ship anyway — accumulating many small errors that compound over time.
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+Take the smallest numeric case named in the mechanics and evaluate one step by hand before trusting a library call. The formulas above are the ones to plug in. If a symbol is a probability, keep it inside $(0, 1)$ and clip only at $10^{-8}$ when a log is required.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+# Item similarity via TF-IDF on descriptions
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+
+tfidf = TfidfVectorizer()
+item_matrix = tfidf.fit_transform(item_descriptions)
+# For a target item i, retrieve k nearest neighbors
+similarities = cosine_similarity(item_matrix[i], item_matrix).flatten()
+top_k = similarities.argsort()[-100:][::-1]
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### The Interview Framework
+
+**The problem**: candidates who jump straight to model architecture fail design interviews because they answer a different question than what's being asked. The interviewer wants to see systems thinking, not model selection.
+
+**The core insight**: ML design interviews test whether you can translate a vague product goal into a complete, defensible system — not whether you know the latest architecture.
+
+**The mechanics**: seven-step framework applied to every question:
+
+```
+1. Clarify requirements and scope
+   - "Is this for cold-start users or established ones?"
+   - "What's the latency budget — 50ms or 500ms?"
+   - "What does success look like as a business metric?"
+
+2. Frame as an ML problem
+   - What is the label? How is it defined?
+   - Pointwise score, pairwise preference, or sequence?
+
+3. Data sources and collection
+   - What logs exist? What implicit signals are available?
+
+4. Feature engineering
+   - User features, item features, context features, interaction features
+
+5. Model architecture
+   - Justify complexity vs latency vs interpretability
+
+6. Training pipeline
+   - Data splits, loss function, optimization
+
+7. Evaluation and deployment
+   - Offline metrics → online A/B test → monitoring
+```
+
+**What breaks**: this framework becomes a ritual if you recite it without tailoring. Interviewers notice when you give a generic "feature engineering: user features, item features..." without naming concrete signals for the specific product. Name real features for the real system.
+
+---
+
 
 ### Q: Why do you need both candidate generation and ranking? [Medium]
 A: Candidate generation optimizes for high recall and fast latency over a massive catalog (e.g. millions of items in <10ms via FAISS). Ranking optimizes for high precision over a small candidate set (e.g. 500 items) using a heavier, more complex model (Wide & Deep, XGBoost) that would be computationally impossible to run on the entire catalog.
@@ -844,7 +864,7 @@ A: There's an offline-online metric divergence. Common causes:
 
 ---
 
-## Flashcards
+### Flashcards
 
 **What are the seven steps of the ML design interview framework?** #flashcard
 1) Clarify requirements, 2) frame as an ML problem, 3) data sources, 4) feature engineering, 5) model architecture, 6) training pipeline, 7) evaluation and deployment.
@@ -899,3 +919,12 @@ Completion rate is passive (doesn't require deliberate action) and harder to gam
 
 **Why do offline metric improvements (AUC, NDCG) sometimes fail to move online business metrics?** #flashcard
 Offline metrics measure fit to historical (possibly position-biased, unrepresentative) data; online metrics measure live user behavior. Divergence signals position bias in offline data, unrepresentative A/B traffic, or training/serving feature mismatch — investigate empirically rather than assuming offline gains transfer.
+
+## 7. Takeaways & Connections
+
+- Machine Learning Design Interview is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `15-system-design/01-design-interview-framework.md`.

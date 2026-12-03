@@ -1,144 +1,156 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** A minute-by-minute pacing rubric for a 45-minute system-design round. Interviewers fail SDE-3 candidates on *pacing and depth allocation* far more often than on missing knowledge — you run out of time in the requirements weeds and never reach the deep dive where the senior signal lives.
->
-> **The five phases (45 min):**
-> - **0–5 Scope & requirements** — bound the problem, don't design yet.
-> - **5–10 Estimation** — one number that drives one architecture decision.
-> - **10–20 High-level design** — the boxes, the happy path, end to end.
-> - **20–35 Deep dive** — the 15 minutes that decide your level.
-> - **35–45 Bottlenecks, tradeoffs, wrap** — you volunteer the weaknesses.
->
-> **Key takeaway:** Budget deliberately. If you're still gathering requirements at minute 12, you will not pass. The deep dive is where E5 vs E6 is decided — protect it.
+---
+module: "System Design / Interview Templates"
+topic: "45-Minute Interview Walkthrough"
+subtopic: "Phase-by-phase pacing rubric with a minute-by-minute photo-app trace"
+prerequisites: ["../01-frameworks/01-hld-template.md", "03-mock-interview-problems.md"]
+difficulty: "advanced"
+tags: ["interview", "pacing", "timing", "sde-3", "deep-dive"]
+status: "unread"
+---
 
----
-module: 07-interview-templates
-topic: 45-Minute Interview Walkthrough
-status: unread
-tags: [07-interview-templates, interview, pacing, timing, sde-3]
----
 # The 45-Minute Walkthrough
 
-> **The most common SDE-3 failure isn't a wrong answer — it's spending 20 minutes on requirements and 3 minutes on the deep dive. Depth allocation is a skill. Rehearse the clock.**
+```mermaid
+flowchart LR
+    A["0-5 Scope"] --> B["5-10 Estimate"] --> C["10-20 HLD"] --> D["20-35 Deep dive"] --> E["35-45 Wrap"]
+```
 
----
+## 1. The Problem & Intuition
 
-## The Clock at a Glance
+The most common senior-level failure is not a wrong answer; it is spending 20 minutes on requirements and 3 on the deep dive. Interviewers fail candidates on pacing and depth allocation far more often than on missing knowledge, because the senior signal lives in the deep dive and you never reach it. Depth allocation is a skill; rehearse the clock.
 
-| Time | Phase | What you produce | What you must NOT do |
+## 2. First-Principles Mechanics
+
+| Time | Phase | You produce | You must not |
 |---|---|---|---|
-| **0–5** | Scope & requirements | Functional + non-functional reqs, one clear scope cut | Start drawing architecture |
-| **5–10** | Estimation | 2–3 numbers, each tied to a decision | Estimate for its own sake |
-| **10–20** | High-level design | End-to-end happy path, labeled boxes | Optimize prematurely |
-| **20–35** | Deep dive | 1–2 components in real depth | Stay shallow across everything |
-| **35–45** | Bottlenecks & wrap | SPOFs, tradeoffs, "what I'd do with more time" | Discover a fatal flaw with 1 min left |
+| 0-5 | Scope and requirements | Functional and non-functional requirements, one scope cut | Start drawing architecture |
+| 5-10 | Estimation | 2-3 numbers, each tied to a decision | Estimate for its own sake |
+| 10-20 | High-level design | End-to-end happy path, labeled boxes | Optimize prematurely |
+| 20-35 | Deep dive | 1-2 components in real depth | Stay shallow across everything |
+| 35-45 | Bottlenecks and wrap | SPOFs, trade-offs, "with more time" | Discover a fatal flaw with 1 minute left |
 
----
+### 0-5: Scope and requirements
 
-## 0–5 min — Scope & Requirements
+Agree on what before how, aloud.
+- Functional: 3-5 core operations ("post a tweet, view a feed, follow a user"; park DMs, ads, search explicitly).
+- Non-functional, only those that change the design: scale, latency, consistency, availability ("feed under 200 ms, eventual consistency OK, read-heavy 100:1").
+- One scope cut: name what you exclude and why.
+- Pacing trap: over-clarifying. Ask 3-4 sharp questions, state assumptions ("100M DAU, read-heavy; correct me if off").
+- Transition: "That's my scope. Let me size it before I design."
 
-**Goal:** agree on *what* you're building before *how*. Bound it out loud.
+### 5-10: Estimation
 
-- **Functional:** the 3–5 core operations. ("Post a tweet, view a feed, follow a user." Not: DMs, ads, search — explicitly park those.)
-- **Non-functional:** the ones that actually change the design — scale, latency target, consistency needs, availability. ("Feed loads < 200ms, eventual consistency OK, read-heavy 100:1.")
-- **One scope cut:** name what you're *excluding* and why. This shows judgment and buys you time.
+Numbers must drive a decision.
+- Traffic: DAU to QPS (average, then 3-5x peak); read:write ratio.
+- Storage: item size x volume x time x replication; land on per year.
+- A bottleneck number if relevant (video egress).
+- Every number ends in "therefore": "230 writes/s average but 1,150/s peak, therefore one primary is fine and I don't need sharding yet"; "36 PB/year, therefore cold data tiers to object storage."
+- Pacing trap: six numbers. Two or three that each unlock a choice.
+- Transition: "So the design handles ~1k writes/s peak and tiers storage. Here's the architecture."
 
-> **Pacing trap:** the biggest time sink is over-clarifying. Ask 3–4 sharp questions, state your assumptions, and move. "I'll assume 100M DAU and read-heavy; correct me if that's off."
+### 10-20: High-level design
 
-**Say this to transition:** *"That's my scope. Let me size it before I design."*
+Client, load balancer, services, data stores; then walk one request end to end.
+- Start simple and correct; a working monolith-ish diagram beats a half-drawn microservices mesh.
+- Label arrows with what flows and why (sync/async, protocol).
+- Cover write and read paths; most designs live or die on the read path.
+- Name each data store with a one-line reason.
+- Pacing trap: adding Kafka, CDN, and 4 caches before the basic flow exists.
+- Transition: "That's the flow. The interesting part is [X]; let me go deep there." Let the interviewer redirect.
 
----
+### 20-35: The deep dive (decides your level)
 
-## 5–10 min — Estimation
+Fifteen minutes, a third of the interview. Pick where the hard problem lives: the consistency hotspot (booking, payment, counter), the scale bottleneck (fan-out, hot key, celebrity), or the data model that makes or breaks the query. For the component, hit the SDE-3 checklist:
+1. The specific mechanism ("cache-aside, 30 s TTL + jitter, single-flight on miss", not "use a cache").
+2. The failure mode and how you detect and handle it.
+3. The quantified trade-off ("one extra DB round trip per key per TTL; acceptable because...").
+4. The rejected alternative ("write-through doubled write latency").
 
-**Goal:** produce numbers that *drive a decision*, not numbers for a table.
+This is the line between mid-level and senior: breadth ("I'd also add monitoring, a CDN...") is hedging; depth on the one hard thing is the signal. If the interviewer is quiet: "There are two hard parts, [A] and [B]. Which would you like deeper?"
 
-- **Traffic:** DAU → QPS (average, then ×3–5 peak). Read:write ratio.
-- **Storage:** per-item size × volume × time × replication factor. Land on a per-year figure.
-- **Bandwidth or a bottleneck number** if relevant (e.g., video egress).
+### 35-45: Bottlenecks, trade-offs, wrap
 
-Each number must end in *"...therefore..."*:
-- "230 writes/s avg but 1,150/s peak, **therefore** a single primary is fine and I don't need sharding yet."
-- "36 PB/year, **therefore** cold data tiers to object storage — it can't all live on SSD."
+- Volunteer the SPOF ("the coordinator is my single point of failure; HA with tested failover").
+- Name the bottleneck at 10x scale and how you would address it.
+- State one conscious trade-off and the condition to flip it ("eventual consistency; for financial data I'd use quorum reads and eat the latency").
+- "With more time I'd..." 2-3 items.
+- Pacing trap: a fatal flaw at minute 44. Do a "does the happy path work end to end?" pass near minute 33.
 
-> **Pacing trap:** don't derive six numbers. Two or three that each unlock an architecture choice. If a number doesn't change your design, don't compute it.
+### Tier-specific timing
 
-**Say this to transition:** *"So the design has to handle ~1k writes/s peak and tier storage. Here's the architecture."*
+- **Easy** (URL shortener, rate limiter): little architecture to draw, so spend more of the deep-dive budget on scale and edge cases.
+- **Medium** (Instagram, WhatsApp): the fan-out, feed, or delivery mechanism is the deep dive.
+- **Hard** (payments, stock exchange, Ticketmaster): you may not finish the HLD, which is expected; go deep on the consistency-critical path early.
 
----
+## 3. Worked Numerical / Trace Example
 
-## 10–20 min — High-Level Design
+Minute-by-minute for "Design a photo-sharing app" (see [instagram](../../05-hld-problems/02-medium/instagram.md) for the full design).
 
-**Goal:** a labeled, end-to-end happy path. Client → load balancer → services → data stores. Draw it, then *walk one request through it start to finish*.
-
-- Start simple and correct. A working monolith-ish diagram beats a half-drawn microservices mesh.
-- Label every arrow with what flows and why (sync/async, protocol).
-- Cover the write path AND the read path — most designs live or die on the read path.
-- Name your data store choices *with a one-line reason* as you place them.
-
-> **Pacing trap:** premature optimization. Don't add Kafka, CDN, and 4 caches before the basic flow is on the board. Get it working, then let the deep dive add sophistication.
-
-**Say this to transition:** *"That's the end-to-end flow. The interesting part is [X] — let me go deep there."* — and let the interviewer redirect if they care about a different component.
-
----
-
-## 20–35 min — The Deep Dive (this decides your level)
-
-**Goal:** demonstrate mechanical depth on 1–2 components. This is 15 of your 45 minutes — a third of the interview. Protect it ruthlessly.
-
-Pick the component where the *hard* problem lives — usually:
-- The consistency/concurrency hotspot (booking, payment, counter).
-- The scale bottleneck (feed fan-out, hot key, celebrity problem).
-- The data model that makes or breaks the query pattern.
-
-For your chosen component, hit the SDE-3 checklist:
-1. **The specific mechanism** — not "use a cache" but "cache-aside, 30s TTL + jitter, single-flight on miss."
-2. **The failure mode** — what breaks and how you detect/handle it.
-3. **The tradeoff, quantified** — "this costs one extra DB round trip per key per TTL; acceptable because..."
-4. **The alternative you rejected** — "I considered write-through but the write latency doubled."
-
-> **This is the E5→E6 line.** Breadth ("I'd also add monitoring, and a CDN, and...") is SDE-2 hedging. Depth on the one thing that's actually hard is the senior signal. When in doubt, go **deeper on one thing** rather than **wider across many.**
-
-**Say this if the interviewer is quiet:** *"There are two hard parts here — [A] and [B]. Which would you like me to go deeper on?"*
-
----
-
-## 35–45 min — Bottlenecks, Tradeoffs & Wrap
-
-**Goal:** show you can critique your own design before the interviewer does.
-
-- **Volunteer the SPOF.** "The coordinator is my single point of failure — I'd make it HA with a tested failover." Naming it first is a strong signal.
-- **Name the bottleneck that appears at 10× scale** and how you'd address it.
-- **State one tradeoff you consciously made** and the condition under which you'd flip it. ("I chose eventual consistency; if this were financial data I'd switch to quorum reads and eat the latency.")
-- **"With more time I'd..."** — 2–3 items (monitoring, DR, the scope you cut). Shows you know it's not done.
-
-> **Pacing trap:** discovering a fatal flaw at minute 44. Do a mental "does the happy path actually work end to end?" pass around minute 33 so surprises surface while you still have time to fix them.
-
----
-
-## Failure Modes by Phase (self-diagnosis)
-
-| If you… | You'll be scored as | Fix |
+| Minute | Action | Output |
 |---|---|---|
-| Still clarifying at minute 12 | Can't prioritize | Cap requirements at 5 min, state assumptions, move |
-| Estimate for 10 min with no decisions | Ritualistic, not analytical | Every number ends in "therefore..." |
-| Draw for 20 min, no deep dive | SDE-2 breadth, no depth | Hard-stop the HLD at minute 20 |
-| Stay shallow across 6 components | Hedging | Go deep on 1–2; say "the rest is standard" |
-| Never mention a failure mode | Happy-path-only thinker | Volunteer one SPOF + one bottleneck |
+| 0:00-0:30 | Restate prompt | "Upload photo, follow, view feed." Park DMs, stories, ads |
+| 0:30-4:00 | Ask 3 questions | 100M DAU, read-heavy, feed under 200 ms, eventual consistency OK |
+| 4:00-5:00 | Transition | "That's my scope; let me size it." |
+| 5:00-8:30 | Writes | 100M DAU x 0.2 photos/day = 20M/day / 86,400 = **231/s**; x5 peak = **1,157/s** |
+| 8:30-9:15 | Reads | 50:1: 231 x 50 = **11.6k/s** average, about **58k/s** peak |
+| 9:15-10:00 | Storage | 20M x 1.5 MB = **30 TB/day**; x3 replicas plus thumbnails about 100 TB/day; x365 = **36.5 PB/year**, so tier cold photos to object storage |
+| 10:00-18:00 | HLD | Client, CDN, LB, upload service, object storage, metadata DB, feed service, cache; walk one upload and one feed read |
+| 18:00-20:00 | Choose deep dive | "Feed fan-out is the hard part; let me go deep there." |
+| 20:00-33:00 | Deep dive | Push for normal users, pull for celebrities, cache-aside with jitter, failure when fan-out queue lags, rejected pure push |
+| 33:00-35:00 | Self-check | Does upload to feed work end to end? Fix gaps |
+| 35:00-43:00 | Bottlenecks | SPOF: feed cache cluster; at 10x, shard metadata by user ID; flip to strong reads if consistency required |
+| 43:00-45:00 | Wrap | "With more time: monitoring/SLOs, regional DR, the scope I cut" |
 
----
+Arithmetic check: 20M/86,400 = 231.5; 231.5 x 5 = 1,157; 231.5 x 50 = 11,574; 1,157 x 50 = 57,870; 100 TB x 365 = 36,500 TB = 36.5 PB.
 
-## Tier-Specific Timing Notes
+## 4. Minimal Code / Config / Execution Pattern
 
-- **Easy (URL shortener, rate limiter):** the "design" is quick — spend *more* of the deep-dive budget on scale/edge cases, because there's less architecture to draw.
-- **Medium (Instagram, WhatsApp):** classic split — the fan-out / feed / delivery mechanism is your deep dive.
-- **Hard (payments, stock exchange, ticketmaster):** you may not finish the HLD. That's expected — go deep on the consistency-critical path early; don't try to cover everything.
+Reusable timing template (copy to the top of your whiteboard):
 
----
+```text
+ 0-5   SCOPE      F: ____ ____ ____   NF: scale ____ latency ____ consistency ____
+                  CUT: ________   "That's my scope. Let me size it."
+ 5-10  ESTIMATE   DAU ___ -> avg QPS ___ -> peak ___ ; storage/yr ___
+                  each number ends "therefore ____"
+10-20  HLD        Client > LB > services > stores ; write path ; read path
+                  "Interesting part is ____; going deep."
+20-35  DEEP DIVE  mechanism / failure mode / quantified trade-off / rejected alt
+35-45  WRAP       SPOF ____  10x bottleneck ____  flip condition ____  more time: ____
+```
 
-## Applied In
+## 5. Failure Modes, Tradeoffs & Reality
 
-- [HLD Template](../01-frameworks/01-hld-template.md) — the section-by-section structure to fill in each phase
-- [Mock Interview Problems](./03-mock-interview-problems.md) — run these against this clock with a real timer
-- [SDE-3 Rapid-Recall Bank](./05-sde3-rapid-recall-bank.md) — the deep-dive interrupts you'll face in the 20–35 window
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Still clarifying at minute 12 | Scored as unable to prioritize | Over-asking | Cap at 5 minutes, state assumptions |
+| 10 minutes of estimation, no decisions | Ritualistic, not analytical | Numbers without conclusions | Every number ends in "therefore" |
+| 20 minutes drawing, no deep dive | Breadth only | No hard stop | Hard-stop HLD at minute 20 |
+| Shallow across 6 components | Reads as hedging | Fear of picking | Go deep on 1-2; "the rest is standard" |
+| No failure modes mentioned | Happy-path thinker | Did not self-critique | Volunteer one SPOF and one bottleneck |
+| Flaw found at minute 44 | No time to fix | No mid-point check | Self-check around minute 33 |
+
+What breaks first in practice: the transition at minute 10 and minute 20. Candidates keep refining the current phase because it feels safe. Put a visible clock mark and move on even if the phase feels unfinished.
+
+## 6. Interview Angles
+
+**[Easy] How should you split 45 minutes?**
+5 scope, 5 estimation, 10 HLD, 15 deep dive, 10 bottlenecks and wrap.
+**Cross-questions to expect:** What do you cut if you are behind? When do you skip estimation?
+**Trap:** Giving equal time to every phase.
+
+**[Medium] The interviewer is silent after your HLD. What do you do?**
+Do not fill time with breadth. Say "there are two hard parts, A and B; which would you like deeper?" or pick the one with the consistency or scale hotspot.
+**Cross-questions to expect:** How do you choose between them? What if they pick your weaker area?
+**Trap:** Adding more boxes.
+
+**[Hard] It is a hard-tier problem (payments, stock exchange) and you are at minute 25 with the HLD half done. What now?**
+Stop broadening; commit to the consistency-critical path (idempotency, ordering, atomic state transitions), say what you are deferring, and cover it as "with more time". See [payment system](../../05-hld-problems/03-hard/payment-system.md) and [stock exchange](../../05-hld-problems/03-hard/stock-exchange.md).
+**Cross-questions to expect:** What invariant must never break? How do you prove it?
+**Trap:** Trying to finish the diagram.
+
+## 7. Takeaways & Connections
+
+- Five phases: 0-5, 5-10, 10-20, 20-35, 35-45; protect the 15-minute deep dive.
+- Numbers must produce decisions; depth on one hard thing beats breadth.
+- Volunteer SPOFs and flip conditions before being asked.
+- Related: [HLD template](../01-frameworks/01-hld-template.md), [Mock Interview Problems](./03-mock-interview-problems.md), [SDE-3 Rapid-Recall Bank](./05-sde3-rapid-recall-bank.md), [capacity estimation](../02-cheat-sheets/02-capacity-estimation.md), [HLD methodology playbook](../../05-hld-problems/00-methodology/07-interview-playbook.md).

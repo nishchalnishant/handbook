@@ -1,3 +1,13 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Design Patterns"
+subtopic: "Creational"
+tags: ["06-lld", "system-design", "design-patterns"]
+status: "unread"
+---
+
+# Singleton Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -13,14 +23,6 @@
 >
 > **Key takeaway:** If asked to implement a Singleton in a Java interview, you must know how to write the double-checked locking version and explain why `volatile` is required (prevents instruction reordering).
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Creational
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
-# Singleton Pattern
 
 > 🔵 **Java idiom:** Python leans on module-level state or a metaclass; Java's interview-expected forms are (1) **double-checked locking** — `private static volatile Instance instance;` with a null-check outside and inside a `synchronized` block (`volatile` is mandatory to stop instruction-reordering handing out a half-constructed object), (2) the **enum singleton** (`enum Singleton { INSTANCE; }`) — Bloch's preferred form, thread-safe and serialization-proof for free, and (3) the **static holder idiom** (lazy init via a nested `static` class, no locking). **Interview gotcha:** be ready to explain *why* `volatile` is required and that plain `synchronized getInstance()` works but serializes every call. Note it's often an anti-pattern (global state, hard to test) — Spring-managed beans are the real-world substitute.
 

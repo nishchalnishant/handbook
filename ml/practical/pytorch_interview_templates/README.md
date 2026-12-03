@@ -1,3 +1,12 @@
+---
+module: "Practical"
+topic: "README"
+subtopic: "Reference notes"
+difficulty: "intermediate"
+tags: [ml]
+status: "unread"
+---
+
 # PyTorch Interview Templates
 
 30 self-contained, runnable Python templates covering interview-scoped deep learning architectures, for AI Engineer (SDE-2) coding rounds.

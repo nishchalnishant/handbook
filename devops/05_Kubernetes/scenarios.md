@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Kubernetes"
+subtopic: "Scenarios"
+status: unread
+---
 # Content from k8_troubleshooting_interview.pdf
 
 ```

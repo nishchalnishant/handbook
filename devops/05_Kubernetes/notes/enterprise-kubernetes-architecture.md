@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Kubernetes"
+subtopic: "Enterprise Kubernetes Architecture"
+status: unread
+---
 # Enterprise Kubernetes Architecture & Fleet Management
 
 ```

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Git and Version Control"
+subtopic: "Notes"
+status: unread
+---
 # Git — Deep Theory & Internals
 
 ```

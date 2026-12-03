@@ -1,327 +1,282 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Load balancers in depth — from Layer 4/7 basics through consistent hashing, global server load balancing (GSLB), and high-availability LB setups.
->
-> **Key topics:**
-> - **L4 vs L7** — what each can and can't route on
-> - **Routing algorithms** — round robin, least connections, IP hash, consistent hashing
-> - **Consistent hashing** — how to minimize cache invalidation when servers are added/removed
-> - **Health checks** — active vs passive, how failover works
-> - **Session affinity** — when you need it and why Redis is better
-> - **GSLB** — routing users to the geographically closest data center
-> - **LB high availability** — active-passive via VRRP/floating IP, active-active
->
-> **Key takeaway:** For most systems: L7 LB (Nginx/ALB/Envoy) in front, consistent hashing when you need sticky-without-coupling, GSLB at the edge. The LB itself is never a SPOF in a real production deployment.
+---
+module: "System Design / Building Blocks"
+topic: "Load Balancers"
+subtopic: "L4 vs L7, routing algorithms, health checks, session affinity, GSLB, LB high availability"
+prerequisites: ["../../01-foundations/02-hardware-and-networking/02-networking.md"]
+difficulty: "intermediate"
+tags: ["load-balancer", "l4-l7", "consistent-hashing", "gslb", "high-availability", "networking"]
+status: "unread"
+---
 
----
-module: 02-building-blocks
-status: unread
-tags: [02-building-blocks, system-design, networking]
----
 # Load Balancers
 
----
-
-## Why Load Balancers Exist
-
-A single server has a ceiling: bounded CPU, bounded RAM, bounded network bandwidth. When traffic exceeds what one machine can handle, you add more machines. A load balancer (LB) distributes incoming requests across a fleet of backend servers, ensuring no single server is the bottleneck.
-
-Secondary benefits:
-- **High availability:** If one server dies, the LB routes around it.
-- **Rolling deploys:** Take servers out of rotation one-at-a-time to deploy without downtime.
-- **SSL termination:** Decrypt TLS at the LB edge; backends communicate over plain HTTP internally.
-
----
-
-## Layer 4 vs Layer 7
-
-Load balancers operate at different layers of the network stack. The layer determines what information they can inspect to make routing decisions.
-
-### Layer 4 (Transport Layer)
-
-Routing decision is based only on **IP address + TCP/UDP port**. The LB never opens the packet to read the HTTP payload.
-
-```
-Client IP: 1.2.3.4, Port: 443
-→ LB reads: destination IP + port only
-→ Routes to Backend A (no knowledge of URL, headers, cookies)
+```mermaid
+flowchart LR
+    U["Users"] -->|"DNS / Anycast"| G["GSLB"]
+    G --> V["VIP (keepalived / VRRP)"]
+    V --> LB1["LB Active (L7)"]
+    V -.->|"failover ~1-2s"| LB2["LB Standby (L7)"]
+    LB1 -->|"health-checked"| B1["Backend 1"]
+    LB1 --> B2["Backend 2"]
+    LB1 --> B3["Backend N"]
 ```
 
-- **Speed:** Very fast. The LB acts as a transparent TCP proxy.
-- **Limitation:** Can't route `/images` to one server farm and `/api` to another. Can't inspect cookies for session affinity.
-- **Use cases:** Raw TCP throughput, database proxies (PgBouncer), UDP (DNS).
+## 1. The Problem & Intuition
 
-### Layer 7 (Application Layer)
+A single server has a hard ceiling on CPU, RAM and network bandwidth. When peak traffic exceeds that ceiling you add machines, but now clients need one address to call and something has to decide which machine gets each request. That something is the load balancer (LB). Three benefits follow from this one job:
 
-Routing decision is based on **HTTP content** — URL path, Host header, query parameters, cookies, request body.
+- **Capacity:** no single backend is the bottleneck.
+- **Availability:** a dead backend is routed around instead of causing an outage.
+- **Operability:** you can take servers out of rotation one at a time for rolling deploys, and terminate TLS once at the edge so backends speak plain HTTP internally.
 
-```
-GET /videos/abc123
-→ LB reads HTTP headers
-→ Routes to Video Service (not User Service)
+The naive plan, DNS round robin across backend IPs, fails quickly. DNS cannot see health, so clients keep resolving to dead servers until TTLs expire. It cannot weigh load, so one heavy request pins a server while others idle. It also cannot inspect URLs, so `/videos` and `/api` cannot go to different fleets. The LB is the component that adds health awareness, load awareness and content awareness, and it then raises the next question: if every request flows through it, what happens when the LB itself dies? Most of this lesson answers those two questions: how to choose a backend, and how to keep the chooser alive.
 
-GET /api/users/me (Cookie: session=xyz)
-→ LB routes to the server that owns session xyz
-```
+## 2. First-Principles Mechanics
 
-- **Speed:** Slightly slower — the LB must parse HTTP. In practice the difference is microseconds.
-- **Capabilities:** Content-based routing, SSL termination, WebSocket upgrades, header manipulation, canary routing (send 1% of `/checkout` traffic to v2).
-- **Use cases:** Every modern web application. AWS ALB, Nginx, HAProxy, Envoy are all L7.
+### Layer 4 vs Layer 7
+
+The layer determines what the LB can see when it routes.
+
+An **L4 LB** routes on IP and TCP/UDP port only. It never parses the payload, so it behaves like a fast transparent TCP proxy. It cannot route by path, read cookies, or retry an HTTP request. It suits raw TCP throughput, database proxies (PgBouncer), UDP (DNS), and long-lived connections such as WebSockets.
+
+An **L7 LB** parses HTTP, so it can route on URL path, Host header, query, cookies and body. It can terminate TLS, upgrade WebSockets, rewrite headers, and send 1% of `/checkout` traffic to v2 (canary). The cost is a terminated and re-originated connection, which is microseconds of extra latency per request. AWS ALB, Nginx, HAProxy and Envoy are L7.
 
 | | L4 | L7 |
 |---|---|---|
 | Routing basis | IP + port | URL, headers, cookies, body |
-| SSL termination | No (pass-through) | Yes |
+| TLS termination | No (pass-through) | Yes |
 | Content-based routing | No | Yes |
 | Speed | Faster | Slightly slower |
-| Use case | TCP/UDP, DB proxies | HTTP microservices, APIs |
+| Typical use | TCP/UDP, DB proxies, WebSockets | HTTP microservices, APIs |
 
----
+A common production stack is L4 in front and L7 behind: an NLB spreads connections across a fleet of Envoy or Nginx instances that do the smart routing. See [Reverse Proxy](02-reverse-proxy.md) for the L7 side.
 
-## Routing Algorithms
+### Routing algorithms
 
-### Round Robin
+| Situation | Algorithm | Why |
+|---|---|---|
+| Homogeneous fleet, uniform short requests | Round robin | Simplest; uniform when requests cost the same |
+| Mixed server capacities | Weighted round robin | Weight 3 gets 3x the traffic of weight 1 |
+| Long-lived or variable-cost requests | Least connections | A server stuck on a 10 s upload stops receiving new work |
+| Same, but with latency awareness | Least response time | Fewest connections and fastest responder |
+| Affinity with an immutable fleet | IP hash: `hash(client_ip) % N` | Same client, same backend, no cookie |
+| Elastic fleet or cache pool | Consistent hashing | Adding or removing a node moves only about 1/N of keys |
 
-Requests are distributed sequentially: server 1, 2, 3, 1, 2, 3...
+Round robin ignores request weight: a server grinding a 10 s upload gets the next request at the same moment as one that finished in 5 ms. Least connections fixes this at the price of tracking per-backend connection counts. IP hash looks tidy until N changes, because `% N` then remaps almost every client.
 
-- Simple, uniform when all servers are identical.
-- Problem: doesn't account for varying request weight. A server handling a 10s video upload gets the next request at the same time as one that finished in 5ms.
+### Consistent hashing
 
-### Weighted Round Robin
+Place both servers and keys on a ring from 0 to 2^32 - 1. A key is served by the first server clockwise from its hash. Adding server D between B and C migrates only the keys between B and D from C to D, and every other key stays put. To avoid hot spots when servers hash unevenly or differ in capacity, each physical server owns many virtual nodes, so a 2x-capacity server gets 2x virtual nodes and about 2x the keys. Cassandra's token ring, DynamoDB partitioning, Memcached client libraries and CDN edge selection all use this. The full treatment is in [Consistent Hashing](../03-data-partitioning/03-consistent-hashing.md).
 
-Each server gets a weight. A server with weight 3 receives 3× more traffic than a weight-1 server.
+### Health checks
 
-Use case: mixed-capacity fleet (some servers have more CPU).
+The LB must know who is alive before routing.
 
-### Least Connections
+- **Active checks:** the LB probes every backend on a schedule, either an L4 TCP connect or an L7 `GET /health` expecting 200. Typical thresholds are `interval=5s, timeout=3s, unhealthy_threshold=3, healthy_threshold=2`. Three consecutive failures mark a backend unhealthy, and two consecutive successes restore it.
+- **Passive checks:** the LB watches real traffic and ejects a backend when its 5xx rate or latency exceeds a threshold. This costs no probe traffic and catches problems a shallow `/health` misses.
 
-New request goes to the server with the fewest active connections currently.
+Use both. Active checks find dead servers with no traffic, and passive checks find sick servers under real load.
 
-- Better than round robin for variable-duration requests.
-- Requires the LB to track connection count per backend — small overhead.
+### Session affinity
 
-### Least Response Time
+Stateful apps that keep sessions in local memory break when the next request lands elsewhere. Cookie affinity (the LB sets `AWSALB` or `SERVERID`) pins a client to one backend, but it couples client state to a physical server and loses the session when that server dies. The preferred fix is to externalize session state in Redis so any backend can serve any request and the LB stays stateless. Sticky sessions are a band-aid for stateful servers.
 
-Combines least connections with response time — routes to the server that is both least loaded and fastest.
+### Global server load balancing (GSLB)
 
-### IP Hash
+GSLB spreads traffic across data centers in different regions.
 
-`shard = hash(client_ip) % num_backends`
+- **DNS-based:** latency-based or geolocation DNS (Route 53, Cloudflare, Akamai) returns the IP of the nearest or healthiest DC. Failover is bounded by the DNS TTL (usually 30 to 300 s), so it is not instant.
+- **Anycast:** several DCs announce the same IP prefix via BGP and the network routes each client to the topologically nearest one. A failed DC withdraws its route, and BGP re-converges in tens of seconds with no TTL problem. Cloudflare, Google (8.8.8.8) and Fastly use it.
 
-Same IP always maps to the same backend. Provides basic session affinity without a cookie.
+In both cases GSLB health-checks each DC continuously and stops returning (DNS) or announcing (BGP) an unhealthy one.
 
-- Problem: if you add/remove a server, `num_backends` changes and every client remaps. Causes cache misses and session loss.
-- **Consistent hashing** solves this.
+### LB high availability
 
----
+- **Active-passive:** two LBs share a virtual IP (VIP). The active owns it, the passive watches heartbeats, and on failure the passive claims the VIP via VRRP/keepalived within about 1 to 2 s.
+- **Active-active:** both LBs serve behind anycast or DNS round robin. This gives higher throughput, but connection tables and rate-limit counters need shared state (for example Redis) or the L7 LBs must be stateless.
+- **Cloud managed LBs:** ALB, GCP Load Balancing and Azure LB are distributed across AZs by the provider. No VRRP is needed, and certificates and scaling are handled for you.
 
-## Consistent Hashing
+Per-user or per-key throttling at this tier is covered in [Rate Limiting](../02-performance/02-rate-limiting.md).
 
-Standard hash-based routing maps `hash(key) % N` — changing N remaps ~all keys. Consistent hashing minimizes remapping: adding/removing one node moves only ~1/N of the keys.
+## 3. Worked Numerical / Trace Example
 
-### How It Works
+**Sizing a backend fleet.** Peak traffic is 50,000 RPS, and one backend sustains 2,000 RPS at saturation. Run at 70% utilization to leave headroom:
 
-Place both servers and keys on a virtual ring (0 to 2³²-1). A key is served by the first server clockwise from its hash position.
-
+```text
+usable per backend = 2000 * 0.70 = 1400 RPS
+backends = ceil(50000 / 1400) = ceil(35.7) = 36
+add N+1 spare for a failure/deploy: 37
 ```
-Ring (0 → 2³²):
-       0
-      /|\
-Server A  Server C
-    |         |
-Server B  (new key K lands here → routes to C)
+
+**Why modulo hashing is a trap for a cache pool.** Say the 36 backends become 37 because autoscaling adds one. With `hash(key) % N`, a key stays only if `h mod 36 == h mod 37`. Over one period of 36 * 37 values that holds for exactly 36 of 1,332 values, which is 1/37. So 36/37 = 97.3% of keys remap, and your cache hit rate collapses to about 3% while the pool refills. With consistent hashing the new node takes only its arc of the ring, which is about 1/37 = 2.7% of the keys. The other 97.3% still hit their warm node.
+
+**Health-check trace** (interval 5 s, unhealthy threshold 3):
+
+```text
+t=0s   probe OK
+t=5s   probe fails (1/3)   -> still in rotation
+t=10s  probe fails (2/3)   -> still in rotation
+t=15s  probe fails (3/3)   -> marked unhealthy, removed
+Worst-case detection window ~ 3 * 5s = 15s (+ up to 3s probe timeout)
 ```
 
-**Adding a server D between B and C:** Only keys between B and D migrate from C to D. All other keys are unaffected.
+During those up-to-15 s some requests hit the dead node, so L7 LBs also retry idempotent requests on another backend (see [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md)).
 
-**Real production use:** Memcached client libraries, DynamoDB partitioning, Cassandra token ring, CDN edge node selection.
+## 4. Minimal Code / Config / Execution Pattern
 
-**Virtual nodes:** To avoid hot spots when servers have different capacities or hash poorly, each physical server is represented by multiple virtual nodes on the ring. A server with 2× capacity gets 2× virtual nodes → receives ~2× the keys.
+**Nginx (L7, least connections, passive and TLS):**
+
+```nginx
+upstream api_backend {
+    least_conn;
+    server 10.0.1.11:8080 weight=3 max_fails=3 fail_timeout=15s;
+    server 10.0.1.12:8080 weight=1 max_fails=3 fail_timeout=15s;
+    server 10.0.1.13:8080 backup;
+    keepalive 64;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name api.example.com;
+    ssl_certificate     /etc/ssl/api.crt;
+    ssl_certificate_key /etc/ssl/api.key;
+
+    location /videos/ { proxy_pass http://video_backend; }
+    location /        {
+        proxy_pass http://api_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_next_upstream error timeout http_502 http_503;
+    }
+}
+```
+
+**HAProxy (active health checks and HA pair with keepalived):**
+
+```text
+frontend https_in
+    bind *:443 ssl crt /etc/ssl/api.pem
+    default_backend api
+
+backend api
+    balance leastconn
+    option httpchk GET /health
+    http-check expect status 200
+    default-server inter 5s fall 3 rise 2 maxconn 500
+    server a 10.0.1.11:8080 check
+    server b 10.0.1.12:8080 check
+```
+
+```text
+vrrp_instance VI_1 {
+    state MASTER            # BACKUP on the standby
+    interface eth0
+    virtual_router_id 51
+    priority 100            # 90 on the standby
+    virtual_ipaddress { 10.0.0.1 }
+}
+```
+
+**Envoy cluster (outlier detection is the passive check):**
+
+```yaml
+clusters:
+- name: api
+  type: STRICT_DNS
+  lb_policy: LEAST_REQUEST
+  health_checks:
+  - timeout: 3s
+    interval: 5s
+    unhealthy_threshold: 3
+    healthy_threshold: 2
+    http_health_check: { path: /health }
+  outlier_detection:
+    consecutive_5xx: 5
+    base_ejection_time: 30s
+```
+
+**Consistent hash ring with virtual nodes (Python):**
 
 ```python
+import bisect
 import hashlib
+
 
 class ConsistentHashRing:
     def __init__(self, nodes, vnodes_per_node=150):
         self.ring = {}
-        self.sorted_keys = []
         for node in nodes:
             for i in range(vnodes_per_node):
-                key = self._hash(f"{node}:{i}")
-                self.ring[key] = node
-        self.sorted_keys = sorted(self.ring.keys())
+                self.ring[self._hash(f"{node}:{i}")] = node
+        self.sorted_keys = sorted(self.ring)
 
-    def _hash(self, key):
+    @staticmethod
+    def _hash(key):
         return int(hashlib.md5(key.encode()).hexdigest(), 16)
 
     def get_node(self, key):
         h = self._hash(key)
-        for ring_key in self.sorted_keys:
-            if h <= ring_key:
-                return self.ring[ring_key]
-        return self.ring[self.sorted_keys[0]]  # wrap around
+        idx = bisect.bisect_left(self.sorted_keys, h)
+        if idx == len(self.sorted_keys):
+            idx = 0  # wrap around the ring
+        return self.ring[self.sorted_keys[idx]]
 ```
 
----
+The binary search makes lookup O(log V) instead of a linear scan over virtual nodes.
 
-## Session Affinity (Sticky Sessions)
+## 5. Failure Modes, Tradeoffs & Reality
 
-Some stateful applications store session state in server local memory. If a subsequent request hits a different server, the session is gone.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| LB is a SPOF | Total outage when one LB box dies | Single instance | VRRP active-passive, or managed multi-AZ LB, or anycast fleet |
+| Slow but "healthy" backend | p99 spikes, no errors | Health check only sees 200/dead | Request timeouts plus retry, least-connections, passive outlier ejection |
+| Cache miss storm on scale event | Hit rate collapses, DB spikes | `hash % N` remaps about all keys | Consistent hashing with virtual nodes |
+| Sticky-session loss | Users logged out after a deploy or crash | Session in local memory, cookie affinity | Externalize sessions to Redis |
+| Hot backend with IP hash | One server pegged | Many clients behind one NAT IP | Cookie or least-connections instead |
+| Slow GSLB failover | Region down for minutes | DNS TTL caching at resolvers | Lower TTL, or anycast for fast failover |
+| Flapping health | Backend oscillates in/out | Thresholds too tight, `/health` too shallow or too deep | Raise thresholds, separate liveness from readiness |
+| Retry storm | Healthy nodes overload after one dies | Unbounded retries | Retry budget with backoff, circuit breaker |
 
-**Option 1 — Cookie-based affinity:** LB sets a cookie (`AWSALB`, `SERVERID`) on first response. All subsequent requests from the client route to the same backend.
+**What breaks first in practice:** not the algorithm, but the health check. A `/health` that always returns 200 keeps a hung server in rotation, and one that probes the database turns a DB blip into a fleet-wide eviction. The next failure is the retry amplification when a node drops, so pair the LB with a [circuit breaker](../02-performance/03-circuit-breaker.md).
 
-- Breaks if the target server dies: client session lost.
-- Couples client state to a specific physical server.
+## 6. Interview Angles
 
-**Option 2 — Externalize session state (preferred):** Store sessions in Redis. Any server in the pool can serve any request. LB doesn't need to be sticky.
+**[Easy] What is the difference between L4 and L7 load balancers, and when would you use each?**
+L4 routes on IP and port with no payload inspection, so it is the fastest option and suits raw TCP, DB proxies and long-lived connections. L7 routes on URL, headers and cookies, which enables path-based routing, TLS termination and canary releases. Use L7 for web traffic and L4 for non-HTTP traffic or when you want minimal overhead.
 
-```
-Client → LB → Any Server → Redis (session lookup) → response
-```
+**Cross-questions to expect:** Can an L4 LB do sticky sessions? (Only by source-IP hash.) Where does TLS terminate in each? How do you combine them?
 
-This is almost always the right answer. Sticky sessions are a band-aid for stateful servers; external session state makes the fleet horizontally scalable.
+**Trap:** Saying L7 is "much slower." The difference is microseconds. The real tradeoff is CPU and connection state.
 
----
+**[Medium] Why is consistent hashing better than modulo hashing for a cache pool?**
+With `hash % N`, changing N from 36 to 37 remaps about 97% of keys, so cache hit rate falls to near zero until it refills and the database takes the load. Consistent hashing moves only about 1/N of keys, to the new node. Virtual nodes smooth the distribution and let you weight by capacity.
 
-## Health Checks
+**Cross-questions to expect:** How many virtual nodes? What if one key is extremely hot? What happens to the replica set? (See [Consistent Hashing](../03-data-partitioning/03-consistent-hashing.md).)
 
-The LB must know which backends are alive before routing to them.
+**Trap:** Claiming consistent hashing balances load by itself. Without virtual nodes it can be badly skewed, and a hot key stays hot.
 
-### Active Health Checks
+**[Hard] How do you build a load balancer tier with no single point of failure, including across regions?**
+Within a region, run an active-passive pair on a VIP (keepalived/VRRP, 1 to 2 s failover) or use a managed multi-AZ LB. For more throughput, run an active-active L4 tier of anycast or DNS entries over a fleet of stateless L7 proxies. Across regions, use GSLB: DNS-based for fine steering and anycast for fast failover, with per-DC health checks that withdraw an unhealthy region. Keep the proxies stateless so any one can serve any request, and externalize session and rate-limit state.
 
-LB proactively sends periodic requests to every backend:
-- **L4 check:** TCP connect to port 80. If it accepts the connection, the server is up.
-- **L7 check:** HTTP GET `/health`. If response is 200, server is healthy.
+**Cross-questions to expect:** What is the failover time of each layer? How do you prevent a split-brain VIP? What does a regional failover do to capacity in the surviving regions?
 
-```
-LB → GET /health → Backend (every 5s)
-If 3 consecutive failures → mark unhealthy → stop routing
-If 2 consecutive successes → mark healthy → resume routing
-```
+**Trap:** Designing a redundant LB tier but a single GSLB or DNS provider, which just moves the SPOF.
 
-**Configurable thresholds:** `unhealthy_threshold=3, healthy_threshold=2, interval=5s, timeout=3s`
+**[Medium] A backend responds slowly but never errors. What does the LB do?**
+By default nothing, because a 200 keeps it in rotation. Add request timeouts and retry on another backend, use least-connections so a slow node naturally accumulates connections and receives less, and add passive checks that eject or down-weight a node whose latency or error rate crosses a threshold.
 
-### Passive Health Checks
+**Cross-questions to expect:** How do you avoid retrying non-idempotent POSTs? What is the retry budget?
 
-LB monitors actual traffic responses. If a backend returns 5xx errors at >N% rate, it's removed. No extra probe traffic.
+**Trap:** Proposing more frequent active health checks, which do not detect slowness.
 
-Used together with active checks for defense in depth.
+## 7. Takeaways & Connections
 
----
+- An LB adds health, load and content awareness to what DNS cannot see, and it then needs its own HA.
+- Choose L7 for HTTP and L4 for raw TCP and persistent connections. Stack them when scale demands.
+- Least connections for variable work, consistent hashing for elastic or cache fleets, and avoid plain modulo hashing.
+- Combine active and passive health checks, and keep sessions in Redis instead of the LB.
+- GSLB: DNS for steering and anycast for fast failover.
 
-## Global Server Load Balancing (GSLB)
+Related: [Reverse Proxy](02-reverse-proxy.md), [API Gateway](03-api-gateway.md), [Service Discovery](04-service-discovery.md), [CDN](05-cdn.md), [WebSockets & SSE](06-websockets-sse.md), [Rate Limiting](../02-performance/02-rate-limiting.md), [Circuit Breaker](../02-performance/03-circuit-breaker.md), [Consistent Hashing](../03-data-partitioning/03-consistent-hashing.md), [Numbers to Know](../../08-reference/numbers-to-know.md).
 
-GSLB distributes traffic across **data centers in different geographic regions**, routing users to the closest or most available DC.
-
-### DNS-based GSLB
-
-The most common approach: return different IP addresses based on the client's geographic location (via anycast or latency-based DNS).
-
-```
-User in Tokyo → DNS query for api.example.com
-→ GSLB returns IP of Tokyo DC
-
-User in London → DNS query for api.example.com
-→ GSLB returns IP of Frankfurt DC
-```
-
-**Tools:** AWS Route 53 (latency-based / geolocation routing), Cloudflare, Akamai.
-
-**Limitation:** DNS TTL means failover takes minutes (TTL is usually 30–300s). Not suitable for instant failover.
-
-### Anycast
-
-Multiple DCs announce the same IP range. BGP routing directs clients to the topologically nearest DC.
-
-```
-IP 1.2.3.4 is announced from:
-  → AWS us-east-1
-  → AWS eu-west-1
-  → AWS ap-northeast-1
-
-User in Tokyo sends packet to 1.2.3.4 → BGP routes to ap-northeast-1
-```
-
-**Pros:** Sub-second failover (BGP re-converges in <30s). No DNS TTL issues.
-**Used by:** Cloudflare, Google (8.8.8.8), Fastly for CDN edge.
-
-### GSLB Failover Logic
-
-GSLB continuously health-checks each DC. If a DC becomes unhealthy, it stops returning that IP (DNS) or withdraws the BGP route (anycast), rerouting all traffic to healthy DCs.
-
----
-
-## Load Balancer High Availability
-
-The LB itself cannot be a single point of failure. If it goes down, everything goes down.
-
-### Active-Passive (VRRP / Floating IP)
-
-Two LB instances share a virtual IP (VIP). The active LB owns the VIP and handles all traffic. The passive LB monitors the active via heartbeat. If the active fails, the passive claims the VIP (via VRRP or keepalived) within ~1–2 seconds.
-
-```
-                       VIP: 10.0.0.1
-                            |
-              +-------------+
-              |             |
-    Active LB (owns VIP)   Passive LB (standby)
-              |
-         Backend Pool
-```
-
-**Tools:** keepalived + VRRP (HAProxy HA), AWS NLB (multiple AZs).
-
-### Active-Active
-
-Both LB instances are active behind a shared anycast or DNS round-robin entry. Traffic is split across both.
-
-- Requires both LBs to share state (connection tables, rate-limit counters) — typically via a shared backend (Redis) or by making the LBs stateless (L7 only).
-- More complex but higher throughput.
-
-### Cloud Managed LBs
-
-AWS ALB, GCP Load Balancing, Azure Load Balancer are natively HA — they run as a distributed service across multiple AZs. No VRRP needed; the cloud provider handles it.
-
----
-
-## Choosing an LB Algorithm: Quick Reference
-
-| Situation | Algorithm |
-|---|---|
-| Homogeneous fleet, stateless requests | Round robin |
-| Mixed server capacities | Weighted round robin |
-| Long-lived or heavy requests | Least connections |
-| Session affinity required, immutable fleet | IP hash or cookie affinity |
-| Elastic fleet (servers added/removed often) | Consistent hashing |
-| Cache pool (Memcached/Redis sharding) | Consistent hashing |
-
----
-
-## Interview Questions to Practice
-
-1. **"What is the difference between L4 and L7 load balancers? When would you use each?"**
-   *L4 routes based on IP/port, no packet inspection — fastest, used for raw TCP like DB proxies or non-HTTP. L7 routes on URL, headers, cookies — enables content-based routing (send /videos to video servers), SSL termination, canary deploys. In practice, use L7 (ALB/Nginx) for all web traffic; L4 for non-HTTP or when you need minimal latency overhead.*
-
-2. **"Why is consistent hashing better than modulo hashing for a cache pool?"**
-   *With modulo hashing (`hash(key) % N`), adding one cache node changes N, remapping ~(N-1)/N of all keys — a cache miss storm. With consistent hashing, adding one node only moves ~1/N of keys — all other keys still route to their original node. This is critical for cache warmth: remapping 100% of keys means 100% cache miss rate until the new nodes warm up.*
-
-3. **"How would you design a highly available load balancer?"**
-   *Two approaches: (1) Active-passive with VRRP — two LB instances share a floating IP; passive takes over in ~1s if active dies. (2) Cloud-managed LB (ALB, GCP LB) — natively distributed across AZs by the provider, no VRRP needed. In AWS, always use ALB/NLB over self-managed HAProxy; the managed service handles HA, scaling, and certificate renewal.*
-
-4. **"How does GSLB route a user to the right data center?"**
-   *Two mechanisms: (1) DNS-based — the GSLB DNS server returns a different A record based on the client's IP geolocation or latency. TTL is usually 30–60s, so failover takes a minute. (2) Anycast — multiple DCs advertise the same IP via BGP; the internet's routing layer sends packets to the nearest one. Anycast failover is nearly instant (BGP re-convergence ~30s). Cloudflare and most CDNs use anycast for edge PoPs.*
-
-5. **"A backend server is responding slowly but not returning errors. How does the LB handle it?"**
-   *Standard health checks only detect down servers (no response or 5xx). A slow server that returns 200 stays in rotation. Fix: (1) Set connection/request timeouts — if a backend doesn't respond within Xms, fail the request and retry on another backend. (2) Use least-connections algorithm — slow servers accumulate connections faster and stop receiving new ones naturally. (3) Passive health checks with error-rate thresholds — if p99 latency from a backend exceeds threshold, reduce its weight or remove it.*
-
----
-
-## Applied In
-
-**High-Level Design** — where the LB tier is a deep-dive topic, not just a box:
-
-- [Design a Stock Exchange](../../05-hld-problems/03-hard/stock-exchange.md) — least-outstanding-requests to shed slow matching-engine replicas
-- [Design a Chat System](../../05-hld-problems/03-hard/chat-system.md) — L4 for sticky WebSocket connections vs L7 for HTTP APIs
-- [Design Ride Sharing](../../05-hld-problems/03-hard/ride-sharing.md) — GSLB to route drivers to the nearest regional cluster
-- [Design a URL Shortener](../../05-hld-problems/01-easy/url-shortener.md) — the simplest place to reason about active-active LB HA
+Applied in: [Stock Exchange](../../05-hld-problems/03-hard/stock-exchange.md) (least-outstanding-requests to shed slow replicas), [Chat System](../../05-hld-problems/03-hard/chat-system.md) (L4 for sticky WebSockets, L7 for HTTP), [Ride Sharing](../../05-hld-problems/03-hard/ride-sharing.md) (GSLB to the nearest region), [URL Shortener](../../05-hld-problems/01-easy/url-shortener.md) (active-active LB HA).

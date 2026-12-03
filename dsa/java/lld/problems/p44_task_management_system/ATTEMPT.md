@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design a Task Management System — my attempt"
+subtopic: "lld/problems/p44_task_management_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design a Task Management System — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

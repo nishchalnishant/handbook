@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Bit Manipulation 🧬"
+subtopic: "Coding patterns/Bit_Manipulation"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Bit Manipulation 🧬
 
 ## Description

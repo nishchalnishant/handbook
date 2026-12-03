@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Worker Nodes"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 08 — Worker Nodes (Deep Dive)
 
 ## 1. Learning Objectives

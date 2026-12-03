@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Search Engine (Inverted Index) — my attempt"
+subtopic: "lld/problems/p27_search_engine"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Search Engine (Inverted Index) — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

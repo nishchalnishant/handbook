@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design S3 Object Storage / File System — my attempt"
+subtopic: "lld/problems/p26_s3_object_storage_file_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design S3 Object Storage / File System — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

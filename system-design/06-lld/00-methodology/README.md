@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Methodology"
+tags: ["06-lld", "methodology", "uml", "design-patterns", "tutorial"]
+status: "unread"
+---
+
+# LLD Methodology — Learning How to Think, Not What to Memorize
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -17,13 +26,6 @@
 >
 > **Key takeaway:** You don't need to recognize "this is a Parking Lot problem." You need a process that produces the same class diagram whether or not you've seen the problem before. That process is what this folder teaches.
 
----
-module: 06-lld
-topic: Methodology
-status: unread
-tags: [06-lld, methodology, uml, design-patterns, tutorial]
----
-# LLD Methodology — Learning How to Think, Not What to Memorize
 
 You already have the reference material in this repo: [OOP fundamentals](../01-oop-fundamentals/), [SOLID](../02-solid-principles/), [23 design patterns](../03-design-patterns/), [concurrency patterns](../04-concurrency/), and [36 fully solved problems](../06-problems/). That material answers "what is the Strategy pattern" and "how was Parking Lot solved." It does not answer the harder question:
 

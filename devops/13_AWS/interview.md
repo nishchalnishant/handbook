@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "AWS"
+subtopic: "Interview"
+status: unread
+---
 # AWS — Interview Prep
 
 ---

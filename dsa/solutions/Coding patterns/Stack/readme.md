@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Stack & Monotonic Stack 🥞"
+subtopic: "Coding patterns/Stack"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Stack & Monotonic Stack 🥞
 
 ## Description

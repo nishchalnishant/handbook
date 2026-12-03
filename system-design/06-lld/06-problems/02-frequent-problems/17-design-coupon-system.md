@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "coupon-system", "composite", "chain-of-responsibility", "strategy"]
+status: "unread"
+---
+
+# Design Coupon System
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -11,13 +20,6 @@
 >
 > **Key takeaway:** E-commerce pricing rules change daily. Hardcoding `if (coupon.equals("SUMMER50"))` is an instant fail. Use the Strategy pattern so the Marketing team can configure new coupons via database rows, mapped to your generic strategies.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, coupon-system, composite, chain-of-responsibility, strategy]
----
-# Design Coupon System
 
 > **Difficulty**: Medium
 > **Asked at**: Amazon, Shopify, DoorDash

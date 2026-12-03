@@ -1,307 +1,238 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a hotel booking system (Booking.com) — availability search, double-booking prevention, concurrent reservation handling, and payment integration.
->
-> **Key design decisions:**
-> - Availability search: Elasticsearch for fast full-text + geo + date range queries; pre-computed availability calendar (bitmap per room per date) for O(1) lookup
-> - Room inventory: room_availability table (room_id, date) with unique constraint; prevents double-booking at DB constraint level
-> - Reservation flow: two-phase — HOLD (lock room for 10 min, idempotent) → CONFIRM (complete payment, convert hold to booking); hold TTL prevents abandoned reservations from blocking inventory
-> - Concurrency: SELECT FOR UPDATE (pessimistic) or optimistic locking (version field + CAS retry); pessimistic preferred for short booking transactions
-> - Search ranking: hotel scoring by price, rating, distance, availability; Elasticsearch custom scoring function; ML re-ranking for personalization
-> - Flash sales: popular hotels → high contention; Redis atomic DECR for available count; actual DB availability updated async; Redis as fast semaphore
-> - Pricing: dynamic pricing engine (base price × demand multiplier); price varies by date, season, advance booking; stored with room inventory
->
-> **Key takeaway:** Two-phase HOLD → CONFIRM with a 10-minute TTL is the key pattern — it prevents overbooking while not blocking inventory indefinitely; the unique DB constraint on (room_id, date) is the final safety net.
+---
+module: "System Design / HLD Problems"
+topic: "Design a Hotel Booking System (Booking.com)"
+subtopic: "Double-booking prevention, availability search at scale, hold-then-confirm, materialized per-night pricing"
+prerequisites: ["../01-easy/booking-system.md", "../../02-building-blocks/04-coordination/02-distributed-locks.md"]
+difficulty: "advanced"
+tags: ["hld", "hotel-booking", "double-booking", "availability", "exclusion-constraint", "elasticsearch", "pricing"]
+status: "unread"
+---
 
----
-module: 05-hld-problems
-topic: Hard
-status: unread
-tags: [05-hld-problems, system-design, hard, hotel-booking, availability, double-booking, reservation]
----
 # Design a Hotel Booking System (Booking.com)
 
-> **Difficulty**: Hard | **Asked at**: Booking.com, Expedia, Airbnb, Amazon
+Asked at Booking.com, Expedia, Airbnb, and Amazon. The easy lesson, [Booking System](../01-easy/booking-system.md), introduces the hold-then-confirm reservation model for a single inventory. This hard variant adds what changes at marketplace scale: **date-range inventory** (a stay is many nights), **two-stage search** over hundreds of thousands of hotels with deliberately stale availability, **materialized per-night pricing**, and flash-sale contention. Read the easy one first. This lesson does not re-derive hold and confirm basics.
 
----
+```mermaid
+flowchart LR
+    U["User"] -->|"search"| SS["Search Service"]
+    SS -->|"geo + price + rating"| ES["Elasticsearch (candidates)"]
+    SS -->|"pipelined availability check"| RD["Redis (availability counters)"]
+    U -->|"book"| BS["Booking Service"]
+    BS -->|"hold (TTL 10 min)"| PG["PostgreSQL (room_nights, bookings)"]
+    BS -->|"authorize"| PAY["Payment Service"]
+    BS -->|"booking-events"| K["Kafka"]
+    K --> RD
+    K --> EM["Email / Review Prompt"]
+```
 
-## Problem Statement
+## 1. The Problem & Intuition
 
-Design a hotel booking platform like Booking.com. Users search for hotels by location, check-in/out dates, and guest count; view available rooms; and book rooms with payment. The system must prevent double-booking (the same room cannot be booked by two users for overlapping dates) and handle high concurrency during flash sales.
+Users search hotels by city, dates, and guests, view available rooms, book with payment, cancel, and review. Hotels set prices per room type per date. Scale: 500K hotels, 2M rooms, 10M searches/day, 500K bookings/day, 100K concurrent searches. Targets: search under 1 s, booking confirmation under 3 s, **no double-booking under any concurrency**, 99.99% availability.
 
----
+Why naive designs break:
 
-## Functional Requirements
+1. **Check-then-insert.** Alice and Bob both read "R456 available July 1 to 5" and both insert a booking. Application-level checks cannot close that window.
+2. **Query live availability per hotel during search.** Paris has about 50,000 hotels. A search that touches each one's calendar means tens of thousands of DB queries per request.
+3. **Compute price from rules at checkout.** A manager edits a rule mid-transaction and the guest is charged a total they never saw.
+4. **Hold a DB lock across payment.** Payment takes 2 to 5 seconds. Locks held that long serialize a hot room.
 
-1. **Hotel search**: Search by city, date range, guest count; filter by price, rating, amenities
-2. **Room availability**: Show available rooms for a property and date range
-3. **Booking**: Reserve a room for a date range; process payment
-4. **Cancellation**: Cancel a booking and release the room
-5. **Price management**: Hotels set prices per room type per date (dynamic pricing)
-6. **Reviews**: Users leave ratings and reviews after checkout
+The central principle is a separation of concerns. **Inventory correctness is enforced by the database and must be strong. Search availability is allowed to be stale. The soft hold is for user experience, not correctness.**
 
----
+## 2. First-Principles Mechanics
 
-## Non-Functional Requirements
+### Entities
 
-- **Scale**: 500K hotels, 2M rooms, 10M bookings/day, 100K concurrent searches
-- **Latency**: Search results < 1s; booking confirmation < 3s
-- **Consistency**: No double-booking under any concurrency scenario
-- **Availability**: 99.99% — booking cannot fail for valid requests
-- **Overbooking prevention**: At most 1 booking per room per overlapping date range
-
----
-
-## Core Entities
-
-| Entity | Key Fields |
-|--------|-----------|
+| Entity | Key fields |
+|---|---|
 | `Hotel` | hotel_id, name, city, lat, lng, star_rating, amenities[] |
-| `Room` | room_id, hotel_id, room_type, max_guests, description |
-| `RoomAvailability` | room_id, date, status (available/booked/blocked), price |
-| `Booking` | booking_id, user_id, room_id, check_in, check_out, status, total_price, payment_id |
-| `Review` | review_id, hotel_id, user_id, booking_id, rating, text, created_at |
+| `Room` | room_id, hotel_id, room_type, max_guests |
+| `Booking` | booking_id, user_id, room_id, stay (check_in to check_out), status, total_price, payment_id |
+| `RoomPricing` | room_id, date, base_price, min_stay_nights |
+| `Review` | review_id, hotel_id, user_id, booking_id, rating, text |
 
----
+### Preventing double-booking
 
-## API Design
+A pre-seeded `room_availability(room_id, date)` table with a `UNIQUE(room_id, date)` constraint does not prevent anything on its own, because the rows already exist. Correctness needs one of two real mechanisms:
+
+- **Row locks on per-night rows.** `SELECT ... FOR UPDATE` over the date range, check every night is `available`, update to `booked`, insert the booking, all in one transaction. Correct, but under a flash sale on one room every attempt queues on the same locks.
+- **A constraint that rejects overlap.** Store each booking's stay as a `daterange` and add a Postgres exclusion constraint `EXCLUDE USING gist (room_id WITH =, stay WITH &&)` (needs `btree_gist`). Concurrent attempts race optimistically, and the database rejects the loser with no held locks. Equivalent variant: one `room_nights` row per booked night with a `UNIQUE(room_id, night)` primary key, so any overlap collides on at least one night.
+
+Either way the DB is the arbiter. Both are cheap at this write volume (peak under 100 bookings/s).
+
+### Hold, then confirm
+
+To avoid users paying and then discovering a conflict, a booking first writes a `held` row (the same constraint applies, so a hold really reserves) with `expires_at = now() + 10 min`. Payment is then authorized (card hold, not capture), and the row is flipped to `confirmed`. A sweeper releases expired holds. The hold is a UX optimization. The constraint is the guarantee. Payment calls need an idempotency key per booking to avoid double charges on retries (see [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md)), and cancellation or payment failure after confirmation is a compensation flow ([Saga Pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md)).
+
+### Availability search: two-stage and deliberately stale
+
+Split the query. **Stage 1 (expensive filter):** Elasticsearch returns candidates by geo, price, rating, and amenities, ranked, in pages. **Stage 2 (cheap check):** a pipelined Redis lookup of per-hotel, per-date available-room counters (`DECRBY` on booking, `INCRBY` on cancel) filters candidates to those with `count > 0` for every night. Counters may be up to about 60 s stale. A user occasionally sees "sold out" at checkout, which is acceptable, because the double-booking guarantee lives in the DB. Making search strongly consistent would require a live DB read per hotel and collapse the design.
+
+### Materialized per-night pricing
+
+A rate plan is a policy that changes, but a booking is a contract that must not. Flatten policy into `room_pricing(room_id, date, base_price, min_stay_nights)`. At booking, sum the concrete per-night prices and **snapshot** them on the booking. Manager edits affect only future bookings, and the table doubles as the audit record for disputes. Minimum stay is the `max()` across the range, so one holiday night with a 3-night minimum gates the whole stay.
+
+### Flash sales
+
+When one hotel drops prices at midnight and 100,000 users chase 50 rooms, contention is on a handful of rows. Use the optimistic constraint approach, a Redis atomic `DECR` as a fast admission semaphore in front (reject early when it hits zero, reconcile with the DB asynchronously), and a queue or waiting room to smooth the burst.
+
+| Concern | Naive | Chosen design | Tradeoff |
+|---|---|---|---|
+| Double-booking | App check | Exclusion constraint or per-night unique rows | Needs btree_gist or finer schema |
+| Hot room | Pessimistic locks | Optimistic race plus Redis admission semaphore | Rare rejected attempts |
+| Search | Live per-hotel DB query | ES candidates then Redis counters | Up to 60 s stale |
+| Price | Rules at checkout | Materialized per night, snapshotted | More rows |
+| Payment | Lock across charge | Hold with TTL, then confirm | Sweeper required |
+
+## 3. Worked Numerical / Trace Example
+
+Inputs: 500K hotels, 2M rooms, 10M searches/day, 500K bookings/day.
+
+**Search load**
+
+- 10M / 86,400 = about 115 searches/s average. Peak at 10x = about 1,150/s.
+- Naive live check: each search touching 2M rooms is impossible. Even one overlap query per room for the 50K Paris hotels is far beyond any DB.
+- Two-stage: ES returns candidates in pages of 100. Redis checks 100 hotels per page, one pipelined hash lookup per hotel returning the 4 to 7 nightly counters for the stay. 1,150 x 100 = 115,000 hash lookups/s, easily spread over a small Redis cluster.
+
+**Availability cache size**
+
+- 500K hotels x 365 days x 10 B = 1.825 GB. Fits one instance (replicate for HA).
+
+**Calendar rows (if per-night rows are used)**
+
+- 2M rooms x 365 = 730M rows. At about 50 B each, about 36.5 GB. Partition by `room_id` hash or date to keep indexes small. The exclusion-constraint design stores only actual bookings instead.
+
+**Booking writes**
+
+- 500K / 86,400 = about 5.8/s average. Peak 10x = about 58/s. At 500 B each, 58 x 500 B = 29 KB/s. This is trivially small for a DB, and the problem is concurrency, not throughput.
+
+**Payments**
+
+- 500K x 150 dollars = 75 million dollars/day. Authorization at booking, capture at check-in or 24 h before.
+
+**Trace: two users, one room.** Alice and Bob both click book for R456, July 1 to 5. Each inserts a `held` booking with `stay = [2026-07-01, 2026-07-05)`. Alice's insert commits. Bob's insert violates the exclusion constraint and returns SQLSTATE 23P01. The service returns 409 and the UI offers alternatives. No locks were held while Alice authorizes payment. If Alice's payment fails, her hold is set to `cancelled` and the dates reopen. If she abandons it, the sweeper expires it after 10 minutes.
+
+**Trace: flash sale.** 100,000 requests, 50 rooms. A Redis `DECR avail:{hotel}:{date}` admits the first 50. The other 99,950 get an immediate "sold out" without touching Postgres. Admitted requests then race on the DB constraint. The 1,150-searches/s search path is unaffected because it reads counters.
+
+## 4. Minimal Code / Config / Execution Pattern
 
 ```http
 GET /api/v1/hotels/search?city=Paris&check_in=2026-07-01&check_out=2026-07-05&guests=2
-Response 200: {
-  "hotels": [{
-    "hotel_id": "h123",
-    "name": "Hotel Lumière",
-    "rating": 4.5,
-    "min_price": 150,
-    "available_rooms": 3
-  }]
-}
-
-GET /api/v1/hotels/{hotel_id}/rooms?check_in=2026-07-01&check_out=2026-07-05&guests=2
-Response 200: { "rooms": [{ "room_id": "r456", "type": "Deluxe", "price_per_night": 180, "available": true }] }
+-> 200 { "hotels": [{ "hotel_id": "h123", "name": "Hotel Lumiere", "rating": 4.5, "min_price": 150 }] }
 
 POST /api/v1/bookings
-Body: { "room_id": "r456", "check_in": "2026-07-01", "check_out": "2026-07-05", "guest_count": 2 }
-Response 201: { "booking_id": "b789", "status": "confirmed", "total_price": 720, "payment_id": "p012" }
+Idempotency-Key: 7f3c...
+{ "room_id": "r456", "check_in": "2026-07-01", "check_out": "2026-07-05", "guest_count": 2 }
+-> 201 { "booking_id": "b789", "status": "held", "expires_at": "2026-06-29T15:10:00Z", "total_price": 720 }
+-> 409 { "error": "room_unavailable" }
 
-DELETE /api/v1/bookings/{booking_id}
-Response 200: { "status": "cancelled", "refund_amount": 720 }
+POST /api/v1/bookings/{id}/confirm   -> 200 { "status": "confirmed" }
+DELETE /api/v1/bookings/{id}         -> 200 { "status": "cancelled", "refund_amount": 720 }
 ```
-
----
-
-## High-Level Design
-
-```
-User
-  │
-  ▼
-Search Service
-  │ Query Elasticsearch (geo + date + price filter)
-  │ Availability from Redis cache (pre-computed availability bitmap)
-  │
-  ▼
-Room Availability Service
-  │ Exact availability for a hotel: query RoomAvailability table
-  │ Cache: available rooms per hotel per date range (Redis, TTL 60s)
-  │
-  ▼
-Booking Service
-  │ 1. Lock room for dates (pessimistic or optimistic lock)
-  │ 2. Process payment (Stripe)
-  │ 3. Insert booking record
-  │ 4. Mark room as booked in RoomAvailability
-  │ 5. Confirm to user
-  │
-  ▼
-PostgreSQL: hotels, rooms, bookings, RoomAvailability
-Redis: availability cache, booking locks
-Elasticsearch: hotel search index
-Kafka: booking-events (→ email confirmation, review prompt)
-```
-
----
-
-## Deep Dive 1: Preventing Double-Booking
-
-**Problem**: Alice and Bob simultaneously book room R456 for July 1-5. Both see the room as available. If both bookings succeed, the same room is booked twice for the same dates.
-
-**Approach 1: Database-level constraint** — The `RoomAvailability` table has one row per (room_id, date). Status can be `available` or `booked`. Booking atomically updates all rows for the date range:
 
 ```sql
--- Check and lock availability rows
-SELECT * FROM room_availability
-WHERE room_id = 'r456'
-  AND date >= '2026-07-01' AND date < '2026-07-05'
-  AND status = 'available'
-FOR UPDATE;  -- pessimistic lock; blocks concurrent updates
+CREATE EXTENSION IF NOT EXISTS btree_gist;
 
--- If all rows returned (all dates available), update them
-UPDATE room_availability
-SET status = 'booked', booking_id = 'b789'
-WHERE room_id = 'r456'
-  AND date >= '2026-07-01' AND date < '2026-07-05';
+CREATE TABLE bookings (
+  booking_id   BIGINT PRIMARY KEY,
+  user_id      BIGINT NOT NULL,
+  hotel_id     BIGINT NOT NULL,
+  room_id      BIGINT NOT NULL,
+  stay         DATERANGE NOT NULL,                 -- [check_in, check_out)
+  status       TEXT NOT NULL CHECK (status IN ('held','confirmed','cancelled','expired')),
+  expires_at   TIMESTAMPTZ,
+  total_price  NUMERIC(10,2) NOT NULL,
+  price_snapshot JSONB NOT NULL,                   -- per-night prices at booking time
+  payment_id   TEXT,
+  idempotency_key TEXT UNIQUE,
+  -- the correctness floor: no overlapping live stays for the same room
+  CONSTRAINT no_overlap EXCLUDE USING gist (room_id WITH =, stay WITH &&)
+    WHERE (status IN ('held','confirmed'))
+);
+CREATE INDEX idx_bookings_hotel_stay ON bookings USING gist (hotel_id, stay);
 
--- Insert booking record
-INSERT INTO bookings (booking_id, room_id, check_in, check_out, ...) VALUES (...);
-```
-
-All three statements run in one transaction. `FOR UPDATE` locks the rows; the concurrent transaction for Bob must wait. When Bob's transaction runs, it finds status = 'booked' → fails → booking rejected.
-
-**Approach 2: Unique constraint** — Add a `UNIQUE(room_id, date)` constraint on `room_availability`. The concurrent insert for Bob fails with a unique violation → booking rejected.
-
-**Two-phase approach (better UX)**:
-1. **Pre-booking (soft lock)**: `SET room_availability status='reserved' WHERE status='available'` — hold for 10 minutes
-2. **Payment**: Process payment (2-5 seconds)
-3. **Confirm**: `UPDATE status='booked'` — permanent
-4. **Timeout**: Background job resets `reserved` rows where `reserved_at < now() - 10min` back to `available`
-
-This prevents the room from being shown as available during payment, reducing failed payments.
-
-> 🎯 **Staff signal:** The double-booking guarantee must live in the database, not the application — and the choice between `SELECT ... FOR UPDATE` and a `UNIQUE(room_id, date)` constraint is a contention-vs-liveness call, not a style preference. Under a flash sale for one hot room, pessimistic `FOR UPDATE` serializes every attempt and the lock queue becomes the bottleneck; the unique constraint lets all attempts race optimistically and the DB rejects the losers with zero held locks. The real senior move is separating *inventory correctness* (DB-enforced, must be strong) from *booking UX* (the reserved/10-min-TTL soft lock, which is best-effort and can be sloppy). The soft lock is not what prevents double-booking — it just reduces the rate at which users pay and then discover a conflict. E5 says "lock the rows in a transaction"; E6 says "unique constraint for the correctness floor because it doesn't hold locks under contention, plus a TTL'd soft-reservation layer for UX — and I'll reconcile abandoned reservations with a sweeper, not a lock timeout."
-
----
-
-## Deep Dive 2: Availability Search at Scale
-
-**Problem**: A user searches for hotels in Paris for July 1-5 with 2 guests. There are 50,000 hotels in Paris. For each hotel, checking availability requires querying the `RoomAvailability` table — 50,000 queries per search request is not feasible.
-
-**Pre-computed availability index**:
-- For each hotel, maintain an availability counter in Redis: `avail:{hotel_id}:{date}` = count of available rooms on that date
-- When a room is booked: `DECRBY avail:{hotel_id}:{date} 1` for each booked date
-- When cancelled: `INCRBY`
-- Search query: for each date in range, check `avail:{hotel_id}:{date} > 0`
-
-**Elasticsearch geo-search + availability filter**:
-- Elasticsearch document per hotel includes geo_point, star_rating, amenities, min_price
-- Availability from Redis is checked post-search (hotel candidates from ES, then filter by availability)
-- 50K hotels in Paris → ES returns top 1,000 by rating/price → check availability for those 1,000 hotels in Redis pipeline → return 20 results
-
-**Stale data tolerance**: Availability cache can be slightly stale (up to 60 seconds). Users see a room as available, click book, and only then might see "sold out." This is acceptable — the actual double-booking prevention happens at the DB lock level.
-
-> 🎯 **Staff signal:** The key architectural decision is that search availability is *allowed to be wrong*. Because the DB is the authority on double-booking, the search-time availability index can be an eventually-consistent Redis counter that's up to 60s stale — a user occasionally hits "sold out" at checkout, which is annoying but never results in a double-booking. That single relaxation is what makes 50K-hotels-per-query tractable: you split the query into a cacheable geo/rating/price filter in Elasticsearch (candidate generation) and a cheap per-candidate availability check in a Redis pipeline (candidate filtering), so you check availability for ~1,000 hotels, not 50,000. Trying to make search availability strongly consistent would force a live DB read per hotel and collapse the design. E5 says "cache availability in Redis"; E6 says "two-stage retrieval — ES for the expensive filter, Redis counters for a *deliberately* stale availability pass — and I accept the rare checkout-time 'sold out' because correctness is enforced downstream at the lock, not here."
-
----
-
-## Deep Dive 3: Dynamic Pricing
-
-**Problem**: A hotel wants to charge $300/night during peak season (July 4th weekend) and $120/night off-season. A rate plan may apply discounts for 7-night stays. Prices must be applied correctly in the booking total.
-
-**Price table** (`RoomPricing`):
-```sql
 CREATE TABLE room_pricing (
-  room_id text,
-  date date,
-  base_price decimal,
-  min_stay_nights int DEFAULT 1,
+  room_id        BIGINT NOT NULL,
+  date           DATE NOT NULL,
+  base_price     NUMERIC(10,2) NOT NULL,
+  min_stay_nights INT NOT NULL DEFAULT 1,
   PRIMARY KEY (room_id, date)
 );
+
+-- Sweeper: release expired holds
+UPDATE bookings SET status = 'expired'
+WHERE status = 'held' AND expires_at < now();
 ```
 
-**Price calculation at booking**:
 ```python
-nights = (check_out - check_in).days
-prices = db.query(
-    "SELECT date, base_price FROM room_pricing WHERE room_id = %s AND date >= %s AND date < %s",
-    room_id, check_in, check_out
-)
-subtotal = sum(p.base_price for p in prices)
-min_stay = max(p.min_stay_nights for p in prices)
-if nights < min_stay:
-    raise BookingError("Minimum stay requirement not met")
-total = subtotal * (0.9 if nights >= 7 else 1.0)  # 10% weekly discount
+from datetime import date, timedelta
+
+class BookingError(Exception):
+    pass
+
+def quote(prices_by_date, check_in, check_out):
+    """prices_by_date: {date: (base_price, min_stay_nights)}. Returns (total, snapshot)."""
+    nights = (check_out - check_in).days
+    days = [check_in + timedelta(n) for n in range(nights)]
+    rows = [prices_by_date[d] for d in days]
+    if nights < max(r[1] for r in rows):
+        raise BookingError("minimum stay not met")
+    snapshot = {d.isoformat(): r[0] for d, r in zip(days, rows)}
+    subtotal = sum(snapshot.values())
+    total = subtotal * (0.9 if nights >= 7 else 1.0)  # weekly discount
+    return total, snapshot
+
+prices = {date(2026, 7, d): (180, 1) for d in range(1, 5)}
+total, snap = quote(prices, date(2026, 7, 1), date(2026, 7, 5))
+assert total == 720 and len(snap) == 4
 ```
 
-**Price update API** (for hotel managers): `PUT /api/v1/hotels/{hotel_id}/pricing` with a date range and price matrix. Updates the `room_pricing` table and invalidates availability/price caches.
+Redis admission semaphore (Lua is not required because `DECR` is atomic):
 
-> 🎯 **Staff signal:** Price must be materialized *per (room, date)*, not computed from rules at read time — because a rate plan is a policy that changes, but a booking is a contract that must not. If you store rules ("+150% on holidays, −10% for 7-night stays") and evaluate them at booking, a mid-transaction rule edit produces a total the guest never agreed to, and re-deriving a six-month-old booking's price for a dispute becomes impossible. So you flatten policy into a `room_pricing(room_id, date, base_price)` row per night: the booking sums concrete per-night prices and snapshots them, and a manager's price update only affects *future* bookings. The min_stay taken as `max()` across the range is the subtle correctness point — a single holiday night with a 3-night minimum must gate the whole stay. E5 says "compute price from the rate rules at checkout"; E6 says "materialize price per night so the quote is a stable snapshot, decouple policy edits from existing contracts, and the price table doubles as the audit record for disputes."
+```text
+DECR avail:h123:2026-07-01      # <0 means sold out; INCR to undo and reject
+```
 
----
+## 5. Failure Modes, Tradeoffs & Reality
 
-## Interviewer Questions by Level
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Double booking | Two guests, one room | Check-then-insert race | Exclusion constraint or per-night unique rows |
+| Phantom "sold out" at checkout | User sees room, then 409 | Stale Redis counters | Accept up to 60 s staleness, refresh counters from booking-events, clear message plus alternatives |
+| Counter drift | Hotel shows availability it lacks, or hides rooms | Missed DECR/INCR on failure or crash | Event-driven updates, periodic reconciliation from DB |
+| Abandoned holds block inventory | Rooms look unavailable | No expiry | `expires_at` plus sweeper, short TTL |
+| Price changed mid-checkout | Guest charged unexpected total | Rules evaluated at read time | Snapshot per-night prices at hold time |
+| Flash-sale lock queue | Latency spikes on one hotel | Pessimistic locking on hot rows | Optimistic constraint, Redis semaphore, waiting room |
+| Double charge | Guest billed twice on retry | Non-idempotent payment | Idempotency key per booking, authorize then capture |
+| Overbooking by policy | Hotel intentionally sells more than rooms | Business overbooking | Model as separate capacity above physical, with relocation workflow |
 
-**Junior**:
-- What is double-booking? Why is it a critical problem for hotel systems?
-- What does "availability" mean for a hotel room? How is it tracked?
-- What happens to a booking when a user cancels?
+**What breaks first in practice:** counter drift between Redis and the DB, followed by hot-hotel contention in flash sales. Neither affects correctness, because the DB constraint holds, but they affect trust (rooms shown then lost) and tail latency on a single hot partition.
 
-**Mid-level**:
-- How do you prevent two users from booking the same room for the same dates simultaneously?
-- How do you implement a two-phase booking (soft reserve → confirm) to prevent payment failures?
-- How do you search for available hotels in a city efficiently without querying every hotel's calendar?
+## 6. Interview Angles
 
-**Senior**:
-- Design the availability calendar system for 2M rooms × 365 days = 730M rows. How do you query and update this efficiently?
-- A hotel overbooks by mistake (more bookings than rooms). How does the system detect and handle this?
-- Design the dynamic pricing system — how do you support per-date, per-room-type pricing with last-minute discounts and minimum-stay requirements?
-- How do you handle a flash sale where a hotel drops prices at midnight and 100,000 users try to book the same 50 rooms?
+**[Easy] Why can't the application just check availability before inserting a booking?**
+Two requests can both read "available" before either writes. The invariant must be enforced atomically by the database, via row locks in a transaction or a constraint that rejects overlapping stays.
+**Cross-questions to expect:** Which isolation level helps? What does the client see for the loser?
+**Trap:** Believing a Redis lock or in-memory check is sufficient across multiple app servers.
 
----
+**[Medium] How do you search available hotels across 50,000 properties in a city?**
+Two stages. Elasticsearch generates ranked candidates from geo, price, and rating filters. A pipelined Redis check against per-hotel date counters filters to available ones, a page at a time. Counters can be about 60 s stale because the DB constraint is the real guard.
+**Cross-questions to expect:** How are counters kept in sync? How do you rank with personalization (ML rerank over the filtered set)?
+**Trap:** Strongly consistent search availability, which forces live DB reads.
 
-## Back-of-Envelope Estimation
+**[Hard] Design the inventory model so a multi-night stay cannot overlap, and discuss tradeoffs.**
+Option A: per-night rows locked with `FOR UPDATE` in one transaction. Option B: a `daterange` per booking with a gist exclusion constraint. B stores far fewer rows and rejects overlaps without holding locks, so it is better under flash-sale contention. A is simpler and works on any SQL database. Both are cheap at about 58 peak bookings/s.
+**Cross-questions to expect:** How do you shard bookings (by hotel)? How do you handle cancellation and modification of dates?
+**Trap:** A unique constraint on pre-seeded (room_id, date) rows with no state transition, which prevents nothing.
 
-**Scale inputs (given in NFRs):**
-- 500K hotels; 10M rooms; 10M searches/day; 500K bookings/day
+**[Hard] 100,000 users hit 50 rooms at midnight. What do you do?**
+Front-load an atomic Redis counter as an admission semaphore so excess requests are rejected without reaching the DB, let admitted requests race on the DB constraint, and use a queue or waiting room for fairness. The hold TTL returns unpaid rooms to the pool.
+**Cross-questions to expect:** What if Redis loses the counter? How do you reconcile? How do you keep bots out?
+**Trap:** Holding a DB lock through payment or trying to scale one hot row horizontally.
 
-**Search throughput:**
-- 10M searches/day ÷ 86,400 sec = **~115 searches/sec** average
-- Peak (weekend mornings, travel season): 10× = **~1,150 searches/sec**
-- Each search: `{city, check_in, check_out, guests, filters}` → returns up to 20 hotels with availability
+## 7. Takeaways & Connections
 
-**Availability check complexity:**
-- To check if a hotel has a room available for dates [check_in, check_out]:
-  - Naive: query all bookings that overlap the date range for each room
-  - `SELECT count(*) FROM bookings WHERE room_id = ? AND check_in < ? AND check_out > ?`
-  - For 10M rooms × 1,150 searches/sec: 11.5B DB queries/sec — impossible
-- Optimization: pre-aggregate availability into a date-partitioned cache
-  - `available_rooms:{hotel_id}:{date}` → integer count of available rooms
-  - Pre-compute nightly (batch) + update on booking/cancellation (incremental)
-  - 1,150 searches × 7 nights (avg stay) × 20 hotels per search = **161,000 Redis reads/sec** — comfortable on a Redis cluster
-
-**Availability cache sizing:**
-- 500K hotels × 365 days × 10 bytes per `{date: available_count}` entry = **~1.8 GB** — fits in a single Redis instance
-
-**Booking write throughput:**
-- 500K bookings/day ÷ 86,400 sec = **~5.8 bookings/sec** average
-- Peak: 10× = **~58 bookings/sec** — very low throughput for a DB
-- Each booking: `{booking_id, user_id, hotel_id, room_id, check_in, check_out, guests, status, price}` ≈ 500 bytes
-- Peak write: 58 × 500 bytes = **29 KB/sec** — negligible
-
-**Concurrency risk (high-season flash booking):**
-- Popular hotel, 1 remaining room: 100 users try to book simultaneously
-- Without locking: all 100 see "1 room available," all 100 try to INSERT booking → 100 double-bookings
-- With `SELECT FOR UPDATE` on availability row: serialized, only 1 succeeds, 99 get "no availability" error
-- At 58 bookings/sec, this lock contention is negligible — P99 wait < 5ms
-
-**Payment processing:**
-- 500K bookings/day × $150 avg transaction = **$75M/day** through the payment system
-- Credit card hold (not capture): charge on check-in or 24h before
-- Idempotency key per booking: prevent double-charges on retry
-
-**Architecture decisions driven by these numbers:**
-- **Pre-aggregated availability cache, not per-booking queries**: Search is 10M/day vs bookings 500K/day (20× more searches). Querying raw booking rows for every search at 1,150/sec is 161K DB queries/sec for 7 nights × 20 hotels — unsustainable. Pre-aggregated Redis counters reduce this to 161K simple Redis GET calls/sec — 20× faster and eliminates DB read load.
-- **Optimistic locking for room assignment, pessimistic for final booking commit**: The search phase (which room type is available?) uses optimistic reads from cache. The final room assignment (`UPDATE rooms SET status='reserved' WHERE room_id=? AND status='available'`) uses a DB-level UPDATE with row-level lock. If the row was already taken (0 rows updated), return 409 Conflict. This avoids holding locks during the slow payment processing step.
-- **Date-range index on bookings table**: `CREATE INDEX idx_bookings_overlap ON bookings (hotel_id, check_out, check_in)` enables efficient overlap queries for availability recomputation. Without this index, recomputing availability after a cancellation requires a full table scan.
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md)
-- [Saga Pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md)
-- [Two-Phase Commit](../../09-patterns/01-data-consistency/02-two-phase-commit.md)
-- [PostgreSQL Internals](../../04-advanced-topics/03-internals/06-postgresql-internals.md)
-- [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md)
-
-**Practice next**
-
-- [Booking System](../01-easy/booking-system.md)
-- [Payment System](../03-hard/payment-system.md)
-
-The easy variant introduces the reservation model this extends.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+- Enforce non-overlap in the database. Treat holds as UX, search availability as best-effort, and pricing as a per-night snapshot.
+- Two-stage search (ES candidates, Redis counters) is what makes 50K-hotel cities tractable.
+- Payment needs idempotency keys, authorize-then-capture, and a compensation flow on cancellation.
+- Related: [Booking System](../01-easy/booking-system.md), [Payment System](payment-system.md), [Ticketmaster Seat Booking](ticketmaster-seat-booking.md), [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [Saga Pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md), [Two-Phase Commit](../../09-patterns/01-data-consistency/02-two-phase-commit.md), [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [PostgreSQL Internals](../../04-advanced-topics/03-internals/06-postgresql-internals.md), [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md).
+- Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Drill 10 — Build one thing from an empty file"
+subtopic: "drills/d10"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Drill 10 — Build one thing from an empty file
 
 No stubs. No scaffolding. This is the exam for drills 01-09, and the

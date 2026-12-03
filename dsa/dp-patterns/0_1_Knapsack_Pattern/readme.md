@@ -1,3 +1,12 @@
+---
+module: "dp-patterns"
+topic: "0/1 Knapsack Pattern"
+subtopic: "0_1_Knapsack_Pattern"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 # 0/1 Knapsack Pattern
 
 ## Introduction

@@ -1,145 +1,163 @@
 ---
-module: 09-patterns
-status: unread
-tags: [09-patterns, system-design, patterns]
+module: "System Design / Patterns"
+topic: "The Strangler Fig Pattern"
+subtopic: "Incremental monolith migration: facade routing, shadow mode, canary cutover, and the six-step database split"
+prerequisites: ["../01-data-consistency/01-outbox-pattern.md", "02-anti-patterns.md"]
+difficulty: "intermediate"
+tags: ["strangler-fig", "migration", "monolith", "microservices", "dual-write", "canary"]
+status: "unread"
 ---
+
 # The Strangler Fig Pattern
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** A safe, step-by-step strategy for migrating a giant, messy legacy application (a monolith) into a modern microservices architecture.
->
-> **Key concepts:**
-> - **The Metaphor:** The strangler fig vine grows around a host tree. Over time, the vine grows stronger and the host tree dies, leaving only the vine.
-> - **The Gateway:** A router (API Gateway) is placed in front of the old system. It directs old traffic to the old system, and new traffic to the new microservices.
-> - **Incremental Migration:** You carve out exactly *one* feature at a time, build it as a new microservice, and update the router.
->
-> **Key takeaway:** "Big Bang" rewrites (where you spend 2 years rewriting the system from scratch and flip the switch all at once on day 730) almost always fail. The Strangler Fig pattern allows you to upgrade your system one small piece at a time while safely serving real customers.
-
----
-
-## 🤷‍♂️ Why Should I Care?
-
-Imagine you have a massive, 10-year-old application with 5 million lines of code. It handles user profiles, orders, inventory, and emails all in one giant block (a Monolith). 
-
-During Black Friday, your Checkout system gets 100x more traffic than usual. You want to scale up *just* the Checkout system. But you can't. Because it's a monolith, to scale Checkout, you have to scale the entire 5-million-line application 100x, which costs a fortune.
-
-**The Naive Fix (The Big Bang Rewrite):**
-You tell your boss: "Let's rewrite the whole thing in microservices!" 
-Your team spends 18 months building the new system in secret. On launch day, you flip the switch. Instantly, 50 things break because you forgot edge cases that existed in the 10-year-old code. The company loses money, and you are forced to switch back to the old system. The project is cancelled.
-
-This is a classic trap. You cannot safely test a massive new system without real traffic, but you cannot risk giving real traffic to a massive untested system.
-
----
-
-## 🌳 The Strangler Fig Analogy
-
-In the rainforest, there is a plant called the **Strangler Fig**. 
-It doesn't grow from the ground up. Instead, a seed lands on the branches of a giant, old host tree. The vine grows *around* the host tree, slowly sending roots to the ground and branches to the sun. Over many years, the vine completely engulfs the host tree. Eventually, the old tree dies and rots away, leaving a perfectly healthy, strong Strangler Fig tree standing in its place.
-
-In software, we do exactly the same thing:
-1. We put a **Router** (API Gateway) in front of the old Monolith.
-2. We build **one** new microservice (e.g., just the Orders service) alongside the old Monolith.
-3. We tell the Router: "Send all `/orders` traffic to the new service. Send everything else to the old Monolith."
-4. We repeat this process, carving out one feature at a time, until the old Monolith is completely hollowed out and we can delete it.
-
----
-
-## Pattern Mindmap
-
-```
-Strangler Fig Pattern
-├── Core Problem
-│   └── Big-bang monolith rewrites fail; need incremental extraction with real-traffic validation
-├── Key Components
-│   ├── Routing Layer → reverse proxy or API gateway in front of monolith (no code change)
-│   ├── Facade → intercepts calls; routes to new service or monolith per feature
-│   ├── Extracted Microservice → owns one bounded context; independently deployable
-│   └── Data Migration → service gets its own DB; monolith DB access removed last
-├── Migration Steps
-│   ├── 1. Add facade → zero change to monolith, all traffic still flows through it
-│   ├── 2. Extract feature → new service built alongside monolith
-│   ├── 3. Shadow mode → new service runs in parallel; responses compared, not served
-│   ├── 4. Canary → 1% → 10% → 50% → 100% traffic shift with rollback at any point
-│   └── 5. Remove monolith code → once new service handles 100% traffic, delete old path
-├── When to Use
-│   ├── ✓ Monolith that needs selective scaling (one module has 10× the load)
-│   ├── ✓ Team wants continuous delivery without blocking on monolith deploy cycle
-│   └── ✓ Risk-averse migration — each step must be independently reversible
-├── When NOT to Use
-│   ├── ✗ Small monolith (< 50K LOC) that is easily maintainable — overhead not justified
-│   └── ✗ Deeply intertwined modules with no clear domain boundaries
-├── Trade-offs
-│   ├── Pro: No big-bang risk; each extraction validated with real traffic
-│   ├── Pro: Business feature development continues during migration
-│   ├── Con: Dual-write complexity during data migration phase
-│   └── Con: Routing layer adds latency and operational overhead
-├── Real-World Usage
-│   ├── Shopify → extracted storefront rendering from Rails monolith via facade routing
-│   ├── Amazon → started as a monolith; strangler fig over years into 500+ services
-│   └── Netflix → migrated DVD rental monolith to streaming microservices incrementally
-└── Interview Angles
-    ├── "How do you avoid breaking the monolith during migration?" → facade + canary routing
-    ├── "How do you migrate the shared DB?" → strangler data: dual-write then cutover
-    └── "What's the risk of this approach?" → long-lived dual systems, sync complexity
+```mermaid
+flowchart LR
+    R["Request"] --> GW["Facade (API Gateway / Router)"]
+    GW -->|"/users/*"| U["User Service (new)"]
+    GW -->|"/orders/*"| O["Orders Service (new)"]
+    GW -->|"everything else"| M["Monolith (shrinking)"]
+    O --> ODB["Orders DB (own)"]
+    M --> MDB["Monolith DB"]
 ```
 
----
+## 1. The Problem & Intuition
 
-## 🚦 The 4 Phases of Migration
+A ten-year-old monolith with 5 million lines of code handles profiles, orders, inventory and email in one deployable. On Black Friday, Checkout gets 100x its normal traffic, but you cannot scale Checkout alone: you must scale the whole application 100x. Deploys are slow and risky, and every team blocks on the same release train.
 
+The tempting fix is the **big-bang rewrite**: spend 18 months building microservices in secret and flip the switch on launch day. It almost always fails, because the old code encodes ten years of edge cases nobody wrote down, and you cannot validate a huge new system without real traffic or risk real traffic on a huge untested system. Meanwhile the business wanted features, and the old system kept changing under your feet.
+
+The strangler fig vine takes the opposite route. It germinates on a host tree's branches, grows roots down and leaves up, and over years engulfs the host until the old tree rots away inside it. In software, you put a **facade** in front of the monolith, extract one capability at a time into a new service, repoint the facade, and delete the old code once the new path has proven itself. Each step is small, reversible, and exercised by real customers.
+
+## 2. First-Principles Mechanics
+
+### 2.1 The four phases
+
+1. **Intercept:** place an API gateway or reverse proxy in front of the monolith. Initially it forwards 100% of traffic unchanged, which proves the facade itself adds no regression and gives you a routing control point.
+2. **Extract:** build one new service owning one bounded context, alongside the monolith. Pick a high-value, low-risk module first (user profile, not payments), with clear domain boundaries.
+3. **Route:** shift the facade from monolith to new service for that feature, gradually.
+4. **Delete:** when the new path carries 100% for a stabilization period, remove the dead code and tables from the monolith.
+
+Repeat until the monolith is hollow or small enough to leave alone.
+
+### 2.2 De-risking traffic shifts
+
+- **Shadow mode:** the facade sends each request to the monolith (served to the user) and also to the new service (response discarded). Compare responses, latency and errors offline. Writes must be suppressed or directed to a sandbox in shadow mode.
+- **Canary:** serve a small slice from the new service: 1%, 10%, 50%, 100%, with a rollback at any step by changing one routing rule.
+- Feature flags and header- or user-cohort-based routing give finer control than percentages alone.
+
+### 2.3 The hard part: data
+
+Routing is easy; data is the real migration. If the new Orders service still reads the monolith's database, you have built a **distributed monolith** (see [anti-patterns](02-anti-patterns.md)): same coupling, now with network hops and shared fate. The service must own its data. The six-step split:
+
+1. **Create** a new, empty database for the Orders service.
+2. **Dual-write:** the monolith writes each order to both the old and new database.
+3. **Backfill:** copy historical rows in the background and verify counts and checksums; let the new store accumulate fresh data.
+4. **Read cutover:** the new service reads from its own database while the monolith still writes. Monitor for divergence; rollback is a flag flip.
+5. **Write cutover:** the new service becomes the sole writer; the monolith stops writing order data.
+6. **Delete** the old order tables from the monolith database.
+
+Application-level dual-write is fragile: two writes without a shared transaction can diverge when one fails. Prefer a [change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md) stream or the [outbox pattern](../01-data-consistency/01-outbox-pattern.md) to replicate old to new reliably, and reconcile continuously. Operations that used to be one local transaction may become a [saga](../01-data-consistency/03-saga-pattern.md) once data is split.
+
+### 2.4 When to use it, and when not
+
+Use when a module needs independent scaling (one module has 10x the load), teams want to ship without the monolith's release cycle, and each step must be reversible. Skip when the monolith is small (under about 50K lines) and maintainable, or its modules are so intertwined that no clear domain boundary exists; first modularize inside the monolith, then extract. Costs: long-lived dual systems, dual-write complexity, and an extra routing hop plus operational burden.
+
+Real-world: Shopify extracted storefront rendering from its Rails monolith behind routing; Amazon evolved from a monolith into hundreds of services over years; Netflix moved from the DVD-rental monolith to streaming microservices incrementally.
+
+## 3. Worked Numerical / Trace Example
+
+Extract Orders. Monolith peaks at 2,000 orders/s; Orders DB currently holds 500 M rows.
+
+**Canary schedule** with each stage held long enough to cover a daily peak:
+
+| Day | Traffic to new service | Orders/s on new | Orders/s on monolith | Gate to proceed |
+|---|---|---|---|---|
+| 1 | Shadow only | 0 served (2,000 mirrored) | 2,000 | Response diff under 0.1% |
+| 3 | 1% | 20 | 1,980 | Error rate no worse than baseline |
+| 5 | 10% | 200 | 1,800 | p99 latency within 10% |
+| 8 | 50% | 1,000 | 1,000 | Reconciliation shows zero drift |
+| 12 | 100% | 2,000 | 0 | Hold 2 weeks before delete |
+
+**Backfill:** copying 500 M rows at 20,000 rows/s takes 500,000,000 / 20,000 = 25,000 s, about 6.9 hours, throttled further to protect the production database (at 5,000 rows/s: 100,000 s, about 27.8 hours). Verification: compare per-day row counts and checksums between old and new; mismatches trigger re-copy of that day.
+
+**Rollback at step 4 (read cutover):** the divergence monitor shows 3 orders in 1 M with stale status. Flip the read flag back; because the monolith is still the writer of record, nothing is lost. Fix the replication lag bug and retry.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Facade routing with weighted canary (NGINX):
+
+```text
+split_clients "${remote_addr}${uri}" $orders_backend {
+    10%     orders_new;
+    *       monolith;
+}
+
+upstream orders_new { server orders-svc:8080; }
+upstream monolith   { server legacy-app:8080; }
+
+server {
+    listen 80;
+    location /orders/ { proxy_pass http://$orders_backend; }
+    location /        { proxy_pass http://monolith; }
+}
 ```
-                     ┌──────────────┐
-Request ──────────▶  │  API Gateway │  <-- The Interceptor
-                     │   / Router   │
-                     └──────┬───────┘
-                            │
-              ┌─────────────┼────────────────┐
-              │             │                │
-        /users/*       /orders/*        /products/*
-              │             │                │
-        ┌─────▼────┐  ┌─────▼──────┐  ┌────▼──────┐
-        │  User    │  │   Orders   │  │  Monolith │
-        │  Service │  │   Service  │  │ (remaining│
-        │  (new)   │  │   (new)    │  │  modules) │
-        └──────────┘  └────────────┘  └───────────┘
+
+Dual-write during migration (Python sketch; the new-store write is best effort, with a reconciler as the safety net):
+
+```python
+import logging
+
+def save_order(order, old_db, new_db, outbox):
+    with old_db.transaction() as tx:
+        tx.insert("orders", order)               # source of truth until write cutover
+        outbox.add(tx, topic="orders.replicate", payload=order)   # relay writes new_db
+
+def reconcile(old_db, new_db, day):
+    old = old_db.count_and_checksum("orders", day)
+    new = new_db.count_and_checksum("orders", day)
+    if old != new:
+        logging.warning("drift on %s: %s vs %s", day, old, new)
+        new_db.recopy("orders", day, source=old_db)
 ```
 
-**Phase 1 — Intercept**: Put the API Gateway in front of the monolith. For now, it just blindly passes 100% of traffic to the monolith.
-**Phase 2 — Extract**: Build a brand new microservice just for Orders. 
-**Phase 3 — Route**: Update the API Gateway to route `/orders` traffic to the new service. 
-**Phase 4 — Delete**: Once you are 100% sure the new Orders service works, delete the old Orders code out of the Monolith.
+## 5. Failure Modes, Tradeoffs & Reality
 
-*Rinse and repeat until the Monolith is gone.*
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Distributed monolith | New service dies when monolith DB dies | Service still reads monolith tables | Own database per service; finish the data split |
+| Dual-write divergence | Old and new stores disagree | Two writes without shared transaction | Outbox/CDC replication plus reconciliation job |
+| Shadow mode writes | Duplicate emails, charges | Side effects executed twice | Suppress or sandbox side effects in shadow |
+| Facade as bottleneck | Added latency, single point of failure | One proxy in the path | Redundant gateways, health checks, minimal logic in facade |
+| Unclear boundaries | Extracted service calls the monolith constantly | Cut across tightly coupled modules | Modularize inside the monolith first; extract along domain seams |
+| Stalled migration | Two systems for years | No deletion discipline | Delete code at each step; track remaining traffic and LOC |
+| Lost transactions | Cross-module invariants break | One ACID transaction became two stores | Introduce sagas or keep the pair together |
 
----
+**What breaks first in practice:** the data split and the migration's tail. Routing is done in weeks; the last 20% of tightly coupled tables and the discipline to actually delete old code take years, and the organization lives with two systems in the meantime.
 
-## 💾 The Hard Part: Splitting the Database
+## 6. Interview Angles
 
-This is the ultimate interview question: *"Routing code is easy. How do you split a massive shared database without downtime?"*
+**[Easy] We have a slow monolith. How would you migrate to microservices?**
+Avoid a big-bang rewrite, which usually fails. Use the strangler fig: put an API gateway in front, pick one low-risk, high-value module (such as user profile), build it as a service beside the monolith, route only that traffic to it, and repeat. Real traffic validates each step and rollback is one routing change.
 
-If your new Orders microservice still reads from the old Monolith database, you have failed. You just built a "Distributed Monolith". If the Monolith database crashes, your new microservice crashes too. 
+**Cross-questions to expect:** Which module first? How do you test before routing? What if the facade fails?
+**Trap:** Proposing to freeze features for a year while rebuilding.
 
-You must give the new microservice its own completely separate database. Here is how you do it safely:
+**[Medium] After extracting Orders, how do you migrate its data without downtime?**
+Give Orders its own database or you have a distributed monolith. Create it, dual-write from the monolith (ideally via outbox or CDC rather than naive double writes), backfill history and verify, cut reads over, then cut writes over, and finally delete the old tables. Each step is reversible until the write cutover.
 
-### The 6-Step Database Split
+**Cross-questions to expect:** How do you detect drift? What happens to cross-table transactions? Why not a shared database permanently?
+**Trap:** Dual-writing from application code with no reconciliation and calling it safe.
 
-1. **Create the New DB:** Create a brand new, empty database just for the Orders microservice.
-2. **Dual-Write:** Change the Monolith code so that whenever a user creates an order, it saves the data to the old DB *AND* the new DB simultaneously. 
-3. **Wait:** Wait a few weeks. Let the new DB fill up with fresh data. Use a script to copy over the older historical data in the background.
-4. **Read Cutover:** Tell the new Orders microservice to start reading from the new DB. (The Monolith is still doing the writing). Monitor for bugs.
-5. **Write Cutover:** Flip the switch. The new Orders microservice now handles all reads AND writes to its own DB. The Monolith stops writing order data entirely.
-6. **Delete:** Delete the old Orders tables from the Monolith DB.
+**[Hard] The monolith's modules are deeply intertwined and a team wants to start extracting immediately. Advise them.**
+Extraction along unclear seams yields chatty services and a distributed monolith. First refactor into a modular monolith with enforced boundaries (separate packages, no cross-module table access, internal APIs), measure which module actually needs independent scaling or deployment, and extract that one. Use shadow mode to compare behavior, canary to shift traffic, and sagas for former transactions. If the monolith is under about 50K lines and healthy, do not extract at all.
 
-Because you do this incrementally, if anything goes wrong at Step 4, you just flip a switch to read from the old DB again. Zero downtime. Zero panic.
+**Cross-questions to expect:** How do you decide the first service? How do you handle shared reference data? How do you measure migration progress?
+**Trap:** Equating microservices with success; the goal is independent deploy and scale, not service count.
 
----
+## 7. Takeaways & Connections
 
-## 🎤 Interview Talking Points
-
-**Q: "We have a massive legacy monolith that is slowing down our development. How would you migrate us to microservices?"**
-> "I would absolutely avoid a 'Big Bang' rewrite, as they almost always fail. I would use the Strangler Fig pattern. First, we put an API Gateway in front of the monolith. Then, we identify one high-value, low-risk module to extract—like the user profile system. We build it as a new microservice alongside the monolith, and route just that traffic to the new service. We incrementally strangle the monolith one feature at a time, allowing us to safely test in production and easily roll back if a specific new service fails."
-
-**Q: "If we extract the Orders service, how do we handle the database migration?"**
-> "We must give the Orders service its own database, otherwise we just create a distributed monolith. I would implement a Dual-Write phase. The monolith would continue handling traffic but write data to both the old DB and the new Orders DB. Once the new DB is fully populated and verified, we switch the read traffic to the new DB. After a stabilization period, we switch the write traffic to the new service entirely, and finally deprecate the old tables in the monolith DB."
+- Never big-bang: facade first, extract one bounded context, shift traffic by shadow then canary, then delete.
+- The database split is the real work: own the data, dual-write via [outbox](../01-data-consistency/01-outbox-pattern.md) or [CDC](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md), backfill, reconcile, cut reads then writes.
+- Split transactions become [sagas](../01-data-consistency/03-saga-pattern.md); make steps idempotent ([retry and idempotency](../02-architecture-and-scaling/03-retry-and-idempotency.md)).
+- Avoid the traps catalogued in [anti-patterns](02-anti-patterns.md), especially the distributed monolith and shared database.
+- Related: [CQRS + event sourcing](../02-architecture-and-scaling/01-cqrs-event-sourcing.md), [Architecture by scale](../../07-interview-templates/02-cheat-sheets/04-architecture-by-scale.md).

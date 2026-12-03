@@ -4,12 +4,19 @@ topic: Architectures
 subtopic: Attention
 status: unread
 tags: [deeplearning, ml, components-attention]
+difficulty: "intermediate"
 ---
+
 # Attention
 
+## 1. The Problem & Intuition
+The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
+
 ---
 
-## The Fixed-Context Bottleneck
+## 2. First-Principles Mechanics
+
+### The Fixed-Context Bottleneck
 
 **The problem**: RNNs compress an entire input sequence into a single fixed-size hidden state before the decoder can generate output. For a long sentence, the encoder must somehow squeeze all semantically relevant information into a vector of a few hundred dimensions. By the time the decoder reads the 30th output word, the context from the 1st input word has been overwritten or diluted. Translation quality degrades sharply for long sentences.
 
@@ -17,7 +24,7 @@ tags: [deeplearning, ml, components-attention]
 
 ---
 
-## Query, Key, Value
+### Query, Key, Value
 
 **The problem**: "look at relevant encoder states" is vague. How does the decoder specify what it's looking for? How does each encoder state say what it contains?
 
@@ -38,7 +45,7 @@ $$\text{Attention}(Q, K, V) = \text{softmax}\left(\frac{QK^T}{\sqrt{d_k}}\right)
 
 ---
 
-## Self-Attention vs Cross-Attention
+### Self-Attention vs Cross-Attention
 
 **The problem**: the attention mechanism needs $Q$, $K$, $V$ inputs, but a Transformer has no separate encoder-decoder pair in many modern uses (e.g., GPT). How does a single sequence attend to itself? And how does one modality attend to another (e.g., text attending to image)?
 
@@ -51,7 +58,7 @@ $$\text{Attention}(Q, K, V) = \text{softmax}\left(\frac{QK^T}{\sqrt{d_k}}\right)
 
 ---
 
-## Causal Masking
+### Causal Masking
 
 **The problem**: during autoregressive generation, the model must predict token $t$ using only tokens $1, \ldots, t-1$. If token $t$ can attend to tokens $t+1, t+2, \ldots$, the model sees the answer before it is asked — no learning happens.
 
@@ -59,18 +66,15 @@ $$\text{Attention}(Q, K, V) = \text{softmax}\left(\frac{QK^T}{\sqrt{d_k}}\right)
 
 **The mechanics**:
 
-```python
-seq_len = 10
-mask = torch.tril(torch.ones(seq_len, seq_len))  # lower-triangular matrix
-scores = scores.masked_fill(mask == 0, float('-inf'))
-weights = F.softmax(scores, dim=-1)
-```
+
+The runnable pattern is in section 4.
+
 
 **What breaks**: causal masking makes the model unidirectional — each token only sees the past. This is correct for generation, but wrong for understanding tasks. BERT-style encoders use bidirectional attention (no mask) because they process the whole sequence at once.
 
 ---
 
-## Multi-Head Attention
+### Multi-Head Attention
 
 **The problem**: a single attention pattern can only capture one type of relationship at a time — e.g., it might learn to track syntactic dependencies, but then lose semantic similarity. Language has many simultaneous structure types.
 
@@ -88,7 +92,7 @@ Each head projects to $d_k = d_v = d_\text{model} / h$. Total parameters: same a
 
 ---
 
-## Positional Encodings
+### Positional Encodings
 
 **The problem**: attention is permutation-invariant. Swapping two tokens in the input produces the same set of key-value pairs — only their positions in the output differ. The model cannot distinguish "dog bites man" from "man bites dog" without explicit position information.
 
@@ -114,7 +118,7 @@ RoPE rotates query/key vectors by position so their dot product depends only on 
 
 ---
 
-## KV Cache
+### KV Cache
 
 **The problem**: during autoregressive generation, producing token $t$ requires computing attention over all $t-1$ previous tokens. Naively, this means recomputing keys and values for every past token at every step — $O(n^2)$ total compute for a sequence of length $n$.
 
@@ -133,13 +137,13 @@ At long contexts (100k+ tokens), the cache dominates GPU memory. Solutions:
 
 ---
 
-## Flash Attention
+### Flash Attention
 
 IO-aware tiled computation that never materializes the full $n \times n$ attention matrix in HBM — loads $Q$, $K$, $V$ blocks into SRAM, accumulates via online softmax. Same output as standard attention, $O(n)$ memory instead of $O(n^2)$. Full derivation, FA-1/2/3 comparison, and code: see [11-transformers.md](03-transformers.md#flash-attention--io-aware-attention).
 
 ---
 
-## Complexity Summary
+### Complexity Summary
 
 | Method | Time | Memory | Notes |
 | :--- | :--- | :--- | :--- |
@@ -150,7 +154,31 @@ IO-aware tiled computation that never materializes the full $n \times n$ attenti
 
 ---
 
-## Canonical Interview Q&As
+## 3. Worked Numerical / Trace Example
+
+Scores $q\cdot k$ of $(2, 0, -2)$ divided by $\sqrt{d_k}$ with $d_k = 4$ become $(1, 0, -1)$. Softmax weights are proportional to $(e^{1}, e^{0}, e^{-1}) \approx (2.718, 1, 0.368)$, which normalize to about $(0.665, 0.245, 0.090)$. Without the $\sqrt{d_k}$ scale the same dots of $(4, 0, -4)$ would collapse the mass onto the first key.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+seq_len = 10
+mask = torch.tril(torch.ones(seq_len, seq_len))  # lower-triangular matrix
+scores = scores.masked_fill(mask == 0, float('-inf'))
+weights = F.softmax(scores, dim=-1)
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### Canonical Interview Q&As
 
 **Q: Derive the complexity of self-attention and explain why it's a bottleneck at long contexts.**  
 A: For a sequence of length n with model dimension d, computing Q, K, V projections costs O(nd²). The attention matrix QKᵀ is n×n, costing O(n²d) to compute and O(n²) memory. Applying softmax and multiplying by V costs another O(n²d). Total: O(n²d) time, O(n²) memory. At n=32K (GPT-4's context), the n² term is 10⁹ — each attention layer requires ~8GB for the attention matrix alone in fp16. This is why Flash Attention is critical: it tiles the computation to avoid materializing the n×n matrix in HBM, reducing memory to O(n) while maintaining identical output. The compute is still O(n²d) — Flash Attention is IO-efficient, not compute-efficient.
@@ -160,3 +188,12 @@ A: MHA (Multi-Head Attention) uses separate K, V projections per head — max ex
 
 **Q: Why does softmax in attention cause issues at long contexts, and how do RoPE and ALiBi address position encoding differently?**  
 A: At long contexts, dot products Q·Kᵀ scale with d_k^0.5 but with many keys, some will be much larger than others — softmax becomes peaky, attending to a few tokens and ignoring the rest. This "attention sink" phenomenon means distant relevant tokens get near-zero weight. Additionally, absolute position encodings learned at training time don't generalize to unseen positions. RoPE encodes position by rotating Q, K vectors by position-dependent angles — only relative positions matter, and the rotation is mathematically smooth for positions beyond training length (though quality still degrades without fine-tuning). ALiBi adds a linear bias proportional to distance: score_{ij} -= m|i-j|, where m is head-specific. ALiBi requires no re-training for length extrapolation and handles very long contexts better, but slightly underperforms RoPE at training lengths.
+
+## 7. Takeaways & Connections
+
+- Attention is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `06-architectures/02-attention.md`.

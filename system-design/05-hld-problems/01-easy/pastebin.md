@@ -1,227 +1,177 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design Pastebin — a text sharing service that introduces object storage, CDN delivery, and TTL-based expiration in a simple read-heavy architecture.
->
-> **Key design decisions:**
-> - Storage split: metadata (paste_id, user_id, created_at, expires_at, size, visibility) in DB; content in object storage (S3/GCS)
-> - ID generation: random 8-char Base62 string (collision probability negligible at Pastebin scale); check uniqueness in DB before creating
-> - CDN delivery: paste content served via CDN (CloudFront); origin-pull on first request; TTL matches paste expiration
-> - Expiration: lazy deletion (check on read) + background cleanup job (scan for expired rows daily); don't rely on DB TTL alone
-> - Privacy model: public (indexed), unlisted (URL is the password — not searchable), private (requires auth)
-> - Read vs write ratio: reads dominate (read:write ≈ 100:1); cache hot pastes in Redis; metadata for analytics only
-> - Abuse prevention: rate limit paste creation per IP; scan content for malware/abuse keywords; CAPTCHA for anonymous users
->
-> **Key takeaway:** Pastebin is URL Shortener + object storage — key insight is to separate metadata (DB) from content (S3), and serve content through CDN to avoid origin load.
+---
+module: "System Design / HLD Problems"
+topic: "Pastebin"
+subtopic: "Metadata/blob split, object storage and CDN delivery, expiration sweeper, abuse prevention"
+prerequisites: ["url-shortener.md", "../../02-building-blocks/01-networking/05-cdn.md"]
+difficulty: "beginner"
+tags: ["hld", "pastebin", "object-storage", "cdn", "ttl", "abuse-prevention"]
+status: "unread"
+---
 
----
-module: 05-hld-problems
-topic: Easy
-status: unread
-tags: [05-hld-problems, system-design, easy, blob-storage, cdn, object-storage]
----
 # Design Pastebin
 
-> **Difficulty**: Easy | **Asked at**: Amazon, Google, Dropbox
+```mermaid
+flowchart LR
+    C["Client"] --> CDN["CDN (public paste pages)"]
+    CDN -->|"miss"| LB["Load Balancer"]
+    LB --> A["App Servers (stateless)"]
+    A --> P["PostgreSQL (metadata)"]
+    A --> S["S3 / GCS (paste content)"]
+    A --> R["Redis (hot pastes, rate limits)"]
+    SW["Expiry Sweeper (hourly)"] --> P
+    SW --> S
+```
 
----
+## 1. The Problem & Intuition
 
-## Problem Statement
+Asked at Amazon, Google and Dropbox. Users paste text (code, logs, notes), get a short URL, and share it publicly, unlisted or privately, with an optional expiry.
 
-Design a service like Pastebin where users can paste text content (code, logs, notes) and share it via a short unique URL. The paste is accessible publicly or privately. Users can optionally set an expiration time.
+**Functional requirements:** create a paste and receive a unique short URL; read by URL; optional TTL (1 hour, 1 day, 1 week, forever); syntax highlighting; private or unlisted visibility (unlisted means the URL is the only access control).
 
----
+**Non-functional requirements**
 
-## Functional Requirements
+- Scale: 1M new pastes/day (12 writes/s) and 10M reads/day (115 reads/s), so roughly 10:1 reads to writes.
+- Size: up to 10 MB per paste; most under 10 KB.
+- Latency: read P99 under 50 ms (hot pastes at the CDN edge).
+- Durability: content must never be lost.
+- Availability: 99.9%.
 
-1. **Create paste**: Submit text content, receive a unique short URL
-2. **Read paste**: Access paste content via its URL
-3. **Expiration**: Pastes can have an optional TTL (1 hour, 1 day, 1 week, forever)
-4. **Syntax highlighting**: Display code with language-specific highlighting
-5. **Private pastes**: Optionally password-protected or unlisted (URL is the only access control)
+**Why the naive design breaks.** Storing the body in a PostgreSQL TEXT column works for tiny pastes but a 10 MB body bloats backups, inflates replication traffic, slows vacuum, and cannot be served by a CDN without passing through the app server. A second trap: a public paste service is inherently a malware and phishing CDN unless abuse control is a first-class subsystem.
 
----
+## 2. First-Principles Mechanics
 
-## Non-Functional Requirements
+### Split metadata from content
 
-- **Scale**: 1M new pastes/day → 12 writes/sec; 10M reads/day → 115 reads/sec
-- **Size**: Text content up to 10 MB per paste; most pastes < 10 KB
-- **Latency**: Read P99 < 50ms (hot pastes cached at CDN edge)
-- **Durability**: Paste content must never be lost (durable object storage)
-- **Availability**: 99.9% uptime; brief degradation acceptable during maintenance
+Metadata (`paste_id`, `user_id`, `language`, timestamps, `visibility`, `content_url`) stays in PostgreSQL, small and indexable. The body lives in S3 keyed by `paste_id`, which provides 11 nines durability and geo-replication. Content and metadata have different scaling axes, so they belong in different stores.
 
----
+### ID generation
 
-## Core Entities
+Reuse the [URL shortener](url-shortener.md) approach: a distributed counter (or pre-allocated ranges) Base62-encoded into 7 characters; 62^7 is about 3.5 trillion IDs. A random 8-character Base62 string with a uniqueness check on insert is an acceptable alternative at this scale, and it also prevents guessable "unlisted" URLs, which matters because an unlisted paste's URL is its password (use random IDs, not sequential, for unlisted/private pastes).
 
-| Entity | Key Fields |
-|--------|-----------|
-| `Paste` | paste_id (short code), user_id, title, language, created_at, expires_at, visibility, content_url |
-| `User` | user_id, username, email, tier |
-| `PasteContent` | stored in S3 (key: paste_id), not in the database |
+### Read and write paths
 
----
+- **Read:** CDN serves cached pages for popular public pastes. On miss the app server reads metadata from PostgreSQL and content from S3 (or the Redis hot cache) and renders. For pastes over 100 KB, return a presigned S3 URL so the body bypasses app-server bandwidth.
+- **Write:** generate `paste_id`, upload the blob to S3, then insert the metadata row. Write the blob first so a visible row always has content; if the insert fails, a sweeper removes orphan blobs.
+- **Deduplication:** SHA-256 of the content; identical content maps to one S3 object via a `hash -> s3_key` table, saving space on common snippets such as license headers.
 
-## API Design
+### Expiration
+
+| Approach | Behavior | Verdict |
+|---|---|---|
+| Lazy deletion | Check `expires_at` on read, return 404, delete async | Free, but storage accumulates for unread pastes |
+| Scheduled sweeper | Hourly `expires_at < NOW() AND deleted_at IS NULL`; delete from S3, soft-delete row; nightly hard-delete after 7 days | Recommended |
+| S3 lifecycle rule | Delete objects tagged with expiry after TTL | Backstop if the sweeper is down |
+
+Use both sweeper and lifecycle rule: a missed delete is silent, unbounded S3 spend. A partial index keeps the sweeper O(expired pastes), not O(all pastes).
+
+### Abuse prevention
+
+Rate limit: 5 pastes/min per IP for anonymous users and 60/min for authenticated (token bucket in Redis; see [rate limiter](rate-limiter.md)). Content: hard 10 MB cap; SHA-256 checked against a local [Bloom filter](../../02-building-blocks/02-performance/04-bloom-filter.md) seeded from known-malware signatures (VirusTotal/ClamAV); URLs checked against Google Safe Browsing; hash-matching (PhotoDNA or equivalent) for image data; an ML spam classifier routes suspect pastes to a review queue. Provide `POST /admin/takedown/{paste_id}` for DMCA and legal requests (soft delete plus reason log). Synchronous scanning adds write latency but keeps bad content unreachable; a review queue trades an exposure window for throughput.
+
+## 3. Worked Numerical / Trace Example
+
+```text
+Writes:        1M/day / 86,400            = ~12/s avg; peak 3x = ~36/s
+Reads:         10M/day / 86,400           = ~115/s avg; peak 3x = ~350/s
+Avg paste:     10 KB (most < 10 KB; tail up to 10 MB)
+Content/day:   1M * 10 KB                 = 10 GB/day
+Content/yr:    10 GB * 365                = 3.65 TB/yr  (36.5 TB over 10 yrs, before expiry and dedupe)
+Metadata/row:  ~200 B -> 1M * 200 B       = 200 MB/day = ~73 GB/yr (single PostgreSQL primary)
+Read egress:   115/s * 10 KB              = 1.15 MB/s avg = ~9 Mbps (peak ~28 Mbps) -- trivial, CDN offloads most
+Cache (80/20): hot set = 20% of 10M reads/day touches ~2M pastes * 10 KB = 20 GB -> fits in Redis; CDN absorbs the rest
+IDs:           10 yrs * 365 * 1M = 3.65B pastes vs 62^7 = 3.5e12 -> 0.1% of the space used
+```
+
+Viral paste trace (1M views in 5 minutes, about 3,300/s): first requests miss the CDN and hit one origin; request coalescing at the CDN collapses the thundering herd to one origin fetch; after that, all hits are edge-served, and S3 sees a single GET.
+
+## 4. Minimal Code / Config / Execution Pattern
 
 ```http
 POST /api/v1/pastes
-Body: {
-  "content": "def hello(): ...",
-  "language": "python",
-  "title": "My code",
-  "expires_in": "86400",   // seconds; null = no expiry
-  "visibility": "public"   // public | private | unlisted
-}
-Response 201: {
-  "paste_id": "abc1234",
-  "url": "https://paste.ly/abc1234",
-  "expires_at": "2026-07-01T00:00:00Z"
-}
+{ "content": "def hello(): ...", "language": "python", "title": "My code",
+  "expires_in": 86400, "visibility": "public" }       // expires_in seconds, null = never; public|private|unlisted
+-> 201 { "paste_id": "abc1234", "url": "https://paste.ly/abc1234", "expires_at": "2026-07-01T00:00:00Z" }
 
-GET /api/v1/pastes/{paste_id}
-Response 200: {
-  "paste_id": "abc1234",
-  "content": "def hello(): ...",
-  "language": "python",
-  "created_at": "...",
-  "view_count": 42
-}
-
-DELETE /api/v1/pastes/{paste_id}
-Response 204
+GET /api/v1/pastes/{paste_id}  -> 200 { "paste_id": "abc1234", "content": "...", "language": "python", "created_at": "...", "view_count": 42 }
+DELETE /api/v1/pastes/{paste_id} -> 204
 ```
 
----
+```sql
+CREATE TABLE pastes (
+  paste_id     VARCHAR(8) PRIMARY KEY,
+  user_id      BIGINT,
+  title        TEXT,
+  language     VARCHAR(32),
+  visibility   VARCHAR(10) NOT NULL CHECK (visibility IN ('public','unlisted','private')),
+  content_hash CHAR(64) NOT NULL,
+  content_url  TEXT NOT NULL,
+  size_bytes   INT NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at   TIMESTAMPTZ,
+  deleted_at   TIMESTAMPTZ
+);
 
-## High-Level Design
+-- partial index: sweeper cost scales with expiring pastes only
+CREATE INDEX idx_pastes_expires_at ON pastes (expires_at) WHERE expires_at IS NOT NULL;
 
-```
-Client
-  │
-  ▼
-CDN (CloudFront)
-  │  ← caches rendered paste pages for public URLs
-  ▼
-Load Balancer
-  │
-  ▼
-App Servers (stateless)
-  │          │
-  ▼          ▼
-PostgreSQL   S3 (or equivalent blob store)
-(metadata)   (paste content)
-  │
-  ▼
-Redis
-(hot paste cache + paste_id counter)
+-- sweeper query
+SELECT paste_id FROM pastes WHERE expires_at < now() AND deleted_at IS NULL LIMIT 1000;
 ```
 
-**Separation of metadata and content**: The paste metadata (paste_id, user_id, language, timestamps, visibility) lives in PostgreSQL. The actual text content is stored in S3 as a blob (key = paste_id). This separation is critical:
-- Metadata table stays small and indexable
-- Content can be arbitrarily large (up to 10 MB) without bloating the database
-- S3 handles durability (11 nines) and geo-replication automatically
+```python
+import hashlib
+import string
 
-**Paste ID generation**: Same approach as URL shortener. A distributed counter → Base62 encode → 7-character unique ID. 62^7 = 3.5 trillion possible paste IDs.
+ALPHABET = string.digits + string.ascii_lowercase + string.ascii_uppercase
 
-**Read path**: CDN serves cached HTML for popular public pastes. Cache miss → App server fetches metadata from PostgreSQL, content from S3 (or Redis hot cache), renders response.
 
-**Write path**: App server generates paste_id → stores metadata in PostgreSQL → uploads content blob to S3. Both writes must succeed (use a transaction and a compensating delete if S3 upload fails).
+def base62(n, width=7):
+    out = []
+    while n:
+        n, r = divmod(n, 62)
+        out.append(ALPHABET[r])
+    return "".join(reversed(out)).rjust(width, "0")
 
----
 
-## Deep Dive 1: Storing Large Content Efficiently
+def content_key(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+```
 
-**Problem**: Paste content can be up to 10 MB. Storing it in a PostgreSQL TEXT column works for small pastes but creates issues at scale:
-- Bloats the database, increasing backup size and vacuum time
-- Makes row-level replication transfer the full content on every update
-- Can't be served directly from a CDN without going through the app server
+## 5. Failure Modes, Tradeoffs & Reality
 
-**Solution: Object storage (S3)**. Store content as a blob keyed by paste_id. PostgreSQL stores only a `content_url` column pointing to the S3 object.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Row without blob | 500 on read of a listed paste | Metadata inserted before S3 upload failed | Upload blob first; orphan sweeper |
+| Storage leak | S3 bill grows unbounded | Sweeper down, lazy-only expiry | Sweeper plus S3 lifecycle rule |
+| Viral paste | Origin saturates on one key | Thundering herd on CDN miss | CDN request coalescing, Redis hot cache, presigned URLs |
+| Malware/phishing hosting | Domain blocklisted by browsers | No scanning | Bloom filter, Safe Browsing, rate limits, takedown API |
+| Guessable unlisted URLs | Private content scraped | Sequential IDs | Random unguessable IDs for unlisted/private |
+| Stale expired content | Expired paste still served | CDN cache outlives TTL | CDN TTL = min(remaining life, 1 h), purge on delete |
 
-**Reading content**:
-1. App server fetches metadata from PostgreSQL (paste_id, language, visibility, content_url)
-2. App server fetches content from S3 using the content_url
-3. Renders the full paste page
+**What breaks first in practice:** abuse, not scale. 115 reads/s is trivial; the operational pain is takedowns, blocklisting and storage that never gets reclaimed.
 
-**Optimization: Presigned URLs for large pastes**: For pastes > 100 KB, instead of proxying the content through the app server, return a presigned S3 URL to the client. The client downloads directly from S3 (bypassing app server bandwidth). Reduces app server load for large pastes.
+## 6. Interview Angles
 
-**Content deduplication**: Hash the content (SHA256). If two users submit identical content, store only one S3 object. Track hash → s3_key in PostgreSQL. Saves storage for common snippets (standard boilerplate, license headers).
+**[Easy] Why store content in S3 and not the database?**
+It keeps the DB small, avoids blob-heavy backups, replication and vacuum, lets the CDN and presigned URLs serve bodies directly, and gives durable, cheap storage; the DB holds only metadata and `content_url`.
+**Cross-questions to expect:** How are IDs generated? How does expiry delete data?
+**Trap:** Putting a 10 MB TEXT column in the primary table.
 
-> 🎯 **Staff signal:** The move is *keeping the blob out of the primary database entirely* — Postgres holds only metadata + a `content_url`, and the 10 MB body lives in S3. Name the failure you're avoiding: TEXT columns bloat every backup, inflate replication traffic on rows that never change, and vacuum grinds; the DB's job is fast metadata lookup, not blob serving. The senior extension is the presigned URL — for large pastes you hand the client a direct-to-S3 link so the paste body never traverses app-server bandwidth. Recognizing that content and metadata have different scaling axes and belong in different stores is the E5→E6 framing.
+**[Medium] Design the expiration cleanup and its index.**
+Hourly sweeper selects expired, non-deleted rows via a partial index on `expires_at`, deletes the S3 object, soft-deletes the row, and a nightly job hard-deletes rows older than 7 days; an S3 lifecycle rule backstops failures. Reads also check `expires_at` and return 404.
+**Cross-questions to expect:** How do you handle identical concurrent content? (SHA-256 dedupe with a unique constraint.) What CDN cache headers?
+**Trap:** Relying on lazy deletion only.
 
----
+**[Hard] A paste goes viral (1M views in 5 minutes). Where does it fail, and how do you balance privacy with abuse scanning?**
+At roughly 3,300 req/s on one key, the CDN-miss herd hits the origin first; coalescing and Redis hot cache fix it, and presigned URLs shift bytes off app servers. For privacy vs scanning: scan content hashes and URLs automatically, never expose private content to humans except by report, and encrypt private pastes at rest, using hash-based checks on ciphertext-independent hashes where possible.
+**Cross-questions to expect:** How would you add versioning or collaborative editing? (Immutable versions plus a `parent_id`; CRDT/OT for real-time edits.)
+**Trap:** Ignoring the herd on first miss, or treating abuse as an afterthought.
 
-## Deep Dive 2: Expiration and Cleanup
+## 7. Takeaways & Connections
 
-**Problem**: Expired pastes must be deleted to reclaim storage. S3 charges per GB-month — unbounded paste accumulation is expensive.
+- Pastebin is URL shortener plus object storage: metadata in the DB, bytes in S3, delivery through the CDN.
+- Expiration needs two independent deletion paths because a missed delete is silent spend.
+- Unlisted means the URL is a secret, so IDs must be unguessable.
+- Abuse prevention is an architectural pillar with a latency budget, not an add-on.
 
-**Approach 1: Lazy deletion** (simple): On read, check `expires_at`. If past expiry, return 404 and delete the paste asynchronously. Never runs proactively — storage cost accumulates.
-
-**Approach 2: Scheduled sweeper** (recommended): A background job runs every hour. Query: `SELECT paste_id FROM pastes WHERE expires_at < NOW() AND deleted_at IS NULL`. For each expired paste: delete from S3, soft-delete in PostgreSQL (`deleted_at = NOW()`). A nightly job hard-deletes soft-deleted rows older than 7 days.
-
-**Index on expires_at**: `CREATE INDEX idx_pastes_expires_at ON pastes(expires_at) WHERE expires_at IS NOT NULL;` — partial index covering only expiring pastes. Sweeper query is O(expired pastes) not O(all pastes).
-
-**S3 Lifecycle rules**: Configure S3 object lifecycle rule to delete objects with `expires-at` tag after the TTL. Belt-and-suspenders: even if the sweeper misses a paste, S3 eventually cleans it up.
-
-> 🎯 **Staff signal:** The senior instinct is treating cleanup as *defense in depth across two independent systems*, because a single sweeper is a single point of storage-leak. The app-level sweeper gives you prompt, queryable deletion — and the partial index `WHERE expires_at IS NOT NULL` keeps it O(expiring pastes), not O(all pastes), so it stays cheap as the table grows. The S3 lifecycle rule is the backstop that reclaims cost even if the sweeper is down for a week. Naming *why* you don't trust one deletion path — a missed delete is silent, unbounded S3 spend — is the E5→E6 line.
-
----
-
-## Deep Dive 3: Abuse Prevention
-
-**Problem**: Pastebin is trivially abused for storing malware, stolen credentials, scraped data, or phishing pages. Without controls, the service becomes a content distribution network for attackers.
-
-**Rate limiting**: 5 pastes/minute per IP for anonymous users. 60 pastes/minute per authenticated user. Implemented via Redis token bucket (see Rate Limiter design).
-
-**Content scanning**:
-1. **Size limit**: Hard cap at 10 MB. Reject immediately.
-2. **Known malware hashes**: Hash new paste content with SHA256. Check against a local bloom filter seeded from VirusTotal/ClamAV signatures. Flag matches for manual review.
-3. **URL scanning**: Extract URLs from content. Check against Google Safe Browsing API. Reject pastes containing known malicious URLs.
-4. **CSAM detection**: Integrate PhotoDNA or equivalent hash-matching for image data in pastes.
-
-**Takedown API**: Legal compliance — provide a `POST /admin/takedown/{paste_id}` endpoint. Immediately soft-deletes the paste and logs the reason. DMCA and government requests handled here.
-
-**Spam detection**: ML classifier (logistic regression on content features) flags spammy pastes (gibberish, template credential dumps). Flagged pastes go to a review queue rather than being published immediately.
-
-> 🎯 **Staff signal:** The insight most candidates miss is that a public paste service is *inherently* a malware/phishing CDN unless abuse control is a first-class subsystem, not an afterthought. The layered answer matters: a local bloom filter seeded from known-malware hashes gives an O(1) in-memory reject before you ever store the blob, and Google Safe Browsing catches malicious URLs the content links to. Name the tradeoff of async-vs-sync — synchronous scanning on the write path adds latency but stops bad content from ever being reachable, whereas a review queue trades a window of exposure for throughput. Treating abuse as an architectural pillar with a latency budget is the E5→E6 framing.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**:
-- Why do you store paste content in S3 instead of the database?
-- How do you generate unique paste IDs?
-- What happens when a paste expires — how is it deleted?
-
-**Mid-level**:
-- How does the CDN work for serving paste content? What cache headers do you set?
-- How do you handle concurrent writes where two users submit the same content?
-- Design the expiration cleanup system. What's the index strategy?
-
-**Senior**:
-- How would you support real-time collaborative editing of pastes (like Google Docs)?
-- How do you balance privacy (private pastes) with abuse prevention (scanning content)?
-- A viral paste gets 1M views in 5 minutes. Walk me through what happens at each layer and where you'd see failures.
-- How would you implement paste versioning (edit history)?
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [CDN](../../02-building-blocks/01-networking/05-cdn.md)
-- [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md)
-- [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md)
-- [Storage Fundamentals](../../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md)
-
-**Practice next**
-
-- [URL Shortener](../01-easy/url-shortener.md)
-- [Google Drive](../03-hard/google-drive.md)
-
-Blob storage plus metadata is the shared shape.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [URL shortener](url-shortener.md), [Rate limiter](rate-limiter.md), [CDN](../../02-building-blocks/01-networking/05-cdn.md), [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Storage fundamentals](../../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md), [Google Drive (hard)](../03-hard/google-drive.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

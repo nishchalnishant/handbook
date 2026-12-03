@@ -1,4 +1,7 @@
 ---
+module: "Helm Package Management"
+topic: "Production Troubleshooting & Upgrade Scenarios"
+status: "unread"
 description: Helm scenarios — real-world troubleshooting, chart design, and upgrade challenges.
 ---
 

@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "tic-tac-toe", "strategy", "state-machine", "game"]
+status: "unread"
+---
+
+# Design Tic-Tac-Toe
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** The $O(1)$ win checking logic (using row/col counter arrays) is the main "gotcha" of this problem. A naive $O(N)$ sweep after every move is often penalized.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, tic-tac-toe, strategy, state-machine, game]
----
-# Design Tic-Tac-Toe
 
 > **Difficulty**: Easy  
 > **Asked at**: Amazon, Apple, Airbnb  

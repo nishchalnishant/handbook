@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Statefulsets"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 14 — StatefulSets
 
 ## 1. Learning Objectives

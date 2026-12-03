@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Introduction To Cloud Native"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 01 — Introduction to Cloud Native
 
 ## 1. Learning Objectives

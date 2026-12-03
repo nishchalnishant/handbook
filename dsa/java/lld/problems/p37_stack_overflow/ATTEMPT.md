@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Stack Overflow — my attempt"
+subtopic: "lld/problems/p37_stack_overflow"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Stack Overflow — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

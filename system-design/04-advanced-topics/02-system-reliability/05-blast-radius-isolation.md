@@ -1,201 +1,231 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Architectural patterns that bound *how many users* an incident can affect. Availability isn't only about preventing failures — it's about ensuring a failure is partial rather than total.
->
-> **Key topics:**
-> - **Cell-based (cellular) architecture** — many small independent stacks instead of one big one
-> - **Shuffle sharding** — give each customer a random *combination* of nodes, so no two share the same fate
-> - **Bulkheads** — separate resource pools so one workload can't starve another
-> - **The poison-pill problem** — one bad request that kills every server it touches
-> - **Control-plane vs data-plane** — why the thing that manages your system must not be in its critical path
->
-> **Key takeaway:** "Highly available" systems still fail. The design question a staff engineer answers is *"when this fails, what fraction of users notice?"* — and the answer should be a number you chose deliberately, not 100% by default.
+---
+module: "System Design / Advanced Topics"
+topic: "Blast Radius Isolation"
+subtopic: "Cell-based architecture, shuffle sharding, bulkheads, poison pills, control plane vs data plane, static stability"
+prerequisites: ["01-observability.md", "04-deployment-safety.md"]
+difficulty: "advanced"
+tags: ["blast-radius", "cell-based-architecture", "shuffle-sharding", "bulkhead", "static-stability", "reliability"]
+status: "unread"
+---
 
----
-module: 04-advanced-topics
-status: unread
-tags: [04-advanced-topics, system-design, reliability, isolation]
----
 # Blast Radius Isolation
-
----
-
-## The problem with one big system
-
-A well-built, redundant, auto-scaling service is still a single failure domain. Redundancy protects against a machine dying. It does *not* protect against:
-
-- A bad config push applied to every instance simultaneously
-- A poison-pill request that crashes any server that processes it
-- A single customer's traffic spike saturating a shared resource
-- A schema migration or deploy that's wrong everywhere at once
-- A cache stampede or retry storm that spreads across the fleet
-
-In every one of these, redundancy actively *hurts* — the fault propagates to all your identical replicas at once. Redundancy handles independent failures; these are correlated ones.
-
-**The reframe:** stop optimizing only for "how often does it fail" and start designing "when it fails, how many people notice."
-
----
-
-## 1. Cell-Based Architecture
-
-Instead of one large deployment serving all users, run **many complete, independent copies** ("cells"). Each cell has its own compute, its own database, its own cache. Users are partitioned across cells. Cells never talk to each other.
 
 ```mermaid
 flowchart TD
-    U[Users] --> R[Thin routing layer<br/>userId → cellId]
-    R --> C1[CELL 1<br/>app + db + cache<br/>~10k users]
-    R --> C2[CELL 2<br/>app + db + cache<br/>~10k users]
-    R --> C3[CELL 3 — DEGRADED<br/>app + db + cache<br/>~10k users]
-    R --> C4[CELL N<br/>app + db + cache<br/>~10k users]
-
+    U["Users"] --> R["Thin router (userId to cellId)"]
+    R --> C1["Cell 1: app + db + cache"]
+    R --> C2["Cell 2: app + db + cache"]
+    R --> C3["Cell 3 (DEGRADED): app + db + cache"]
+    R --> CN["Cell N: app + db + cache"]
     style C3 fill:#ffcccc,stroke:#c00
 ```
 
-If cell 3 fails entirely, **1/N of users are affected and everyone else is completely unaffected** — not degraded, not slower. Unaffected.
+## 1. The Problem & Intuition
 
-**What this buys you:**
+A well-built, redundant, auto-scaling service is still **one failure domain**. Redundancy protects against a machine dying, an *independent* failure. It does not protect against correlated ones:
+
+- a bad config push applied to every instance simultaneously
+- a poison-pill request that crashes any server that processes it
+- one customer's traffic spike saturating a shared resource
+- a deploy or schema migration that is wrong everywhere at once
+- a cache stampede or retry storm that spreads across the fleet
+
+In each case redundancy actively hurts: the fault reaches all identical replicas at once. So the design question shifts from "how often does it fail" to **"when it fails, what fraction of users notice?"** and the answer should be a number you chose, not 100% by default.
+
+## 2. First-Principles Mechanics
+
+### Cell-based architecture
+
+Run many complete, independent copies ("cells"), each with its own compute, database, and cache. Partition users across cells; cells never talk to each other. If cell 3 fails entirely, 1/N of users are affected and everyone else is completely unaffected, not degraded or slower.
 
 | Property | Mechanism |
 |---|---|
-| Bounded blast radius | A failure is capped at one cell's user population |
-| Safe deploys | Deploy cell-by-cell; a bad release stops after cell 1 |
-| Predictable scaling | Cells are a known-good unit; scale by adding cells, not by growing one |
-| Load isolation | A noisy tenant saturates only their own cell |
-| Testable capacity | You load-test one cell and know the number holds |
+| Bounded blast radius | Failure capped at one cell's population |
+| Safe deploys | Deploy cell by cell; a bad release stops after cell 1 |
+| Predictable scaling | Scale by adding known-good cells |
+| Load isolation | A noisy tenant saturates only its own cell |
+| Testable capacity | Load-test one cell, trust the number |
 
-**What it costs:**
+Costs: the **routing layer becomes critical shared infrastructure** (keep it dumb, a lookup not logic, simpler and more reliable than everything it fronts); cross-cell operations (global search, analytics, moving a user between cells) need a separate system, so choose a partition key that makes them rare; per-cell overhead (database, monitoring, on-call visibility) multiplies unless automation is strong; capacity fragments (cell 4 full, cell 9 idle) and needs rebalancing.
 
-- **Routing becomes critical infrastructure.** The router must be simpler and more reliable than everything it routes to — it's now the shared failure domain. Keep it dumb: a lookup, not logic.
-- **Cross-cell operations are painful.** Anything global — search across all users, aggregate analytics, a user moving between cells — needs a separate system. Choose the partition key so this is rare.
-- **Per-cell overhead.** Each cell needs its own database, its own monitoring, its own on-call visibility. N cells means N times the operational surface unless automation is genuinely good.
-- **Capacity fragmentation.** Cell 4 being full while cell 9 is idle wastes resources; you need rebalancing.
+**Cell size is the availability decision.** Smaller cells mean smaller blast radius but more overhead and fragmentation; larger cells are efficient but riskier. Derive N from the fraction of users you can afford to lose at once: 5% means at least 20 cells, then check that a cell is big enough to be efficient and small enough to load-test honestly.
 
-**Sizing a cell** is the key design decision, and it's a direct trade:
+### Shuffle sharding
 
-- *Smaller cells* → smaller blast radius, more overhead, more fragmentation.
-- *Larger cells* → better efficiency, bigger blast radius.
+Plain sharding still lets everyone in a shard share a fate. Shuffle sharding gives each customer a random *combination* of nodes so two customers rarely share their entire set.
 
-Pick the size by asking what fraction of users you can afford to lose at once. If the answer is 5%, you need at least 20 cells. Then verify a cell is still large enough to be efficient and small enough to load-test honestly.
-
-> 🎯 **Staff signal:** Don't just say "we'd use cells" — the real insight is that cell size *is* the availability decision: N cells means a worst-case incident affects 1/N of users, so I'd derive the cell count from the blast radius the business will accept rather than from infrastructure convenience. The routing layer then becomes the one true shared dependency, so it has to be dumber and more reliable than anything it fronts — a static mapping, not a service with business logic.
-
----
-
-## 2. Shuffle Sharding
-
-Cells help, but plain sharding still means every customer in a shard shares a fate. Shuffle sharding does something cleverer: assign each customer a **random subset** of nodes, so that two customers rarely share their *entire* set.
-
-**Plain sharding**, 8 nodes, 2 nodes per customer, customers assigned to fixed pairs:
-
-```
-Nodes:      [1 2] [3 4] [5 6] [7 8]
-Customer A: [1 2]
-Customer B: [1 2]   ← A's poison pill kills B too
+```text
+Plain (8 nodes, fixed pairs)        Shuffle (each customer a random pair)
+Nodes:      [1 2] [3 4] [5 6] [7 8]  Nodes:      1  2  3  4  5  6  7  8
+Customer A: [1 2]                    Customer A: x     x
+Customer B: [1 2]  <- dies with A    Customer B:    x        x
+                                     Customer C: x              x
 ```
 
-**Shuffle sharding** — each customer gets a random *combination*:
+If A's poison pill kills nodes 1 and 3, B is untouched and C loses node 1 but keeps node 5, so with client retry C stays up. The chance that a given customer shares *all* nodes with a specific bad actor is 1 / C(n, k).
 
-```
-Nodes:      1  2  3  4  5  6  7  8
-Customer A: ✓     ✓
-Customer B:    ✓        ✓
-Customer C: ✓              ✓
-```
-
-Now if customer A sends a poison pill that kills nodes 1 and 3: customer B is untouched, and customer C loses node 1 but still has node 5 — so with any retry logic, C stays up.
-
-**The math is remarkable.** With 8 nodes choosing 2, there are C(8,2) = 28 possible combinations. The chance a given customer shares *both* nodes with a specific bad actor is 1/28 ≈ 3.6%. Scale it up — 100 nodes, 5 per customer — and there are C(100,5) = 75,287,520 combinations. Two customers overlapping completely is effectively impossible.
-
-| Nodes | Shard size | Combinations | Chance of full overlap |
+| Nodes | Shard size | Combinations | Full-overlap chance |
 |---|---|---|---|
 | 8 | 2 | 28 | 3.6% |
 | 16 | 2 | 120 | 0.83% |
-| 100 | 5 | 75,287,520 | 0.0000013% |
+| 100 | 5 | 75,287,520 | about 0.0000013% |
 
-**The requirement that makes it work:** the client must **retry on a different node in its shard**. Shuffle sharding gives a customer *partial* redundancy; without retries, losing one of their nodes is still an outage for them. Shuffle sharding and retry-with-failover are one design, not two.
+It only works if the **client retries on a different node in its shard**: shuffle sharding provides partial redundancy, and without retry-with-failover losing one node is still an outage for that customer. They are one design, not two. Assign shards deterministically by hashing the customer ID so assignment is stable across restarts with no coordination service.
 
-Assign shards deterministically — hash the customer ID to pick the combination — so it's stable across restarts and requires no coordination service.
+### Bulkheads
 
-> 🎯 **Staff signal:** Don't just say "we'd shard by customer" — the real insight is that plain sharding still lets one abusive tenant take down everyone in their shard, while shuffle sharding makes complete overlap combinatorially unlikely: 100 nodes choosing 5 gives 75 million combinations, so a poison pill degrades a handful of tenants instead of taking out a whole shard. It only works if clients retry on another node in their subset, so I'd treat the retry policy as part of the isolation design rather than a client detail.
-
----
-
-## 3. Bulkheads
-
-Named for a ship's watertight compartments: partition resources so exhaustion in one workload can't starve another.
-
-**The failure it prevents:** one shared thread pool of 200 threads. A downstream dependency for a *non-critical* feature slows from 20ms to 10s. Requests pile up, all 200 threads block on it, and now the *critical* path — which never touched that dependency — can't get a thread. A minor feature took down checkout.
+Named for a ship's watertight compartments: partition resources so exhaustion in one workload cannot starve another. The canonical home for the pattern is [Bulkhead Pattern](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md); here is the isolation framing. One shared pool of 200 threads, and a dependency of a *non-critical* feature slows from 20 ms to 10 s: requests pile up, all 200 threads block, and the critical path that never touched that dependency cannot get a thread. A minor feature took down checkout.
 
 ```mermaid
 flowchart TD
-    R[Incoming requests] --> A{Route by criticality}
-    A -->|Checkout| P1[Pool A: 100 threads<br/>DB conns: 40]
-    A -->|Search| P2[Pool B: 50 threads<br/>DB conns: 15]
-    A -->|Recommendations| P3[Pool C: 20 threads<br/>DB conns: 5]
-    P3 -.->|saturated,<br/>rejects fast| X[Degraded:<br/>no recommendations]
-    P1 --> OK[Checkout unaffected]
+    R["Incoming requests"] --> A{"Route by criticality"}
+    A -->|"Checkout"| P1["Pool A: 100 threads, DB conns 40"]
+    A -->|"Search"| P2["Pool B: 50 threads, DB conns 15"]
+    A -->|"Recommendations"| P3["Pool C: 20 threads, DB conns 5"]
+    P3 -.->|"saturated, rejects fast"| X["Degraded: no recommendations"]
+    P1 --> OK["Checkout unaffected"]
 ```
 
-Partition anything that can be exhausted: thread pools, connection pools, memory budgets, rate-limit quotas, even separate service deployments for critical vs. best-effort paths.
+Partition anything exhaustible: thread pools, connection pools, memory budgets, rate-limit quotas, even separate deployments for critical vs best-effort paths. The trade is deliberate: an idle Pool C cannot lend capacity to Pool A, so you buy isolation with utilization, the right trade for revenue paths. Pair bulkheads with circuit breakers (stop calling a failing dependency) and timeouts (bound how long anything holds a resource); see [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md) for retry-storm control.
 
-**The trade-off:** partitioned pools are less efficient than one shared pool. Pool C sitting idle can't lend capacity to Pool A. You are deliberately buying isolation with utilization — and that's the right trade for anything on a revenue path.
+### Control plane vs data plane, and static stability
 
-Pair bulkheads with **circuit breakers** (stop calling a failing dependency) and **timeouts** (bound how long anything can hold a resource). Bulkheads limit the damage; circuit breakers and timeouts stop it recurring.
-
----
-
-## 4. Control plane vs data plane
-
-- **Data plane** — serves user requests. Must be simple and available.
-- **Control plane** — manages the system: configuration, scaling, deploys, service discovery. Complex, changes often.
-
-**The rule: the data plane must keep working when the control plane is down.**
-
-Control planes are complex and change constantly, so they fail more often. If serving a user request requires a live call to the control plane, you've given the least reliable component veto power over the most important one.
-
-**Static stability** is the property to aim for: the system holds its last-known-good state and keeps serving.
+The **data plane** serves user requests and must be simple and available. The **control plane** manages the system (configuration, scaling, deploys, service discovery); it is complex, changes often, and so fails more often. **Rule: the data plane must keep working when the control plane is down.** If serving a request needs a live control-plane call, the least reliable component has veto over the most important one. The target is *static stability*: hold last-known-good state and keep serving.
 
 | Anti-pattern | Statically stable version |
 |---|---|
-| Fetch routing config per request | Cache config locally; refresh async; serve stale on failure |
-| Look up service discovery per call | Local cache with a long TTL; keep the last-good endpoint list |
-| Validate a feature flag remotely per request | Local evaluation from a cached snapshot with a per-flag default |
-| Scale up only when the control plane responds | Pre-provision headroom; degrade rather than block |
+| Fetch routing config per request | Cache locally; refresh async; serve stale on failure |
+| Service discovery lookup per call | Local cache with long TTL; keep last-good endpoints |
+| Remote feature-flag check per request | Local evaluation from a cached snapshot with per-flag default |
+| Scale up only when control plane responds | Pre-provision headroom; degrade rather than block |
 
-A system whose data plane depends on a live control plane doesn't have a control-plane outage — it has a total outage.
+A data plane dependent on a live control plane does not have a control-plane outage; it has a total outage.
 
----
+## 3. Worked Numerical / Trace Example
 
-## Interview application
+**Cell sizing.** 10M users, acceptable worst-case loss 5%: N >= 1 / 0.05 = 20 cells, 500,000 users per cell. Rolling a deploy one cell at a time with a 30-min bake: the first bad release affects 5% of users (500K), and automated halt prevents the other 95%. With one big stack, the same bad release affects 10M users.
+
+**Poison-pill under three designs.** 100 nodes, each customer assigned 5 nodes, a bad customer's request kills every node it touches, and its client retries across its 5 nodes.
+- *One shared pool:* all 100 nodes die; 100% of customers affected.
+- *Plain sharding, 20 shards of 5:* one shard dies; 1/20 = 5% of customers affected (everyone in the shard).
+- *Shuffle sharding, C(100,5) = 75,287,520 combinations:* only the bad customer's 5 nodes die. Another customer is fully lost only if their set equals those 5: probability 1 / 75,287,520. A customer sharing 1 node (expected overlap = 5 x 5 / 100 = 0.25 nodes) still has 4 healthy nodes to retry on. Blast radius is the bad customer plus a sliver.
+
+**Bulkhead arithmetic.** 200 threads total split 100 / 50 / 20 (170 reserved, 30 shared slack). Recommendations at 10 s latency saturates its 20 threads in about 20 / (arrival rate) seconds; at 200 req/s of recommendation calls it fills in 0.1 s, then fast-rejects, while the 100 checkout threads are untouched. Under the shared-pool design, the same 200 req/s x 10 s means 2,000 in-flight requests wanting threads, exhausting 200 in 1 s.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Deterministic shuffle-shard assignment and a static cell router:
+
+```python
+import hashlib
+import random
+
+def shuffle_shard(customer_id: str, nodes: list[str], k: int) -> list[str]:
+    seed = int.from_bytes(hashlib.sha256(customer_id.encode()).digest()[:8], "big")
+    return random.Random(seed).sample(nodes, k)
+
+def cell_for(user_id: str, cell_count: int) -> int:
+    h = int.from_bytes(hashlib.sha256(user_id.encode()).digest()[:8], "big")
+    return h % cell_count
+
+nodes = [f"node-{i}" for i in range(100)]
+print(shuffle_shard("customer-42", nodes, 5))
+print(cell_for("user-1001", 20))
+```
+
+Client retry within the shard (without this, shuffle sharding does not help):
+
+```python
+def call_with_failover(shard: list[str], request, send):
+    last_error = None
+    for node in shard:
+        try:
+            return send(node, request)
+        except Exception as exc:  # narrow this to retryable errors in real code
+            last_error = exc
+    raise last_error
+```
+
+A per-workload bulkhead using semaphores that fast-reject on saturation:
+
+```python
+import threading
+
+class Bulkhead:
+    def __init__(self, max_concurrent: int):
+        self._sem = threading.BoundedSemaphore(max_concurrent)
+
+    def run(self, fn, fallback):
+        if not self._sem.acquire(blocking=False):
+            return fallback()           # saturated: degrade, do not queue
+        try:
+            return fn()
+        finally:
+            self._sem.release()
+
+recommendations = Bulkhead(20)
+checkout = Bulkhead(100)
+```
+
+For Kubernetes-level isolation (namespaces, ResourceQuotas, PodDisruptionBudgets, node pools) see [DevOps Kubernetes](../../../devops/05_Kubernetes/README.md).
+
+### Choosing the isolation tool
 
 ```mermaid
 flowchart TD
-    A[Asked about availability] --> B{Is the concern<br/>independent failures<br/>or correlated ones?}
-    B -->|Independent:<br/>a machine dies| RED[Redundancy + health checks<br/>+ auto-replacement]
-    B -->|Correlated:<br/>bad config, poison pill,<br/>bad deploy| C{Multi-tenant with<br/>untrusted workloads?}
-    C -->|Yes| SS[Shuffle sharding +<br/>client retry on another node]
-    C -->|No| CELL[Cell-based architecture<br/>size cells from acceptable<br/>blast radius]
-    CELL --> BH[Bulkhead resources by<br/>criticality inside each cell]
+    A["Asked about availability"] --> B{"Independent or correlated failures?"}
+    B -->|"Independent: a machine dies"| RED["Redundancy, health checks, auto-replacement"]
+    B -->|"Correlated: bad config, poison pill, bad deploy"| C{"Multi-tenant with untrusted workloads?"}
+    C -->|"Yes"| SS["Shuffle sharding + client retry on another node"]
+    C -->|"No"| CELL["Cells sized from acceptable blast radius"]
+    CELL --> BH["Bulkhead resources by criticality inside each cell"]
     SS --> BH
-    BH --> SP[Ensure the data plane is<br/>statically stable without<br/>the control plane]
+    BH --> SP["Statically stable data plane without the control plane"]
 ```
 
-**Say it:** "Redundancy handles a machine dying, but it doesn't help with a bad config push or a poison-pill request — those hit every identical replica at once. So I'd cell the system: independent stacks with their own database and cache, users partitioned across them, and no cross-cell calls. If we can lose at most 5% of users to one incident, that sets the floor at 20 cells. Deploys then go cell-by-cell, so a bad release stops at cell one. The routing layer becomes the only shared dependency, so it stays a static lookup — and I'd make sure the data plane serves from cached config so a control-plane outage doesn't become a full outage."
+## 5. Failure Modes, Tradeoffs & Reality
 
----
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Router outage | All cells unreachable | Routing layer is the shared dependency and too complex | Static mapping; replicate; no business logic |
+| Global config push | Every cell breaks at once | Config bypasses cell-by-cell rollout | Deploy config like code, cell by cell |
+| Shuffle shard without retry | Customer down when one node dies | Client does not fail over within its shard | Retry-with-failover as part of design |
+| Shared thread pool | Non-critical slowdown kills checkout | No bulkhead | Per-workload pools, fast rejection, timeouts |
+| Cell fragmentation | One cell full, another idle | Uneven tenant growth | Rebalancing tooling, cell-move procedure |
+| Control-plane veto | Data plane fails when control plane fails | Live call per request | Static stability: cache last-known-good |
+| Hidden shared dependency | "Isolated" cells fail together | Shared DB, DNS, auth, or monitoring | Map dependencies; chaos-test cell isolation |
 
-## Real-world reference points
+**What breaks first in practice:** the shared things nobody thought were shared: the router, the config system, the deploy pipeline, DNS, or the auth service. Cells give you isolation only to the extent that nothing global sits in the request path. Verify with [chaos experiments](02-chaos-engineering.md) rather than diagrams.
 
-- **AWS** builds most services on cells and availability-zone isolation; shuffle sharding originated in their Route 53 and API Gateway work.
-- **Slack** moved to cell-based architecture per availability zone after AZ-level networking failures caused full outages.
-- **Netflix** popularized bulkheads and circuit breakers via Hystrix, and now Resilience4j.
-- **DoorDash** and **Salesforce** both publish on cellular architecture for tenant isolation.
+Real-world references: AWS builds most services on cells and AZ isolation, and shuffle sharding originated in Route 53 and API Gateway work; Slack moved to per-AZ cells after AZ networking failures caused full outages; Netflix popularized bulkheads and circuit breakers with Hystrix, now Resilience4j; DoorDash and Salesforce publish on cellular architecture for tenant isolation.
 
----
+## 6. Interview Angles
 
-## Related
+**[Easy] Why isn't redundancy enough for high availability?**
+Redundancy handles independent failures such as one machine dying. Bad config, poison-pill requests, and bad deploys are correlated and hit all identical replicas at once, so you also need isolation that limits how many users one fault can reach.
+**Cross-questions to expect:** Give three correlated failure examples. What is a failure domain?
+**Trap:** Answering with more replicas.
 
-- [Deployment Safety](04-deployment-safety.md) — cell-by-cell rollout is the payoff of this architecture
-- [Chaos Engineering](02-chaos-engineering.md) — verifying isolation actually holds
-- [Observability](01-observability.md) — per-cell metrics, so you can see *which* cell is unhealthy
+**[Medium] Design for a 5% maximum blast radius.**
+At least 20 independent cells, each with its own app, DB, and cache; users hashed to cells by a thin static router; deploys and config roll cell by cell with automatic halt; per-cell metrics identify the unhealthy cell. The router is the one shared dependency, so keep it a lookup.
+**Cross-questions to expect:** What about cross-cell queries? How do you move a tenant? What if a cell is too large?
+**Trap:** Forgetting that the router and config pipeline are shared failure domains.
+
+**[Medium] What is a bulkhead and what does it cost?**
+Separate resource pools per workload so exhaustion in one cannot starve another. Cost is lower utilization, since idle capacity in one pool cannot be borrowed. Combine with timeouts and circuit breakers. See [Bulkhead Pattern](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md).
+**Cross-questions to expect:** How do you size pools? Thread pool vs semaphore bulkhead? What is the fallback?
+**Trap:** Queueing in the saturated pool instead of rejecting fast.
+
+**[Hard] Explain shuffle sharding and why clients must retry.**
+Each customer gets a random k-subset of n nodes, so the probability two customers share the whole set is 1 / C(n, k); with 100 nodes and k = 5 that is about 1 in 75 million. A poison pill kills only the offender's nodes; others lose at most a node or two and survive only because their client retries on the remaining nodes in its subset. Assignment is by deterministic hash, no coordination.
+**Cross-questions to expect:** How do you pick k? How does it relate to cells? What if the poison pill is retried automatically by clients across all of its nodes?
+**Trap:** Treating shuffle sharding as load balancing rather than fault isolation.
+
+## 7. Takeaways & Connections
+
+- Redundancy handles independent faults; isolation handles correlated ones.
+- Cell count comes from acceptable blast radius (5% means at least 20); the router must be the simplest component.
+- Shuffle sharding plus client failover makes total overlap combinatorially negligible.
+- Bulkheads buy isolation with utilization; add timeouts and circuit breakers.
+- Data plane must be statically stable without the control plane.
+- Related: [Deployment Safety](04-deployment-safety.md) (cell-by-cell rollout), [Chaos Engineering](02-chaos-engineering.md) (verify isolation holds), [Observability](01-observability.md) (per-cell metrics), [Incident Response](06-incident-response.md), [Bulkhead Pattern](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md), [Global Distribution](../../03-scaling/04-global-distribution.md).

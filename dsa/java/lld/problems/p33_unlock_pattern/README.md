@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Unlock Pattern"
+subtopic: "lld/problems/p33_unlock_pattern"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Unlock Pattern
 
 > **Difficulty**: Medium  |  **Asked at**: Amazon, Google, LeetCode (Android Unlock Pattern)
@@ -17,7 +26,7 @@ Design the Android unlock pattern system. A 3×3 grid of dots (numbered 1–9). 
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/04-advanced-niche/33-design-unlock-pattern.md`
+   `../../../../system-design/06-lld/06-problems/04-advanced-niche/33-design-unlock-pattern.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

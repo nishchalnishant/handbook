@@ -1,3 +1,12 @@
+---
+module: "dp-patterns"
+topic: "Medium Recursion Problems - Detailed Guide"
+subtopic: "recursion/medium"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 # Medium Recursion Problems - Detailed Guide
 
 Medium problems often introduce **Backtracking**, where we explore multiple paths and "backtrack" when a path doesn't lead to a solution.

@@ -1,270 +1,202 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a CDN — geographically distributed content delivery with edge caching, cache invalidation, HTTPS termination, and origin offload.
->
-> **Key design decisions:**
-> - Edge PoP (Point of Presence): 200+ global locations; each PoP has cache cluster + reverse proxy + TLS termination; requests route to nearest PoP via Anycast BGP
-> - Cache hierarchy: L1 (PoP-local SSD cache) → L2 (regional aggregation cache) → Origin; cache-hit at L1 serves in <20ms; L2 in <50ms; origin only for misses
-> - Cache key: URL + Vary header (language, device type); CDN can cache different versions for mobile vs desktop, or by language
-> - TTL strategy: static assets (images, JS, CSS) → long TTL (1 year, versioned URL); HTML pages → short TTL (5 min) or no cache
-> - Cache invalidation: CDN-wide purge API (costly, use sparingly); URL versioning preferred (append hash to filename → new URL = new cache key)
-> - Origin shield: single aggregation node per region that talks to origin; prevents thundering herd on origin when cache expires for popular content
-> - DDoS protection: edge absorbs volumetric attacks; rate limiting at PoP; challenge-response (CAPTCHA) for bot traffic; BGP anycast for resilience
->
-> **Key takeaway:** Anycast routing + origin shield are the two CDN-specific design elements interviewers test — Anycast routes to nearest PoP automatically; origin shield prevents cache stampede on popular content.
+---
+module: "System Design / HLD Problems"
+topic: "Content Delivery Network (CDN)"
+subtopic: "Anycast routing, tiered edge caches, request coalescing, origin shield, purge propagation"
+prerequisites: ["../../02-building-blocks/01-networking/05-cdn.md", "../../02-building-blocks/02-performance/01-caching-layer.md"]
+difficulty: "advanced"
+tags: ["hld", "cdn", "edge-caching", "anycast", "origin-shield", "cache-invalidation"]
+status: "unread"
+---
 
----
-module: 05-hld-problems
-topic: Hard
-status: unread
-tags: [05-hld-problems, system-design, hard, cdn, edge-caching, anycast, origin-server]
----
 # Design a Content Delivery Network (CDN)
 
-> **Difficulty**: Hard | **Asked at**: Cloudflare, Akamai, Netflix, Amazon
+```mermaid
+flowchart LR
+    U["User (Tokyo)"] -->|"Anycast IP via BGP"| E["Edge PoP: L1 RAM + SSD"]
+    E -->|"miss"| R["Regional L2 cache"]
+    R -->|"miss"| S["Origin shield (per region)"]
+    S -->|"global miss, coalesced"| O["Customer origin"]
+    C["Purge API"] --> K["Purge coordinator + Kafka"]
+    K -->|"purge events"| E
+```
 
----
+This lesson designs the CDN itself. For what a CDN is and how customers use one, read [CDN basics](../../02-building-blocks/01-networking/05-cdn.md) first.
 
-## Problem Statement
+## 1. The Problem & Intuition
 
-Design a Content Delivery Network (CDN) that caches and serves static and dynamic content from geographically distributed edge nodes close to users. The system must minimize latency globally, handle cache invalidation, support HTTPS termination, and survive origin server failures.
+A user in Tokyo fetching an image from an origin in Virginia pays 150-250 ms of round trip, repeated for every asset, and the origin must serve every user on earth. A CDN places caches within 5-30 ms of users so that about 99.9% of requests never leave the region. The requirements: cache static content (images, JS, CSS, video segments), pull from origin on a miss, terminate TLS at the edge, accelerate uncacheable dynamic requests over a private backbone, apply per-customer rules, purge globally within 60 seconds, and stay up at 99.999%.
 
----
+Naive "put a Varnish box in each city" breaks in four predictable ways. (1) Users must find the nearest box without the CDN knowing their location. (2) When a hot object expires, thousands of edge requests miss simultaneously and hammer the origin, a self-inflicted DDoS. (3) 200 PoPs each independently fetching the same cold object multiplies origin load by 200. (4) A deploy at 12:00 must not serve the old `app.js` for hours. The design below is the answer to those four problems, in that order: Anycast, request coalescing, origin shield, and purge propagation.
 
-## Functional Requirements
+## 2. First-Principles Mechanics
 
-1. **Edge caching**: Cache static content (images, JS, CSS, video segments) at PoPs close to users
-2. **Origin pull**: On cache miss, fetch from origin server and cache at the edge
-3. **Cache invalidation**: Purge cached content globally within 1 minute of request
-4. **HTTPS termination**: TLS terminated at the edge; origin communication may be HTTP or HTTPS
-5. **Dynamic content acceleration**: For uncacheable content, route requests via the CDN backbone to reduce latency
-6. **Custom rules**: Per-customer cache TTL configuration, redirect rules, header manipulation
+### Entities and API
 
----
-
-## Non-Functional Requirements
-
-- **Scale**: 100 Tbps served globally (Cloudflare scale), 100M requests/sec
-- **Latency**: < 10ms to nearest PoP for 95% of users globally
-- **Cache hit rate**: > 95% for popular content
-- **Availability**: 99.999% (5 minutes downtime/year)
-- **Invalidation**: Global cache purge propagated within 60 seconds
-
----
-
-## Core Entities
-
-| Entity | Key Fields |
-|--------|-----------|
-| `CachedObject` | cache_key (URL + vary headers), content_bytes, content_type, etag, expires_at, created_at |
+| Entity | Key fields |
+|---|---|
+| `CachedObject` | cache_key (URL + Vary), bytes, content_type, etag, expires_at |
 | `Customer` | customer_id, domains[], origin_url, cache_rules[], tls_certificate |
 | `PoP` | pop_id, region, anycast_ip, capacity_gbps, is_healthy |
-| `PurgeRequest` | purge_id, customer_id, url_pattern, status, created_at |
+| `PurgeRequest` | purge_id, customer_id, url_pattern, status |
 
----
+End users make no explicit API call: `GET https://cdn.customer.com/images/logo.png` returns headers like `X-Cache: HIT`, `Age: 3600`, `Cache-Control: max-age=86400`. The management API is `POST /api/v1/purge` (202 with `purge_id`), `GET /api/v1/purge/{id}/status`, and `PUT /api/v1/customers/{id}/cache-rules`.
 
-## API Design
+### Anycast routing
 
-**End user request** (implicit — no explicit API call):
-```
-GET https://cdn.customer.com/images/logo.png
-→ Routes to nearest PoP via Anycast
-→ PoP: cache hit → serve; cache miss → pull from origin
-→ Response headers: X-Cache: HIT, Age: 3600, Cache-Control: max-age=86400
-```
+Every PoP announces the same prefix (for example `104.16.0.0/12`) over BGP, and the internet's routing picks the topologically nearest announcer. No application logic selects the PoP, and failover is automatic: a PoP that fails its health check (3 failures in 30 s) withdraws its announcement. The cost is that BGP is connectionless and convergence takes 30-90 s, so in-flight TCP/TLS sessions to a dying PoP break and a slice of traffic errors until reconvergence. Anycast therefore suits short stateless HTTP GETs and is wrong for long-lived stateful connections (see [WebSockets and SSE](../../02-building-blocks/01-networking/06-websockets-sse.md)). GeoDNS is the alternative: finer routing control, but it keys on the resolver's location, not the user's, and DNS TTL caching makes failover lag minutes. A secondary anycast tier with a slightly longer BGP path can serve as fallback. Cross-region placement concepts are in [Global Distribution](../../03-scaling/04-global-distribution.md).
 
-**CDN Management API** (for customers):
-```http
-POST /api/v1/purge
-Body: { "customer_id": "c123", "urls": ["https://cdn.c.com/logo.png"] }
-Response 202: { "purge_id": "p456", "status": "propagating" }
+### Cache hierarchy and keys
 
-GET /api/v1/purge/{purge_id}/status
-Response 200: { "status": "complete", "pops_purged": 250, "elapsed_ms": 8200 }
+- **L1 (per edge server):** RAM plus local SSD, LRU eviction, hottest objects.
+- **L2 (per-PoP or regional SSD cluster):** hash-sharded across nodes (consistent hashing, see [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md)), LRFU eviction so a periodically popular object survives a quiet spell. Different tiers see different access distributions, hence different policies.
+- **Cache key:** `hash(URL + sorted(selected Vary headers))`. `Vary: Accept-Encoding` caches gzip and identity separately; `Vary: Cookie` would shatter the cache, so CDNs strip cookies from cacheable requests.
+- **TTL strategy:** static assets with content-hashed URLs get a 1-year TTL; HTML gets about 5 minutes or none; `/api/*` rules set `ttl: 0`.
 
-PUT /api/v1/customers/{id}/cache-rules
-Body: { "rules": [{ "path": "/api/*", "ttl": 0 }, { "path": "/images/*", "ttl": 86400 }] }
-```
+### Request coalescing and origin shield
 
----
+The dangerous moment is a miss on a hot object: one expired 4K segment can trigger thousands of simultaneous origin fetches. **Request coalescing** lets the first miss fetch while all concurrent requests for the same key wait on it, capping origin load at O(unique objects) instead of O(requests). It adds a per-key lock and puts first-fetch latency on all waiters, an acceptable cost. The **origin shield** adds one more tier: a designated cache per region that is the only thing talking to origin, so the same cold object missed at 200 PoPs becomes one origin fetch per shield (or one globally), not 200.
 
-## High-Level Design
+### Purge propagation: soft vs hard
 
-```
-User (Tokyo)
-  │ DNS query: cdn.customer.com → Anycast IP 104.16.0.1
-  │ (BGP routes user to nearest PoP)
-  ▼
-Tokyo PoP (Edge Server)
-  │ Check local cache (in-memory LRU + SSD)
-  │   HIT → serve (< 2ms)
-  │   MISS:
-  │     Check regional cache (L2 — larger capacity SSD cluster)
-  │       HIT → serve, populate L1
-  │       MISS:
-  ▼
-CDN Backbone (private fiber network)
-  │ Route to origin region via anycast backbone
-  ▼
-Origin Server (customer's server)
-  │ Fetch content → return to PoP
-  │ PoP stores in L1 + L2 cache, serves response
-  ▼
-User receives content
+A purge request goes to a coordinator, which publishes to a Kafka topic (see [Kafka Internals](../../04-advanced-topics/03-internals/03-kafka-internals.md)) consumed by an agent in every PoP. Each agent deletes from L1/L2 and ACKs; the coordinator marks the purge complete when all ACK. Typical latency is under 1 s (about 100 ms global replication plus about 50 ms PoP processing), with a 5-10 s tail. Wildcard purges (`/images/*`) use a URL-prefix trie per PoP and are rate-limited (10/min per customer) because they are expensive.
 
-Control Plane:
-  Customer Management API → Config DB → PoP config propagation (< 30s)
-  Purge API → Purge Coordinator → broadcast purge to all PoPs
-  Health Monitor → mark unhealthy PoPs → reroute traffic via BGP
-```
+| Purge | Behavior | Risk |
+|---|---|---|
+| Hard | Delete immediately | Hot object then misses everywhere: herd on origin |
+| Soft | Mark stale, serve old bytes, revalidate async with `If-None-Match` (304 refreshes TTL, 200 replaces) | Brief stale serving |
 
----
+Purge is best-effort eventual consistency; synchronous global invalidation would block a deploy on the slowest PoP on earth. The primary invalidation mechanism should be content-addressed URLs (`app.a1b2c3.js`): new deploy, new key, old entries age out. Purge is the escape hatch.
 
-## Deep Dive 1: Anycast Routing and PoP Selection
+### Security and TLS
 
-**Problem**: How does a user's request automatically reach the nearest CDN edge server, without the CDN needing to know the user's location?
+TLS terminates at the edge (certificates for thousands of customer domains are provisioned via ACME and distributed through the control plane; SNI selects the cert). The edge absorbs volumetric DDoS because attack traffic is spread over all Anycast PoPs, plus per-PoP rate limiting and challenge-response for bot traffic.
 
-**Anycast**: Every CDN PoP announces the same IP address block (e.g., `104.16.0.0/12`) via BGP to the internet. When a user's router tries to reach that IP, BGP routes the packet to the geographically nearest PoP (by hop count). This is pure network-layer routing — no DNS tricks needed.
+## 3. Worked Numerical / Trace Example
 
-**Why Anycast works**: BGP naturally selects the path with the fewest hops. The nearest CDN PoP is almost always reachable in fewer hops than any other PoP. This provides automatic failover: if one PoP goes down and withdraws its BGP announcement, traffic automatically routes to the next-nearest PoP.
+Inputs: 10M requests/s peak globally, 200 PoPs, average response 100 KB, 99.9% hit rate, 10 PB catalog.
 
-**DNS as a fallback**: For some CDNs, users do a DNS lookup first. The CDN's authoritative DNS returns an IP based on the user's DNS resolver location (GeoDNS). Less accurate than Anycast (resolver may be far from user) but gives more control over routing decisions.
+**Per PoP.** Average 10M / 200 = 50K req/s. Top PoPs (NA, EU) at 3x = 150K req/s. Bandwidth: 150K x 100 KB = 15 GB/s = 120 Gbps. One 100 GbE NIC is 12.5 GB/s, so a top PoP needs at least 2 NICs aggregated, and across servers with N+1 headroom, say 4 x 100 GbE. Global: 10M x 100 KB = 1 TB/s = 8 Tbps average-peak.
 
-**PoP failure**: If a PoP's health monitor detects failure (uptime check fails 3× in 30s), the PoP withdraws its BGP announcement. BGP convergence takes 30-90 seconds — during this time some traffic hits the failed PoP and gets errors. Mitigation: secondary anycast tier with slightly longer BGP path as fallback.
+**Cache sizing.** Storing the top 10% of 10 PB (1 PB) per PoP is infeasible. Regional popularity is Zipf-skewed (top 1% of content serves about 50% of requests, top 10% serves about 80%), so about 50 TB of NVMe per PoP is enough to hold the regional working set and reach about 99.9%. At roughly \$100/TB that is about \$5K of SSD per PoP. Going to 500 TB would move hit rate from 99.9% to about 99.99%, saving about 900 origin requests/s globally for 10x the hardware: diminishing returns.
 
-> 🎯 **Staff signal:** The senior insight is that Anycast pushes "route to nearest edge" *down into the network layer* — every PoP announces the same prefix over BGP, so failover is automatic (withdraw the announcement and traffic reroutes) with zero application logic. But the E6 move is naming the cost that buys: BGP is connectionless and convergence takes 30-90s, so a PoP death drops in-flight TCP/TLS sessions and errors a slice of traffic during reconvergence — Anycast is excellent for stateless HTTP GETs and *wrong* for long-lived stateful connections, which is why you don't Anycast a WebSocket tier. Contrast GeoDNS (the alternative): more routing control, but it resolves to the *resolver's* location not the user's, and DNS TTL caching means failover lags minutes. E5 says "use Anycast for low latency"; E6 states which failure mode each routing layer owns and why long-lived connections need a different answer.
+**Miss traffic.** 0.1% of 10M = 10K misses/s globally, which is 50 misses/s per average PoP. At 50 ms per origin fetch, concurrency is 10K x 0.05 = 500 in-flight fetches, so the origin needs capacity for about 500 concurrent requests.
 
----
+**Origin shield effect (cold start).** Suppose a new viral object is requested at all 200 PoPs within one second. Without a shield, origin sees 200 fetches for that object (and 200 x 1,000 objects in a launch). With 20 regional shields, origin sees 20; with a single global shield tier, 1. Coalescing inside each PoP makes it exactly one fetch per tier regardless of how many users asked. Shield hit rate also rises as it warms, further cutting origin load.
 
-## Deep Dive 2: Cache Hierarchy and Eviction
+**Failover.** A top PoP at 50K req/s fails; its BGP route is withdrawn within 30-90 s. If its traffic spreads over 10 neighbors, each absorbs 5K req/s extra, which must fit in their headroom.
 
-**Problem**: A popular video segment is requested by 10M users/hour from the Tokyo PoP. How do you serve this without fetching from origin 10M times?
+**Purge trace.** `POST /purge app.js` at t=0, Kafka replicates by about 100 ms, 250 agents delete by about 150 ms, ACKs return by about 1 s, purge marked complete; worst-case straggler PoP at about 8 s.
 
-**Two-tier cache**:
-- **L1 (in-memory, per-edge-server)**: 64 GB RAM, serves the hottest 1M objects. O(1) lookup. LRU eviction. Handles 1M requests/sec per server.
-- **L2 (SSD, per-PoP cluster)**: 100 TB SSD, serves the warm tier. O(1) lookup via hash-based sharding across SSD nodes. 10ms latency. Handles cache misses that L1 can't serve.
+## 4. Minimal Code / Config / Execution Pattern
 
-**Cache key**: `hash(URL + sorted(Vary headers))`. The `Vary: Accept-Encoding` header means gzip and non-gzip versions are cached separately. The `Vary: Cookie` header makes every cookie variant a separate cache entry — CDNs typically strip cookies from cacheable requests.
+```sql
+-- Control plane config
+CREATE TABLE customer_cache_rule (
+  customer_id  BIGINT       NOT NULL,
+  path_pattern VARCHAR(256) NOT NULL,
+  ttl_seconds  INT          NOT NULL,
+  vary_headers VARCHAR(128) NOT NULL DEFAULT 'Accept-Encoding',
+  PRIMARY KEY (customer_id, path_pattern)
+);
 
-**Eviction policy**:
-- L1: LRU (simple, fast for hot objects)
-- L2: LRFU (Least Recently/Frequently Used) — popular but not recently accessed objects stay longer
-
-**Thundering herd on cache miss**: If L2 misses for a popular object, thousands of L1 requests may simultaneously try to fetch from origin. Use **request coalescing** (also called request collapsing): the first L2 miss sends one fetch to origin; all subsequent requests for the same object wait for the first fetch to complete, then all get the result from cache. Redis lock per cache key prevents parallel fetches.
-
-> 🎯 **Staff signal:** The differentiator is naming **request coalescing** as the real defense against origin overload, not the cache itself. The naive answer ("cache popular objects") silently assumes cache hits — but the dangerous moment is the *miss on a hot object*: one expired 4K segment can trigger 10,000 simultaneous origin fetches (a self-inflicted DDoS on your own origin) precisely because the object is popular. Collapsing all concurrent misses for the same key into a single origin fetch caps origin load at O(unique objects) instead of O(requests), independent of concurrency. The tradeoff to state: coalescing adds a per-key lock on the hot path and serializes the first-fetch latency onto all waiters — acceptable because origin protection dominates. The other E6 detail is the two-tier eviction being *policy-differentiated* (L1 LRU for raw recency speed, L2 LRFU so a nightly-popular object survives), because the tiers optimize different access distributions. E5 says "add a cache"; E6 defends the origin at the miss.
-
----
-
-## Deep Dive 3: Cache Invalidation Propagation
-
-**Problem**: A customer deploys a new version of their JS bundle at `cdn.customer.com/app.js`. The old version is cached at 250 PoPs globally. How do you invalidate it within 60 seconds?
-
-**Purge coordinator**: A centralized service receives the purge request and fans out to all PoPs.
-
-```
-Purge request → Purge Coordinator
-  → publish purge event to Kafka topic `purge-events`
-  → 250 PoP agents subscribe to this topic
-  → each agent: delete from L1 + L2 cache, send ACK
-  → coordinator tracks ACKs, marks purge complete when all PoPs ACK
+CREATE TABLE purge_request (
+  purge_id     BIGINT PRIMARY KEY,
+  customer_id  BIGINT       NOT NULL,
+  url_pattern  VARCHAR(512) NOT NULL,
+  mode         VARCHAR(8)   NOT NULL,   -- 'soft' | 'hard'
+  status       VARCHAR(16)  NOT NULL,   -- 'propagating' | 'complete'
+  created_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_purge_customer ON purge_request (customer_id, created_at);
 ```
 
-**Propagation time**:
-- Kafka global replication: ~100ms
-- PoP processing: ~50ms
-- Total: < 1 second for hot paths; 5-10 seconds worst case (slow PoPs, network hiccups)
+```python
+import threading
+import time
 
-**Wildcard purge**: `cdn.customer.com/images/*` — invalidates all objects with matching URL prefix. PoP agents maintain a URL prefix index (trie) to find all matching cache keys efficiently. This is expensive for large caches — rate-limited to 10 wildcard purges/min per customer.
 
-**Soft purge vs hard purge**:
-- **Hard purge**: Delete object from cache immediately. Next request gets a cache miss, hits origin. Risk: thundering herd if the object is hot.
-- **Soft purge**: Mark as `stale` instead of deleting. Serve stale content while asynchronously revalidating from origin with `If-None-Match: etag`. If origin returns `304 Not Modified`, refresh TTL. If `200 OK`, replace content. No thundering herd.
+class EdgeCache:
+    """L1 cache with request coalescing and soft-purge (stale-while-revalidate)."""
 
-> 🎯 **Staff signal:** Invalidation across 250 PoPs is fundamentally a *fan-out with partial-failure* problem, and the senior framing is choosing the consistency model explicitly: purge is best-effort-eventual (Kafka fan-out, per-PoP ACK tracking, ~1s typical / 5-10s tail), because global synchronous invalidation would mean blocking a deploy on the slowest PoP on earth. The sharpest E6 detail is preferring **soft purge (stale-while-revalidate)** over hard delete: hard-deleting a hot object *creates* the thundering herd you just engineered coalescing to prevent, so you mark-stale, serve the old bytes, and revalidate with `If-None-Match` — turning a cache-consistency operation into a background `304` check that never exposes origin to a miss storm. The other tell is knowing invalidation-by-purge doesn't scale for versioned assets: the real answer is *content-addressed URLs* (`app.a1b2c3.js`) so a new deploy is a new key and old caches age out naturally — purge is the escape hatch, not the primary mechanism. E5 purges; E6 picks the invalidation strategy that avoids both the herd and the fan-out barrier.
+    def __init__(self, fetch_origin):
+        self.store = {}            # key -> (body, expires_at, stale)
+        self.inflight = {}         # key -> threading.Event
+        self.lock = threading.Lock()
+        self.fetch_origin = fetch_origin
 
----
+    def get(self, key, ttl=300):
+        entry = self.store.get(key)
+        now = time.time()
+        if entry and entry[1] > now and not entry[2]:
+            return entry[0]
+        if entry and entry[2]:
+            threading.Thread(target=self._refresh, args=(key, ttl)).start()
+            return entry[0]                        # serve stale, revalidate async
+        return self._refresh(key, ttl, wait=True)
 
-## Interviewer Questions by Level
+    def _refresh(self, key, ttl, wait=False):
+        with self.lock:
+            ev = self.inflight.get(key)
+            leader = ev is None
+            if leader:
+                ev = self.inflight[key] = threading.Event()
+        if leader:
+            body = self.fetch_origin(key)          # one fetch for all waiters
+            self.store[key] = (body, time.time() + ttl, False)
+            with self.lock:
+                del self.inflight[key]
+            ev.set()
+        elif wait:
+            ev.wait()
+        return self.store.get(key, (None,))[0]
 
-**Junior**:
-- What is a CDN and why does it reduce latency?
-- What is a cache hit vs a cache miss? What happens on a cache miss?
-- What does the `Cache-Control: max-age=86400` header tell the CDN?
+    def soft_purge(self, key):
+        if key in self.store:
+            body, exp, _ = self.store[key]
+            self.store[key] = (body, exp, True)
+```
 
-**Mid-level**:
-- How does Anycast routing work? How does a request automatically go to the nearest PoP?
-- What is the thundering herd problem on cache miss? How do you solve it?
-- Compare soft purge vs hard purge. When would you use each?
+## 5. Failure Modes, Tradeoffs & Reality
 
-**Senior**:
-- Design the cache invalidation system for global propagation in < 60 seconds across 250 PoPs.
-- How would you handle HTTPS certificate management for thousands of customer domains?
-- Design the CDN's private backbone network — how do you route miss traffic from edge to origin faster than the public internet?
-- How would you implement DDoS mitigation at the CDN layer?
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Thundering herd | Origin CPU spike when hot object expires | Concurrent misses each fetch | Request coalescing, soft purge, stale-while-revalidate |
+| PoP outage | Errors for 30-90 s, dropped sessions | BGP convergence is slow | Health-based withdrawal, secondary anycast tier, client retries |
+| Stale content after deploy | Old JS served | Long TTL with mutable URL | Content-hashed URLs; soft purge as fallback |
+| Cache fragmentation | Hit rate collapses | `Vary: Cookie` or high-cardinality query strings | Strip cookies, normalize and whitelist query params |
+| Purge lag | Some PoPs serve old object | Slow agent, Kafka partition lag | Per-PoP ACK tracking, retry, alert on stragglers |
+| Origin overload | 5xx from origin on launch | 200 PoPs fetch the same cold object | Origin shield, coalescing, pre-warming |
+| Wildcard purge storm | PoP CPU saturation | Trie scans on huge caches | Rate-limit, prefix index, prefer versioned URLs |
 
----
+**What breaks first in practice:** origin protection on cold or just-purged hot content, not steady-state serving. The 99.9% hit rate hides the fact that origin load is entirely concentrated in the moments caches are cold.
 
-## Back-of-Envelope Estimation
+## 6. Interview Angles
 
-**Scale inputs (given in NFRs):**
-- 1B users globally; 10 PB content; 10M requests/sec peak; 99.9% cache hit rate
+**[Easy] What does a CDN do on a cache miss, and what does `Cache-Control: max-age=86400` mean?**
+The PoP checks L1, then L2, then the shield, then origin; it stores the response and serves it. `max-age=86400` lets any cache serve the object for 24 h without revalidation.
+**Cross-questions to expect:** What is `Age`? What is `ETag` for? What does `s-maxage` change?
+**Trap:** Forgetting that private/user-specific responses must not be shared-cached.
 
-**Request distribution:**
-- 10M requests/sec globally, spread across 200 PoPs (Points of Presence)
-- Average: 10M ÷ 200 = **50K requests/sec per PoP**
-- Peak PoP (North America, EU): 3× average = **~150K requests/sec per PoP**
-- Each request: HTTP/2, avg response size 100 KB (mix of images, JS, CSS, video segments)
-- Peak bandwidth per PoP: 150K × 100 KB = **~15 GB/sec per top PoP**
-- Need 10× 100 GbE NICs per PoP (each handles 12.5 GB/sec max) = 120 GbE total ingress/egress
+**[Medium] How does a request reach the nearest PoP, and what does that cost you?**
+Anycast: all PoPs announce the same prefix; BGP picks the nearest. Failover is a route withdrawal. The costs are 30-90 s convergence, broken in-flight connections, and unsuitability for long-lived stateful connections. GeoDNS gives more control but resolves by resolver location with TTL-delayed failover.
+**Cross-questions to expect:** How do you drain a PoP for maintenance? How do you handle TCP session breaks on route flaps?
+**Trap:** Saying Anycast is "DNS load balancing".
 
-**Cache storage per PoP:**
-- 10 PB total content; 99.9% hit rate → 0.1% misses → origin fetch for 0.1% of 10M = 10K origin requests/sec
-- Zipf distribution: top 1% of content serves 50% of requests; top 10% serves 80%
-- Store top 10% of 10 PB = **1 PB per PoP** — impossible (1 PB SSD per PoP)
-- Reality: store enough to achieve 99.9% hit rate for traffic reaching that PoP
-- Each PoP serves regional traffic: 10 PB ÷ 200 PoPs × regional popularity = **~50 TB per PoP** of cached content achieves 99.9% hit rate for local traffic
-- 50 TB at $100/TB (NVMe SSD): **~$5K hardware per PoP** for cache storage
+**[Hard] Design global purge in under 60 seconds across 250 PoPs without hurting origin.**
+Coordinator publishes to Kafka, per-PoP agents delete and ACK, coordinator tracks ACKs (typically about 1 s, 5-10 s tail). Prefer soft purge to avoid creating the herd you built coalescing to prevent. Wildcards via per-PoP prefix tries, rate-limited. Make versioned URLs the primary strategy so purge is rare. Accept eventual consistency; report per-PoP status.
+**Cross-questions to expect:** What if a PoP is partitioned during purge? How do you purge by surrogate key/tag? How do you guarantee a purged object is not re-populated from a stale L2 or shield?
+**Trap:** Proposing synchronous purge that blocks on all PoPs, or forgetting the shield/L2 tiers also hold the object.
 
-**Origin shield:**
-- Without origin shield: 10K origin requests/sec × 200 PoPs = **2M origin requests/sec** — would overwhelm origin
-- With origin shield (one PoP per region designated as shield): 10K misses/sec across 200 PoPs → consolidated at ~20 shield PoPs → **500 origin requests/sec per shield** → origin sees **~10K aggregate requests/sec** — manageable
+**[Hard] Cache stampede and origin shield: quantify the benefit.**
+With P PoPs missing the same object, no shield yields P origin fetches; one shield tier yields 1 (plus coalescing within each tier). Origin load becomes O(unique objects) rather than O(PoPs x objects). The cost is one extra hop (about 20-50 ms) on shield-bound misses and the shield becoming a failure domain, so deploy it per region with fallback to direct origin.
+**Cross-questions to expect:** How big should the shield be? What if the shield is down?
+**Trap:** Claiming the shield reduces steady-state origin traffic for already-cached content.
 
-**Cache hit rate arithmetic:**
-- 99.9% hit rate at 10M requests/sec → 10K misses/sec hit origin
-- Average origin fetch: 50 ms (round trip + server processing)
-- 10K requests × 50ms = 500 core-seconds/sec of origin capacity needed → **~500 origin server cores** to handle misses at <100ms
-- For a 1 GB video file: split into 2-second segments (~4 MB each); cache segments independently → popular video = popular segments; first segment (bytes 0-4MB) cached more than later segments
+## 7. Takeaways & Connections
 
-**BGP anycast routing:**
-- 200 PoPs all announce the same IP prefix (anycast)
-- User's DNS resolver returns the same IP for all users
-- BGP routing naturally sends each user to the geographically nearest PoP
-- Latency: user → nearest PoP = ~5–30ms (within region); user → origin = ~100–300ms (cross-continent)
-- 99.9% of requests served at PoP latency; only 0.1% incur origin latency
+- Anycast moves "nearest edge" into the network layer; know its convergence and statefulness costs.
+- The miss on a hot object is the real threat: coalesce, shield, soft purge.
+- Version URLs instead of purging; purge is eventual, fan-out with ACK tracking.
+- Size the cache to the regional Zipf working set; returns diminish after about 99.9%.
 
-**Architecture decisions driven by these numbers:**
-- **Origin shield tier between edge PoPs and origin**: Without it, 10K misses/sec × 200 PoPs = 2M origin requests/sec. Origin would need thousands of servers purely for CDN misses. Origin shield consolidates misses at 20 regional hubs: the shield checks its own cache first; only a true global miss (not in any shield) reaches origin. This reduces origin load by **200× (2M → 10K/sec)** for a cold cache, and higher as shields warm up.
-- **50 TB SSD cache per PoP**: The Zipf distribution means a small fraction of content drives most traffic. 50 TB of local cache (the popular "long tail" for that region) achieves 99.9% hit rate. Going to 500 TB per PoP would improve hit rate from 99.9% to 99.99% but at 10× the hardware cost. The 0.09% improvement (900 fewer origin requests/sec globally) doesn't justify 10× more SSDs. The marginal value of cache storage follows diminishing returns sharply after the 99.9% threshold.
-- **BGP anycast for automatic failover**: If a PoP goes down, BGP withdraws its route announcements. Within ~30 seconds (BGP convergence), traffic reroutes to the next nearest PoP. No DNS change needed, no client-side failover logic. The 50K requests/sec from the failed PoP redistribute to neighboring PoPs — each absorbs ~5K additional requests/sec (spreading to 10 neighboring PoPs), staying within their capacity headroom.
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [CDN](../../02-building-blocks/01-networking/05-cdn.md)
-- [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md)
-- [Global Distribution](../../03-scaling/04-global-distribution.md)
-- [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md)
-
-**Practice next**
-
-- [Distributed Cache](../03-hard/distributed-cache.md)
-- [YouTube](../02-medium/youtube.md)
-
-YouTube is the canonical workload a CDN is built to serve.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [CDN basics](../../02-building-blocks/01-networking/05-cdn.md) · [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md) · [Global Distribution](../../03-scaling/04-global-distribution.md) · [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md) · [Distributed Cache](distributed-cache.md) · [YouTube](../02-medium/youtube.md) · [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)

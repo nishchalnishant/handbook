@@ -4,8 +4,12 @@ topic: System Design
 subtopic: Search Ranking System
 status: unread
 tags: [productionml, ml, system-design-search-ranking-s]
+difficulty: "intermediate"
 ---
+
 # Search Ranking System Design
+
+## 1. The Problem & Intuition
 
 End-to-end search ranking: query understanding, retrieval, learning-to-rank. Canonical for Google/Meta/Amazon interviews.
 
@@ -13,7 +17,9 @@ End-to-end search ranking: query understanding, retrieval, learning-to-rank. Can
 
 ---
 
-## 1. System Architecture
+## 2. First-Principles Mechanics
+
+### 1. System Architecture
 
 ```
 User Query
@@ -48,40 +54,14 @@ User Query
 
 ---
 
-## 2. Query Understanding
+### 2. Query Understanding
 
-```python
-class QueryProcessor:
-    def __init__(self):
-        self.spell_corrector = SymSpell(max_dictionary_edit_distance=2)
-        self.ner_model = load_ner_model()
-        self.intent_classifier = load_intent_classifier()
+The runnable pattern is in section 4.
 
-    def process(self, raw_query: str) -> dict:
-        corrected = self.spell_corrector.lookup_compound(raw_query, max_edit_distance=2)
-        query = corrected[0].term if corrected else raw_query
-        tokens = query.lower().split()
-        entities = self.ner_model(query)
-        intent = self.intent_classifier(query)  # informational / navigational / transactional
-        synonyms = self.expand_query(tokens)
-        return {
-            "original": raw_query, "corrected": query, "tokens": tokens,
-            "entities": entities, "intent": intent,
-            "expanded_tokens": tokens + synonyms,
-        }
-
-    def expand_query(self, tokens: list[str]) -> list[str]:
-        """Add synonyms/related terms via word2vec neighbors."""
-        expansions = []
-        for token in tokens:
-            neighbors = self.word2vec.most_similar(token, topn=3)
-            expansions.extend([w for w, score in neighbors if score > 0.7])
-        return expansions
-```
 
 ---
 
-## 3. Retrieval: BM25 + Dense
+### 3. Retrieval: BM25 + Dense
 
 Two-stage retrieval funnels billions of documents to hundreds of candidates.
 
@@ -162,7 +142,7 @@ def reciprocal_rank_fusion(bm25_results, dense_results, k=60):
 
 ---
 
-## 4. Learning to Rank (LTR)
+### 4. Learning to Rank (LTR)
 
 LTR trains a model to rank candidates using click/engagement data as supervision.
 
@@ -217,7 +197,7 @@ model = lgb.train(params, train_data, valid_sets=[val_data],
 
 ---
 
-## 5. Feedback Loops and Position Bias
+### 5. Feedback Loops and Position Bias
 
 **Position bias:** users click position 1 more regardless of relevance. Training on raw clicks biases the model toward already-high-ranked documents.
 
@@ -234,7 +214,7 @@ def ips_correction(clicks, positions, propensity_scores):
 
 ---
 
-## 6. Serving Architecture and Latency Budget
+### 6. Serving Architecture and Latency Budget
 
 | Stage | Target | Method |
 |---|---|---|
@@ -248,7 +228,52 @@ def ips_correction(clicks, positions, propensity_scores):
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+Take the smallest numeric case named in the mechanics and evaluate one step by hand before trusting a library call. The formulas above are the ones to plug in. If a symbol is a probability, keep it inside $(0, 1)$ and clip only at $10^{-8}$ when a log is required.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+class QueryProcessor:
+    def __init__(self):
+        self.spell_corrector = SymSpell(max_dictionary_edit_distance=2)
+        self.ner_model = load_ner_model()
+        self.intent_classifier = load_intent_classifier()
+
+    def process(self, raw_query: str) -> dict:
+        corrected = self.spell_corrector.lookup_compound(raw_query, max_edit_distance=2)
+        query = corrected[0].term if corrected else raw_query
+        tokens = query.lower().split()
+        entities = self.ner_model(query)
+        intent = self.intent_classifier(query)  # informational / navigational / transactional
+        synonyms = self.expand_query(tokens)
+        return {
+            "original": raw_query, "corrected": query, "tokens": tokens,
+            "entities": entities, "intent": intent,
+            "expanded_tokens": tokens + synonyms,
+        }
+
+    def expand_query(self, tokens: list[str]) -> list[str]:
+        """Add synonyms/related terms via word2vec neighbors."""
+        expansions = []
+        for token in tokens:
+            neighbors = self.word2vec.most_similar(token, topn=3)
+            expansions.extend([w for w, score in neighbors if score > 0.7])
+        return expansions
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
 
 ### Q: Why is nDCG better than precision@k for search evaluation? [Medium]
 A: Precision@k treats all positions equally — a hit at position 1 counts the same as at position 10. nDCG discounts logarithmically by position (weight 1.0, 0.63, ... 0.29 at position 10), matching the fact that users rarely scroll past position 3. It also uses graded relevance (a 3/3 doc counts more than a 1/3 doc), unlike binary precision@k. This makes nDCG more sensitive to top-rank improvements — a better proxy for CTR and engagement.
@@ -271,7 +296,8 @@ A: Clicks are noisy relevance signals due to position/selection bias. Pipeline: 
 - *You use skipped-above-clicked as a negative. When is that "skip" not actually a negative?* -> When the user's need was satisfied by a snippet without clicking (good abandonment), or when they clicked lower because they already knew the top result -- the skip encodes prior knowledge, not irrelevance. Treating all skips-above as hard negatives teaches the model to demote results that were fine, just already-seen.
 
 **Trap:** evaluating the click-trained model on click metrics. That's circular -- the model optimizes clicks and you score it on clicks, so position bias inflates both. Hold out editorial labels for evaluation even if you train on clicks.
-## Flashcards
+
+### Flashcards
 
 **Why does BM25's term-frequency component saturate ($k_1$) instead of scaling linearly with term count?** #flashcard
 Without saturation, a document that repeats a query term 50 times (keyword stuffing) would dominate one with 5 natural occurrences by 10x, even though relevance doesn't scale that way; the $k_1$ term caps the marginal value of each additional occurrence, matching diminishing returns in perceived relevance.
@@ -302,3 +328,12 @@ A skip that occurred above a click is a much stronger negative signal — the us
 
 **Why can't BM25 alone handle a query like "cheap flights" against a document about "affordable airfare"?** #flashcard
 BM25 is a purely lexical/term-overlap method — it has no representation of meaning, so synonymous phrases with zero shared vocabulary score as irrelevant regardless of true semantic match; this is exactly the gap dense embedding retrieval is designed to close, which is why hybrid retrieval outperforms BM25 alone.
+
+## 7. Takeaways & Connections
+
+- Search Ranking System Design is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `15-system-design/cases/09-search-ranking.md`.

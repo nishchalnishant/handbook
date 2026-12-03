@@ -1,3 +1,12 @@
+---
+module: "System Design / HLD Problems"
+topic: "Hard"
+tags: ["05-hld-problems", "system-design", "hard", "message-queue", "kafka", "durability", "partitioning", "consumer-groups"]
+status: "unread"
+---
+
+# Design a Distributed Message Queue (Kafka)
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** Kafka's partition-based parallelism + pull model + ISR replication = high throughput + durability; consumer groups make it trivially scalable to add downstream consumers.
 
----
-module: 05-hld-problems
-topic: Hard
-status: unread
-tags: [05-hld-problems, system-design, hard, message-queue, kafka, durability, partitioning, consumer-groups]
----
-# Design a Distributed Message Queue (Kafka)
 
 > **Difficulty**: Hard | **Asked at**: LinkedIn, Uber, Confluent, Amazon
 

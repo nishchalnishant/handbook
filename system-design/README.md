@@ -1,3 +1,10 @@
+---
+module: "System Design"
+topic: "System Design — Interview Preparation (SDE-2 / SDE-3)"
+tags: ["system-design"]
+status: "unread"
+---
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -33,7 +40,7 @@ Consolidated system design guide for senior/staff engineer interviews. No fluff,
 | Interview Templates | 17 | `07-interview-templates/` |
 | Building Blocks | 16 | `02-building-blocks/` |
 | Advanced Topics | 7 + internals | `04-advanced-topics/` |
-| Reference / Cheat Sheets | 4 + book-summaries | `08-reference/` |
+| Reference / Cheat Sheets | 4 + book-notes | `08-reference/` |
 
 ---
 
@@ -111,7 +118,7 @@ SystemDesign/
 │   ├── ml-system-design.md               # Feature stores, training pipelines, model monitoring
 │   ├── cloud-services-cheat-sheet.md
 │   ├── system-design-glossary.md         # HLD/distributed-systems term reference
-│   └── book-summaries/                   # ddia.md, Head First Java, Head First OOA&D
+│   └── book-notes/                   # ddia.md, Head First Java, Head First OOA&D
 │
 ├── 09-patterns/                          # 7 cross-cutting patterns
 │   ├── 01-data-consistency/              # outbox, two-phase-commit, saga

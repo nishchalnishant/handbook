@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design a Vending Machine — my attempt"
+subtopic: "lld/problems/p04_vending_machine"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design a Vending Machine — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

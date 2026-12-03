@@ -1,113 +1,123 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** What happens during and after an outage — the incident-command roles, the mitigate-before-diagnose discipline, and blameless postmortems that actually change the system.
->
-> **Key topics:**
-> - **Incident roles** — Incident Commander, Ops Lead, Comms Lead, and why the IC doesn't debug
-> - **Mitigate first, diagnose second** — stopping user pain before understanding root cause
-> - **Severity levels** — what SEV1/2/3 mean and what each triggers
-> - **Blameless postmortems** — the format, and why blame destroys the data you need
-> - **Root cause analysis** — Five Whys, and why "human error" is never a root cause
-> - **Action items** — the difference between a postmortem that changes things and one that's filed
->
-> **Key takeaway:** MTTR matters more than MTBF. You cannot prevent all failures, so the differentiator is how fast you detect, mitigate, and learn. A postmortem whose action items don't change a system, a process, or an alert was theater.
+---
+module: "System Design / Advanced Topics"
+topic: "Incident Response and Postmortems"
+subtopic: "MTTD/MTTR, incident roles, mitigate-before-diagnose, severity levels, blameless postmortems, Five Whys, action items"
+prerequisites: ["01-observability.md", "04-deployment-safety.md"]
+difficulty: "intermediate"
+tags: ["incident-response", "postmortem", "mttr", "on-call", "sre", "reliability"]
+status: "unread"
+---
 
----
-module: 04-advanced-topics
-status: unread
-tags: [04-advanced-topics, system-design, reliability, incidents]
----
 # Incident Response and Postmortems
-
----
-
-## Why this belongs in a system design interview
-
-Interviewers at senior and staff level frequently close with *"it's 3 AM and this system is down — what do you do?"* They're testing whether you've operated a system or only drawn one. The answer isn't a debugging trick; it's a process.
-
-The governing metrics:
-
-- **MTBF** (Mean Time Between Failures) — how often it breaks.
-- **MTTD** (Mean Time To Detect) — how long before anyone knows.
-- **MTTR** (Mean Time To Recover) — how long until users are okay again.
-
-At scale you cannot drive MTBF to infinity. Dependencies fail, hardware fails, humans push bad config. So mature organizations optimize **MTTD + MTTR**, which is why observability, automated rollback, and cell-based isolation all pay off here.
-
----
-
-## Incident roles
-
-The core failure mode of an unstructured incident: eight engineers all debugging, nobody talking to stakeholders, two people making conflicting changes to production at the same time.
-
-| Role | Owns | Explicitly does NOT |
-|---|---|---|
-| **Incident Commander (IC)** | Coordination, decisions, delegation | Debug. The IC's hands stay off the keyboard. |
-| **Ops / Tech Lead** | Investigating and applying mitigations | Talk to stakeholders |
-| **Comms Lead** | Status page, stakeholder and customer updates | Make technical decisions |
-| **Scribe** | Timeline of what was observed and done, with timestamps | Anything else |
-
-The IC role is the one people get wrong. The instinct of the most senior engineer present is to dive into the debugging — and then no one is coordinating, deciding, or tracking. **The IC's job is to be the single decision-maker and the single source of truth**, and that requires not being deep in a stack trace.
-
-Two rules that prevent most compounded incidents:
-
-1. **One person changes production at a time**, announced in the incident channel before doing it.
-2. **Every change is announced and logged**, so that a mitigation attempt that made things worse can be identified and reversed.
-
----
-
-## Mitigate first, diagnose second
-
-The strongest instinct to suppress during an outage is the urge to understand it.
 
 ```mermaid
 flowchart TD
-    A[Alert fires] --> B[Assess: what's the<br/>user-facing impact?<br/>Declare severity]
-    B --> C{What changed recently?}
-    C -->|A deploy| RB[Roll back. Do not<br/>diagnose the bad deploy<br/>while it's serving traffic.]
-    C -->|A config or flag| FF[Flip the kill switch]
-    C -->|A traffic spike| SHED[Shed load / rate limit /<br/>scale out]
-    C -->|Nothing obvious| FO[Fail over: another region,<br/>cell, or dependency]
-    RB --> V{Is user pain over?}
+    A["Alert fires"] --> B["Assess user impact, declare severity"]
+    B --> C{"What changed recently?"}
+    C -->|"A deploy"| RB["Roll back"]
+    C -->|"A config or flag"| FF["Flip the kill switch"]
+    C -->|"A traffic spike"| SHED["Shed load, rate limit, scale out"]
+    C -->|"Nothing obvious"| FO["Fail over: region, cell, dependency"]
+    RB --> V{"User pain over?"}
     FF --> V
     SHED --> V
     FO --> V
-    V -->|Yes| D[NOW diagnose,<br/>with the pressure off]
-    V -->|No| C
+    V -->|"Yes"| D["Now diagnose, pressure off"]
+    V -->|"No"| C
 ```
 
-"What changed recently?" resolves the large majority of incidents, because most incidents are caused by a change. Roll back first and investigate the artifact afterwards, offline, with users unaffected.
+## 1. The Problem & Intuition
 
-> 🎯 **Staff signal:** Don't just say "I'd check the logs" — the real insight is that mitigation and diagnosis are separate phases and mixing them extends every outage. I'd roll back the most recent change before understanding it, because a rollback takes two minutes and root-causing a novel bug takes hours, and the user doesn't care which one we did. The only exception is when rollback itself is unsafe — a schema migration already applied — which is exactly why expand-contract matters.
+Senior and staff interviews often end with "it is 3 AM and this system is down; what do you do?" They are testing whether you have operated a system or only drawn one. The answer is not a debugging trick, it is a process, because the failure mode of an unstructured incident is predictable: eight engineers all debugging, nobody talking to stakeholders, and two people changing production at the same time, making things worse while no one knows who did what.
 
----
+The governing metrics are **MTBF** (mean time between failures), **MTTD** (mean time to detect) and **MTTR** (mean time to recover). At scale you cannot drive MTBF to infinity: dependencies fail, hardware fails, humans push bad config. So mature organizations optimize MTTD + MTTR, which is why [observability](01-observability.md), automated rollback ([Deployment Safety](04-deployment-safety.md)) and cell isolation ([Blast Radius Isolation](05-blast-radius-isolation.md)) all pay off here. Availability is roughly MTBF / (MTBF + MTTR), so shaving MTTR is often cheaper than extending MTBF.
 
-## Severity levels
+## 2. First-Principles Mechanics
 
-Severity should be defined by **user impact**, not by how alarming the graph looks.
+### Incident roles
+
+| Role | Owns | Explicitly does NOT |
+|---|---|---|
+| **Incident Commander (IC)** | Coordination, decisions, delegation | Debug; hands stay off the keyboard |
+| **Ops / Tech Lead** | Investigating and applying mitigations | Talk to stakeholders |
+| **Comms Lead** | Status page, stakeholder and customer updates | Make technical decisions |
+| **Scribe** | Timestamped timeline of what was observed and done | Anything else |
+
+The IC is the role people get wrong. The most senior engineer's instinct is to dive into debugging, and then nobody coordinates, decides, or tracks. The IC is the single decision-maker and single source of truth, which requires not being deep in a stack trace. Two rules prevent most compounded incidents: **one person changes production at a time**, announced in the incident channel first; and **every change is announced and logged**, so a mitigation that made things worse can be identified and reversed.
+
+### Mitigate first, diagnose second
+
+The strongest instinct to suppress is the urge to understand. "What changed recently?" resolves the large majority of incidents because most incidents are caused by a change. Roll back first and investigate the artifact afterwards, offline, with users unaffected. A rollback takes minutes; root-causing a novel bug takes hours, and users do not care which one you did. The exception is when rollback is itself unsafe (a schema migration already applied), which is why expand-contract matters. Mitigation levers: roll back, kill switch, shed load or rate limit, scale out, fail over to another region/cell/dependency.
+
+### Severity levels
+
+Define severity by **user impact**, not by how alarming a graph looks, and publish the table in advance so nobody argues about seriousness when everyone is least able to.
 
 | Sev | Definition | Response |
 |---|---|---|
 | **SEV1** | Major functionality broken for many users; data loss or security breach | Page immediately, all hands, exec comms, public status page |
 | **SEV2** | Significant degradation, or total failure of a non-critical feature | Page on-call, IC assigned, internal comms |
-| **SEV3** | Minor or cosmetic; a workaround exists | Ticket, handled in business hours |
+| **SEV3** | Minor or cosmetic; workaround exists | Ticket, business hours |
 
-Publishing this table in advance matters more than its exact contents: it removes the argument about *whether this is serious* from the moment when everyone is least able to have that argument well.
+### Blameless postmortems
 
----
+Every SEV1 and SEV2 gets a written postmortem within a few days, while memory is fresh. Blameless is a practical requirement: if naming what you did leads to punishment, people stop naming it, you lose the timeline (the raw data), and you get vague, late, useless postmortems followed by the same incident. If one person's mistake could take down production, **the system failed, not the person**. The question is not "why did they run that command" but "why could it run against production with no confirmation, no canary, and no automatic rollback".
 
-## Blameless postmortems
+### Root cause: Five Whys
 
-Every SEV1 and SEV2 gets a written postmortem, ideally within a few days while memory is fresh.
+Keep asking why until you reach something you can change.
 
-**Why blameless is a practical requirement, not a nicety:** if naming what you did leads to punishment, people stop naming it. You lose the timeline, and the timeline is the raw data. An organization that punishes individuals gets postmortems that are vague, late, and useless — and then repeats the incident.
+> Checkout returned 500s. Why? A null pointer in the order parser. Why? A field assumed always present was missing. Why? An upstream service made it optional in its latest release. Why? There is no schema-compatibility check between the services. Why? Contract testing covers only the mobile client, not service-to-service.
 
-The reframe: **if one person's mistake could take down production, the system failed, not the person.** The question is never "why did they run that command" but "why was it possible to run that command against production with no confirmation, no canary, and no automatic rollback."
+The null check fixes the bug; contract testing fixes the class of bug. Rules: "human error" is never a root cause (ask why the system permitted it); look for several causes, since incidents are chains (a bug *and* a missing alert *and* a slow rollback), and the detection and mitigation links often matter more than the bug.
 
-**Postmortem template:**
+### Action items that land
+
+Classify each as **Prevent / Detect / Mitigate** (a postmortem with only Prevent items bets on never having this bug again). Every item has one named owner, a ticket, and a due date; "the team will improve monitoring" is not an action item. Cap the count (three done beat twenty filed), and review completion or the ritual decays into paperwork.
+
+## 3. Worked Numerical / Trace Example
+
+**Timeline** (UTC) of a SEV2 deploy incident:
+
+| Time | Event |
+|---|---|
+| 14:02 | Deploy of v2.3.1 begins |
+| 14:07 | Error rate rises to 3%; no alert fires |
+| 14:19 | Customer report arrives via support |
+| 14:24 | On-call paged; SEV2 declared; IC assigned |
+| 14:31 | Rollback initiated |
+| 14:36 | Error rate normal; user impact ends |
+| 15:10 | Root cause identified (after users were fine) |
+
+- **MTTD** = 14:19 - 14:07 = 12 min, and it came from a customer, which is itself a finding.
+- User-impact duration = 14:36 - 14:07 = 29 min; time to mitigate after declaration = 14:36 - 14:24 = 12 min.
+- Error budget (99.9%, 43.2 min/month): 29 min x 3% error = 0.87 full-outage-equivalent minutes = 2.0% of the monthly budget.
+- A burn-rate alert (3% / 0.1% = 30x, above the 14.4x page threshold, see [Observability](01-observability.md)) would have paged about 5 minutes after 14:07, saving roughly 7 of the 12 detection minutes; automated rollback on canary error rate would have cut impact to a few minutes.
+
+**Availability from MTTR.** MTBF 720 h (one failure per 30 days): MTTR 1 h gives 720/721 = 99.861%; MTTR 10 min gives 720/720.167 = 99.977%. A 6x faster recovery buys nearly the same as a 6x rarer failure.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Computing detection and recovery metrics from the incident timeline:
+
+```python
+from datetime import datetime
+
+def minutes(a: str, b: str) -> float:
+    fmt = "%H:%M"
+    return (datetime.strptime(b, fmt) - datetime.strptime(a, fmt)).total_seconds() / 60
+
+onset, detected, paged, mitigated = "14:07", "14:19", "14:24", "14:36"
+print("MTTD:", minutes(onset, detected))           # 12.0
+print("Time to page:", minutes(onset, paged))      # 17.0
+print("User impact:", minutes(onset, mitigated))   # 29.0
+print("Budget used %:", 29 * 0.03 / 43.2 * 100)    # about 2.0
+```
+
+Postmortem template:
 
 ```markdown
-# Postmortem: [Short description] — YYYY-MM-DD
+# Postmortem: [Short description] - YYYY-MM-DD
 
 ## Summary
 2-3 sentences: what broke, who was affected, for how long.
@@ -119,79 +129,72 @@ The reframe: **if one person's mistake could take down production, the system fa
 
 ## Timeline (all times UTC)
 14:02  Deploy of v2.3.1 begins
-14:07  Error rate rises to 3%; no alert fires (see AI-2)
+14:07  Error rate rises to 3%; no alert fires (see action item 1)
 14:19  Customer report arrives via support
-14:24  On-call paged; incident declared SEV2; IC assigned
+14:24  On-call paged; SEV2 declared; IC assigned
 14:31  Rollback initiated
 14:36  Error rate normal. User impact ends.
-15:10  Root cause identified
 
 ## Root cause
-The technical chain of causation. Not "a bug" — the specific mechanism.
+The specific technical chain of causation, not "a bug".
 
 ## Detection
-How did we find out? How long did it take? Should an alert have caught it?
-(If a customer told you first, that is itself a finding.)
+How did we find out, how long did it take, should an alert have caught it?
 
-## What went well
-Genuinely useful — reinforces the practices worth keeping.
-
-## What went poorly
-
-## Where we got lucky
-The near-misses. If this had happened at peak instead of 14:00,
-impact would have been 10x. Luck is not a control.
+## What went well / What went poorly / Where we got lucky
+Near-misses count: if this had hit at peak, impact would have been 10x.
 
 ## Action items
 | # | Action | Type | Owner | Due | Ticket |
 |---|--------|------|-------|-----|--------|
-| 1 | Add alert on error rate > 1% over 2 min | Detect | @x | date | LINK |
+| 1 | Alert on error rate > 1% over 2 min | Detect | @x | date | LINK |
 | 2 | Automated rollback on canary error budget | Mitigate | @y | date | LINK |
 | 3 | Add null check in OrderParser | Prevent | @z | date | LINK |
 ```
 
----
+For on-call tooling, runbooks, and Kubernetes triage commands see [DevOps Observability & SRE](../../../devops/15_Observability_and_SRE/README.md) and [DevOps Kubernetes](../../../devops/05_Kubernetes/README.md).
 
-## Root cause analysis: Five Whys
+## 5. Failure Modes, Tradeoffs & Reality
 
-Keep asking why until you reach something you can actually change.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Too many cooks | Conflicting production changes | No IC, no change announcements | IC role; one change at a time, logged |
+| IC debugging | Nobody deciding or communicating | Senior engineer dives in | IC hands off keyboard; delegate |
+| Diagnose before mitigate | Hour-long outage for a revertible deploy | Urge to understand | Roll back first; investigate offline |
+| Customer-detected outage | Support tickets first | No symptom-based alert | SLO burn-rate alerts; synthetic probes |
+| Blame culture | Vague postmortems, hidden facts | Punishment for naming actions | Blameless format; fix the system |
+| Prevent-only action items | Same incident class recurs | No detect/mitigate items | Classify and require all three types |
+| Unowned action items | Postmortems filed and forgotten | No owner, due date, review | Named owner, ticket, completion review |
+| Rollback unsafe | Cannot revert | Irreversible migration applied | Expand-contract; separate schema deploys |
 
-> The checkout API returned 500s. **Why?**
-> A null pointer in the order parser. **Why?**
-> A field the parser assumed was always present was missing. **Why?**
-> An upstream service made the field optional in its latest release. **Why?**
-> There is no schema-compatibility check between the two services. **Why?**
-> Our contract testing covers only the mobile client, not service-to-service.
+**What breaks first in practice:** communication, not debugging. Teams have strong engineers and weak process: unclear who decides, stakeholders pinging engineers directly, and undocumented changes. The second failure is the follow-through: postmortems get written and action items die.
 
-The null check fixes this bug. **The contract testing fixes the class of bug.** Stopping at the first "why" is what produces organizations that keep having the same outage in slightly different clothes.
+## 6. Interview Angles
 
-Two rules:
+**[Easy] Why do MTTD and MTTR matter more than MTBF?**
+You cannot prevent every failure at scale, so the differentiator is how quickly you detect, mitigate, and learn. Availability is roughly MTBF / (MTBF + MTTR), and cutting recovery time is usually cheaper than extending time between failures.
+**Cross-questions to expect:** How do you measure MTTD? What reduces each?
+**Trap:** Claiming the goal is zero incidents.
 
-1. **"Human error" is never a root cause.** It's a prompt to ask why the system permitted it.
-2. **Look for several causes.** Incidents are usually a chain — a bug *and* a missing alert *and* a slow rollback. Each link is a separate action item, and the detection and mitigation ones often matter more than the bug itself.
+**[Medium] What is the Incident Commander's job, and why shouldn't they debug?**
+Coordination: single decision-maker, delegator, and source of truth. If the IC dives into a stack trace, nobody tracks the response or talks to stakeholders. Other roles: ops lead, comms lead, scribe; one person changes production at a time and announces it.
+**Cross-questions to expect:** What if you are the only engineer? How do you hand off IC? When do you escalate?
+**Trap:** Making the most senior engineer the debugger by default.
 
----
+**[Medium] The site is down after a deploy. What do you do first?**
+Assess impact and declare severity; ask what changed; if a deploy correlates, roll it back before understanding it, because rollback is minutes and root cause is hours. Diagnose after users are okay. Exception: rollback is unsafe due to an applied migration.
+**Cross-questions to expect:** What if rollback fails? What if nothing changed? How do you communicate?
+**Trap:** Saying "I'd check the logs first".
 
-## Action items that actually land
+**[Hard] How do you run a postmortem that actually changes the system?**
+Blameless timeline of facts; Five Whys down to a changeable systemic cause; multiple contributing causes; action items classified Prevent/Detect/Mitigate with one owner, a ticket and a due date; capped in number; completion reviewed. Treat "found out from a customer after 12 minutes" as a bigger finding than the null pointer.
+**Cross-questions to expect:** What if the root cause is human error? How do you handle repeat incidents? How do you measure postmortem effectiveness?
+**Trap:** Listing twenty vague action items or stopping at the first "why".
 
-The most common way a postmortem fails is producing twenty vague action items that are never done.
+## 7. Takeaways & Connections
 
-- **Classify each as Prevent / Detect / Mitigate.** A postmortem with only Prevent items is a warning sign — you're betting on never having this bug again rather than on finding and fixing it faster next time.
-- **Every item has one named owner, a ticket, and a due date.** "The team will improve monitoring" is not an action item.
-- **Cap the count.** Three items that get done beat twenty that get filed.
-- **Review completion.** If nobody checks, the ritual decays into paperwork.
-
----
-
-## Interview application
-
-**Say it:** "First I'd assess user impact and declare a severity so the response is proportionate, then explicitly separate mitigation from diagnosis — the first question is 'what changed', and if a deploy correlates I'd roll it back before understanding it, because rollback is minutes and root-cause is hours. Once users are okay, I'd diagnose with the pressure off. Afterwards, a blameless postmortem, and I'd push the action items past the immediate bug: the fact that we found out from a customer 12 minutes in is a bigger finding than the null pointer, so I'd want a detection item and an automated-rollback item alongside the code fix."
-
----
-
-## Related
-
-- [Observability](01-observability.md) — the detection half of MTTD + MTTR
-- [Deployment Safety](04-deployment-safety.md) — automated rollback is the most reusable mitigation
-- [Blast Radius Isolation](05-blast-radius-isolation.md) — making SEV1s into SEV2s by bounding who's affected
-- [Chaos Engineering](02-chaos-engineering.md) — rehearsing incidents before they happen
+- Optimize MTTD + MTTR; availability moves faster with recovery speed than with rarer failures.
+- IC coordinates, one person changes prod at a time, every change is logged.
+- Mitigate first (rollback, kill switch, shed load, fail over), diagnose second.
+- Blameless postmortems with Prevent/Detect/Mitigate items, named owners, and follow-through.
+- Related: [Observability](01-observability.md) (detection), [Deployment Safety](04-deployment-safety.md) (automated rollback), [Blast Radius Isolation](05-blast-radius-isolation.md) (SEV1 becomes SEV2), [Chaos Engineering](02-chaos-engineering.md) (rehearsal), [Distributed Tracing](03-telemetry-tracing.md).

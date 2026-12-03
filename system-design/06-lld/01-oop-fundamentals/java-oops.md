@@ -1,216 +1,148 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Java OOP syntax reference for LLD interviews — classes, objects, access modifiers, interfaces, abstract classes, generics, and Java-specific patterns.
->
-> **Key topics:**
-> - Class structure: fields, constructors, methods; `public`/`private`/`protected`/package-private; `static` vs instance members; `final` for immutability
-> - Interfaces: `interface` = pure contract (all methods abstract by default); `implements`; from Java 8: `default` methods allow interface evolution without breaking implementors
-> - Abstract classes: `abstract class` = partial implementation; cannot instantiate; `extends`; use when subclasses share code; interface = behavior contract, abstract class = shared code
-> - Key Java-specific: `@Override` annotation; `equals()`/`hashCode()` contract; `Comparable` vs `Comparator`; generics (`List<T>`, bounded wildcards `<T extends Comparable<T>>`)
-> - Enums: use for fixed set of constants (Order.Status: PENDING, SHIPPED, DELIVERED); enums in Java are classes and can have methods
-> - Common patterns in LLD: `ParkingLot implements Singleton`; `VehicleFactory.create(type)`; `PaymentStrategy` interface with `CreditCard`, `UPI` implementations
->
-> **Key takeaway:** For LLD interviews in Java — interfaces for behavior contracts, abstract classes for shared implementation, enums for state machines; master the Builder pattern via telescoping constructor problem.
-
 ---
-module: 06-lld
-topic: Oop Fundamentals
-status: unread
-tags: [06-lld, system-design, oop-fundamentals]
----
-# JAVA OOPs
-
-Here is a Java OOPs Revision Guide: Part 1 focused on the absolute fundamentals: Syntax, Classes, and Objects.
-
-Think of this as your "Cheat Sheet" to understand how a Java file is structured and how to bring your code to life.
-
+module: "System Design / Low-Level Design"
+topic: "Java OOP Mechanics"
+subtopic: "Class anatomy, constructors, this, static, access modifiers, String identity, arrays, overloading, interfaces and abstract classes"
+prerequisites: ["introduction.md", "four-pillars.md"]
+difficulty: "beginner"
+tags: ["lld", "java", "constructors", "static", "access-modifiers", "strings", "interfaces"]
+status: "unread"
 ---
 
-## Topic Mindmap
+# Java OOP Mechanics
 
-```
-[Java OOPs — Syntax Reference]
-├── Part 1: Class and Object
-│   ├── Class: blueprint (recipe); Object: instance (cake)
-│   ├── new keyword: allocates heap memory + calls constructor
-│   ├── this keyword: refers to current object instance
-│   └── static members: shared across all instances (no this)
-├── Part 2: Arrays and Strings
-│   ├── Arrays: fixed-size, zero-indexed, int[] arr = new int[5]
-│   ├── String: immutable; == compares reference, .equals() compares value
-│   └── StringBuilder: mutable, use for concatenation in loops
-├── Part 3: Methods and Control Flow
-│   ├── Method signature: return type + name + parameters
-│   ├── void: no return value
-│   ├── Overloading: same name, different parameter types/count
-│   └── Control flow: if/else, for, while, switch
-├── Part 4: Constructors Deep Dive
-│   ├── Default constructor: provided by compiler if none defined
-│   ├── Parameterized constructor: initializes fields on creation
-│   ├── Constructor chaining: this() calls another constructor
-│   └── Cannot be called after object creation — use a factory method
-├── Access Modifiers
-│   ├── private: class only
-│   ├── protected: class + subclasses + same package
-│   ├── public: everywhere
-│   └── default (package-private): same package only
-├── Static vs Instance
-│   ├── static field: one copy per class (counter, constants)
-│   ├── instance field: one copy per object (name, balance)
-│   ├── static method: no access to this or instance fields
-│   └── Use static for utility methods (Math.abs, Collections.sort)
-├── Key Java Mechanics
-│   ├── Primitive types: int, double, boolean, char (stack allocated)
-│   ├── Reference types: objects, arrays (heap allocated, null default)
-│   └── Pass-by-value: primitives copy value; objects copy reference
-└── Interview Angles
-    ├── What is the difference between == and .equals()?
-    ├── Why are Strings immutable in Java?
-    ├── When does a default constructor disappear?
-    └── What is the output of static initializer blocks?
+```mermaid
+flowchart LR
+    A["new Student(#quot;Alice#quot;)"] --> B["Heap: allocate object (fields zeroed)"]
+    B --> C["Constructor runs (this = new object)"]
+    C --> D["Reference stored in variable (stack)"]
+    D -->|"s.introduce()"| E["Instance method (uses this)"]
+    F["static members (class level)"] -.->|"one copy shared"| E
 ```
 
-## Part 1
+This lesson covers the Java-specific mechanics behind the concepts in [four-pillars.md](four-pillars.md): how an object is built, where state lives, who can see it, and the gotchas that appear in interview code.
 
-***
+## 1. The Problem & Intuition
 
-### 1. The Core Concept: Class vs. Object
+Knowing "encapsulation hides state" is not enough when you must write the class in 20 minutes on a whiteboard. The same handful of Java mechanics cause most bugs: a field that every instance accidentally shares (`static`), a string compared with `==` that works in one test and fails in another, a constructor that silently disappears when you add a second one, a subclass that cannot see a field because of its modifier, and a loop that throws `ArrayIndexOutOfBoundsException` on index `length`.
 
-Before writing code, you must understand the mental model.
+Mental model: the class is the recipe, the object is the cake on the table, a variable is a remote control pointing at the cake (a reference), and `static` is the kitchen's single shared notice board that every cake can read.
 
-* Class (The Blueprint): A logical template. It defines _what_ data and actions an entity will have, but it doesn't occupy memory for data yet.
-* Object (The House): A physical instance of the class. It occupies memory and holds actual data. You can build thousands of objects from one class.
+## 2. First-Principles Mechanics
 
-Analogy:
+### Anatomy and construction
 
-* Class: The recipe for a Chocolate Cake.
-* Object: The actual cake sitting on your table.
+A class declares fields (state, camelCase), constructors, and methods (behaviour). A constructor has the same name as the class and no return type (not even `void`), and runs automatically on `new`. If you write no constructor, the compiler supplies an invisible no-argument one; the moment you write any constructor, that default disappears. `this` is a reference to the current object, used to disambiguate `this.name = name`, and `this(...)` chains to another constructor of the same class (must be the first statement).
 
-***
+`new ClassName(args)` allocates the object on the heap, runs the constructor, and returns a reference. Objects are reference types (default `null`); primitives (`int`, `double`, `boolean`, `char`) hold values directly. Java is always pass-by-value: for objects, the value copied is the reference.
 
-### 2. The Anatomy of a Java Class
+### Static vs instance
 
-Every Java class follows a specific structure. Here is the skeleton syntax you need to memorize.
+| Aspect | Instance | Static |
+|---|---|---|
+| Belongs to | Each object | The class (one copy) |
+| Example | `name`, `balance` | counter, constant, `Math.sqrt` |
+| Access `this`? | Yes | No |
+| Can read instance fields? | Yes | No (no object context) |
+| Access style | `obj.field` | `ClassName.field` (not via an instance) |
+
+### Access modifiers
+
+| Modifier | Visible to | Use |
+|---|---|---|
+| `public` | Everywhere | The contract |
+| `protected` | Same package and subclasses | Hooks for subclasses |
+| default (none) | Same package | Package internals |
+| `private` | Same class only | Fields and helpers (default choice for fields) |
+
+### Strings, arrays, overloading
+
+- `String` is an immutable object. Literals are interned in the String Pool, so `"Java" == "Java"` is `true`, while `new String("Java")` creates a distinct heap object and `==` is `false`. `==` compares identity; `.equals()` compares content. Always use `.equals()` for values. "Modifying" a string (`trim()`, `toUpperCase()`) returns a new string; the original is unchanged. Use `StringBuilder` for concatenation in loops.
+- Arrays have fixed size, zero-based indexes, last index `length - 1`; `arr.length` is a field, `s.length()` is a method. `new int[5]` is auto-filled with 0.
+- Overloading (compile-time polymorphism): same name, different parameter types or count, chosen by the compiler from static types.
+- `switch` arrow syntax (Java 14+): `case 1 -> ...` with no fall-through.
+
+### Interface vs abstract class (the mechanics)
+
+An `interface` is a contract; methods are abstract unless marked `default` (Java 8+, lets an interface evolve without breaking implementors) or `static`. A class may implement many interfaces but extend one class. An `abstract class` can hold fields and constructors and mixes implemented and abstract methods; it cannot be instantiated. Rule of thumb: interface for a behaviour contract, abstract class for shared code and state. Annotate overrides with `@Override` so a typo is a compile error. If you override `equals()`, override `hashCode()` too: equal objects must have equal hashes, otherwise `HashMap`/`HashSet` misbehave. Use `enum` for a fixed set of constants (order status); enums are classes and may have fields and methods.
+
+## 3. Worked Numerical / Trace Example
+
+### Static counter and instance IDs
+
+Using the `Student` class in Section 4 (`totalStudents` static starts at 0).
+
+| Step | Statement | `totalStudents` | `s1.id` | `s2.id` |
+|---|---|---|---|---|
+| 0 | class loaded | 0 | - | - |
+| 1 | `new Student("Alice")` | 1 | 1 | - |
+| 2 | `new Student("Bob")` | 2 | 1 | 2 |
+| 3 | `Student.getTotalStudents()` | 2 (one shared copy) | 1 | 2 |
+
+`id` is copied from the shared counter at construction, so it is frozen per object while `totalStudents` keeps moving. Had `totalStudents` been an instance field, each object would hold its own 0 and both IDs would be 1.
+
+### String identity
+
+```text
+s1 = "Java"            -> pool slot P
+s2 = "Java"            -> same slot P        s1 == s2        true
+s3 = new String("Java")-> new heap object H   s1 == s3        false
+                                              s1.equals(s3)   true
+```
+
+### Constructor chaining
+
+`new User()` runs `this("Guest")`, which runs `User(String)` and sets `name = "Guest"`: 2 constructors, 1 object, 1 field assignment. `new User("Alice")` runs 1 constructor.
+
+### Array bounds
+
+`int[] arr = new int[3]` has indexes 0, 1, 2. `arr[3]` throws `ArrayIndexOutOfBoundsException` because valid indexes stop at `length - 1 = 2`.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Class anatomy, constructors, `this`, and static/instance:
 
 ```java
-// 1. Imports (bringing in other tools)
-// import java.util.List;
-
-// 2. Class Declaration (PascalCase)
 public class Student {
+    private static int totalStudents = 0;        // shared
+    static final String SCHOOL_NAME = "Lincoln High";  // constant
 
-    // 3. Fields / Attributes (State) -> camelCase
-    private String name;
-    private int age;
+    private final String name;                   // per object
+    private final int id;
 
-    // 4. Constructor
-    public Student(String name, int age) {
+    public Student(String name) {
         this.name = name;
-        this.age = age;
+        Student.totalStudents += 1;
+        this.id = Student.totalStudents;
     }
 
-    // 5. Methods (Behavior) -> camelCase
-    public void study() {
-        System.out.println(name + " is studying.");
-    }
-}
-```
-
-***
-
-### 3. Constructors: The "Setup" Method
-
-When you create an object, you often want to set it up immediately (e.g., giving a Student a name). This is done using a Constructor.
-
-* Rule 1: Must have the exact same name as the class.
-* Rule 2: Must not have a return type (not even `void`).
-* Rule 3: It runs automatically when you use the `new` keyword.
-
-```java
-public class Student {
-    private String name;
-
-    // Parameterized constructor
-    public Student(String inputName) {
-        this.name = inputName;
-    }
-
-    // Overloaded constructor providing a default value
     public Student() {
-        this("Unknown");   // constructor chaining via this(...)
+        this("Unknown");                         // constructor chaining
+    }
+
+    public static int getTotalStudents() {       // static: class-level data only
+        return totalStudents;
+    }
+
+    public void introduce() {
+        System.out.println("Hi, I am " + name + " (ID: " + id + ")");
+        System.out.println("I go to " + Student.SCHOOL_NAME);
+    }
+
+    public static void main(String[] args) {
+        Student s1 = new Student("Alice");
+        Student s2 = new Student("Bob");
+        s1.introduce();   // ID: 1
+        s2.introduce();   // ID: 2
+        System.out.println("Total Enrolled: " + Student.getTotalStudents());   // 2
     }
 }
 ```
 
-***
-
-### 4. The `this` Keyword
-
-This is a reference variable that points to the current object. It is mostly used to resolve naming conflicts when your parameter name is the same as your field name.
-
-```java
-public class Car {
-    private String model;
-
-    public Car(String model) {
-        // 'this.model' refers to the instance field
-        // 'model' (no 'this.') refers to the constructor parameter
-        this.model = model;
-    }
-}
-```
-
-***
-
-### 5. Creating Objects (The `new` Keyword)
-
-To use a class, you must instantiate it in a `main` method.
-
-Syntax:
-
-`ClassName objectName = new Constructor();`
-
-* `ClassName`: The type of variable.
-* `objectName`: The reference variable name (like a remote control).
-* `=`: Assignment operator.
-* `new`: The magic keyword that allocates memory in the heap.
-* `Constructor()`: Initializes the object.
-
-***
-
-### 6. Static vs. Non-Static (Instance)
-
-This is often the most confusing part for beginners.
-
-* Instance (Non-Static): Belongs to the Object. Every object has its own copy.
-  * _Example:_ `eyeColor`. Your eye color is unique to you.
-* Static: Belongs to the Class. All objects share one single copy.
-  * _Example:_ `populationCount`. If a baby is born, the count goes up for _everyone_.
-
-```java
-public class Human {
-    static int population = 0;   // Class variable (shared by all Humans)
-
-    private String name;         // Instance variable (unique per person)
-
-    public Human(String name) {
-        this.name = name;
-        Human.population += 1;   // Increasing the shared counter
-    }
-}
-```
-
-***
-
-### 7. Putting It All Together: A "SmartPhone" Example
-
-Here is a complete, runnable code block combining everything above.
+Shared class state and a mutable class variable:
 
 ```java
 public class SmartPhone {
-    static String osType = "Android";   // Class variable (shared by all phones of this class)
-
+    static String osType = "Android";   // shared by all phones
     private String brand;
     private int batteryLevel;
 
@@ -219,310 +151,47 @@ public class SmartPhone {
         this.batteryLevel = batteryLevel;
     }
 
-    public void call(String number) {
-        System.out.println(brand + " is calling " + number);
-    }
-
     public void showStats() {
         System.out.println("Phone: " + brand + " | OS: " + SmartPhone.osType);
     }
-
-    // 2. Main Execution
-    public static void main(String[] args) {
-        SmartPhone p1 = new SmartPhone("Samsung", 85);
-        SmartPhone p2 = new SmartPhone("Pixel", 90);
-
-        p1.call("555-0199");
-        p2.showStats();   // Output: Phone: Pixel | OS: Android
-
-        // Changing a class variable affects EVERYONE
-        SmartPhone.osType = "Android 14";
-
-        System.out.println("After Update:");
-        p1.showStats();   // Output: Phone: Samsung | OS: Android 14
-        p2.showStats();   // Output: Phone: Pixel   | OS: Android 14
-    }
 }
+// SmartPhone.osType = "Android 14";  // changes the value seen by EVERY phone
 ```
 
-#### Quick Syntax Cheat Sheet
-
-| **Action**    | **Syntax**                                |
-| ------------- | ----------------------------------------- |
-| Define Class  | `class Name { ... }`                      |
-| Create Object | `Name obj = new Name();`                  |
-| Constructor   | `public Name() { ... }` (No return type!) |
-| Access Method | `obj.methodName();`                       |
-| Access Field  | `obj.fieldName;`                          |
-| Refer to self | `this.variableName`                       |
-| Shared Data   | `static int variableName`                 |
-
-
-
-## Part 2
-
-These are often where beginners face their first "gotchas" (like index errors or string comparison issues), so I will highlight those specifically.
-
-***
-
-### 1. Java Arrays
-
-"The Fixed Container"
-
-An Array is a container object that holds a fixed number of values of a single type. Once you create an array with a specific size (e.g., 5 slots), you cannot change its size.
-
-* Key Characteristic: Fixed Size.
-* Indexing: Starts at 0 (not 1). The last index is `length - 1`.
-* Performance: Very fast access if you know the index.
-
-**A. Syntax & Creation**
-
-There are two main ways to create an array.
-
-Method 1: Pre-allocated array (Empty)
-
-Use this when you know _how many_ items you need, but not _what_ they are yet.
-
-```java
-// Create 5 slots initialized to 0
-int[] scores = new int[5];   // [0, 0, 0, 0, 0]
-
-// Setting values
-scores[0] = 95;
-scores[1] = 88;
-```
-
-Method 2: Initialization (Filled)
-
-Use this when you already know the values.
-
-```java
-String[] names = {"Alice", "Bob", "Charlie"};
-```
-
-**B. Iterating (Looping)**
-
-You will almost always use a loop to go through an array.
-
-```java
-int[] numbers = {10, 20, 30, 40, 50};
-
-// 1. Index-based loop (Good if you need the index)
-for (int i = 0; i < numbers.length; i++) {
-    System.out.println("Index " + i + ": " + numbers[i]);
-}
-
-// 2. For-each loop (Good for just reading values)
-// Read as: "For each 'num' in 'numbers'..."
-for (int num : numbers) {
-    System.out.println("Value: " + num);
-}
-```
-
-**C. The "Gotcha": ArrayIndexOutOfBoundsException**
-
-This is the most common error. It happens if you try to access a slot that doesn't exist.
-
-```java
-int[] arr = new int[3];   // Indices are 0, 1, 2
-// System.out.println(arr[3]);  // ArrayIndexOutOfBoundsException! Index 3 is the 4th slot.
-```
-
-***
-
-### 2. Java Strings
-
-"The Immutable Text"
-
-In Java, a `String` is an Object, not a primitive type (like `int` or `char`). This means it has methods you can call.
-
-* Key Characteristic: Immutability. Once a String object is created, it cannot be changed. If you "modify" a string, Java actually creates a _new_ string in memory and discards the old one.
-
-**A. Creation: Literal vs. New**
-
-How you create a string matters for memory.
-
-1. String Literal (standard, and interned in the String Pool):
-
-    ```java
-    String s1 = "Hello";
-    ```
-2. Explicit construction (creates a new object on the heap, bypassing the pool):
-
-    ```java
-    String s2 = new String("Hello");
-    ```
-
-**B. The Comparison Trap (`==` vs `.equals()`)**
-
-* `==`: Checks reference/identity (same object in memory). Do not use for string value comparison.
-* `.equals()`: Compares content (values). Always use this for strings.
+Strings, arrays, and the immutability demo:
 
 ```java
 String s1 = "Java";
 String s2 = "Java";
-String s3 = new String("Java");   // Explicitly constructed — a different object
+String s3 = new String("Java");
+System.out.println(s1 == s2);       // true  (interned)
+System.out.println(s1 == s3);       // false (different object)
+System.out.println(s1.equals(s3));  // true  (use this)
 
-System.out.println(s1 == s2);          // true  (both interned literals — same object)
-System.out.println(s1 == s3);          // false (different object — DO NOT rely on this)
-System.out.println(s1.equals(s2));     // true  (same content)
-System.out.println(s1.equals(s3));     // true  (same content) — USE THIS
-```
-
-**C. Essential String Methods**
-
-You don't need to memorize all of them, but these 5 are essential:
-
-1. `length()`: Returns the count of characters.
-2. `charAt(index)`: Returns the character at a specific position.
-3. `substring(start, end)`: Extracts a portion of the text.
-4. `toLowerCase()` / `toUpperCase()`: Changes case.
-5. `trim()`: Removes whitespace from start and end.
-
-***
-
-### 3. Practical Revision: A "Student Database" Code
-
-Here is a single program combining Arrays and Strings to simulate a mini-database.
-
-```java
-public class StudentDatabase {
-    public static void main(String[] args) {
-        // 1. Array of strings
-        String[] students = {"Alice", "Bob", "Charlie", "David"};
-
-        // 2. Array of integers (parallel array for grades)
-        int[] grades = {85, 42, 90, 76};
-
-        System.out.println("--- Class Report ---");
-
-        // 3. Loop through the arrays together
-        for (int i = 0; i < students.length; i++) {
-            // String manipulation: convert to uppercase for display
-            String displayName = students[i].toUpperCase();
-
-            // Conditional logic
-            String result = grades[i] >= 50 ? "PASSED" : "FAILED";
-
-            System.out.println(displayName + " : " + grades[i] + " -> " + result);
-        }
-
-        // 4. Demonstrate immutability
-        String original = "   Java   ";
-        String cleaned = original.trim();   // original is NOT changed
-
-        System.out.println("\nOriginal: '" + original + "'");
-        System.out.println("Cleaned:  '" + cleaned + "'");
-    }
+int[] scores = new int[5];          // [0, 0, 0, 0, 0]
+String[] names = {"Alice", "Bob", "Charlie"};
+for (int num : new int[]{10, 20, 30}) {
+    System.out.println("Value: " + num);
 }
+
+String original = "   Java   ";
+String cleaned = original.trim();   // original is NOT changed
 ```
 
-#### Quick Syntax Cheat Sheet
-
-| **Action**      | **Syntax/Method**       | **Note**                                       |
-| --------------- | ----------------------- | ----------------------------------------------- |
-| Create Array    | `int[] arr = new int[5]`| Fixed size; auto-filled with 0s.               |
-| Get Array Size  | `arr.length`            | Property, not a method (no parentheses).        |
-| Get String Size | `s.length()`            | Method, not a property (needs parentheses).     |
-| Compare Strings | `s1.equals(s2)`         | `.equals()` compares content; `==` is identity. |
-| Get Char        | `s.charAt(0)`           | Gets the first character.                       |
-| Get Substring   | `s.substring(0, 3)`     | From index 0 up to (but excluding) index 3.     |
-
-## Part 3
-
-Here is Java OOPs Revision Guide: Part 3, covering Methods (the behavior) and Control Flow (the logic).
-
-This is where your static code starts to actually _do_ things.
-
-***
-
-### 1. Java Methods
-
-"The Verbs"
-
-A method is a block of code that runs only when it is called. You use methods to break a complex problem into small, manageable chunks (like "login", "calculateTotal", "printReceipt").
-
-**A. The Anatomy of a Method**
-
-You need to memorize this signature structure:
-
-`AccessModifier ReturnType MethodName(Parameters) { Body }`
-
-* Access Modifier: `public` (everyone can see), `private` (only this class), etc.
-* Return Type: The data type the method gives back (e.g., `int`, `String`). Use `void` if it gives back nothing.
-* Method Name: camelCase (e.g., `calculateTax`).
-* Parameters: Inputs inside the parentheses `(type name)`.
-
-**B. Return Types vs. Void**
-
-This is a common point of confusion.
-
-* `void`: Performs an action but returns no value. (e.g., Printing to console, saving to DB).
-* Data Type (`int`, `String`, etc.): Calculates and returns a value to the caller.
-
-```java
-public class Calculator {
-
-    // 1. void-returning method (Action only)
-    public void printWelcome() {
-        System.out.println("--- Welcome to Calculator ---");
-        // No return statement needed
-    }
-
-    // 2. int-returning method
-    public int add(int a, int b) {
-        int total = a + b;
-        return total;
-    }
-}
-```
-
-**C. Method Overloading**
-
-This is a core OOP concept (Compile-time Polymorphism). You can have multiple methods with the same name as long as their parameters are different — the compiler picks the right one based on argument types/count.
+Overloading and control flow:
 
 ```java
 public class Printer {
-
-    public void printValue(int value) {
-        System.out.println(value);
-    }
-
-    public void printValue(int a, int b) {
-        System.out.println(a + " & " + b);
-    }
-
-    public void printValue(String value) {
-        System.out.println(value);
-    }
+    public void printValue(int value)          { System.out.println(value); }
+    public void printValue(int a, int b)       { System.out.println(a + " & " + b); }
+    public void printValue(String value)       { System.out.println(value); }
 }
-```
 
-***
-
-### 2. Control Flow statements
-
-"The Logic / The Brain"
-
-Control flow dictates the order in which statements are executed. Without this, your code just reads from top to bottom like a book.
-
-**A. Conditional Logic (If / Else / Switch)**
-
-Use If/Else for ranges or complex conditions. Use Switch for specific fixed values.
-
-```java
 int battery = 15;
+if (battery > 50)      { System.out.println("Green Light"); }
+else if (battery > 20) { System.out.println("Yellow Light"); }
+else                   { System.out.println("Red Light"); }
 
-// IF-ELSE-IF LADDER
-if (battery > 50) {
-    System.out.println("Green Light");
-} else if (battery > 20) {
-    System.out.println("Yellow Light");
-} else {
-    System.out.println("Red Light");
-}
-
-// SWITCH STATEMENT (modern arrow syntax, Java 14+)
 int day = 3;
 switch (day) {
     case 1 -> System.out.println("Monday");
@@ -531,279 +200,99 @@ switch (day) {
 }
 ```
 
-**B. Loops (For, While, Do-While)**
-
-Loops allow you to repeat code.
-
-* `for` loop: Use when you know exactly how many times to loop (e.g., "Run 10 times").
-* `while` loop: Use when you don't know the number of iterations (e.g., "Run until user types 'exit'").
-* `do-while` loop: Guaranteed to run at least once (e.g., "Show menu, then ask to continue").
-
-```java
-// 1. FOR loop (fixed range)
-for (int i = 1; i <= 5; i++) {
-    System.out.print(i + " ");   // Output: 1 2 3 4 5
-}
-System.out.println();
-
-// 2. WHILE loop (condition based)
-int count = 5;
-while (count > 0) {
-    System.out.print(count + " ");   // Output: 5 4 3 2 1
-    count -= 1;
-}
-```
-
-***
-
-### 3. Combined Practice: A "Mini ATM" Class
-
-Here is how Methods and Control Flow work together in a real object.
+Access modifiers plus validation in one class:
 
 ```java
 public class ATM {
     private double balance;
     private final int pin = 1234;
 
-    public ATM(double initialBalance) {
-        this.balance = initialBalance;   // State (Data)
-    }
+    public ATM(double initialBalance) { this.balance = initialBalance; }
 
-    // Method 1: Boolean return type (Logic)
-    public boolean verifyPin(int inputPin) {
-        return inputPin == this.pin;
-    }
+    public boolean verifyPin(int inputPin) { return inputPin == this.pin; }
 
-    // Method 2: void-returning method with control flow
     public void withdraw(int amount) {
-        // Validation Logic
         if (amount <= 0) {
             System.out.println("Error: Amount must be positive.");
         } else if (amount > balance) {
             System.out.println("Error: Insufficient Funds.");
         } else {
-            // Success Logic
             balance -= amount;
             System.out.println("Success! Please take your $" + amount);
         }
     }
 
-    // Method 3: Getter
-    public double getBalance() {
-        return balance;
-    }
-
-    // Main Execution
-    public static void main(String[] args) {
-        ATM myAtm = new ATM(1000.0);
-
-        // Using Logic (if/else) with method calls
-        if (myAtm.verifyPin(1234)) {
-            System.out.println("PIN Accepted.");
-            myAtm.withdraw(500);    // Valid
-            myAtm.withdraw(5000);   // Invalid (Insufficient funds)
-        } else {
-            System.out.println("Wrong PIN!");
-        }
-    }
+    public double getBalance() { return balance; }
 }
 ```
 
-#### Quick Syntax Cheat Sheet
-
-| **Keyword**    | **Purpose**                    | **Example**                      |
-| -------------- | ------------------------------ | --------------------------------- |
-| `void`         | Method returns nothing         | `public void run() { ... }`      |
-| `return`       | Exits method & sends data back | `return a + b;`                  |
-| `break`        | Exits a loop                   | `break;`                         |
-| `continue`     | Skips current loop iteration   | `continue;`                      |
-| `==`           | Checks equality (primitives)   | `if (age == 18) { ... }`         |
-| `!=`           | Checks "Not Equal"             | `if (age != 0) { ... }`          |
-| `&&` / `\|\|`  | Logical AND / OR               | `if (age > 18 && hasId) { ... }` |
-
-***
-
-## Part 4
-
-***
-
-### 1. Constructors
-
-"The Birth of an Object"
-
-A constructor is a special method that is called automatically when you create an object (using `new`). Its main job is to initialize the object's fields.
-
-* Rule: It must have the exact same name as the class and no return type.
-
-**A. Default vs. Parameterized**
-
-* Default Constructor: Has no arguments. Java provides an invisible one if you don't write _any_ constructor.
-* Parameterized Constructor: Takes arguments to set specific values during creation.
+Interface with a default method, abstract class, and the equals/hashCode contract:
 
 ```java
-public class User {
-    private String name;
-
-    // Parameterized constructor
-    public User(String name) {
-        this.name = name;
-    }
-}
-```
-
-**B. Constructor Overloading**
-
-Java uses overloaded constructors (or `this(...)` chaining) to handle flexible construction.
-
-```java
-public class User {
-    private String name;
-
-    public User() {
-        this("Guest");     // delegates to the parameterized constructor
-    }
-
-    public User(String name) {
-        this.name = name;
+interface Notifier {
+    void send(String to, String msg);
+    default void sendAll(java.util.List<String> to, String msg) {
+        for (String t : to) send(t, msg);
     }
 }
 
-// Usage
-User u1 = new User();          // name = "Guest"
-User u2 = new User("Alice");   // name = "Alice"
-```
-
-***
-
-### 2. Static vs. Instance
-
-"Shared vs. Unique"
-
-This is the most critical memory concept in Java.
-
-* Instance (Non-Static): Belongs to the Object. Each object has its own copy.
-  * _Analogy:_ Your Toothbrush. Everyone has their own.
-* Static: Belongs to the Class. There is only one copy shared by all objects.
-  * _Analogy:_ The Bathroom Light. Everyone shares the same one.
-
-**A. The `static` Keyword**
-
-Use `static` for properties that should be common to all objects (like a counter or a constant).
-
-```java
-public class Employee {
-    static String company = "Google";   // Class variable: shared by ALL employees
-
-    private String name;                // Instance variable: unique to each employee
-
-    public Employee(String name) {
-        this.name = name;
-    }
+abstract class BaseAccount {
+    protected double balance;
+    abstract double fee();
+    void charge() { balance -= fee(); }
 }
 
-// Usage
-Employee e1 = new Employee("John");
-Employee e2 = new Employee("Jane");
+final class Point {
+    private final int x, y;
+    Point(int x, int y) { this.x = x; this.y = y; }
 
-// e1.company (via Employee.company) is "Google"
-// e2.company (via Employee.company) is "Google"
-
-// Change it via the Class — affects all instances
-Employee.company = "Alphabet";
-
-// Now Employee.company is "Alphabet" for both e1 and e2!
-```
-
-**B. Static Methods**
-
-Static methods can be called without creating an object. They are utility functions (like `Math.sqrt()`).
-
-* _Restriction:_ A static method cannot access instance variables (because it doesn't know _which_ object you are talking about).
-
-***
-
-### 3. Access Modifiers
-
-"The Security Guards"
-
-Access modifiers determine which other classes can see and use your variables and methods.
-
-| **Modifier** | **Keyword**    | **Visibility**               | **Analogy**                          |
-| ------------ | -------------- | ----------------------------- | ------------------------------------- |
-| Public       | `public`       | Everywhere (Global)          | Public Park (Anyone can enter)       |
-| Private      | `private`      | Only inside the Same Class   | Your Diary (Only you can read)       |
-| Protected    | `protected`    | Same Package + Subclasses    | Family Money (Family + Kids inherit) |
-| Default      | _(no keyword)_ | Only inside the Same Package | Office Water Cooler (Only coworkers) |
-
-**Best Practice: Encapsulation**
-
-Always make your fields `private` and your methods `public` (unless they are internal helper methods).
-
-```java
-public class BankAccount {
-    private double balance = 0.0;   // Private: no one can touch the money directly
-
-    public void deposit(double amount) {   // Public: everyone can use the bank services
-        if (amount > 0) {
-            balance += amount;   // Safe internal access
-        }
+    @Override public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof Point)) return false;
+        Point p = (Point) o;
+        return x == p.x && y == p.y;
     }
+
+    @Override public int hashCode() { return java.util.Objects.hash(x, y); }
 }
 ```
 
-***
+## 5. Failure Modes, Tradeoffs & Reality
 
-### 4. Combined Revision Code
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| String compared with `==` | Passes with literals, fails with `new String` or input | Identity vs content | `.equals()` |
+| Accidental `static` field | All objects see the last write | `static` where per-object state was meant | Make it an instance field |
+| Default constructor vanishes | `new Foo()` no longer compiles after adding `Foo(int)` | Compiler supplies no-arg only if none declared | Declare it explicitly |
+| `ArrayIndexOutOfBoundsException` | Crash at `arr[arr.length]` | Off-by-one | Loop `i < length`, or for-each |
+| Static method touching instance state | Compile error "non-static from static context" | No `this` in static scope | Pass an object or make it instance |
+| `equals` without `hashCode` | Object missing from `HashSet` | Equal objects with different hashes | Override both together |
+| Public fields | Invariants broken externally | Skipped encapsulation | `private` plus methods |
+| Mutable static shared state | Flaky tests, thread bugs | Global state in disguise | Inject instances; see [concurrency](../04-concurrency/README.md) |
 
-Here is a `School` system combining Constructors, Static logic, and Modifiers.
+What breaks first in practice: `static`. Counters, caches and "convenient" singletons become hidden global state that makes tests order-dependent and is not thread-safe without synchronization. In interviews, reach for instance state plus constructor injection first and justify every `static`.
 
-```java
-public class Student {
-    // Class variable — shared counter
-    private static int totalStudents = 0;
+## 6. Interview Angles
 
-    // Class constant
-    static final String SCHOOL_NAME = "Lincoln High";
+**[Easy] What is the difference between `==` and `.equals()` for Strings, and why?**
+Model answer: `==` compares references. Literals are interned in the String Pool so two identical literals are the same object, but `new String("Java")` is a separate heap object. `.equals()` compares character content. Strings are immutable, which is what makes pooling safe.
+**Cross-questions to expect:** What does `intern()` do? Why is `String` a good `HashMap` key?
+**Trap:** Saying `==` "sometimes works" and leaving it at that.
 
-    private final String name;   // Private field
-    private final int id;        // Auto-assigned ID
+**[Medium] Static vs instance: write a class that hands out unique IDs and explain the thread-safety issue.**
+Model answer: A `private static int counter` read and incremented in the constructor gives `id`. The increment is a read-modify-write, so two threads can read the same value and produce duplicate IDs; use `AtomicInteger.incrementAndGet()`. Static state also makes unit tests order-dependent.
+**Cross-questions to expect:** Would `synchronized` on the constructor work? When is a static factory better than a constructor?
+**Trap:** Assuming `static final` makes mutable contents thread-safe.
 
-    public Student(String name) {
-        this.name = name;
-        Student.totalStudents += 1;
-        this.id = Student.totalStudents;
-    }
+**[Hard] You override `equals()` on `Point` but a `HashSet<Point>` shows duplicates. Diagnose and fix.**
+Model answer: `hashCode()` still uses `Object`'s identity hash, so equal points land in different buckets and `equals` is never consulted. Override `hashCode()` consistently from the same fields (`Objects.hash(x, y)`). The contract: equal objects must have equal hash codes; unequal objects may collide. Make the fields final so the hash does not change while the object sits in a set.
+**Cross-questions to expect:** What breaks if a key is mutated after insertion? Why must `equals` be symmetric and transitive?
+**Trap:** Using a mutable field in `hashCode`.
 
-    public static int getTotalStudents() {   // Static method: class-level data only
-        return totalStudents;
-    }
+## 7. Takeaways & Connections
 
-    public void introduce() {                // Instance method: uses instance data
-        System.out.println("Hi, I am " + name + " (ID: " + id + ")");
-        System.out.println("I go to " + Student.SCHOOL_NAME);
-    }
-
-    public static void main(String[] args) {
-        System.out.println("School: " + Student.SCHOOL_NAME);
-
-        Student s1 = new Student("Alice");
-        Student s2 = new Student("Bob");
-
-        s1.introduce();   // ID: 1
-        s2.introduce();   // ID: 2
-
-        System.out.println("Total Enrolled: " + Student.getTotalStudents());   // 2
-    }
-}
-```
-
-#### Quick Syntax Cheat Sheet
-
-| **Feature**     | **Syntax**                        | **When to use?**                                |
-| ---------------- | --------------------------------- | ------------------------------------------------ |
-| Constructor     | `public ClassName() { ... }`      | To set up default values on object creation.    |
-| Class Variable  | `static int count = 0;`           | For shared data (counters, constants).          |
-| Static Method   | `public static void run() { ... }`| For utility tools (math helpers, converters).   |
-| Private Field   | `private int age = 0;`            | ALWAYS for internal class fields (attributes).  |
-| Public Method   | `public int getAge() { ... }`     | For methods meant for the outside world.        |
-| Access Static   | `ClassName.variable`              | Don't access via instance (e.g., `s1.count`).   |
+- Constructor, `this`, `static` vs instance, and the four access levels are the mechanics behind every LLD class you write.
+- `==` is identity, `.equals()` is value; override `equals` and `hashCode` as a pair.
+- Prefer interfaces for contracts and abstract classes for shared code; use enums for fixed value sets.
+- Treat `static` as global state and justify each use.
+- Concepts: [four-pillars.md](four-pillars.md), [principles.md](principles.md). Python counterpart: [python-oops.md](python-oops.md). Next: [SOLID](../02-solid-principles/README.md), [design patterns](../03-design-patterns/README.md), and the [LLD template](../../07-interview-templates/01-frameworks/02-lld-template.md).

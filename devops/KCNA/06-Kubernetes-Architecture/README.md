@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Kubernetes Architecture"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 06 — Kubernetes Architecture
 
 ## 1. Learning Objectives

@@ -1,3 +1,12 @@
+---
+module: "dp-patterns"
+topic: "Bitmask DP"
+subtopic: "Bitmask_DP"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 # Bitmask DP
 
 ## Introduction

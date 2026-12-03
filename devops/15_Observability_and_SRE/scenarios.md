@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Observability and SRE"
+subtopic: "Scenarios"
+status: unread
+---
 # Content from devops_errors_and_troubleshooting.pdf
 
 ```

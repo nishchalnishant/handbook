@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Divide and Conquer Overview"
+subtopic: "Algorithms/5. Divide and concuer"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Divide and Conquer Overview
 
 Break problems into subproblems, solve them, and combine results.

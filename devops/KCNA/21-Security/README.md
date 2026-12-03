@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Security"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 21 — Security
 
 ## 1. Learning Objectives

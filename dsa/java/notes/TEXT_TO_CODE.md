@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "From English sentence to Java code"
+subtopic: "notes"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # From English sentence to Java code
 
 The missing link between "I know what aggregation is" and "I can write this".

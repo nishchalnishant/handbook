@@ -1,3 +1,13 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Design Patterns"
+subtopic: "Behavioral"
+tags: ["06-lld", "system-design", "design-patterns"]
+status: "unread"
+---
+
+# Visitor Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -13,14 +23,6 @@
 >
 > **Key takeaway:** Visitor is the most complex pattern. Only use it when your object structure (the types of nodes) is very stable, but you frequently need to add new operations across that structure.
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Behavioral
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
-# Visitor Pattern
 
 > 🔵 **Java idiom:** Elements expose `accept(Visitor v)` which calls back `v.visit(this)` — **double dispatch**, Java's workaround for lacking multiple dispatch (the concrete `visit` overload is chosen by the element's runtime type via the callback). **JDK equivalent:** `java.nio.file.FileVisitor` (`Files.walkFileTree`), the annotation-processing `ElementVisitor`. **Interview gotcha:** know the tradeoff sharply — Visitor makes **adding operations easy** (write one new visitor) but **adding element types hard** (must edit every visitor). So use it when the element hierarchy is *stable* but operations churn (AST traversals, tax/report/export over a fixed object model); avoid it when new element types appear often. This is the classic "expression problem" answer.
 

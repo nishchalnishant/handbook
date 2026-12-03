@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Tic-Tac-Toe — my attempt"
+subtopic: "lld/problems/p03_tic_tac_toe"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Tic-Tac-Toe — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

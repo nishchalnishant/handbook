@@ -1,81 +1,91 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Single Responsibility Principle (SRP) — the first SOLID principle; states that a class should have one, and only one, reason to change.
->
-> **Key concepts:**
-> - The problem: a "God Object" (e.g., an `Employee` class that calculates pay, saves to DB, and formats reports). Changes to any of these three areas require modifying the same class.
-> - The fix: split the class by "reason to change" (or actor). `PayCalculator`, `EmployeeRepository`, `EmployeeReportFormatter`.
-> - Cohesion: SRP increases cohesion (methods in a class are highly related). Low cohesion implies SRP violation.
-> - Coupling: SRP reduces coupling. A change to database schema no longer impacts payroll calculation logic.
-> - How to spot violations: look for class names with "And" (e.g., `ReportAndPrinter`), very long classes, or classes importing too many unrelated packages.
->
-> **Key takeaway:** A "reason to change" maps to a stakeholder or concern (DBA vs HR vs Product). If two different stakeholders can request changes that touch the same class, you have an SRP violation.
+---
+module: "System Design / Low-Level Design"
+topic: "Single Responsibility Principle"
+subtopic: "Reasons to change, cohesion, god-class decomposition, orchestrators"
+prerequisites: ["../01-oop-fundamentals/four-pillars.md"]
+difficulty: "beginner"
+tags: ["lld", "solid", "srp", "cohesion", "refactoring"]
+status: "unread"
+---
 
----
-module: 06-lld
-topic: Solid Principles
-status: unread
-tags: [06-lld, system-design, solid-principles]
----
 # Single Responsibility Principle (SRP)
 
-**Question**: Your `Employee` class has methods: `setName()`, `setSalary()`, `calculateBonus()`, `save()`, `generateReport()`. The database team changes the schema. The reporting team changes the format. The HR team changes the bonus rules. Every change touches this one class. How many things can break from a single change to `Employee`?
-
-**Problem without SRP**: Every change to any concern — persistence, reporting, payroll — modifies the same class. A database schema change triggers a recompile of `Employee`, which is imported everywhere. A bug in the bonus calculation puts the entire class at risk during testing. Parallel development is impossible: two engineers cannot work on database logic and bonus logic simultaneously without merge conflicts.
-
-**Minimal fix**: Ask "what is the single reason this class should change?" If you have more than one answer, split the class. Move persistence to `EmployeeRepository`, bonus logic to `SalaryCalculator`, reporting to `EmployeeReportGenerator`.
-
-**Full principle**: SRP — A class should have one, and only one, reason to change. A "reason to change" maps to a stakeholder or concern. HR owns salary logic. DBA owns persistence. Product owns reporting. Each concern gets its own class.
-
-> **Analogy**: A chef who only cooks, a waiter who only serves. Don't make the chef also take orders, manage the cash register, AND cook. Each class has one job.
-
----
-
-## Topic Mindmap
-
-```
-[Single Responsibility Principle]
-├── Problem It Solves
-│   ├── God Class: Employee handles payroll + persistence + reporting
-│   ├── Any change touches the whole class — recompile, merge conflicts
-│   └── Testing one concern requires testing all concerns together
-├── Core Rule
-│   ├── One class = one reason to change
-│   ├── "Reason to change" maps to a stakeholder or concern
-│   └── HR changes salary logic; DBA changes schema; Product changes report
-├── The Fix
-│   ├── Employee: name, salary fields only
-│   ├── SalaryCalculator: calculateBonus() — owned by HR
-│   ├── EmployeeRepository: save/find — owned by DBA
-│   └── EmployeeReportGenerator: generateReport() — owned by Product
-├── Identifying Violations
-│   ├── Class name includes "And" or "Manager" or "Handler" (broad scope)
-│   ├── Multiple teams touch the same file in every sprint
-│   ├── Unit test requires mocking 4+ unrelated dependencies
-│   └── One bug fix breaks a seemingly unrelated feature
-├── Real-World Example
-│   ├── UserAuthService doing auth + email + logging = violation
-│   └── Split: AuthService, EmailService, AuditLogger
-├── Trade-offs
-│   ├── More classes = more files to navigate
-│   ├── Risk of over-splitting: 50 single-method classes is worse
-│   └── Rule of thumb: split when two concerns change at different rates
-├── Relation to Other SOLID Principles
-│   ├── SRP is the foundation for OCP — one concern is easier to extend
-│   ├── SRP reduces ISP violations — small class → naturally small interface
-│   └── DIP is easier with SRP — single-purpose class is easier to abstract
-└── Interview Angles
-    ├── What is the difference between SRP and separation of concerns?
-    ├── How do you identify when a class has too many responsibilities?
-    └── Can SRP lead to over-engineering? How do you balance it?
+```mermaid
+flowchart LR
+    A["Employee (god class)"] -->|"split by actor"| B["Employee (data)"]
+    A --> C["SalaryCalculator (HR)"]
+    A --> D["EmployeeRepository (DBA)"]
+    A --> E["EmployeeReportGenerator (Product)"]
+    F["LoginController (orchestrator)"] --> G["AuthenticationService"]
+    F --> H["SessionManager"]
+    F --> I["AuditLogger"]
 ```
 
-## The Problem
+## 1. The Problem & Intuition
 
-When a class has multiple responsibilities, changes to one responsibility can break the others. The class becomes a "God Class" — it knows too much and does too much.
+Picture an `Employee` class with `setName()`, `setSalary()`, `calculateBonus()`, `save()` and `generateReport()`. The DBA team changes the schema, the reporting team changes the output format, and HR changes the bonus rule. All three requests land in the same file. Every change forces a recompile of a class imported everywhere, every bug in the bonus code puts persistence and reporting at risk during testing, and two engineers working on database logic and bonus logic collide in merge conflicts. Testing the bonus rule requires a class that also knows how to reach a database.
 
-### Bad Example (Violates SRP)
+The mental model is a kitchen: a chef who also takes orders, runs the till and cooks is a single point of failure for three jobs. Splitting the jobs does not make any one job easier, but it makes a change to one job unable to break the others.
+
+The rule is not "a class does one thing" in a vague sense. It is about **who asks for changes**. A reason to change maps to a stakeholder or concern: HR owns salary logic, the DBA owns persistence, Product owns report layout. If two different stakeholders can request edits that land in the same class, that class violates SRP.
+
+## 2. First-Principles Mechanics
+
+**Statement.** A class should have one, and only one, reason to change. Equivalently, it should be responsible to one actor. SRP is the practical face of **high cohesion** (the methods of a class are tightly related and use the same fields) and it produces **low coupling** (a schema change no longer touches payroll code).
+
+**Diagnostic questions:**
+
+1. What is this class's one job, in one sentence? If the sentence needs "and", it is doing too much.
+2. If X changes (DB schema, UI, business rule, third-party API), does this class need to change? Test with several different X.
+3. Does its unit test need four or more unrelated mocks?
+4. Is the name vague (`Manager`, `Handler`, `Utils`) or does it contain "And" (`ReportAndPrinter`)?
+
+SRP does not mean one method per class. Methods that change together for the same reason belong together. It also does not remove coordination: an **orchestrator** (controller/use case) may call several single-purpose collaborators; it has exactly one responsibility, namely sequencing the use case.
+
+| Aspect | Violation (god class) | Compliant (split by actor) |
+|---|---|---|
+| Reasons to change | 3-4 (DB, HR, Product, UI) | 1 per class |
+| Test setup | Real or mocked DB needed even for bonus math | Pure function of `Employee`, no mocks |
+| Merge conflicts | High (everyone edits one file) | Low (teams own separate files) |
+| Reuse | Cannot reuse bonus logic without persistence | `SalaryCalculator` reusable anywhere |
+| Failure blast radius | Whole class and all importers | One collaborator |
+| Risk | Rigid, fragile | Over-splitting into trivial classes |
+
+Common violation shapes and fixes:
+
+| Violation | Symptom | Fix |
+|---|---|---|
+| God class | One class with 20+ methods | Split by responsibility domain |
+| Utility dumping ground | `Utils.java` with unrelated methods | Group into cohesive `StringUtils`, `DateUtils`, or move methods to owners |
+| Mixed persistence and logic | `save()` on a domain object | Extract a `Repository` |
+| Fat controller | 100-line controller method of business rules | Extract a `Service` |
+
+## 3. Worked Numerical / Trace Example
+
+Count reasons to change for the original `Employee`:
+
+| Method | Actor who requests changes |
+|---|---|
+| `setName`, `setSalary` | Domain owner (data shape) |
+| `calculateBonus` | HR |
+| `save` | DBA |
+| `generateReport` | Product / Reporting |
+
+That is 4 reasons to change in 1 class. Now trace three feature requests before and after the split.
+
+| Request | Classes touched before | Classes touched after |
+|---|---|---|
+| Add `calculateTax()` at 20% | 1 (`Employee`, retest save and report too) | 1 (`SalaryCalculator`) |
+| Change schema to add a column | 1 (`Employee`) | 1 (`EmployeeRepository`) |
+| Add PDF report | 1 (`Employee`) | 1 (`EmployeeReportGenerator`) |
+
+The raw count of classes touched is the same (1), which is the honest point: the gain is not fewer edits but a smaller blast radius. Before the split, each of the 3 edits re-opened a class carrying 4 concerns, so every edit needed regression tests across all 4. After the split, each edit re-opens a class with 1 concern, so regression scope drops from 4 concerns to 1 per change (a 75% reduction in re-verified concerns). Test doubles: before, testing `calculateBonus` needs a database stub because the class cannot be instantiated cleanly (1 double); after, `SalaryCalculator` takes an `Employee` value and needs 0 doubles.
+
+For the login example, the god `User` had 4 reasons to change (password hashing, session storage, logging, email). After the split there are 5 single-purpose classes plus a `LoginController` whose single job is sequencing: authenticate, then create session, log, notify on success, or log the failure.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Violation: one class with four responsibilities.
 
 ```java
 class Employee {
@@ -108,15 +118,7 @@ class Employee {
 }
 ```
 
-**Problems:**
-- Database schema change → modify Employee class
-- Report format change → modify Employee class
-- Bonus calculation change → modify Employee class
-- Too many reasons to change!
-
----
-
-### Good Example (Follows SRP)
+Compliant: one class per reason to change.
 
 ```java
 // Responsibility 1: Employee data (just data, no logic)
@@ -175,17 +177,7 @@ class EmployeeReportGenerator {
 }
 ```
 
-**Benefits:**
-- Each class has one reason to change
-- Easy to test (mock database, calculator, etc.)
-- Easy to maintain (change report format without touching data model)
-- Clear responsibilities
-
----
-
-## Real-World Example: User Authentication
-
-### Bad (God Class)
+Real-world version: a `User` god class that logs in, creates sessions, logs and emails.
 
 ```java
 class User {
@@ -223,7 +215,7 @@ class User {
 }
 ```
 
-### Good (Separated Responsibilities)
+Separated responsibilities with a single coordinator:
 
 ```java
 // 1. Data model
@@ -311,84 +303,82 @@ class LoginController {
 }
 ```
 
----
+A compact Python equivalent of the Employee split:
 
-## How to Identify SRP Violations
+```python
+from dataclasses import dataclass
 
-Ask yourself:
-1. **"What is this class's ONE job?"** — If you can't answer in one sentence, it's doing too much.
-2. **"How many reasons could this class change?"** — More than one = violation.
-3. **"If [X] changes, does this class need to change?"** — Test for different X (DB schema, UI, business rules).
 
-**Example:**
+@dataclass(frozen=True)
+class Employee:
+    name: str
+    salary: float
+
+
+class SalaryCalculator:
+    def bonus(self, e: Employee) -> float:
+        return e.salary * 0.1
+
+    def tax(self, e: Employee) -> float:
+        return e.salary * 0.2
+
+
+class EmployeeRepository:
+    def __init__(self, db):
+        self._db = db
+
+    def save(self, e: Employee) -> None:
+        self._db.execute("INSERT INTO employees VALUES (?, ?)", (e.name, e.salary))
+
+
+class EmployeeReport:
+    def render(self, e: Employee) -> str:
+        return f"Employee: {e.name}, Salary: ${e.salary}"
 ```
-Class: OrderProcessor
 
-Could change if:
-- Order validation rules change
-- Payment gateway API changes
-- Inventory system changes
-- Email template changes
+## 5. Failure Modes, Tradeoffs & Reality
 
-Too many reasons! Split into: OrderValidator, PaymentService, InventoryService, NotificationService
-```
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| God class | 20+ methods, every sprint touches it | Responsibilities added by convenience | Split by actor/reason to change |
+| Class explosion | 50 single-method classes, navigation pain | Applying SRP per method instead of per reason | Merge classes that change together |
+| Anemic orchestrator hides logic | Controller grows business rules again | Coordinator absorbs rules | Keep controller to sequencing; push rules to services |
+| Shotgun surgery | One feature edits 6 files | Split along technical layers, not actors | Group by reason to change |
+| Premature split | Classes with one caller and no change history | Speculative design | Split when two concerns change at different rates |
 
----
+What breaks first in practice is not the god class, it is over-correction: teams read SRP as "one method per class" and end up with a maze of tiny classes where a single feature spans many files. The reliable heuristic is to split only when two concerns demonstrably change at different rates or for different stakeholders, and to leave things together when they always change as a unit.
 
-## When to Use in Interviews
+## 6. Interview Angles
 
-- Any time an interviewer shows you a "fat" class doing data management, persistence, notifications, AND business logic.
-- When designing a system from scratch: draw the class boundaries first, ask "who is responsible for X?"
-- Common interview question: "Design a logging system" — SRP says the logger should log, not format AND persist AND send alerts.
+**[Easy] Explain SRP with an example.**
+A class should have one reason to change. A `User` class that authenticates, writes to the database and sends email has three; split it into `AuthenticationService`, `UserRepository` and `NotificationService`, each owned by a different concern.
 
-**Talking point**: "I'd separate concerns so that if we swap databases, we don't touch the business logic. If we change the email provider, we don't touch the data model."
+**Cross-questions to expect:** How do you tell what a "reason to change" is? How does SRP relate to cohesion? What name smells signal a violation?
 
----
+**Trap:** Answering "a class should do only one thing". The precise wording is one reason to change (one actor), not one method.
 
-## Common Violations
+**[Medium] How do you balance SRP against having too many classes?**
+Group methods that change together for the same reason. Split only when two concerns change at different rates or are owned by different stakeholders. Fifty single-method classes is a worse design than one cohesive class.
 
-| Violation | Symptom | Fix |
-|---|---|---|
-| God Class | One class with 20+ methods | Split by responsibility domain |
-| Utility class dumping ground | `Utils.java` with unrelated methods | Group into `StringUtils`, `DateUtils`, etc. |
-| Mixed persistence + logic | `save()` method on domain object | Extract `Repository` class |
-| Controller doing business logic | 100-line controller method | Extract `Service` class |
+**Cross-questions to expect:** Where would you put the orchestration? Is a `Manager` class ever acceptable? How do you refactor a god class incrementally?
 
----
+**Trap:** Saying the controller is exempt. A controller that contains business rules is itself a violation.
 
-## Pros of SRP
+**[Hard] SRP vs separation of concerns: what is the difference, and how does SRP enable the other SOLID principles?**
+Separation of concerns is the broad architectural idea of dividing a system by concern; SRP is its class-level, change-driven form keyed to actors. SRP shrinks classes, which makes them easier to extend without modification (OCP), naturally yields small interfaces (ISP), and makes each unit easy to hide behind an abstraction (DIP).
 
-- Easier to understand: each class does one thing
-- Easier to test: mock dependencies, test single responsibility
-- Easier to maintain: change one thing without breaking others
-- Easier to reuse: small, focused classes are more reusable
-- Less coupling: classes depend on interfaces, not implementations
+**Cross-questions to expect:** Design a logger that formats, persists and alerts: where are the seams? Can an entity have behavior and still obey SRP? How would you detect violations with metrics?
 
----
+**Trap:** Moving `save()` to a repository but leaving the repository to also format reports; the split must follow actors, not file names.
 
-## Interview Tips
+## 7. Takeaways & Connections
 
-**Q: "Explain SRP with an example"**
-- "A class should have one reason to change. User class shouldn't handle authentication, database operations, and email notifications — split into UserAuthService, UserRepository, NotificationService."
-
-**Q: "How do you balance SRP with not having too many classes?"**
-- "Use common sense. Group related methods into one class if they change together for the same reason. Don't split every method into its own class — that's over-engineering."
-
----
-
-## Applied In
-
-This concept is used by **23 problems** in this repo — a representative selection:
-
-**Low-Level Design**
-
-- [Design a Parking Lot](../06-problems/01-core-problems/01-design-parking-lot.md)
-- [Design a Vending Machine](../06-problems/01-core-problems/04-design-vending-machine.md)
-- [Design Splitwise](../06-problems/01-core-problems/05-design-splitwise.md)
-- [Design BookMyShow](../06-problems/02-frequent-problems/06-design-bookmyshow.md)
-- [Design Elevator System](../06-problems/02-frequent-problems/09-design-elevator-system.md)
-- [Design a Nested Comment System](../06-problems/02-frequent-problems/10-design-comment-system.md)
-- [Design a Hotel Management System](../06-problems/02-frequent-problems/11-design-hotel-management.md)
-- [Design an ATM System](../06-problems/02-frequent-problems/12-design-atm.md)
-- …and 15 more
-
+- One reason to change means one actor, not one method.
+- SRP raises cohesion, lowers coupling, shrinks the blast radius of change and the number of test doubles.
+- Orchestrators are fine if they only sequence; over-splitting is the common failure.
+- Next: [Open/Closed Principle](02-open-closed.md), then [Liskov Substitution](03-liskov-substitution.md), [Interface Segregation](04-interface-segregation.md), and [Dependency Inversion](05-dependency-inversion.md).
+- Foundations: [Four pillars](../01-oop-fundamentals/four-pillars.md), [OOP principles](../01-oop-fundamentals/principles.md).
+- Method: [Nouns to classes](../00-methodology/02-nouns-to-classes.md) and [Problem decomposition](../00-methodology/01-problem-decomposition.md).
+- Patterns: [Facade](../03-design-patterns/02-structural/facade-pattern.md) as a coordinator; [Strategy](../03-design-patterns/03-behavioral/strategy-pattern.md).
+- Interview framework: [LLD template](../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Applied in: [Parking Lot](../06-problems/01-core-problems/01-design-parking-lot.md), [Vending Machine](../06-problems/01-core-problems/04-design-vending-machine.md), [Splitwise](../06-problems/01-core-problems/05-design-splitwise.md), [BookMyShow](../06-problems/02-frequent-problems/06-design-bookmyshow.md).

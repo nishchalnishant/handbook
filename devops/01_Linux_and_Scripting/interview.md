@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Linux and Scripting"
+subtopic: "Interview"
+status: unread
+---
 # Linux and Scripting — Interview Prep
 
 ## Easy

@@ -1,172 +1,120 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** How modern teams deploy, scale, and manage distributed systems — from containers (Docker) to orchestration (Kubernetes).
->
-> **Key topics:**
-> - Why VMs were replaced by containers
-> - Docker: what a container actually is
-> - Kubernetes architecture: the control plane vs worker nodes
-> - Core K8s concepts: Pods, Deployments, Services, Ingress
-> - Horizontal Pod Autoscaling (HPA) — how systems auto-scale under load
-> - Production failure scenarios and how K8s handles them
->
-> **Key takeaway:** In a system design interview, when asked "how do you deploy and scale this?", your answer should mention containerization, horizontal scaling via Kubernetes HPA, and health checks/rolling deployments.
-
 ---
-module: 04-advanced-topics/01-distributed-architecture
-status: unread
-tags: [kubernetes, docker, containers, orchestration, scaling, deployment]
+module: "System Design / Advanced Topics"
+topic: "Kubernetes & Container Orchestration"
+subtopic: "Containers vs VMs, control plane, Pods, Deployments, Services, Ingress, HPA sizing, rolling updates, failure handling"
+prerequisites: ["03-microservices.md"]
+difficulty: "intermediate"
+tags: ["kubernetes", "docker", "containers", "hpa", "autoscaling", "rolling-update"]
+status: "unread"
 ---
 
-# Kubernetes & Container Orchestration — System Design Guide
+# Kubernetes & Container Orchestration
 
-## Why Should I Care?
-
-You've designed a perfect distributed system. You've picked the right databases, caches, and message queues. Then the interviewer asks:
-
-> "How do you actually deploy this? How does it scale when traffic spikes? What happens when a server crashes at 3 AM?"
-
-This is where **containers** and **Kubernetes** come in. Every major tech company — Google, Meta, Uber, Netflix — runs their backend on containerized infrastructure managed by an orchestration platform.
-
----
-
-## Part 1: Containers (Docker) — "Standardized Shipping Boxes"
-
-**Analogy:** Before shipping containers were invented, loading cargo onto ships was chaos — every item was different and required custom handling. After standardized metal containers were introduced, any container could go on any ship, truck, or train without modification.
-
-Docker does the same thing for software. It packages your application and **everything it needs** (code, runtime, libraries, environment variables) into a single standardized unit called a **container image**.
-
-### VM vs Container
-
-```
-┌────────────────────────┐   ┌──────────────────────────────────────┐
-│      Virtual Machine   │   │            Containers                │
-├────────────────────────┤   ├──────────┬──────────┬───────────────┤
-│  App A   │  App B     │   │  App A   │  App B   │   App C       │
-│  OS Copy │  OS Copy   │   ├──────────┴──────────┴───────────────┤
-│  (2 GB)  │  (2 GB)    │   │         Container Runtime (Docker)   │
-├──────────┴────────────┤   ├──────────────────────────────────────┤
-│     Hypervisor         │   │              Host OS                 │
-└────────────────────────┘   └──────────────────────────────────────┘
-  Each VM = 2-4 GB RAM         Each container = ~100 MB RAM
-  Slow to boot (minutes)       Fast to start (milliseconds)
+```mermaid
+flowchart TD
+    U["Client"] -->|"HTTPS"| I["Ingress (L7)"]
+    I -->|"path /orders"| S["Service (ClusterIP)"]
+    S --> P1["Pod v2"]
+    S --> P2["Pod v2"]
+    S --> P3["Pod v2"]
+    H["HPA"] -->|"scales replicas"| D["Deployment"]
+    D --> P1
+    D --> P2
+    D --> P3
+    CP["Control plane: API server, scheduler, controllers, etcd"] -.->|"desired state"| D
 ```
 
-**Key insight:** Containers share the host OS kernel. VMs each carry their own OS. This makes containers 10-20x more resource-efficient.
+## 1. The Problem & Intuition
 
-### A Basic Dockerfile
+You have designed the databases, caches, and queues. The interviewer asks: how does this get deployed, how does it scale when traffic spikes, and what happens when a machine dies at 3 AM? Running containers by hand answers none of it. Who restarts a crashed container? How do you run 100 containers across 20 servers? How do you update without downtime, route only to healthy instances, or add capacity when CPU spikes? Kubernetes is the system that holds a **desired state** ("3 copies of this service, always") and continuously reconciles reality toward it.
+
+Containers come first because they make this possible. A container image bundles code, runtime, and libraries into one portable unit, so "works on my machine" becomes "runs the same everywhere." Operational depth (cluster internals, networking, RBAC, troubleshooting) lives in the DevOps section: [Kubernetes](../../../devops/05_Kubernetes/README.md), [Kubernetes notes](../../../devops/05_Kubernetes/notes/notes.md), [Kubernetes networking](../../../devops/05_Kubernetes/notes/k8s-networking.md), [troubleshooting](../../../devops/05_Kubernetes/troubleshooting.md), and [Docker](../../../devops/04_Docker/README.md). This lesson stays at the system-design level.
+
+## 2. First-Principles Mechanics
+
+### Containers vs VMs
+
+A VM carries its own OS copy (2-4 GB RAM, minutes to boot) on a hypervisor. Containers share the host kernel and isolate with namespaces and cgroups: roughly 100 MB overhead, millisecond start, and 10-20x denser packing. The trade-off is weaker isolation than a VM, since the kernel is shared.
+
+### Architecture
+
+| Component | Role |
+|---|---|
+| API Server | Entry point for every command and the only component that talks to etcd |
+| Scheduler | Chooses a node for each unscheduled pod using requests, affinity, taints |
+| Controller Manager | Watches actual vs desired state and acts to close the gap |
+| etcd | Raft-replicated key-value store of all cluster state ([Consensus](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md)) |
+| kubelet | Node agent: runs pods, reports health and heartbeats |
+| kube-proxy | Programs routing so Service virtual IPs reach healthy pods |
+
+### The core objects
+
+- **Pod:** one or more co-located containers sharing a network namespace. Ephemeral: never depend on a pod IP.
+- **Deployment:** declares N replicas and an update strategy; owns ReplicaSets.
+- **Service:** stable virtual IP and DNS name load-balancing across pods matching a label selector. Types: `ClusterIP` (internal), `NodePort`, `LoadBalancer` (cloud LB).
+- **Ingress:** L7 HTTP router (host and path rules) in front of Services; in effect your reverse proxy or gateway ([API Gateway](../../02-building-blocks/01-networking/03-api-gateway.md), [Load Balancers](../../02-building-blocks/01-networking/01-load-balancers.md)).
+- **Requests and limits:** requests drive scheduling and HPA percentages; limits cap usage (CPU is throttled, memory overage is OOM-killed).
+
+### Autoscaling
+
+The **HPA** scales replicas from observed metrics using:
+
+```text
+desiredReplicas = ceil( currentReplicas * currentMetric / targetMetric )
+```
+
+HPA also applies stabilization windows (scale-down is deliberately slow) to avoid flapping. The **Cluster Autoscaler** adds or removes nodes when pods cannot be scheduled or nodes sit underused, so HPA is pod-level and the Cluster Autoscaler is node-level. **VPA** resizes requests of existing pods; horizontal scaling is preferred because it is faster and more resilient. Metrics beyond CPU (requests per second, queue depth) need custom or external metrics.
+
+### Rolling updates
+
+A Deployment replaces pods gradually, bounded by `maxSurge` (extra pods allowed) and `maxUnavailable`. A new pod must pass its **readiness probe** before an old one is terminated, and Services route only to ready pods. If new pods never become ready, the rollout stalls with old pods still serving; recover with `kubectl rollout undo`. Release strategy context: [Deployment Safety](../02-system-reliability/04-deployment-safety.md) and [Microservices](03-microservices.md).
+
+### Failure handling
+
+- **Pod crash:** the controller sees 2 of 3 replicas and creates a replacement (typically 5-30 s including image pull and readiness).
+- **Node death:** kubelet heartbeats stop; after roughly 40 s the node is marked `NotReady`, and its pods are evicted and rescheduled (eviction grace periods add more delay).
+- **Bad deploy:** readiness gating stalls the rollout; roll back.
+
+## 3. Worked Numerical / Trace Example
+
+### HPA reacting to a spike (target 70% CPU)
+
+```text
+t=0    2 pods at 15% -> desired = ceil(2 * 15/70) = ceil(0.43) = 1 -> clamped to minReplicas 2
+t=10s  spike: 2 pods at 85% -> desired = ceil(2 * 85/70) = ceil(2.43) = 3
+t=40s  3 pods at 78%        -> desired = ceil(3 * 78/70) = ceil(3.34) = 4
+t=70s  4 pods at 66%        -> desired = ceil(4 * 66/70) = ceil(3.77) = 4 (stable)
+t=15m  load gone, 4 pods at 12% -> desired = 1 -> clamped to 2; scale-down only after the stabilization window (default 5 min)
+```
+
+Pod startup (image pull plus readiness, say 30-60 s) means HPA is reactive; for sharp spikes keep headroom or pre-scale.
+
+### Capacity sizing
+
+Peak 12,000 req/s. One pod serves 400 req/s at the 70% CPU target. Each pod requests 500m CPU and 256 MiB; nodes expose 3.8 allocatable vCPU. Cluster spans 3 availability zones and must survive losing one.
+
+```text
+pods for peak = 12,000 / 400 = 30
+survive 1 of 3 AZs lost: remaining 2 AZs must carry 30 -> total = 30 / (2/3) = 45 pods
+pods per node (CPU) = floor(3.8 / 0.5) = 7
+nodes = ceil(45 / 7) = 7 (6.43 rounded up), spread 2-3 per AZ
+```
+
+### Rolling update arithmetic
+
+10 replicas, `maxSurge: 25%` (rounds up to 3), `maxUnavailable: 25%` (rounds down to 2): at most 13 pods exist and at least 8 are ready at any time, so the rollout proceeds in batches of up to 3-5 pods.
+
+## 4. Minimal Code / Config / Execution Pattern
 
 ```dockerfile
-FROM python:3.11-slim         # Start from a base image
-WORKDIR /app                  # Set working directory
+FROM python:3.11-slim
+WORKDIR /app
 COPY requirements.txt .
-RUN pip install -r requirements.txt  # Install dependencies
-COPY . .                      # Copy app code
-EXPOSE 8000                   # Expose port
+RUN pip install --no-cache-dir -r requirements.txt
+COPY . .
+EXPOSE 8000
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
 ```
-
-Build and run:
-```bash
-docker build -t my-api:v1.0 .
-docker run -p 8000:8000 my-api:v1.0
-```
-
----
-
-## Part 2: The Problem with Bare Containers
-
-Running containers with Docker alone quickly becomes unmanageable at scale:
-
-- **How do you run 100 containers across 20 servers?**
-- **What happens when a container crashes?** Who restarts it?
-- **How do you update your app without downtime?**
-- **How do you route traffic to healthy containers only?**
-- **How do you scale up when CPU spikes?**
-
-This is exactly what **Kubernetes (K8s)** solves.
-
----
-
-## Part 3: Kubernetes — "The Container Air Traffic Controller"
-
-**Analogy:** Imagine an airport. Planes (containers) need to land, take off, and be routed to the right gates. Air traffic controllers (Kubernetes) manage all of this automatically — no human directs each individual plane. They just set policies: "Always have 3 planes at Gate A. If one leaves, bring another."
-
-Kubernetes is a **container orchestration platform** that:
-- Decides *where* to run containers across a cluster of servers.
-- Ensures the *desired number* of containers are always running.
-- Replaces failed containers automatically.
-- Routes traffic to healthy containers.
-- Scales containers up or down based on load.
-
-### The Architecture
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                        CONTROL PLANE                             │
-│  ┌──────────────┐  ┌──────────┐  ┌────────────────────────────┐ │
-│  │ API Server   │  │Scheduler │  │  Controller Manager         │ │
-│  │ (brain)      │  │(placement│  │  (watches desired state)   │ │
-│  └──────────────┘  └──────────┘  └────────────────────────────┘ │
-│  ┌─────────────────────────────────────────────────────────────┐ │
-│  │                  etcd (cluster state DB)                    │ │
-│  └─────────────────────────────────────────────────────────────┘ │
-└──────────────────────────────────────────────────────────────────┘
-
-┌────────────────────────┐    ┌────────────────────────┐
-│      WORKER NODE 1     │    │      WORKER NODE 2     │
-│  ┌──────────────────┐  │    │  ┌──────────────────┐  │
-│  │  Pod (App v1.0)  │  │    │  │  Pod (App v1.0)  │  │
-│  │  Pod (App v1.0)  │  │    │  │  Pod (Cache)     │  │
-│  └──────────────────┘  │    │  └──────────────────┘  │
-│  kubelet (node agent)  │    │  kubelet (node agent)  │
-└────────────────────────┘    └────────────────────────┘
-```
-
-### Control Plane Components
-
-| Component | Role | Analogy |
-|---|---|---|
-| **API Server** | Entry point for all commands | The reception desk |
-| **Scheduler** | Decides which node runs each pod | The seating host |
-| **Controller Manager** | Watches state, drives toward desired state | The floor manager |
-| **etcd** | Key-value store for all cluster state | The notebook of record |
-
----
-
-## Part 4: Core Kubernetes Concepts
-
-### 4.1 Pod — The Smallest Unit
-
-A **Pod** is a wrapper around one or more containers that are co-located and share the same network namespace. Think of it as a single unit of deployment.
-
-```yaml
-apiVersion: v1
-kind: Pod
-metadata:
-  name: api-server
-spec:
-  containers:
-  - name: api
-    image: my-api:v1.0
-    ports:
-    - containerPort: 8000
-    resources:
-      requests:
-        memory: "128Mi"
-        cpu: "250m"     # 0.25 CPU cores
-      limits:
-        memory: "256Mi"
-        cpu: "500m"
-```
-
-> [!IMPORTANT]
-> **Pods are ephemeral.** They are born and die frequently. Never rely on a Pod's IP address directly. Use a **Service** (below) to communicate between pods.
-
-### 4.2 Deployment — Maintaining Replicas
-
-A **Deployment** tells Kubernetes: "I want exactly N copies of this Pod running at all times."
 
 ```yaml
 apiVersion: apps/v1
@@ -174,55 +122,63 @@ kind: Deployment
 metadata:
   name: api-deployment
 spec:
-  replicas: 3           # I want 3 pods always running
+  replicas: 3
   selector:
     matchLabels:
       app: my-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 1
   template:
+    metadata:
+      labels:
+        app: my-api
     spec:
       containers:
       - name: api
         image: my-api:v1.0
-  strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxUnavailable: 1   # Never kill more than 1 pod at a time
-      maxSurge: 1         # Can temporarily have 1 extra pod during update
-```
-
-**Rolling update behavior:**
-1. Kubernetes starts a new pod with `v2.0`.
-2. Waits for it to become healthy (passes health checks).
-3. Terminates one old `v1.0` pod.
-4. Repeats until all pods are updated.
-5. Zero downtime throughout.
-
-### 4.3 Service — Stable Networking
-
-Since Pod IPs change constantly, a **Service** provides a stable virtual IP and DNS name that load-balances across all matching pods.
-
-```yaml
+        ports:
+        - containerPort: 8000
+        resources:
+          requests: { cpu: "500m", memory: "256Mi" }
+          limits:   { cpu: "1",    memory: "512Mi" }
+        readinessProbe:
+          httpGet: { path: /healthz, port: 8000 }
+          periodSeconds: 5
+---
 apiVersion: v1
 kind: Service
 metadata:
   name: api-service
 spec:
   selector:
-    app: my-api      # Route to all pods labeled app=my-api
+    app: my-api
   ports:
   - port: 80
     targetPort: 8000
-  type: ClusterIP    # Internal-only (use LoadBalancer for external)
+  type: ClusterIP
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api-deployment
+  minReplicas: 2
+  maxReplicas: 50
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
 ```
-
-**Service types:**
-- `ClusterIP`: Internal cluster traffic only.
-- `NodePort`: Expose on a port on each node (basic).
-- `LoadBalancer`: Provision a cloud load balancer (AWS ALB, GCP LB).
-
-### 4.4 Ingress — HTTP Routing
-
-An **Ingress** is an HTTP router that sits in front of services. It routes external traffic based on host/path rules:
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -234,13 +190,8 @@ spec:
   - host: api.example.com
     http:
       paths:
-      - path: /users
-        backend:
-          service:
-            name: user-service
-            port:
-              number: 80
       - path: /orders
+        pathType: Prefix
         backend:
           service:
             name: order-service
@@ -248,107 +199,69 @@ spec:
               number: 80
 ```
 
-This is essentially your API Gateway / reverse proxy in a K8s context.
-
----
-
-## Part 5: Auto-Scaling — The Key Interview Topic
-
-### Horizontal Pod Autoscaler (HPA)
-
-HPA automatically scales the number of pod replicas based on CPU, memory, or custom metrics.
-
-```yaml
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
-metadata:
-  name: api-hpa
-spec:
-  scaleTargetRef:
-    apiVersion: apps/v1
-    kind: Deployment
-    name: api-deployment
-  minReplicas: 2      # Never go below 2
-  maxReplicas: 50     # Never go above 50
-  metrics:
-  - type: Resource
-    resource:
-      name: cpu
-      target:
-        type: Utilization
-        averageUtilization: 70   # Scale up when avg CPU > 70%
-```
-
-**How HPA responds to a traffic spike:**
-
-```
-Time  Pods  CPU%
- 0s     2   15%   (normal traffic)
-10s     2   85%   (spike begins — exceeds 70% target)
-30s     4   45%   (HPA added 2 pods, CPU dropped)
-60s     6   32%   (traffic still high, HPA adds more)
- 5m     2   18%   (traffic subsides, HPA scales down — with cooldown)
-```
-
-### Cluster Autoscaler
-
-HPA scales pods. The **Cluster Autoscaler** scales the underlying *nodes* (VMs):
-- If HPA wants 50 pods but only 10 fit on existing nodes → Cluster Autoscaler adds new nodes.
-- If nodes are underutilized → it removes them to save cost.
-
----
-
-## Part 6: Failure Scenarios (What Interviewers Probe)
-
-### What happens when a Pod crashes?
-
-The **Controller Manager** continuously compares desired state (3 replicas) vs actual state (2 running). It immediately creates a new Pod to restore desired count. Typical recovery time: 5-30 seconds.
-
-### What happens when a Node dies?
-
-1. `kubelet` on the dead node stops sending heartbeats.
-2. After a timeout (~40s), the Controller Manager marks the node as `NotReady`.
-3. All pods on that node are rescheduled to healthy nodes.
-4. The Service stops routing traffic to dead pods.
-
-### What happens during a bad deployment?
-
-If `v2.0` pods crash immediately on startup, the rolling update **stalls**. The old `v1.0` pods continue serving traffic. Kubernetes never removes them because the new pods never become healthy. You can roll back with:
-
 ```bash
+kubectl rollout status deployment/api-deployment
 kubectl rollout undo deployment/api-deployment
 ```
 
----
+The sizing math as code:
 
-## Part 7: System Design Interview — How to Use This
+```python
+import math
 
-When designing any system, after drawing the architecture diagram, mention:
+def hpa_desired(current, metric, target, lo=2, hi=50):
+    return max(lo, min(hi, math.ceil(current * metric / target)))
 
-1. **"Each service is containerized and deployed as a Kubernetes Deployment."**
-2. **"We set min/max replicas and configure HPA to scale based on CPU/RPS."**
-3. **"Rolling deployments ensure zero-downtime releases."**
-4. **"If a pod crashes, the Deployment controller restarts it automatically within ~10 seconds."**
-5. **"Services and Ingress handle internal and external load balancing."**
+def pods_for_peak(rps, per_pod_rps, zones=3, tolerate_lost=1):
+    base = math.ceil(rps / per_pod_rps)
+    return math.ceil(base * zones / (zones - tolerate_lost))
 
-### Common Interview Questions
+assert hpa_desired(2, 85, 70) == 3
+assert pods_for_peak(12000, 400) == 45
+```
 
-**Q: How does your Uber ride-sharing design scale from 1M to 100M users?**
-A: Each microservice (location service, matching service, payment service) is a separate Kubernetes Deployment. HPA scales each independently based on load. The location service might scale to 200 pods during rush hour while the payment service stays at 10.
+## 5. Failure Modes, Tradeoffs & Reality
 
-**Q: How do you do a zero-downtime deployment?**
-A: Kubernetes rolling deployments — new pods come up, health checks pass, old pods terminate. The Service only routes to healthy pods.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Autoscaling too late | Errors during spike before new pods are ready | Reactive HPA plus slow pod startup | Headroom, lower target, pre-scale, smaller images |
+| Pods Pending | HPA wants 50, only 10 run | No node capacity | Cluster Autoscaler, correct requests |
+| OOMKilled loop | Pod restarts repeatedly | Memory limit below real usage | Right-size limits, find leaks |
+| CPU throttling | High latency at modest CPU use | Tight CPU limits | Raise or drop CPU limits, rely on requests |
+| Traffic to unready pods | 5xx during deploy | Missing readiness probe | Readiness probes, preStop drain, graceful shutdown |
+| Stalled rollout | Old and new pods mixed, new CrashLoop | Bad image or config | `rollout undo`, canary first |
+| AZ loss overload | Remaining pods saturate | Sized for exact peak without zone headroom | Provision for N-1 AZ |
+| HPA flapping | Replica count oscillates | No stabilization, noisy metric | Stabilization windows, smoothed metrics |
 
-**Q: What's the difference between horizontal and vertical scaling in K8s?**
-A: Horizontal = add more pods (HPA). Vertical = give existing pods more CPU/RAM (Vertical Pod Autoscaler, VPA). Horizontal is preferred because it's faster and more resilient.
+**What breaks first in practice:** missing or wrong resource requests. HPA percentages are computed against requests, the scheduler packs by requests, and limits cause throttling or OOM kills; get them wrong and autoscaling, bin packing, and latency all go wrong at once. Second is the readiness probe: without it, deploys and scale-ups send traffic to pods that cannot serve yet.
 
----
+## 6. Interview Angles
 
-> [!TIP]
-> **Mental Model**
-> - **Docker** = a standardized box for your app
-> - **Pod** = a box on a shelf (ephemeral, has an address)
-> - **Deployment** = a rule that says "keep 3 boxes on shelf at all times"
-> - **Service** = a stable label on the shelf (doesn't change even when boxes swap)
-> - **Ingress** = the store's front door that directs customers to the right shelf
-> - **HPA** = the manager who adds/removes shelves based on demand
+**[Easy] What does Kubernetes do, and what is the difference between a Pod, Deployment, and Service?**
+It reconciles desired state: places containers, restarts failures, scales, and routes traffic. A Pod is the ephemeral unit; a Deployment keeps N replicas and manages rollouts; a Service gives a stable IP and DNS name that balances across ready pods.
+
+**Cross-questions to expect:** Why not use pod IPs? How does a Service find pods? (Label selectors.)
+
+**Trap:** Saying a Pod is a container; it can hold several.
+
+**[Medium] How does your design scale from normal load to a 10x spike, and how do you do a zero-downtime deploy?**
+Each microservice is its own Deployment with HPA (min and max replicas, CPU or RPS target) plus a Cluster Autoscaler for nodes. Deploys use rolling updates gated by readiness probes, with `maxSurge` and `maxUnavailable` bounding capacity loss, and `rollout undo` for rollback. Size with `ceil(current * metric / target)` and add zone headroom.
+
+**Cross-questions to expect:** HPA vs VPA? What if pods start slowly? Which metric besides CPU? (RPS, queue depth.)
+
+**Trap:** Forgetting node-level scaling, so HPA creates pods that stay Pending.
+
+**[Hard] A node dies at 3 AM. Walk through what happens and what you would size differently.**
+Heartbeats stop; after ~40 s the node goes `NotReady`; the controller evicts its pods, the scheduler places replacements on healthy nodes, and Services stop routing to dead endpoints once readiness or endpoint updates propagate. Total user-visible gap is tens of seconds to minutes. Mitigate with multiple replicas spread across nodes and zones (anti-affinity, topology spread), PodDisruptionBudgets, N-1 zone headroom, and stateful workloads on replicated storage rather than local disks.
+
+**Cross-questions to expect:** What about StatefulSets? What if etcd loses quorum? (Control plane stops accepting changes; running pods keep running.)
+
+**Trap:** Assuming rescheduling is instant or that unspread replicas survive a node loss.
+
+## 7. Takeaways & Connections
+
+- Kubernetes is a reconciliation loop over desired state; the interview answer is containers, Deployments with HPA, readiness-gated rolling updates, Services and Ingress.
+- HPA formula is `ceil(current * metric / target)`; size for peak, then for N-1 zone failure.
+- Requests, limits, and readiness probes are the settings that most often cause production incidents.
+- Depth on cluster operations lives in DevOps: [Kubernetes](../../../devops/05_Kubernetes/README.md), [Docker](../../../devops/04_Docker/README.md).
+- Related: [Microservices](03-microservices.md), [Deployment Safety](../02-system-reliability/04-deployment-safety.md), [Service Discovery](../../02-building-blocks/01-networking/04-service-discovery.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md).

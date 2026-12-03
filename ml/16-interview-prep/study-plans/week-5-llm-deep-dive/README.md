@@ -44,35 +44,35 @@ tags: [studyplans, ml, week-5-days-31-35-llm-deep-dive]
 ## Linked Resources
 
 ### Architecture & Scaling
-- [Architecture Deep Dive](../../../10-llms/03-architecture-deep-dive.md)
-- [Scaling and Data](../../../10-llms/02-scaling-and-data.md)
-- [Training Stability](../../../10-llms/05-training-stability.md)
-- [MoE Advanced and Routing](../../../10-llms/09-moe-advanced-and-routing.md)
+- [Architecture Deep Dive](../../../10-llms/README.md)
+- [Scaling and Data](../../../10-llms/README.md)
+- [Training Stability](../../../10-llms/README.md)
+- [MoE Advanced and Routing](../../../10-llms/README.md)
 
 ### Efficient Training & Inference
-- [Fine-Tuning at Scale](../../../10-llms/06-fine-tuning-at-scale.md)
-- [KV Cache and MQA/GQA](../../../10-llms/08-kv-cache-and-mqa-gqa.md)
-- [Inference Optimization](../../../11-llm-applications/06-inference-optimization.md)
-- [Speculative Decoding](../../../11-llm-applications/07-speculative-decoding.md)
-- [Efficient LLM Deployment](../../../16-interview-prep/llm-interview-notes/16-efficient-llm-deployment.md)
+- [Fine-Tuning at Scale](../../../10-llms/README.md)
+- [KV Cache and MQA/GQA](../../../10-llms/README.md)
+- [Inference Optimization](../../../11-llm-applications/README.md)
+- [Speculative Decoding](../../../11-llm-applications/README.md)
+- [Efficient LLM Deployment](../../llm-interview-notes/README.md)
 
 ### Alignment & Safety
-- [Advanced Alignment and Reasoning](../../../16-interview-prep/llm-interview-notes/17-advanced-alignment-and-reasoning.md)
-- [Production Alignment Failures](../../../16-interview-prep/llm-interview-notes/18-production-alignment-failures.md)
-- [AI Safety, Ethics, and Responsible AI](../../../16-interview-prep/llm-interview-notes/10-ai-safety-ethics-and-responsible-ai-what.md)
+- [Advanced Alignment and Reasoning](../../llm-interview-notes/README.md)
+- [Production Alignment Failures](../../llm-interview-notes/README.md)
+- [AI Safety, Ethics, and Responsible AI](../../llm-interview-notes/README.md)
 
 ### Agentic Systems & RAG
-- [Agentic Workflows](../../../11-llm-applications/01-agentic-workflows.md)
-- [MCP](../../../11-llm-applications/12-mcp.md)
-- [Retrieval-Augmented Generation (RAG)](../../../16-interview-prep/llm-interview-notes/03-retrieval-augmented-generation-rag.md)
-- [Hallucination Mitigation](../../../11-llm-applications/05-hallucination-mitigation.md)
-- [AI Agents and Agentic Systems](../../../16-interview-prep/llm-interview-notes/04-ai-agents-and-agentic-systems.md)
+- [Agentic Workflows](../../../11-llm-applications/README.md)
+- [MCP](../../../11-llm-applications/README.md)
+- [Retrieval-Augmented Generation (RAG)](../../llm-interview-notes/README.md)
+- [Hallucination Mitigation](../../../11-llm-applications/README.md)
+- [AI Agents and Agentic Systems](../../llm-interview-notes/README.md)
 
 ### Applied & Production LLMs
-- [Multimodal](../../../11-llm-applications/09-multimodal.md)
-- [Context Window Extension](../../../10-llms/07-context-window-extension.md)
-- [LLMOps and Production AI](../../../16-interview-prep/llm-interview-notes/08-llmops-and-production-ai.md)
-- [AI System Design](../../../16-interview-prep/llm-interview-notes/07-ai-system-design.md)
+- [Multimodal](../../../11-llm-applications/README.md)
+- [Context Window Extension](../../../10-llms/README.md)
+- [LLMOps and Production AI](../../llm-interview-notes/README.md)
+- [AI System Design](../../llm-interview-notes/README.md)
 
 Day files in this folder: 01-day-31-32, 02-day-33-34, 03-day-35
 

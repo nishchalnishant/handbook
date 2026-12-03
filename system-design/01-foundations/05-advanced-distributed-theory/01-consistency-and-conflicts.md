@@ -1,238 +1,204 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The full consistency ladder — from the weakest guarantees all the way up to linearizability — and how to reason about conflict resolution in distributed systems.
->
-> **Key topics:**
-> - **The consistency ladder:** eventual → monotonic reads → read-your-writes → causal → sequential → linearizable
-> - **Linearizability vs Serializability** — the distinction every Staff candidate must know
-> - **Causal consistency** — vector clocks, happens-before, practical use in social apps
-> - **CRDTs** — conflict-free merge without coordination
-> - **Conflict resolution strategies** — LWW, vector clocks, application-level merge
-> - **Split-brain and quorum** — how majority rules prevents silent data loss
->
-> **Key takeaway:** "Strong consistency" is not a precise term. Interviewers expect you to name the exact model (linearizable, serializable, causal) and justify the trade-off for your specific use case.
+---
+module: "System Design / Foundations"
+topic: "Consistency Models and Conflict Resolution"
+subtopic: "Consistency ladder, linearizability vs serializability, LWW, vector clocks, CRDTs, split-brain, PACELC"
+prerequisites: ["../01-system-design-basics/01-fundamentals.md"]
+difficulty: "advanced"
+tags: ["consistency", "linearizability", "causal", "crdt", "vector-clocks", "quorum", "pacelc"]
+status: "unread"
+---
 
----
-module: 01-foundations
-status: unread
-tags: [01-foundations, system-design, foundations, distributed-systems]
----
 # Consistency Models and Conflict Resolution
 
----
-
-## The Consistency Ladder
-
-Distributed systems offer a spectrum of consistency guarantees. Stronger models are easier to reason about but cost latency and availability. Weaker models are faster but push complexity to the application.
-
-```
-Strongest ──────────────────────────────────── Weakest
-  Linearizable → Serializable → Causal → Monotonic → Eventual
+```mermaid
+flowchart LR
+    L["Linearizable"] --> S["Sequential"] --> C["Causal"] --> M["Monotonic reads / Read-your-writes"] --> E["Eventual"]
 ```
 
-### Eventual Consistency (Weakest)
+## 1. The Problem & Intuition
 
-Replicas that receive no new writes will *eventually* converge to the same value. No guarantee on when, and a read can return stale data indefinitely. Fast and highly available (AP in CAP terms).
+A user posts a comment, refreshes, and the comment is gone. Another user sees a reply to a question they cannot see. Two data centers accept different values for the same shopping cart. All three are the same underlying fact: data lives on several replicas, updates take time to travel, and a read can hit a replica that has not heard yet. "Strong consistency" is not a precise term; interviewers expect you to name the exact guarantee (linearizable, serializable, causal, read-your-writes) and justify its cost. Stronger models are easier to reason about but cost latency and availability; weaker models are fast but push complexity into the application. When replicas also accept concurrent writes, you additionally need a rule for resolving conflicts. This lesson climbs the ladder, then covers conflict resolution, and ends with the quorum rule that stops split-brain (the machinery behind it is in [consensus algorithms](02-consensus-algorithms.md)).
 
-**Use for:** DNS propagation, CDN cache invalidation, YouTube view counts, Instagram likes.
+## 2. First-Principles Mechanics
 
-### Monotonic Reads
+### The consistency ladder (strongest to weakest)
 
-Once you've read a value at version V, you will never see a version older than V in a subsequent read. Prevents a user from seeing a tweet, refreshing, and having it disappear.
+- **Linearizable.** Every operation appears to take effect instantaneously at some point between its invocation and response, respecting real time: if write W completes before read R starts, R sees W. No stale reads ever. Cost: coordination (a consensus round or synchronous quorum) on every write, at least one quorum round trip, and unavailability on the minority side of a partition (CP). Used for leader election, locks, ledger balances, scarce inventory. Implemented by Raft systems (etcd, ZooKeeper), Spanner (TrueTime plus 2PC), single-leader DBs with synchronous replication.
+- **Sequential.** All operations appear in one total order and each process's operations appear in program order, but that order need not match real time, so completion may lag in the order.
+- **Causal.** If A happened-before B, every process sees A before B; concurrent events may appear in any order. Alice asks "lunch?", Bob replies "sure": nobody sees the reply without the question. Implemented with vector clocks. Used by collaborative tools, comment threads, MongoDB causal sessions.
+- **Read-your-writes (RYW).** After you write, your own reads reflect it, even if others still see the old value. Achieved by reading from the primary for a window after a write, or by attaching a write token (LSN/version) that replicas must have reached before serving.
+- **Monotonic reads.** Once you read version V you never see an older one; prevents a post disappearing on refresh. Achieved by pinning a user to one replica (sticky session or consistent hashing on user id).
+- **Eventual.** Replicas with no new writes converge eventually; no bound on when, stale reads indefinitely. Fast and available (AP). Used for DNS, CDN invalidation, view and like counts.
 
-**Use for:** Any read-heavy social feed. Achieved by routing a user's reads to the same replica (sticky sessions or consistent hashing on user_id).
-
-### Read-Your-Writes (RYW)
-
-After you write, your own subsequent reads will reflect that write — even before the write has propagated to all replicas. Other users may still see the old value.
-
-**Use for:** Profile updates ("I just changed my bio, why doesn't it show?"). Achieved by reading from primary after a write, or by tagging writes with a token that replicas check before serving reads.
-
-### Causal Consistency
-
-If event A causally precedes event B (A happens-before B), then every process sees A before B. Concurrent events (neither caused the other) may be seen in any order.
-
-**Example:** Alice posts "anyone up for lunch?" → Bob replies "sure!". Under causal consistency, no reader sees Bob's reply without first seeing Alice's question. Under eventual consistency, they might.
-
-**Implementation:** Vector clocks (each node maintains a counter per node; increment on write, take max on read/merge). A message with vector `[A:3, B:1]` causally follows `[A:2, B:1]`.
-
-**Use for:** Collaborative tools, comment threads, shopping carts. DynamoDB's causal consistency option, MongoDB's session-level causal consistency.
-
-### Sequential Consistency
-
-All operations appear to execute in some total order, and each process's operations appear in that order. The total order doesn't have to match real-time wall clock.
-
-**Distinction from linearizable:** Sequential consistency allows a lag between when an operation completes in real time and when it appears in the total order. Linearizable does not.
-
-### Linearizability (Strongest)
-
-Every operation appears to take effect instantaneously at some point between its invocation and its response. All clients see a single, consistent view of the system that respects real-time ordering.
-
-**What this means in practice:** If write W completes before read R starts, R must see W's value. No stale reads, ever.
-
-**Cost:** Requires coordination (consensus rounds) on every write. Latency = at least one round-trip across the quorum. Availability drops during partitions (CP in CAP terms).
-
-**Use for:** Leader election, distributed locks, financial ledger balances, inventory counts for limited items (concert tickets, hotel rooms).
-
-**Implementations:** Raft-based systems (etcd, ZooKeeper), Spanner's TrueTime + 2PC, single-leader databases with synchronous replication.
-
----
-
-## Linearizability vs. Serializability
-
-This is the most common mix-up at the Staff interview level.
+### Linearizability vs serializability
 
 | Property | Linearizability | Serializability |
 |---|---|---|
-| Scope | Single-object operations | Multi-object transactions |
-| Time ordering | Respects real-time order | Only guarantees some serial order exists |
-| Concurrency model | Single operations are atomic | Transactions are atomic |
-| Where it comes from | Distributed systems theory | Database ACID theory |
-| Typical enforcement | Consensus (Raft/Paxos) | 2PL, MVCC, OCC |
+| Scope | Single object, single operation | Multi-object transactions |
+| Time ordering | Respects real-time order | Only requires equivalence to some serial order |
+| Origin | Distributed-systems theory | Database ACID theory |
+| Typical enforcement | Consensus (Raft/Paxos) | 2PL, MVCC with SSI, OCC |
 
-**Strict Serializability** = serializable transactions + linearizable real-time ordering. This is what Spanner provides and why it can charge a premium.
+**Strict serializability** is both: serializable transactions whose order respects real time (Spanner). A merely serializable database may serve a read from a snapshot before your transaction started, as long as the result matches some serial order; a linearizable system may not.
 
-**Practical distinction:** A serializable database can let you read a value from "the past" (a snapshot from before your transaction started) as long as the result is equivalent to *some* serial order. A linearizable system cannot — you must see the latest committed value.
+### Conflict resolution when replicas accept concurrent writes
 
----
+- **Last Write Wins (LWW).** Highest timestamp wins, the other write is silently discarded. Simple, but physical clocks drift: a writer whose clock is 5 ms fast can overwrite a causally newer write. Data loss is silent. Acceptable for low-stakes fields (current avatar URL). Cassandra uses LWW by default, which surprises people expecting stronger semantics.
+- **Vector clocks.** Each write carries `{node: counter}`. V1 dominates V2 if every counter in V1 is at least that in V2; then V1 is newer and no conflict exists. If neither dominates they are concurrent and surface as siblings for the application to merge. Example: write at A `{A:1,B:0}` sets email to old, write at B `{A:0,B:1}` sets new; neither dominates, so the app must merge. Amazon Dynamo returned both cart versions and let the client union them.
+- **Application-level merge.** Domain logic: operational transforms in collaborative editors, three-way merge in Git.
+- **CRDTs.** Data types whose merge is commutative, associative and idempotent (a join in a semilattice), so replicas converge in any order without coordination.
 
-## Conflict Resolution Strategies
-
-When you use a weak consistency model, concurrent writes to the same key will produce conflicts. How do you resolve them?
-
-### Last Write Wins (LWW)
-
-The write with the highest timestamp wins; the other is discarded.
-
-- **Pro:** Simple to implement, no application logic needed.
-- **Con:** Physical clocks on different servers can drift. A write from a clock 5ms fast can silently overwrite a newer write from a slow clock. **Data loss is silent.**
-- **When to use:** Low-stakes data where "newest" is unambiguous (e.g., a user's current profile picture URL).
-- **Cassandra uses LWW by default.** This surprises engineers who assume it offers stronger guarantees.
-
-### Vector Clocks
-
-Each write carries a version vector `{node_id: counter}`. A write at node A increments `A`'s counter. When two writes are being merged:
-- If vector V1 dominates V2 (every counter in V1 ≥ V2), V1 is newer — no conflict.
-- If V1 and V2 are concurrent (neither dominates), it's a conflict.
-
-Conflicts are surfaced to the application or user for resolution.
-
-```
-Write at A: {A:1, B:0} → user email = "alice@old.com"
-Write at B: {A:0, B:1} → user email = "alice@new.com"
-Conflict: neither dominates → application must merge
-```
-
-**Amazon Dynamo** used this approach for shopping carts: both versions are stored and returned to the client, which merges (union) them.
-
-### Application-Level Merge
-
-For structured data types, write domain-specific merge logic. Google Docs: operational transforms merge concurrent character insertions. Git: 3-way merge on text diffs.
-
----
-
-## CRDTs (Conflict-Free Replicated Data Types)
-
-A CRDT is a data structure designed so that any two replicas can be merged in any order, any number of times, and always produce the same result — without coordination.
-
-**How:** Operations and states are designed to be commutative, associative, and idempotent. The merge function is a join in a semilattice (always takes the "greater" value under some partial order).
-
-| CRDT type | Example | Merge rule |
+| CRDT | Example use | Merge rule |
 |---|---|---|
-| G-Counter | View count (grow only) | `max(A[i], B[i])` per node |
-| PN-Counter | Likes (grow and shrink) | separate increment + decrement G-counters |
-| LWW-Register | Last-write-wins field | merge = take the one with higher timestamp |
-| OR-Set | Distributed shopping cart | union of (element, unique-tag) pairs |
-| Observed-Remove Set | Set with deletes | add with unique tag; delete tombstones the tag |
+| G-Counter | Grow-only view count | Per-node `max` |
+| PN-Counter | Likes (up and down) | Two G-Counters, increments and decrements |
+| LWW-Register | A field | Higher timestamp wins |
+| OR-Set | Shopping cart | Add with unique tag; remove tombstones observed tags; union |
 
-**Use for:** Collaborative editors (Figma, Notion), real-time counters, distributed shopping carts, offline-first mobile apps. Redis has native CRDT support for geo-distributed active-active setups (Redis Enterprise).
+CRDTs suit Figma/Notion-style editing, offline-first apps, geo-distributed counters (Redis Enterprise active-active). Limit: they cannot express cross-item invariants ("cannot remove an item already shipped"); use a serializable transaction for those.
 
-**Trade-off:** CRDTs are limited to data types where merge semantics are well-defined. Complex business rules ("you can't remove an item if it's already shipped") can't be expressed as a CRDT — use a serializable transaction instead.
+### Split-brain, quorum and fencing
 
----
+A partition leaves two sides each thinking they lead, and each accepts writes the other never sees. Require acknowledgement from a majority `floor(N/2)+1` of an odd-sized cluster: only the majority side can write, the minority refuses. A cluster of 5 split into {A,B,C} and {D,E}: the first has 3 of 5 and continues, the second stops. Even then a slow ex-leader may still send writes, so storage uses **fencing tokens**: a monotonically increasing number issued by the lock or election service; storage rejects any write whose token is lower than the highest seen ([distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md)).
 
-## The Split-Brain Problem
+For tunable quorum stores (Dynamo-style), reads and writes with `R + W > N` force overlap between read and write sets, giving read-your-latest-write only if no sloppy quorums or concurrent writes intervene.
 
-When a network partition separates a cluster, both sides continue operating independently. Each side believes it is the authoritative leader. When the partition heals, both sides have made writes the other doesn't know about.
+### PACELC
 
-**Quorum (majority rules):** Use an odd number of nodes (3, 5, 7). Each write requires acknowledgement from `⌊N/2⌋ + 1` nodes. If a partition splits the cluster, only the majority partition can form a quorum; the minority must refuse writes.
+CAP only speaks about partitions, which are rare. PACELC adds the daily trade-off: if **P**artition, choose **A** or **C**; **E**lse, choose **L**atency or **C**onsistency.
 
-```
-Cluster of 5: quorum = 3
-Network splits into [A, B, C] and [D, E]
-  → [A, B, C] can accept writes (quorum met)
-  → [D, E] must reject writes (quorum not met)
-```
-
-This prevents split-brain at the cost of availability for the minority partition. It is the core principle behind Raft, ZooKeeper's ZAB protocol, and Paxos.
-
-**Fencing tokens:** Even with quorum, a slow leader might still send writes after losing the election. Clients use a monotonically increasing fencing token (issued by the lock service). Storage systems reject any write with a token older than the current one.
-
----
-
-## Choosing a Consistency Model
-
-| Use case | Model to reach for | Why |
-|---|---|---|
-| Bank balance, ticket inventory | Linearizable | Silent data loss is unacceptable |
-| User profile update | Read-your-writes | User must see their own change immediately |
-| Comment thread ordering | Causal | Replies must appear after parents |
-| Shopping cart | CRDT (OR-Set) | Offline merge without coordination |
-| Like counts, view counts | Eventual | Accuracy doesn't matter; speed does |
-| Leader election, distributed lock | Linearizable | Correctness requires a single agreed value |
-| Social media feed | Monotonic reads | Prevent posts from "disappearing" on refresh |
-
----
-
-## PACELC (Beyond CAP)
-
-CAP is often misapplied because network partitions are rare in practice. The real daily trade-off is **latency vs consistency during normal operation**.
-
-**PACELC:** If there is a **P**artition, choose **A**vailability or **C**onsistency. **E**lse (normal operation), choose **L**atency or **C**onsistency.
-
-| System | Partition behavior | Normal behavior | Classification |
+| System | Partition | Normal operation | Class |
 |---|---|---|---|
-| DynamoDB (default) | A | L | PA/EL |
-| Spanner | C | C | PC/EC |
-| Cassandra | A | L | PA/EL |
-| HBase | C | C | PC/EC |
-| MySQL (sync replica) | C | C | PC/EC |
+| DynamoDB (default), Cassandra | A | L | PA/EL |
+| Spanner, HBase | C | C | PC/EC |
+| MySQL with synchronous replica | C | C | PC/EC |
 
----
+### Choosing a model
 
-## Interview Questions to Practice
+| Use case | Model | Why |
+|---|---|---|
+| Bank balance, ticket inventory | Linearizable | Silent loss unacceptable |
+| Profile update | Read-your-writes | User must see own change |
+| Comment threads | Causal | Replies after parents |
+| Shopping cart (offline) | CRDT (OR-Set) | Merge without coordination |
+| Like/view counts | Eventual | Speed over accuracy |
+| Lock / leader election | Linearizable | Single agreed value |
+| Feed | Monotonic reads | No disappearing posts |
 
-1. **"What is the difference between linearizability and serializability?"**
-   *Linearizability = a single operation on a single object appears atomic and respects real-time ordering. Serializability = a transaction across multiple objects appears equivalent to some serial execution, but doesn't have to respect wall-clock time. Strict serializability combines both.*
+## 3. Worked Numerical / Trace Example
 
-2. **"A user posts a comment and immediately refreshes — sometimes the comment is missing. What consistency model is violated, and how do you fix it?"**
-   *Read-your-writes is violated. Fix: route this user's reads to the primary for a short window after a write (e.g., based on a session cookie), or use a write token that replicas check before serving stale reads.*
+### Quorum arithmetic for a Dynamo-style store, N=3
 
-3. **"When would you choose CRDTs over a serializable transaction?"**
-   *CRDTs when: the merge semantics are well-defined (counters, sets), you need offline-first or geo-distributed updates, and coordination latency is unacceptable. Serializable transactions when: you have multi-key invariants or business rules that can't be captured by a merge function.*
+| Config | R | W | R+W>N? | Behavior |
+|---|---|---|---|---|
+| Strong-ish | 2 | 2 | 4 > 3 yes | Read set always overlaps latest acked write |
+| Fast writes | 1 | 3 | yes | Fast reads, writes fail if any replica down |
+| Fast reads/writes | 1 | 1 | 2 > 3 no | Stale reads possible (eventual) |
 
-4. **"What is the risk of using Last Write Wins in Cassandra?"**
-   *Physical clock skew between nodes. A write from a node with a fast clock can have a higher timestamp than a causally later write from a node with a slow clock, causing the newer write to be silently discarded. For critical data, use conditional writes (`IF` conditions) or model your data to avoid concurrent writes to the same key.*
+Latency intuition: with replica latencies 2, 5 and 40 ms (the third cross-region), W=2 completes in 5 ms (second-fastest), W=3 in 40 ms.
 
-5. **"Explain PACELC and why it's more useful than CAP for designing real systems."**
-   *CAP only considers behavior during a partition (rare). PACELC also captures the latency-vs-consistency trade-off during normal operation (constant). For most systems, the partition scenario is a disaster-recovery concern; the latency/consistency trade-off is a daily architectural decision that directly affects user experience.*
+### Trace: vector clocks
 
----
+1. Client writes cart `{milk}` at node A: clock `{A:1}`.
+2. Replicated to B. Partition occurs.
+3. At A, user adds eggs: `{A:2}` content `{milk, eggs}`. At B, another device adds bread: `{A:1, B:1}` content `{milk, bread}`.
+4. Heal: `{A:2}` vs `{A:1,B:1}`: A's B-counter is 0 < 1 and B's A-counter is 1 < 2, so neither dominates. Concurrent siblings.
+5. Application unions: `{milk, eggs, bread}` with clock `{A:2,B:1}`, which dominates both. With LWW instead, one item would silently vanish.
 
-## Applied In
+### Trace: LWW clock-skew loss
 
-This concept is used by **9 problems** in this repo — a representative selection:
+Node X (clock +5 ms fast) writes `email=old` at real time t=100 and stamps 105. Node Y (accurate) writes `email=new` at real time t=102, stamped 102. Merge picks 105: the causally later `new` is discarded.
 
-**High-Level Design**
+## 4. Minimal Code / Config / Execution Pattern
 
-- [Design a Distributed Key-Value Store](../../05-hld-problems/01-easy/key-value-store.md)
-- [Design WhatsApp (Real-Time Messaging)](../../05-hld-problems/02-medium/whatsapp.md)
-- [Design a Chat System (Slack)](../../05-hld-problems/03-hard/chat-system.md)
-- [Design a Distributed Cache](../../05-hld-problems/03-hard/distributed-cache.md)
-- [Design a Distributed Message Queue (Kafka)](../../05-hld-problems/03-hard/distributed-message-queue.md)
-- [Design Dropbox File Sync](../../05-hld-problems/03-hard/dropbox-sync.md)
-- [Design GitHub (Code Repository Hosting)](../../05-hld-problems/03-hard/github-code-repo.md)
-- [Design Google Drive](../../05-hld-problems/03-hard/google-drive.md)
-- …and 1 more
+```python
+from collections import defaultdict
 
+def dominates(a: dict, b: dict) -> bool:
+    keys = set(a) | set(b)
+    return all(a.get(k, 0) >= b.get(k, 0) for k in keys)
+
+def compare(a: dict, b: dict) -> str:
+    if a == b: return "equal"
+    if dominates(a, b): return "a_newer"
+    if dominates(b, a): return "b_newer"
+    return "concurrent"
+
+class GCounter:
+    def __init__(self, node: str):
+        self.node, self.counts = node, defaultdict(int)
+    def incr(self, n: int = 1):
+        self.counts[self.node] += n
+    def value(self) -> int:
+        return sum(self.counts.values())
+    def merge(self, other: "GCounter"):
+        for k, v in other.counts.items():
+            self.counts[k] = max(self.counts[k], v)
+
+class ORSet:
+    def __init__(self):
+        self.adds, self.removes = set(), set()   # (element, unique_tag)
+    def add(self, e, tag): self.adds.add((e, tag))
+    def remove(self, e):
+        self.removes |= {p for p in self.adds if p[0] == e}
+    def elements(self):
+        return {e for e, t in self.adds - self.removes}
+    def merge(self, o):
+        self.adds |= o.adds; self.removes |= o.removes
+```
+
+Read-your-writes via a version token (conceptual HTTP contract):
+
+```text
+PUT /profile            -> 200, header: X-Write-Token: lsn=0/3A1F0C8
+GET /profile            header: X-Min-Token: lsn=0/3A1F0C8
+  replica serves only if applied_lsn >= token, else proxies to primary
+```
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Silent overwrite (LWW) | Newer update vanishes | Clock skew picks wrong "latest" | Conditional writes, vector clocks, logical timestamps, avoid concurrent writes per key |
+| Stale read after write | Own comment missing | Read hits lagging replica | RYW via primary-after-write window or LSN token |
+| Disappearing data on refresh | Item shows, then not | Reads bounce between replicas | Sticky replica / monotonic reads |
+| Reply before question | Causality violation | Eventual consistency across partitions | Causal consistency, dependency tracking |
+| Split-brain | Divergent writes after partition | Both sides keep accepting writes | Majority quorum, fencing tokens |
+| Zombie leader write | Old lock holder corrupts data | GC pause or partition, lock expired | Fencing tokens checked by storage |
+| Sibling explosion | Reads return many versions | Vector-clock conflicts never merged | Merge on read and write back; prefer CRDTs |
+| Over-strong consistency | High tail latency, cross-region writes 100+ ms | Linearizable everywhere | Reserve strong models for money, locks, scarce inventory |
+
+**What breaks first in practice** is read-your-writes: replication lag of tens to hundreds of milliseconds is enough for a user to see their own change missing, and it generates the most support tickets. Second is trusting wall-clock timestamps for conflict resolution.
+
+## 6. Interview Angles
+
+**[Easy] Difference between linearizability and serializability?**
+Linearizability concerns a single object and requires operations to respect real-time order: a completed write is visible to every later read. Serializability concerns multi-object transactions and only requires the outcome to equal some serial order, without regard to wall time. Strict serializability combines both and is what Spanner offers.
+
+**Cross-questions to expect:** Which one does CAP's "C" mean? (Linearizability.) Can a serializable DB serve stale reads? (Yes, from an older snapshot.)
+
+**Trap:** Treating "ACID consistency" and CAP consistency as the same thing.
+
+**[Medium] A user posts a comment and refreshes; sometimes it is missing. What is violated and how do you fix it?**
+Read-your-writes. Route that user's reads to the primary for a short window after a write (session cookie or timestamp), or attach a write token (LSN) and have replicas serve only once they have applied it, otherwise proxy to the primary. Also pin sessions to a replica to keep reads monotonic.
+
+**Cross-questions to expect:** What about multi-device users? (Token must be per user, not per session.) What does it cost? (Extra primary load.)
+
+**Trap:** Proposing synchronous replication to all replicas for everything, which destroys availability and latency.
+
+**[Hard] CRDT vs serializable transaction, and what is wrong with LWW in Cassandra?**
+CRDTs fit when merge semantics are well defined (counters, sets), updates are geo-distributed or offline, and coordination latency is unacceptable; replicas converge without coordination. Serializable transactions are needed for multi-key invariants a merge function cannot express. LWW silently discards the causally newer write when node clocks skew, so for critical data use lightweight transactions (`IF` conditions), logical clocks, or schema that avoids concurrent writes to one key.
+
+**Cross-questions to expect:** How does an OR-Set handle add-then-remove concurrently? (Remove only tombstones observed tags, so a concurrent add survives.) Explain PACELC and why it beats CAP. (Captures the constant latency-vs-consistency trade-off, not just rare partitions.)
+
+**Trap:** Claiming CRDTs give you strong consistency; they give strong eventual consistency.
+
+## 7. Takeaways & Connections
+
+- Name the exact model; pay for linearizability only where wrong answers cost money.
+- RYW and monotonic reads solve most user-visible anomalies cheaply with sticky routing or version tokens.
+- Prefer logical clocks, vector clocks or CRDTs to wall-clock LWW for anything that matters.
+- Majority quorums plus fencing tokens prevent split-brain; the protocols are in [consensus algorithms](02-consensus-algorithms.md).
+- PACELC is the everyday lens: latency vs consistency when nothing is broken.
+
+Related: [Change data capture](03-change-data-capture.md), [Distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [Key-value store](../../05-hld-problems/01-easy/key-value-store.md), [WhatsApp](../../05-hld-problems/02-medium/whatsapp.md), [Chat system](../../05-hld-problems/03-hard/chat-system.md), [Distributed cache](../../05-hld-problems/03-hard/distributed-cache.md), [Distributed message queue](../../05-hld-problems/03-hard/distributed-message-queue.md), [Dropbox sync](../../05-hld-problems/03-hard/dropbox-sync.md), [Google Drive](../../05-hld-problems/03-hard/google-drive.md).

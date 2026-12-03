@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Binary Tree Overview"
+subtopic: "Data_Structures/5. Binary Tree"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Binary Tree Overview
 
 A specialized tree where each node has at most two children (left and right).

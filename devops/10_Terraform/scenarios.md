@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Terraform"
+subtopic: "Scenarios"
+status: unread
+---
 # Production Scenarios & Troubleshooting Drills (Senior Level)
 
 ```
@@ -142,7 +148,7 @@ module "vpc" {
 
 **Fix for module publishers**:
 - Follow semantic versioning strictly: breaking interface changes MUST be a major version bump
-- Maintain a `CHANGELOG.md` with migration guides between major versions
+- Maintain a release changelog with migration guides between major versions
 - Test the module against all published major interface versions in CI before releasing
 
 **Migration pattern for callers**:

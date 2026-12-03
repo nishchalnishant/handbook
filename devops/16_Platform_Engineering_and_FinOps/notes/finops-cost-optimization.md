@@ -1,4 +1,7 @@
 ---
+module: "Platform Engineering & FinOps"
+topic: "Cloud FinOps & Cost Optimization"
+status: "unread"
 description: Cloud FinOps, cost allocation, rightsizing, Kubernetes cost management, and unit economics for senior engineers.
 ---
 

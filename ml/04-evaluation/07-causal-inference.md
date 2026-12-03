@@ -5,28 +5,32 @@ subtopic: Observational Causal Inference
 status: unread
 tags: [causal-inference, confounding, propensity, did, rdd, iv, experimentation]
 prerequisites: [probability, statistics, ab-testing]
+difficulty: "intermediate"
 ---
+
 # Causal Inference When You Can't Randomize
+
+## 1. The Problem & Intuition
 
 > **Related:** [A/B Testing & Experimentation](06-ab-testing-experimentation.md) is the randomized case — when assignment is under your control. This file is the *observational* case: estimating an effect from data where treatment was **not** randomly assigned. For the rapid-fire version of the study-design taxonomy see [Canonical Stats §3](../01-math-foundations/05-canonical-stats-questions.md).
 
 ```mermaid
 flowchart TD
     A[Question: did X cause Y?] --> B{Can you randomize\nassignment?}
-    B -->|Yes| C[RCT / A/B test\ngold standard]
+    B -->|Yes| C["RCT / A/B test\ngold standard"]
     B -->|No| D{Is there a\nrunning variable\nwith a cutoff?}
     D -->|Yes| E[Regression Discontinuity]
     D -->|No| F{A staggered rollout\nover time + a\ncontrol group?}
     F -->|Yes| G[Difference-in-Differences]
     F -->|No| H{A valid\ninstrument Z?}
     H -->|Yes| I[Instrumental Variables]
-    H -->|No| J[Adjust for measured\nconfounders:\nPSM / IPW / doubly-robust]
-    J --> K[Effect is only as\ncredible as\n'no unmeasured confounders']
+    H -->|No| J["Adjust for measured\nconfounders:\nPSM / IPW / doubly-robust"]
+    J --> K["Effect is only as\ncredible as\n'no unmeasured confounders'"]
 ```
 
 ---
 
-## Why This Is a Round-3 Question
+### Why This Is a Round-3 Question
 
 The A/B file answers "did it work?" when you *ran the experiment*. The harder, more realistic version — the one that separates a senior candidate — is: **"we shipped it, but we couldn't randomize. Did it actually work?"**
 
@@ -40,7 +44,9 @@ In all of these, a naive before/after or treated-vs-untreated comparison is **co
 
 ---
 
-## The Core Object: the Confounder
+## 2. First-Principles Mechanics
+
+### The Core Object: the Confounder
 
 A **confounder** is a variable that causes both the treatment and the outcome. It creates a spurious association that has nothing to do with the treatment's actual effect.
 
@@ -63,7 +69,7 @@ Two things the DAG makes obvious that regression instinct gets wrong:
 
 ---
 
-## The Estimand: ATE vs. ATT
+### The Estimand: ATE vs. ATT
 
 Be precise about *what effect* you're estimating. With potential outcomes $Y(1)$ (outcome if treated) and $Y(0)$ (if not), the individual effect $Y_i(1)-Y_i(0)$ is never observed — you only ever see one. So we target averages:
 
@@ -74,7 +80,7 @@ They differ when the effect is heterogeneous and the treated are not a random sl
 
 ---
 
-## Method 1 — Propensity Scores (PSM, IPW, Doubly Robust)
+### Method 1 — Propensity Scores (PSM, IPW, Doubly Robust)
 
 **When:** you believe you've measured the confounders, and treatment was not randomized. This is the workhorse for observational data with rich covariates.
 
@@ -100,7 +106,7 @@ It's **consistent if *either* the propensity model *or* the outcome model is cor
 
 ---
 
-## Method 2 — Difference-in-Differences (DiD)
+### Method 2 — Difference-in-Differences (DiD)
 
 **When:** treatment turned on at a known time for one group but not another (a staggered or regional rollout), and you have data from **before and after** for both.
 
@@ -121,7 +127,7 @@ Naive "EU went up \$12" overstates it — the US rose \$6 with no treatment (a m
 
 ---
 
-## Method 3 — Regression Discontinuity (RDD)
+### Method 3 — Regression Discontinuity (RDD)
 
 **When:** treatment is assigned by a **threshold on a continuous running variable** — a credit score cutoff for loan approval, a test score for a scholarship, a spend threshold for a loyalty tier.
 
@@ -133,7 +139,7 @@ $$\text{effect} = \lim_{x\downarrow c}\mathbb{E}[Y\mid X=x] - \lim_{x\uparrow c}
 
 ---
 
-## Method 4 — Instrumental Variables (IV)
+### Method 4 — Instrumental Variables (IV)
 
 **When:** you suspect **unmeasured** confounding — the one case adjustment can't fix — but you have an **instrument** $Z$.
 
@@ -148,7 +154,7 @@ $Z$ injects exogenous variation into $T$ that is unrelated to the confounders; t
 
 ---
 
-## Choosing, in One Table
+### Choosing, in One Table
 
 | Method | Needs | Fixes | Assumption you defend | Effect |
 |---|---|---|---|---|
@@ -162,7 +168,37 @@ The ordering top-to-bottom is roughly strongest-to-weakest identification. Reach
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+Baseline conversion is $0.10$. You want to detect a lift to $0.11$ ($\Delta = 0.01$) at $\alpha = 0.05$ ($z_{\alpha/2} = 1.96$) and 80% power ($z_{\beta} = 0.84$). With $\bar p = 0.105$,
+
+$$n \approx \frac{2(1.96+0.84)^2 \cdot 0.105 \cdot 0.895}{0.01^2} \approx 14700$$
+
+per arm. A one-week test at 1,000 eligible users per day needs about 30 days, not a weekend.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import math
+
+def log_loss(y: int, p: float) -> float:
+    p = min(max(p, 1e-8), 1 - 1e-8)
+    return -(y * math.log(p) + (1 - y) * math.log(1 - p))
+
+print(round(log_loss(1, 0.8), 4))
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
 
 ### Q: "We launched a feature to all users at once — no control group. How do you tell if it worked?" [Hard]
 
@@ -193,15 +229,7 @@ It can work *if* the model is correctly specified and you include exactly the ri
 
 ---
 
-## Connections
-
-- **The randomized counterpart:** [06-ab-testing-experimentation.md](06-ab-testing-experimentation.md) — when you *can* assign treatment (SRM, CUPED, switchback, interleaving).
-- **Rapid-fire study-design taxonomy:** [../01-math-foundations/05-canonical-stats-questions.md](../01-math-foundations/05-canonical-stats-questions.md) §3 (Causal Study Design) and §2 (Simpson's paradox — confounding in one line).
-- **Bandits vs. experiments:** [../09-reinforcement-learning/02-bandits-and-exploration.md](../09-reinforcement-learning/02-bandits-and-exploration.md) — the adaptive-assignment alternative to a fixed A/B split.
-
----
-
-## Flashcards
+### Flashcards
 
 **What is a confounder, and what makes it different from a mediator or a collider?** #flashcard
 A confounder causes *both* treatment and outcome, opening a back-door path that creates spurious association — you must adjust for it. A mediator lies *on* the causal path (T→M→Y); adjusting for it removes part of the real effect. A collider is caused by both T and Y; adjusting for it *creates* bias. Only confounders should be controlled.
@@ -220,3 +248,13 @@ When you suspect *unmeasured* confounding — the case adjustment can't fix. An 
 
 **Someone couldn't randomize and compared adopters to non-adopters directly. What's wrong?** #flashcard
 Selection bias: adopters self-select and differ systematically (intent, engagement) from non-adopters, so the gap mixes the treatment effect with those differences. You need DiD, RDD, IV, or propensity adjustment — and even the last only works if the confounders are all measured.
+
+## 7. Takeaways & Connections
+
+### Connections
+
+- **The randomized counterpart:** [06-ab-testing-experimentation.md](06-ab-testing-experimentation.md) — when you *can* assign treatment (SRM, CUPED, switchback, interleaving).
+- **Rapid-fire study-design taxonomy:** [../01-math-foundations/05-canonical-stats-questions.md](../01-math-foundations/05-canonical-stats-questions.md) §3 (Causal Study Design) and §2 (Simpson's paradox — confounding in one line).
+- **Bandits vs. experiments:** [../09-reinforcement-learning/02-bandits-and-exploration.md](../09-reinforcement-learning/02-bandits-and-exploration.md) — the adaptive-assignment alternative to a fixed A/B split.
+
+---

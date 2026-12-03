@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "pub-sub", "messaging", "observer", "strategy"]
+status: "unread"
+---
+
+# Design a Pub-Sub Messaging System
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,14 +21,6 @@
 >
 > **Key takeaway:** Keep it simple initially: implement an in-memory "Push" based system. If asked for high throughput, introduce a `BlockingQueue` per topic, where a worker thread reads from the queue and pushes to the subscribers asynchronously.
 
-
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, pub-sub, messaging, observer, strategy]
----
-# Design a Pub-Sub Messaging System
 
 > **Difficulty**: Hard  
 > **Asked at**: Amazon, Google, Meta  

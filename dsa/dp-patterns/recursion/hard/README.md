@@ -1,3 +1,12 @@
+---
+module: "dp-patterns"
+topic: "Hard Recursion Problems - Detailed Guide"
+subtopic: "recursion/hard"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 # Hard Recursion Problems - Detailed Guide
 
 Hard recursion problems typically involve complex constraints, optimizing search spaces (pruning), or handling multiple recursive branches with memoization.

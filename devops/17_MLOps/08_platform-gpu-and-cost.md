@@ -1,98 +1,124 @@
-# 08 — Platform, GPU Scheduling, aur Cost 💰
+---
+module: "17 — MLOps"
+topic: "Platform, GPU Scheduling, and Cost"
+subtopic: "Kubernetes GPU device plugin, taints/tolerations, Karpenter scale-to-zero, Spot checkpointing, MIG & parallelism"
+prerequisites: ["07_monitoring-and-drift.md"]
+difficulty: "advanced"
+tags: ["mlops", "kubernetes", "gpu", "karpenter", "spot-instances", "finops", "mig"]
+status: "unread"
+---
 
-Files 01–07 assume hain. Is file mein tera existing Kubernetes/Terraform/cost-optimization expertise almost directly transfer hota hai — main naya variable bas GPU hai.
+# 08 — Platform, GPU Scheduling, and Cost
 
-## GPUs kyun, aur yeh ek scheduling problem kyun hai
+Running ML workloads on Kubernetes reuses 90% of standard cluster engineering — nodes, autoscalers, Spot pools, and bin-packing — with one costly wrinkle: GPUs cost 10–50x more per hour than general-purpose CPUs and often hit regional cloud quotas before budget limits.
 
-Training (aur large models serve karna) mein massive matrix multiplication hota hai, jo GPUs CPUs se kahin zyada fast karte hain. GPUs per-hour CPU instances se 10-50x zyada mehenge bhi hote hain, aksar scarce hote hain (cloud quota limits), aur idle GPU time pure waste hai. Isi wajah se "GPU scheduling" platform engineering ke andar apni khud ki specialty ban jaati hai.
+```mermaid
+flowchart TD
+    JOB["Training Pod (requests nvidia.com/gpu: 1 + toleration)"] -->|"Pending"| KARP["Karpenter / Cluster Autoscaler"]
+    KARP -->|"Provisions Spot GPU Instance"| POOL["Tainted GPU Node Pool (nvidia.com/gpu=true:NoSchedule)"]
+    POOL -->|"NVIDIA Device Plugin exposes GPU"| RUN["Trainer Runs + Checkpoints Every 500 Steps"]
+    RUN -->|"Preemption Signal or Completion"| S3["Object Storage Checkpoint (S3 / GCS)"]
+    POOL -->|"Idle TTL Expired"| ZERO["Scale Pool Back to Zero"]
+```
 
-## Kubernetes pe GPU workloads chalana
+## 1. The Problem & Intuition
 
-Taints, tolerations, aur node affinity tujhe already pata hai — ML mein exactly yahin use hote hain:
+Unconstrained Kubernetes clusters treat expensive GPU VMs like ordinary CPU capacity: a stray log collector or stateless web pod slips onto a `USD 4/hr` GPU node unless prevented, or an idle dev notebook keeps an `8xA100` instance pinned at `USD 30+/hr` all weekend (`USD 5,000+` wasted before Monday standup). Platform teams control AI compute burn through four mechanisms: **isolation**, **autoscaling to zero**, **interruptible checkpointed training**, and **fractional GPU sharing**.
+
+## 2. First-Principles Mechanics
+
+### Kubernetes GPU Scheduling Building Blocks
+
+- **NVIDIA Device Plugin (DaemonSet):** Probes physical PCIe/NVLink GPUs on each node and advertises `nvidia.com/gpu` as an extended resource to `kube-scheduler` (strictly integer counts unless fractional tooling is installed).
+- **Taints & Tolerations:** GPU node pools carry `nvidia.com/gpu=true:NoSchedule` so ordinary pods cannot consume precious GPU hosts; only pods declaring matching `tolerations` + `nvidia.com/gpu` limits schedule there.
+- **Scale-to-Zero Autoscaling (`Karpenter` / `Cluster Autoscaler`):** Provisions GPU instances dynamically when training jobs enter `Pending` and terminates them cleanly within minutes of completion (`ttlAfterEmpty`).
+
+### Training vs. Inference Compute Rules
+
+- **Spot / Preemptible Training with Checkpointing:** Batch training tolerates interruption cleanly if weights and optimizer state flush periodically (`every N steps`) to S3/GCS. Spot discounts cut compute spend by **60–90%**.
+- **Stable On-Demand / Savings-Plan Inference:** Latency-sensitive serving pods belong on non-Spot instances (or multi-family Spot + On-Demand fallback) because preemptions drop live HTTP connections during cold starts.
+- **NVIDIA MIG (Multi-Instance GPU):** Hardware partitions one physical `80 GB` A100 into up to `7` fault- and memory-isolated slices (`1g.10gb`, `3g.40gb`), packing multiple small models cleanly without cross-tenant interference. Unlike software time-slicing, MIG isolates memory bandwidth and L2 cache deterministically.
+
+### Distributed Training Parallelism (Operational Framing)
+
+When models or batches exceed single-GPU HBM (`80 GB` H100/A100), clusters combine:
+- **Data Parallelism (DDP):** Each GPU holds a full model replica on a shard of the batch and synchronizes gradients over NVLink/InfiniBand.
+- **Model / Tensor Parallelism & FSDP / DeepSpeed ZeRO:** Shards model parameters, gradients, and optimizer states across GPUs when weights alone exceed one device's VRAM. Standard `10 Gbps` Ethernet bottlenecks gradient `all-reduce`; clusters above single-node scale rely on **NVLink** intra-node and **InfiniBand / RoCE** inter-node (`400+ Gbps`). See [GPU Hardware & Parallelism](../../ai-engineering/11-inference-serving-and-ai-infra/05-gpu-hardware-interconnects-and-parallelism.md) for full interconnect physics.
+
+## 3. Worked Numerical / Trace Example
+
+Compute exact **training cost savings vs checkpoint overhead** for a `24-GPU-hour` fine-tuning job (`4 x A10G` node at `USD 4.00/hr` on-demand vs `USD 1.35/hr` Spot):
+- **On-Demand continuous run (6 hours):** $6 \times 4.00 = \mathbf{\text{USD } 24.00}$.
+- **Spot run with 30-minute S3 checkpoints (`1.5 min` save time every 30 min = `5%` overhead) and 2 random preemptions (losing average `15 min` = `0.5h` rework total):**
+  - Total runtime: $6 \times 1.05 + 0.5 = 6.8\text{ hours}$.
+  - Spot cost: $6.8 \times 1.35 = \mathbf{\text{USD } 9.18}$ (**62% cost savings**, zero manual babysitting!).
+
+## 4. Minimal Code / Config Pattern
+
+Kubernetes GPU Job toleration + Spot targeting (`Node` pool tainted `nvidia.com/gpu=true:NoSchedule`):
 
 ```yaml
-# GPU node pool: tainted hai taaki sirf GPU-requesting pods yahan land karein
-apiVersion: v1
-kind: Node
-metadata:
-  labels:
-    accelerator: nvidia-a100
-spec:
-  taints:
-    - key: "nvidia.com/gpu"
-      value: "true"
-      effect: "NoSchedule"
----
-# Training job: taint ko tolerate karta hai, GPU resource request karta hai
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: train-churn-model
+  namespace: ml-training
 spec:
+  backoffLimit: 4   # Resume cleanly from last S3 checkpoint after Spot preemption
   template:
     spec:
+      restartPolicy: OnFailure
       tolerations:
         - key: "nvidia.com/gpu"
           operator: "Exists"
           effect: "NoSchedule"
+      nodeSelector:
+        karpenter.sh/capacity-type: spot
+        accelerator: nvidia-a10g
       containers:
         - name: trainer
-          image: my-training-image:v3
+          image: registry.internal/ml/trainer:v3.2
           resources:
             limits:
-              nvidia.com/gpu: 1
+              nvidia.com/gpu: "1"
 ```
 
-**NVIDIA device plugin** Kubernetes ke liye hi `nvidia.com/gpu` ko ek schedulable resource banata hai — iske bina, Kubernetes ko GPUs ka concept hi nahi hota, bilkul waisa jaise bina CSI driver ke usse disk ka concept nahi hota.
-
-## GPU nodes autoscale karna
-
-**Karpenter** (ya cluster autoscaler) GPU nodes on-demand provision karta hai jab koi training job ek maangta hai, aur idle hone pe unhe wapas zero tak scale kar deta hai — critical hai kyunki GPU nodes unused chalate rehna bahut mehenga hai. Yeh wahi "idle hone pe zero tak scale karo" pattern hai jo tu kisi bhi expensive, bursty workload pe apply karega, bas galat hone ka cost-per-hour yahan bahut zyada hai.
-
-## Training ke liye Spot instances
-
-Training jobs usually fault-tolerant hote hain ek aise tareeke se jo normal production services nahi hote — agar training job beech mein kill ho jaaye, tu bas resume kar sakta hai, agar checkpoint kar rakha ho.
-
-- **Checkpointing**: har N training steps pe model state S3/GCS mein save karo. Agar job (ya jis Spot instance pe woh chal rahi thi) kill ho jaaye, agla run scratch se shuru hone ke bajaye last checkpoint se resume hota hai.
-- Isi se **Spot/Preemptible instances** training ke liye perfect fit ban jaate hain (on-demand se 60-90% sasta) — wahi risk-tolerance calculus jo tu kisi bhi interruptible batch workload ke liye use karega, bas ab GPUs pe apply ho raha hai jahan savings absolute dollars mein bade hote hain.
+Checkpointing pseudocode inside training loop (`ast.parse`-clean):
 
 ```python
-# conceptual checkpointing ek training loop mein
-for step, batch in enumerate(training_data):
-    train_step(model, batch)
-    if step % 500 == 0:
-        save_checkpoint(model, f"s3://checkpoints/run-42/step-{step}")
+def train_with_checkpoints(loader, model, save_fn, resume_step: int = 0) -> None:
+    for step, batch in enumerate(loader):
+        if step < resume_step:
+            continue
+        loss = model.train_step(batch)
+        if step > 0 and step % 500 == 0:
+            save_fn(step, loss, f"s3://ml-checkpoints/run-42/step-{step}.pt")
 ```
 
-Inference/serving, iske ulta, usually stable (non-Spot) capacity pe rehna chahiye, kyunki ek interrupted serving pod ka matlab hai dropped user-facing requests — bilkul wahi logic jo kisi bhi latency-sensitive production service ke liye hota hai.
+## 5. Failure Modes, Edge Cases & Reality
 
-## Distributed training (vocabulary jaan, internals nahi)
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **GPU Pods stuck forever in `Pending`** | Autoscaler fails or pods sit `0/1 nvidia.com/gpu` | Missing **NVIDIA Device Plugin**, missing toleration, or hit regional cloud vCPU/GPU quota | Check `kubectl describe pod`, device-plugin DaemonSet, and cloud GPU service quotas |
+| **GPU underutilization on small models** | `nvidia-smi` reports 8% SM util, 4 GB VRAM used on 80 GB card | Whole GPU allocated exclusively to small inference server | Partition hardware via **NVIDIA MIG** or move small tabular models to CPU pods |
+| **Multi-node distributed train crawls** | Scaling 1 $\to$ 4 nodes yields 1.2x speedup instead of 3.5x | Training saturated low-bandwidth Ethernet during `all-reduce` | Require EFA / InfiniBand / RoCE GPU instance families and NCCL tuning |
+| **Orphaned dev Jupyter pods burning GPUs** | Monthly bill shows steady 24/7 GPU spend | Engineers keep interactive GPU notebooks open overnight | Enforce idle notebook culling hooks + scale-to-zero Karpenter TTL |
 
-Jo models ek GPU pe fit nahi hote, unki training multiple GPUs/machines mein split hoti hai:
+*What breaks first in practice:* Regional cloud **GPU vCPU quotas** — autoscalers request fresh A100/H100 instances cleanly, only to get rejected synchronously by the cloud API because the account limit was never pre-approved.
 
-- **Data parallelism**: har GPU model ki poori copy rakhta hai, data ka alag slice process karta hai, gradients GPUs ke across sync/average hote hain.
-- **Model/tensor parallelism**: model khud itna bada hai ki ek GPU pe fit nahi hota, toh alag *layers ya tensor shards* alag GPUs pe rehte hain.
-- **PyTorch FSDP** / **DeepSpeed ZeRO**: frameworks jo model parameters, gradients, aur optimizer state ko GPUs ke across shard karte hain taaki bahut bade models bina ek giant GPU ke trainable ho sakein.
-- **InfiniBand networking**: high-bandwidth, low-latency networking GPUs ke beech, zaroori hai kyunki distributed training constantly bahut saara data machines ke beech sync karti hai — normal Ethernet scale pe bottleneck ban jaata hai.
+## 6. Interview Angles
 
-Inhe implement karna zaroori nahi — bas naam pehchaan, aur *kyun* exist karte hain woh jaan: ek GPU ki memory limited hoti hai (e.g., 80GB), aur bade models (ya bade batch sizes) simply fit nahi hote, isliye kaam split karna padta hai.
+- **[Easy]** Why do Kubernetes GPU node pools always pair `taints` with pod `tolerations` instead of relying only on `nodeSelector`?
+  - *Answer:* `nodeSelector` attracts pods *to* GPU nodes, whereas `taints` (`NoSchedule`) *repel* ordinary non-GPU workloads (web APIs, cron jobs, daemon utilities that don't tolerate GPUs) from accidentally occupying scarce, expensive GPU instances.
+- **[Medium]** Why are Spot/Preemptible instances ideal for model training yet dangerous as the sole pool for online serving?
+  - *Answer:* Training jobs persist intermediate checkpoints to object storage so a 2-minute interruption merely re-runs minutes of batch work at a 60–90% discount. Online inference has live millisecond SLAs and large multi-GB model cold-start times, so abrupt terminations drop customer requests.
+- **[Hard]** A training pod stays `Pending` indefinitely on EKS with Karpenter configured. Walk through your exact troubleshooting order.
+  - *Answer:* (1) `kubectl describe pod` to separate insufficient resources vs taint/affinity mismatch vs PVC zone pinning; (2) check Karpenter controller logs for **EC2 quota exhaustion** or Spot stockouts across AZs; (3) verify whether existing GPU nodes show `nvidia.com/gpu` in `Allocatable` (`NVIDIA Device Plugin` DaemonSet crash or incompatible AMI); (4) confirm `nvidia.com/gpu` requests/limits specify integer counts (Kubernetes forbids `0.5` native GPU without MIG/time-slicing).
+- **Cross-questions to expect:** Compare NVIDIA MIG vs GPU time-slicing (isolation vs oversubscription). How does Spot checkpoint frequency balance S3 write overhead against preemption rework?
+- **Trap:** Requesting fractional CPU-style GPU limits (`nvidia.com/gpu: 500m`) on standard Kubernetes nodes, which fails validation because Kubernetes treats extended device-plugin resources as indivisible integers unless partitioned by MIG profiles.
 
-## Cost optimization — zyadatar familiar levers, bas GPUs pe applied
+## 7. Takeaways & Connections
 
-| Lever | Normal DevOps context | ML/GPU context |
-|---|---|---|
-| Right-sizing | CPU/memory over-provision mat kar | Chhote model ke liye A100 mat maang jab T4 kaafi ho |
-| Spot/preemptible | Batch jobs, CI runners | Training jobs (checkpointing ke saath) |
-| Autoscaling to zero | Idle dev environments | Idle GPU node pools |
-| Off-peak pe batch work schedule karna | Nightly batch ETL | Bade training runs off-peak cloud pricing windows ke liye scheduled |
-| Multi-tenancy | Nodes pe pods ko bin-pack karna | Ek GPU ko multiple chhote inference workloads mein share karna (e.g., NVIDIA MIG — Multi-Instance GPU, ek physical GPU ko isolated slices mein split karta hai) |
-| Model-level cost control | N/A | "Simple" queries ko chhote/sasta models pe route karo, bada mehenga model tabhi use karo jab zaroorat ho (file 09 dekho) |
-
-## Quick self-check ✅
-
-1. GPU node pools usually sirf labels ke bajaye taints aur tolerations kyun use karte hain?
-2. Spot instances training ke liye usually theek kyun hain lekin serving ke liye risky?
-3. Checkpointing konsi problem solve karta hai, aur yeh Spot instances ko training ke liye use karne layak kaise banata hai?
-4. GPU cost kam karne ka ek lever bata jiska direct DevOps-world equivalent hai, aur ek jo ML-specific hai.
-
-**Next:** [`09_llmops-and-genai.md`](09_llmops-and-genai.md) — upar ka sab kuch abhi bhi apply hota hai, plus large language models operate karne mein kya unique hai.
+- Protect GPU pools with **taints**, expose GPUs with the **NVIDIA Device Plugin**, and pair **Karpenter scale-to-zero** with **idle culling** so unused GPUs cost zero.
+- Use **Spot + frequent S3/GCS checkpoints** for fault-tolerant training; reserve **MIG** for isolated multi-tenant small-model serving.
+- **Next:** Extend this operational toolkit into generative AI in [09 — LLMOps & GenAI](09_llmops-and-genai.md), and inspect deeper serving physics in [AI Engineering Serving Economics](../../ai-engineering/11-inference-serving-and-ai-infra/07-serving-economics-and-capacity-planning.md).

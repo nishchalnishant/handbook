@@ -1,138 +1,170 @@
-> [!NOTE]
-> ** 5-Minute Summary**
->
-> **What this covers:** How the most popular open-source database in the world (MySQL with InnoDB) actually organizes data on a hard drive.
->
-> **Key topics:**
-> - **Clustered Index (The Main Phonebook):** In MySQL, the Table *is* the Index. The data isn't just lying around randomly; it is physically sorted on the hard drive by the Primary Key (e.g., User ID).
-> - **Secondary Indexes (The Back Index):** If you want to search by "Last Name," MySQL builds a tiny, separate index. But it doesn't point to the data; it points back to the Primary Key! (A two-step lookup).
-> - **Redo Log (The Crash Saver):** If the power goes out, the Redo log ensures you never lose a committed transaction.
-> - **Undo Log (The Time Machine):** If you make a mistake and type `ROLLBACK`, the Undo log remembers the old data so it can magically reverse your changes.
->
-> **Key takeaway:** Because MySQL physically sorts data by the Primary Key, queries that search by ID are unbelievably fast. Queries that search by anything else (like email) require an extra "hop" through the Secondary Index.
-
 ---
-module: 04-advanced-topics
-status: unread
-tags: [04-advanced-topics, system-design, internals, databases, sql]
----
-# MySQL Internals (InnoDB) - System Design Guide
-
-> This guide explains the internal storage engine of MySQL using simple analogies.
-
+module: "System Design / Advanced Topics"
+topic: "MySQL Internals (InnoDB)"
+subtopic: "Clustered index, secondary indexes, buffer pool, redo/undo logs, MVCC, gap locks, binlog replication"
+prerequisites: ["01-index-structures.md", "06-postgresql-internals.md"]
+difficulty: "advanced"
+tags: ["mysql", "innodb", "b-tree", "mvcc", "redo-log", "binlog", "internals"]
+status: "unread"
 ---
 
-## Why Should I Care?
+# MySQL Internals (InnoDB)
 
-Imagine a library where the books are just thrown onto shelves in the exact order they were purchased. To find a specific book, the librarian has to maintain a massive notebook (an Index) that says: "Harry Potter is on Shelf 4, Book 12."
+```mermaid
+flowchart LR
+    C["Client UPDATE"] --> BP["Buffer Pool (dirty page)"]
+    BP --> RL["Redo Log (fsync on commit)"]
+    BP --> UL["Undo Log (old version)"]
+    RL --> BL["Binlog (2PC with redo)"]
+    BP -.->|"checkpoint, lazy"| TS["Tablespace (B+Tree pages)"]
+    BL --> R["Replica"]
+```
 
-This is how PostgreSQL works (it's called a Heap).
+## 1. The Problem & Intuition
 
-**MySQL (using the InnoDB engine)** does something completely different.
-In MySQL, the librarian physically organizes the books on the shelves in perfect numerical order based on the `Book_ID`.
+A database must answer two conflicting demands. Reads by key must touch very few disk pages, and a commit must survive power loss without waiting for random page writes to a sorted structure. Writing every update straight into its final B+Tree position costs a random seek per commit. Keeping updates only in RAM loses them on a crash.
 
-This is called a **Clustered Index**. The Index and the Data are the exact same thing!
-In MySQL, if you ask for `User_ID = 500`, it doesn't look at a notebook and then walk to the shelf. It just walks straight to the `500` section of the shelf and hands you the data.
+PostgreSQL answers with a heap: rows sit in insertion order, and every index (including the primary key) points at a physical tuple location. InnoDB, MySQL's default engine, makes a different bet. The table itself *is* the primary-key B+Tree, so `WHERE id = 500` walks the tree and lands on the row. The price is that every other index cannot point at a physical location (rows move when pages split), so it points at the primary key instead, and a lookup through it takes two tree traversals. Durability comes from a sequential redo log, and the data pages are written lazily.
 
----
+Most InnoDB interview questions reduce to this design: what the clustered index costs you, how commit avoids writing data pages, and how undo plus read views let readers skip locks.
 
-## Secondary Indexes (The Double Jump)
+## 2. First-Principles Mechanics
 
-If the books are physically sorted by `Book_ID`, what happens if a user wants to search by `Author_Name`?
+### Clustered index and secondary indexes
 
-You have to create a **Secondary Index**.
-> ** Analogy:** The librarian creates a tiny notebook just for Author Names.
-> You look up "Rowling, J.K." in the notebook.
-> Does the notebook tell you exactly where the book is on the shelf? **No.**
-> The notebook says: "Rowling, J.K. -> Book_ID 500".
+Leaf nodes of the primary-key B+Tree hold full rows, stored in 16KB pages by default. A table has exactly one clustered index. If you declare no primary key, InnoDB uses the first unique non-null index, or fabricates a hidden 6-byte row id. A **secondary index** stores `(indexed columns, primary key)` in its leaves. A lookup by secondary key finds the PK, then performs a second traversal of the clustered tree, called a bookmark lookup. A **covering index**, one that contains every column the query needs, skips the second hop.
 
-You then have to take `Book_ID 500` and walk to the main shelf to actually find the book.
-In MySQL, every Secondary Index query requires **Two Jumps**. First you search the Secondary Index to find the Primary Key. Then you search the Clustered Index (the main table) to find the actual data.
+Because the PK is copied into every secondary index entry, a fat PK (a 100-character string, a random UUID) multiplies index size, and random UUIDs also cause page splits as inserts land mid-tree. An auto-increment integer appends at the right edge of the tree and keeps pages dense.
 
-*(Pro-Tip: If you want MySQL to be fast, always make your Primary Keys short, like integers! If your Primary Key is a massive 100-character string, every single Secondary Index will be forced to store that massive string, wasting gigabytes of RAM).*
+### The write path: buffer pool, redo, checkpoint
 
----
+1. **Buffer pool.** The page is modified in RAM and becomes dirty. This is the most important memory structure; size it to roughly 70 to 80 percent of RAM on a dedicated host.
+2. **Redo log.** A physical description of the change is appended to the redo log and fsynced at commit. `innodb_flush_log_at_trx_commit=1` fsyncs on every commit (full durability); `2` writes to the OS cache each commit and fsyncs about once a second; `0` flushes about once a second from InnoDB itself.
+3. **Change buffer.** Secondary-index changes for pages not in the buffer pool are queued and merged later, avoiding a random read per insert.
+4. **Checkpoint.** Background threads flush dirty pages. The redo log is circular; if it fills before the checkpoint advances, commits stall. `innodb_redo_log_capacity` is a primary write-throughput lever.
 
-## ⏪ The Undo Log (The Time Machine)
+Commit durability comes from the redo fsync, not from writing the data page. After a crash, InnoDB replays the redo log from the last checkpoint.
 
-Imagine you start a Database Transaction. You update a user's bank balance from $100 to $50.
-Suddenly, the user's credit card is declined. You cancel the transaction (`ROLLBACK`).
+### Undo log, MVCC, and locking
 
-How does MySQL remember that the balance used to be $100?
-It uses the **Undo Log**.
-Before MySQL changes the $100 to $50, it writes "$100" into a secret Time Machine file. If you yell `ROLLBACK`, MySQL looks in the Time Machine, grabs the $100, and puts it back.
+Before changing a row, InnoDB writes its old version to the **undo log**. That serves `ROLLBACK` and also MVCC: each transaction receives a **read view**, a snapshot of which transaction ids are visible, and reconstructs older row versions by walking the undo chain. Readers take no row locks and writers do not block them. `REPEATABLE READ` (the default) takes the read view at the first read and reuses it; `READ COMMITTED` takes a fresh one per statement. An old open read view stops purge, so the undo history list grows. This differs from PostgreSQL, which keeps old versions in the heap and needs VACUUM.
 
-*(PostgreSQL doesn't need an Undo Log, because MVCC just keeps the old photocopy! MySQL InnoDB uses a hybrid approach, where the Undo Log actually helps power its version of MVCC).*
+Under `REPEATABLE READ`, locking reads and writes use **next-key locks** (a record lock plus a gap lock on the interval before it) to prevent phantoms. A `WHERE` on an unindexed column locks every row it scans. Two transactions that each take a gap lock and then insert into it deadlock; InnoDB detects the cycle, rolls one back with `ER_LOCK_DEADLOCK`, and the application must retry.
 
----
+### Redo log versus binlog
 
-## ⏩ The Redo Log (The Crash Saver)
-
-Writing data to the physical sorted B-Tree on the hard drive takes a long time.
-To make the database fast, MySQL just saves your updates in RAM, and says "Success!" to the user.
-But if the server loses power, the RAM is erased.
-
-To prevent data loss, MySQL uses a **Redo Log** (Exactly like PostgreSQL's WAL).
-Before saying "Success", it instantly scribbles the transaction at the very bottom of a raw text file (The Redo Log). If the power dies, MySQL reboots, reads the Redo Log, and re-applies all the changes to the RAM.
-
----
-
-## Interview Questions to Practice
-
-1. **"What is the difference between a Clustered Index and a Secondary Index in MySQL (InnoDB)?"**
-   *Answer:* A Clustered Index physically dictates how the rows of data are sorted and stored on the disk (usually by the Primary Key). There can only be one Clustered Index per table. A Secondary Index is a separate structure that stores the indexed column and a pointer back to the Primary Key.
-2. **"Why does a query using a Secondary Index in MySQL sometimes cause a performance hit?"**
-   *Answer:* Because it requires a "Double Lookup" (or a Bookmark Lookup). The database first traverses the Secondary Index B-Tree to find the Primary Key, and then must traverse the Clustered Index B-Tree to fetch the actual row data.
-3. **"What is the purpose of the Undo Log and the Redo Log in InnoDB?"**
-   *Answer:* The Undo Log stores previous versions of data before they were modified, enabling MVCC (non-blocking reads) and `ROLLBACK` capabilities (Atomicity). The Redo Log is an append-only file that records all modifications before they are flushed to disk, ensuring that committed transactions survive a power failure (Durability).
-
----
-
-# 🎯 SDE-3 Deep Dive
-
-The clustered-index / redo / undo story is the mechanism. Seniors get asked about **the buffer pool and how writes actually reach disk, MVCC + locking (gap locks / phantom prevention), and the replication format that all of the above feeds.**
-
-## The write path: buffer pool → redo → checkpoint (not "straight to disk")
-
-InnoDB never writes a row directly to its final B-Tree page on commit. The real path:
-
-1. **Buffer pool** (in-RAM cache of pages) — the modified page becomes a **dirty page** here. This is the single most important memory structure; size it to ~70–80% of RAM.
-2. **Redo log** — the *change* is appended to the redo log and fsync'd on commit (controlled by `innodb_flush_log_at_trx_commit`: `1` = fsync per commit (durable, ACID), `2`/`0` = weaker but faster).
-3. **Change buffer** — for *secondary-index* writes to pages not in the buffer pool, the change is buffered and merged later, avoiding a random read on every secondary-index insert.
-4. **Checkpointing** — a background thread flushes dirty pages to the tablespace over time. The redo log is **circular**; if it fills before checkpointing catches up, writes *stall*. Sizing the redo log (`innodb_redo_log_capacity`) is a classic write-throughput lever.
-
-The senior line: **commit durability comes from the redo fsync, not from writing the data page.** The data page is written lazily. This is why InnoDB survives crashes (redo replay) and why a too-small redo log throttles writes.
-
-## MVCC: read views, not read locks
-
-InnoDB reads don't block writes. Each transaction gets a **read view** (a snapshot of which transaction IDs are visible); to read a row it walks the **undo log chain** to reconstruct the version visible to its snapshot. Consequences:
-
-- **Isolation levels differ by *when* the read view is taken:** `REPEATABLE READ` (InnoDB default) takes one snapshot at first read and reuses it — so repeated reads are stable. `READ COMMITTED` takes a fresh snapshot per statement.
-- **Long-running transactions bloat the undo log** (history list length grows) because old versions can't be purged while any read view might still need them — a classic prod incident (idle-in-transaction connection pinning purge).
-
-## Locking: gap locks and phantom prevention — the InnoDB-specific gotcha
-
-Under `REPEATABLE READ`, InnoDB uses **next-key locks** (row lock + gap lock on the range before it) to prevent **phantoms**. This is why:
-
-- An `INSERT` can block on a range even where no row exists yet.
-- Two transactions each taking gap locks then inserting can **deadlock** — InnoDB detects the cycle and rolls one back (`ER_LOCK_DEADLOCK`); your app must retry.
-- Locking without an index escalates: a `WHERE` on a non-indexed column can lock **every row scanned**, not just matched rows — a subtle way to lock a whole table.
-
-## Binlog vs redo log — two different logs
-
-Interviewers probe this because people conflate them:
-
-| Log | Owner | Purpose | Format |
+| Log | Layer | Purpose | Shape |
 |---|---|---|---|
-| **Redo log** | InnoDB engine | Crash recovery (durability) | Physical (page changes), circular |
-| **Binlog** | MySQL server layer | **Replication** + point-in-time recovery | Logical events, append-only, retained |
+| Redo log | InnoDB engine | Crash recovery | Physical page changes, circular |
+| Undo log | InnoDB engine | Rollback and MVCC | Old row versions, purged when unneeded |
+| Binlog | MySQL server | Replication, point-in-time recovery | Logical events, append-only, retained |
 
-Replication ships the **binlog**, in one of three formats: **STATEMENT** (replays SQL — unsafe for non-deterministic funcs like `NOW()`/`UUID()`), **ROW** (ships actual row images — safe, larger, the default), **MIXED** (row when needed). The two logs are kept consistent by a **two-phase commit between InnoDB and the binlog** — a crash between the two would otherwise desync a replica.
+Replicas apply the binlog in one of three formats. `STATEMENT` replays SQL and diverges on `NOW()`, `UUID()`, or `RAND()`. `ROW` ships row images, is deterministic, and is the default. `MIXED` uses statements when safe. Redo and binlog are kept consistent by an internal two-phase commit (prepare redo, write binlog, commit redo). Without it, a crash between the two writes would leave the primary and its replicas disagreeing. For the general replication tradeoffs see [replication](../../02-building-blocks/03-data-partitioning/02-replication.md).
 
-## Interview probes you should survive
+## 3. Worked Numerical / Trace Example
 
-- *"Does COMMIT write my row to disk?"* → No — it fsyncs the redo log record; the data page is flushed lazily from the buffer pool at checkpoint. Durability rides on the redo log, not the data file.
-- *"Your write throughput plateaus and you see redo-log stalls — why?"* → Redo log is circular and too small; checkpointing can't keep up, so commits wait. Enlarge `innodb_redo_log_capacity` and buffer pool.
-- *"An INSERT deadlocked with no overlapping rows — how?"* → Gap/next-key locks under REPEATABLE READ lock ranges, not just rows; two txns holding gap locks then inserting form a cycle. Retry on deadlock; consider READ COMMITTED to drop gap locks.
-- *"Why is ROW-based binlog safer than STATEMENT?"* → STATEMENT replays SQL, so non-deterministic functions (`NOW()`, `RAND()`, `AUTO_INCREMENT` races) diverge on the replica. ROW ships the resulting row image, which is deterministic.
-- *"A long-idle transaction is bloating the DB — mechanism?"* → Its read view pins old row versions so undo/purge can't reclaim them; the undo history grows unbounded. Kill idle-in-transaction sessions; keep transactions short.
+### Tree height and secondary-index size
+
+An internal entry holds an 8-byte bigint key plus a 6-byte child pointer, 14 bytes. A 16KB page (16,384 bytes) holds about 16,384 / 14 = 1,170 entries. With 200-byte rows a leaf holds about 16,384 / 200 = 81, call it 80 rows.
+
+```text
+height 1 (root is leaf):        80 rows
+height 2:            1,170 * 80 =            93,600 rows
+height 3:        1,170^2 * 80 = 1,368,900 * 80 = 109,512,000 rows
+```
+
+About 110 million rows fit in a height-3 tree, so a PK point read is at most 3 page reads, and the root and level 2 are almost always in the buffer pool. A secondary lookup is two such traversals, around 6 page touches with the upper levels cached.
+
+Now a secondary index on a 30-byte email for 100 million rows (raw bytes, ignoring page overhead):
+
+```text
+PK = bigint (8B):     (30 + 8)   * 100M =  3.8 GB
+PK = 100-char string: (30 + 100) * 100M = 13.0 GB
+```
+
+Each additional secondary index multiplies that gap, and everything must also fit in the buffer pool to stay fast.
+
+### Trace: `UPDATE accounts SET bal = 50 WHERE id = 500` (was 100)
+
+```text
+1. Locate page for id=500 via clustered index; load into buffer pool if absent.
+2. Take row X-lock. Write undo record: (id=500, bal=100).
+3. Modify bal to 50 in the buffer pool page; page is now dirty.
+4. Append redo record for the page change; mark redo PREPARED.
+5. COMMIT: write binlog event (ROW image 100 -> 50), then fsync redo COMMIT.
+6. Return OK. The data page is still dirty in RAM.
+7. Later: checkpoint flushes the page. A concurrent reader with an older
+   read view follows the undo pointer and still sees bal = 100.
+8. Crash after step 5, before step 7: restart replays redo and the row is 50.
+```
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```sql
+CREATE TABLE accounts (
+  id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,  -- short, monotonic PK
+  email      VARCHAR(100)    NOT NULL,
+  bal        DECIMAL(12,2)   NOT NULL,
+  created_at DATETIME        NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_email (email),
+  KEY idx_created_bal (created_at, bal)   -- covering for the report below
+) ENGINE=InnoDB;
+
+-- Covered: reads only the secondary index, no bookmark lookup
+EXPLAIN SELECT created_at, bal FROM accounts WHERE created_at >= '2026-01-01';
+-- Extra: Using index
+
+-- Inspect locks and undo pressure
+SHOW ENGINE INNODB STATUS\G
+SELECT trx_id, trx_started FROM information_schema.innodb_trx ORDER BY trx_started;
+```
+
+```text
+# my.cnf essentials
+innodb_buffer_pool_size = 48G          # ~75% of a 64G host
+innodb_redo_log_capacity = 8G
+innodb_flush_log_at_trx_commit = 1     # durable
+sync_binlog = 1
+binlog_format = ROW
+transaction_isolation = REPEATABLE-READ   # READ-COMMITTED removes most gap locks
+```
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Redo stall | Write throughput plateaus, commits wait | Circular redo log full, checkpoint behind | Raise `innodb_redo_log_capacity` and buffer pool, check disk IOPS |
+| Undo bloat | History list length grows, disk grows | Long or idle-in-transaction read view blocks purge | Kill idle sessions, keep transactions short |
+| Gap-lock deadlock | `ER_LOCK_DEADLOCK` on inserts with no row overlap | Next-key locks under REPEATABLE READ | Retry, use READ COMMITTED, index the predicate |
+| Table-wide lock | Update blocks everything | `WHERE` on unindexed column locks all scanned rows | Add the index |
+| Bloated secondary indexes | Memory and disk much larger than expected | Wide or random PK copied into every index | Short monotonic PK |
+| Replica drift | Replica rows differ from primary | STATEMENT binlog with non-deterministic functions | Use ROW format |
+| Lost commit after crash | Acknowledged write missing | `flush_log_at_trx_commit` not 1 or `sync_binlog` not 1 | Set both to 1 where durability matters |
+
+What breaks first in practice is rarely the B+Tree. It is a long-running transaction that pins undo and holds locks, or a redo log sized for a smaller workload that makes commit latency spike under write bursts.
+
+## 6. Interview Angles
+
+**[Easy]** What is the difference between a clustered and a secondary index in InnoDB?
+The clustered index is the table: the PK B+Tree whose leaves hold full rows, one per table. A secondary index is a separate tree whose leaves hold the indexed columns plus the PK, so using it needs a second lookup into the clustered tree unless the index covers the query.
+**Cross-questions to expect:** What if there is no PK? Why prefer integer PKs? What is a covering index?
+**Trap:** Saying the secondary index stores a physical row address. It stores the PK, because rows move on page splits.
+
+**[Medium]** Does COMMIT write my row to disk?
+No. It fsyncs the redo log record (and the binlog under 2PC). The dirty page stays in the buffer pool and is flushed at checkpoint. Crash recovery replays redo. A too-small redo log throttles writes because checkpointing cannot keep up.
+**Cross-questions to expect:** What does `innodb_flush_log_at_trx_commit=2` risk? What is the change buffer? How do redo and binlog stay consistent?
+**Trap:** Confusing redo (engine, physical, circular) with binlog (server, logical, replication).
+
+**[Hard]** Two transactions insert different rows yet deadlock. How?
+Under REPEATABLE READ both took next-key/gap locks on the same index interval via a range `SELECT ... FOR UPDATE` or `UPDATE`. Gap locks do not conflict with each other, but each insert needs an insert-intention lock that conflicts with the other's gap lock, forming a cycle. InnoDB aborts one. Fix by retrying, narrowing the predicate with an index, or using READ COMMITTED, which drops most gap locking.
+**Cross-questions to expect:** Why do gap locks exist? Cost of READ COMMITTED for statement-based replication? How does a long transaction affect purge?
+**Trap:** Assuming deadlocks require overlapping rows.
+
+## 7. Takeaways & Connections
+
+- The table is the PK B+Tree: PK reads are one traversal, secondary reads are two unless covered. Keep PKs short and monotonic.
+- Durability is the redo fsync; data pages flush lazily. Undo plus read views give non-blocking reads, and a stale read view is the classic outage.
+- Next-key locks prevent phantoms and cause surprising deadlocks; indexes decide how much you lock.
+- Binlog drives replication, redo drives recovery, and 2PC keeps them aligned.
+- Related: [index structures](01-index-structures.md), [PostgreSQL internals](06-postgresql-internals.md), [database internals](../../03-scaling/02-database-internals.md), [database scaling](../../03-scaling/03-database-scaling.md), [CDC](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md).

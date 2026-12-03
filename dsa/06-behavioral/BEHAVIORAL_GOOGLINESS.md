@@ -1,399 +1,184 @@
 ---
-module: 05-behavioral
-topic: Behavioral Googliness
-tags: [behavioral, behavioral-googliness]
+module: "06 — Behavioral & Leadership"
+topic: "Behavioral, Googliness & Amazon Leadership Principles"
+subtopic: "Google's 4 evaluation attributes, Amazon's 16 LPs, STAR+L storytelling, 8-story bank, depth calibration, and day-of checklists"
+prerequisites: ["../00-start-here/01-roadmap.md", "../00-start-here/03-l4-sde2-delta.md"]
+difficulty: "intermediate"
+tags: ["behavioral", "googliness", "amazon-lp", "star-l", "leadership", "story-bank"]
+status: "unread"
 ---
-# Behavioral + Googliness — Google L3
+# Behavioral, Googliness & Amazon Leadership Principles
 
-## What this covers
+Technical interviews ask *"Can you solve this problem?"*; behavioral rounds ask **"Can we trust you with ambiguous ownership, real disagreement, and production consequences?"** Because strong candidates fail loops even after clean coding rounds when their behavioral answers stay vague or blame-shifting, behavioral preparation deserves the same structural rigor as graph algorithms.
 
-> [!abstract] In this file
-> **Covers:** Google's four attributes, the STAR template, an 8-story bank, weak vs strong story depth, question types, follow-ups, red flags, day-of checklists.
-> **You'll be able to:** Answer any behavioral question with a specific, measurable story mapped to an attribute.
-> **Prereqs:** None · **Pair with:** [Behavioral index](README.md) · **Time:** 3–4 h (writing your stories)
-> **How to use:** reference — read once, then use as a lookup.
+You do not need twenty separate scripts for Google and Amazon. Instead, build **one 8-story bank** structured with **STAR+L** (*Situation, Task, Action, Result, Learning*) and map each story cleanly to both **Google's four attributes** and **Amazon's 16 Leadership Principles**.
 
-**Sections:** [First-Principles Map](#first-principles-map) · [First-Principles Breakdown](#first-principles-breakdown) · [The Four Google Attributes](#the-four-google-attributes) · [STAR Story Template](#star-story-template) · [Story Bank — Prepare These 8](#story-bank--prepare-these-8) · [Story Depth Guide — Weak vs Strong](#story-depth-guide--weak-vs-strong) · [Question → Attribute Map](#question--attribute-map) · [Question Types — What They're Actually Probing](#question-types--what-theyre-actually-probing) · [Common Follow-Ups](#common-follow-ups) · [ML / AI Behavioral Prompts](#ml--ai-behavioral-prompts) · [10-Question Self-Assessment](#10-question-self-assessment) · [Red Flags in Behavioral Rounds](#red-flags-in-behavioral-rounds) · [Rapid Prep Checklist](#rapid-prep-checklist) · [Googliness Quick Checklist (Interview Day)](#googliness-quick-checklist-interview-day) · [Final Review Order (30 min before)](#final-review-order-30-min-before) · [Final Mental Model](#final-mental-model)
-
----
-
-## First-Principles Map
-
-```
-WHY Behavioral rounds exist at Google
-├── Technical skill is necessary but not sufficient for L4+ impact
-├── Google hires for the team, not the role — culture fit predicts retention + effectiveness
-└── Googliness predicts whether you'll make the people around you better
-
-WHAT it is
-├── A structured evaluation of: leadership, collaboration, impact framing, growth mindset
-├── Four Google attributes: General Cognitive Ability, Leadership, Googleyness, Role-Related Knowledge
-└── Examples:
-    ├── Googleyness signal: "I noticed a gap nobody owned — I drove it to completion"
-    ├── Leadership signal: "I influenced the roadmap without authority"
-    └── Growth signal: "I was wrong about X; here's what I learned and changed"
-
-HOW it works
-├── STAR format (mandatory structure):
-│   ├── Situation: 1–2 sentences, set the stakes
-│   ├── Task: what was YOUR specific responsibility
-│   ├── Action: what YOU did (not "we") — concrete, technical, specific
-│   └── Result: quantified outcome + what you'd do differently
-├── Google-specific attribute signals:
-│   ├── Cognitive ability: "I structured the ambiguous problem as X, then solved Y"
-│   ├── Leadership: "I aligned 3 teams with conflicting priorities by doing Z"
-│   ├── Googleyness: "I raised the uncomfortable tradeoff no one wanted to discuss"
-│   └── Role knowledge: "I chose approach A over B because of SLA/scale/ops reason"
-├── Story bank structure:
-│   ├── 3 impact stories (shipped features, improved metrics)
-│   ├── 2 failure + learning stories (genuine failures, not "I worked too hard")
-│   ├── 2 conflict resolution stories (cross-team, not interpersonal drama)
-│   └── 1 ambiguity story (drove clarity in undefined situation)
-└── Anti-patterns:
-    ├── "We did X" — no individual ownership visible
-    ├── Vague outcomes — "it went well" with no metric
-    └── Failure story with no learning or change in behavior
-
-WHEN to use
-├── Any question starting with "Tell me about a time..." → STAR immediately
-├── Ambiguous question ("What's your biggest strength?") → anchor to a concrete story
-└── Decision:
-    ├── Multiple relevant stories → pick the one with highest quantified impact
-    ├── Negative story asked → ALWAYS pair failure with concrete behavioral change
-    └── "What would you do?" (hypothetical) → answer from a real story, then generalize
-
-WHAT can go wrong
-├── Over-preparing canned answers → sounds rehearsed, not genuine → Googleyness miss
-├── All stories from one project → signals limited scope of impact
-├── No quantification → interviewer can't calibrate the magnitude of your contribution
-└── Defensive when probed → "we had no choice" → leadership anti-signal
+```mermaid
+flowchart TD
+    STORY["8-Story Bank (Quantified, First-Person, Multi-Project)"] --> STARL["STAR+L Delivery (2–3 Min, 60% on Action + Result + Learning)"]
+    STARL --> G["Google Loop (GCA, Emergent Leadership, RRK, Googliness)"]
+    STARL --> A["Amazon Loop (16 LPs + 2-Layer 'Tell Me More' Probing)"]
 ```
 
-## First-Principles Breakdown
+---
 
-- **Root problem:** Technical interviews filter for ability; behavioral interviews filter for impact potential and cultural alignment — both gates must be passed independently.
-- **Core insight:** Google doesn't evaluate what happened — it evaluates how you think about what happened (judgment, ownership, learning velocity).
-- **Invariant:** Every strong behavioral answer has: individual ownership + concrete action + quantified result + reflection; removing any element weakens the signal.
-- **Why it works:** STAR is a forcing function for specificity — vague stories can't be probed for signal, specific stories reveal actual decision-making quality.
-- **Where it breaks:** If the story bank doesn't cover all four Google attributes, you'll have gaps that get exposed when the interviewer probes your least-covered area.
+## 1. Google's Four Evaluation Attributes
+
+Google scores every candidate across four behavioral and engineering signals independently of raw coding speed:
+
+### 1.1 General Cognitive Ability (GCA) — Structured Thinking Under Ambiguity
+
+GCA is not trivia; it measures how you decompose open-ended problems, surface assumptions, weigh tradeoffs, and adapt when constraints change mid-stream.
+
+- **Signals interviewers reward:** Framing options before acting, quantifying tradeoffs (*"Option A ships faster, Option B eliminates the race condition"*), and adapting cleanly when new data invalidates an assumption.
+- **Anti-patterns:** Jumping into execution without clarifying requirements, freezing when priorities shift, or offering *"I don't know"* without reasoning from first principles.
+
+### 1.2 Emergent Leadership — Ownership & Influence Without Authority
+
+Google tests **emergent leadership**: stepping up to unblock an unowned problem, driving alignment across peers without managerial title, and knowing when to escalate versus resolve directly.
+
+- **Signals interviewers reward:** Unblocking cross-team friction with prototypes or RFCs, mentoring teammates, and owning outcomes end-to-end.
+- **Anti-patterns:** *"Lone hero"* stories lacking collaboration, deferring every conflict to a manager, or vague team claims (*"everyone felt better"*).
+
+### 1.3 Role-Related Knowledge (RRK) — Engineering Depth & Tradeoffs
+
+RRK probes whether you understand *why* you chose your tools, data structures, and architectures rather than blindly copying defaults.
+
+- **Signals interviewers reward:** Articulating failure modes, p99 latency vs consistency tradeoffs, instrumentation used during debugging (*"profiling showed N+1 queries..."*), and what you would redesign at $10\times$ scale.
+- **Anti-patterns:** Surface answers (*"we used Redis because it's fast"*), or inability to explain rejected alternatives.
+
+### 1.4 Googliness — Humility, Integrity & Team Amplification
+
+Googliness answers *"Does this engineer make everyone around them sharper and safer?"* across five facets: **scrappiness**, **intellectual humility**, **integrity** (admitting mistakes without spin), **team amplification** (docs, reviews, mentorship), and **bias for action**.
+
+- **Anti-patterns:** Claiming sole credit for team wins, disguising non-failures (*"I worked too hard"*) as failures, or passive compliance (*"I just followed the spec"*).
 
 ---
 
-Google evaluates every candidate on four attributes. This file covers all four with signal phrases, anti-patterns, and STAR story guidance.
+## 2. Amazon Leadership Principles (16 LPs — SDE-2 / Senior Depth)
+
+Amazon's behavioral rounds—and LP probes woven directly into coding and system design rounds—evaluate your stories against the **16 Leadership Principles**. At SDE-2+, expect **at least two follow-up layers** (*"Why did you reject alternative X?"*, *"What exact metric moved?"*, *"What would you do differently now?"*) on every story. Never fabricate or inflate; interviewers cross-examine timeline and detail consistency.
+
+| Leadership Principle | Common SDE-2 / Senior Prompt | Primary Signal Needed |
+|---|---|---|
+| **Customer Obsession** | *"Tell me about a time you went beyond the ask for a customer/user."* | Started from user pain/telemetry, not internal convenience |
+| **Ownership** | *"A time you fixed a problem outside your direct scope."* | Long-term system health; zero *"not my team's job"* framing |
+| **Invent and Simplify** | *"A time you simplified a complex process or built something novel."* | Removed accidental complexity or manual toil measurably |
+| **Are Right, A Lot** | *"A decision made with incomplete or conflicting data."* | Clear framework, validated assumptions, updated fast when wrong |
+| **Learn and Be Curious** | *"A new domain or stack you mastered rapidly under pressure."* | Deliberate learning loop applied to ship production impact |
+| **Hire and Develop the Best** | *"A time you mentored someone or raised the engineering bar."* | Specific coaching, code-review standards, or onboarding impact |
+| **Insist on the Highest Standards** | *"A time you refused to ship sub-par quality and caught an issue."* | Automated gates, tests, or latency standards that stuck |
+| **Think Big** | *"A proposal or architecture that created outsized multi-team impact."* | Bold framing backed by phased, realistic execution |
+| **Bias for Action** | *"A time you moved fast on a reversible decision without full info."* | Distinguished two-way vs one-way doors; managed risk cleanly |
+| **Frugality** | *"Accomplishing more with tight compute, headcount, or time limits."* | Resourceful engineering without degrading reliability |
+| **Earn Trust** | *"A time you owned a mistake publicly or resolved tough peer tension."* | Candor, data-backed empathy, zero blame-shifting |
+| **Dive Deep** | *"Tracing a subtle bug or metric anomaly to its true root cause."* | Logs, profiling, metrics, and hypothesis testing down to code/infra |
+| **Have Backbone; Disagree and Commit** | *"Pushing back on a senior/manager decision—and the outcome."* | Data-backed dissent first, full execution commitment once decided |
+| **Deliver Results** | *"Your highest-impact launch despite major blockers."* | Unblocked dependencies, hit deadline/KPIs, owned post-launch |
+| **Strive to be Earth's Best Employer** | *"Supporting a teammate's growth, safety, or sustainable pace."* | Inclusive collaboration and constructive feedback |
+| **Success & Scale Bring Broad Responsibility** | *"Balancing security, privacy, fairness, or long-term blast radius."* | Proactive guardrails beyond immediate feature velocity |
 
 ---
 
-## The Four Google Attributes
+## 3. STAR+L Storytelling Framework
 
-### 1. General Cognitive Ability (GCA)
+Every behavioral answer should run **2 to 3 minutes** (roughly 350–450 spoken words) and spend at least **60% of the clock on Action, Result, and Learning**:
 
-Not IQ — it's **structured thinking under ambiguity**.
+- **S — Situation (15–20 sec):** Team, system, scale, and why the stakes mattered. Two sentences max.
+- **T — Task (10–15 sec):** Your *specific* responsibility or constraint.
+- **A — Action (60–75 sec):** First-person (**"I"**, never *"we"* for your decisions)—what alternatives you evaluated, why you chose this path, and how you aligned stakeholders.
+- **R — Result (20–30 sec):** Quantified before/after metrics (latency, cost, reliability, user impact, hours saved). If exact figures are unavailable, give a well-reasoned estimate explicitly (*"cut build time by roughly 40%"*).
+- **L — Learning / Reflection (15–20 sec):** What changed in your engineering habits afterward—this is what elevates a safe answer into an L4/Senior signal.
 
-**What interviewers look for:**
-- You decompose problems before diving into solutions
-- You handle new information mid-conversation without derailing
-- You can reason about tradeoffs (speed vs correctness, simple vs robust)
-- You ask clarifying questions that reveal clear mental models
+### Story Depth Calibration: Weak vs. Strong
 
-**Signal phrases (use these):**
-- "Before I start coding, let me think about the edge cases..."
-- "I see two approaches — the simpler one is O(n²) but here's why the O(n log n) version is worth the complexity..."
-- "I initially assumed X, but if Y is true instead, my approach would change to..."
-
-**Anti-patterns:**
-- Jumping to code before restating the problem
-- Freezing when constraints change mid-problem
-- Saying "I don't know" without attempting to reason through it
+| Dimension | Weak (Low Signal) | Strong (Hire Signal) |
+|---|---|---|
+| **Specificity** | *"We sped up the API."* | *"I cut p99 latency from 800 ms to 120 ms by batching N+1 Postgres queries and adding a composite index."* |
+| **Individual Ownership** | *"We decided to migrate."* | *"I wrote the RFC comparing Kafka vs SQS, built a 2-day prototype to settle throughput doubts, and led the rollout."* |
+| **Tradeoffs** | None mentioned | *"We skipped multi-region active-active initially because strong consistency added 3x write latency at our traffic tier."* |
+| **Measured Result** | *"Users liked it."* | *"Shipped in 3 weeks with zero P1 incidents and a 40% drop in weekly on-call tickets."* |
+| **Learning (+L)** | *"I learned to communicate better."* | *"Since then, I prototype contentious architecture changes in 48 hours before scheduling design debates."* |
 
 ---
 
-### 2. Leadership
+## 4. The 8-Story Bank (Flexes Across All Prompts)
 
-Google means **emergent leadership** — stepping up when needed, stepping back when appropriate.
+Never draw every story from a single project. Prepare **8 distinct stories** covering these archetypes; each story easily serves 3–4 Google attributes or Amazon LPs:
 
-**What interviewers look for:**
-- Influence without authority (convinced someone without having power over them)
-- Took ownership when no one else did
-- Knew when to escalate vs resolve yourself
-- Made a decision under uncertainty and owned the outcome
-
-**Signal phrases:**
-- "No one was owning X, so I set up a weekly sync and drove it to completion..."
-- "I disagreed with the approach but the team decided to proceed — I raised my concern once clearly, then committed fully..."
-- "I noticed the junior dev was blocked — I pair-programmed with them for 2 hours to unblock the sprint..."
-
-**Anti-patterns:**
-- Stories where you were the lone hero (no collaboration)
-- Stories where you deferred every decision to your manager
-- Vague outcomes ("it went better", "the team was happier")
+1. **High-Impact Delivery (`RRK` + `Deliver Results`):** Shipped or scaled a critical system with clear before/after metrics.
+2. **Technical Disagreement (`Leadership` + `Disagree & Commit` + `Earn Trust`):** Data-backed pushback with a peer, tech lead, or PM.
+3. **Production Failure / Mistake (`Googliness` + `Ownership` + `Dive Deep`):** Genuine mistake or outage, root cause, mitigation, and lasting guardrail.
+4. **High Ambiguity (`GCA` + `Are Right, A Lot` + `Bias for Action`):** Undefined requirements where you framed assumptions and validated fast.
+5. **Influence Without Authority (`Leadership` + `Ownership`):** Aligned another team or senior engineer without reporting power.
+6. **Rapid Learning (`GCA` + `Learn and Be Curious`):** Picked up an unfamiliar stack, codebase, or ML pipeline under deadline.
+7. **Mentoring & Bar Raising (`Googliness` + `Hire & Develop` + `Highest Standards`):** Unblocked a teammate, improved tests/CI, or wrote lasting docs.
+8. **User / Customer Reliability (`Customer Obsession` + `Invent & Simplify`):** Diagnosed silent customer pain and eliminated toil or latency.
 
 ---
 
-### 3. Role-Related Knowledge (RRK)
+## 5. Question Types, Follow-Ups & ML/AI Prompts
 
-Your **depth in software engineering**, not trivia recall.
+### What Common Prompts Actually Probe
 
-**What interviewers look for:**
-- You know your tools deeply (not just "I used Python" but why and when)
-- You understand the tradeoffs behind design decisions you've made
-- You can discuss failure modes, not just happy paths
-- You know when to reach for which data structure, algorithm, or architecture
+- **"Tell me about yourself" (2–3 min):** Current role & scope $\to$ 2 quantified wins $\to$ why this role/company. Never recite your resume chronologically.
+- **"Why Google / Why Amazon?"** Anchor to a concrete engineering problem space, scale challenge, or principle (*"Operating low-latency ML serving where Dive Deep and Ownership are non-negotiable"* beats *"great culture"*).
+- **"A time you disagreed":** Show evidence over ego, respectful listening, and either updating your view on new data or committing fully after the decision.
+- **"A time you failed":** Take 100% ownership with zero blame-shifting, name the root cause, and explain the permanent engineering or behavioral guardrail you added.
+- **"A time you received tough feedback":** Show non-defensive reception, immediate action, and observable change.
 
-**Signal phrases:**
-- "We chose eventual consistency here because strong consistency would have added 3x latency at that scale..."
-- "The bug was caused by a race condition between X and Y — I found it by instrumenting the lock acquisition order..."
-- "I benchmarked three approaches; the B-tree index won over the hash index because our queries were predominantly range scans..."
+### Common Two-Layer Follow-Ups (Prepare Beforehand)
 
-**Anti-patterns:**
-- Surface-level answers ("I used a hashmap because it's fast")
-- Can't explain why you made a design decision beyond "best practice"
-- No discussion of what went wrong or what you'd do differently
+| Follow-Up Probe | What It Tests |
+|---|---|
+| *"What would you do differently today?"* | Self-awareness—never answer *"nothing."* |
+| *"Why did you reject alternative X?"* | Technical depth (`RRK` / `Dive Deep`) and tradeoff awareness. |
+| *"How did your teammate / stakeholder react?"* | Empathy and cross-team alignment (`Earn Trust` / `Googliness`). |
+| *"How did you measure success after launch?"* | Metric rigor (`Deliver Results`). |
+| *"Did that solution scale 6 months later?"* | Systems thinking and long-term ownership. |
 
----
+### ML / AI Behavioral Prompts
 
-### 4. Googliness
-
-**"Would this person make our team better?"** It's cultural but it's real.
-
-**Components:**
-- **Scrappiness** — Figure it out without hand-holding
-- **Intellectual humility** — Say what you don't know; ask to learn
-- **Integrity** — Credit others; admit mistakes; don't spin failures
-- **Team amplification** — Make those around you better, not just yourself
-- **Bias for action** — Don't wait for perfect information; iterate
-
-**Signal phrases:**
-- "I didn't know X, so I read the RFC / source code / ran an experiment..."
-- "My approach was wrong — [colleague] caught it in code review and I refactored..."
-- "I wrote the internal docs so the next person wouldn't hit the same wall I did..."
-
-**Anti-patterns:**
-- Taking sole credit for team wins
-- No acknowledgment of any mistake or learning
-- "I just followed the process" — no initiative shown
+If interviewing on an AI/ML engineering loop, keep these five STAR+L prompts ready:
+- End-to-end ML project ownership (data curation $\to$ offline eval $\to$ serving latency $\to$ business metric).
+- Debugging a model that degraded or hallucinated in production (data drift, retrieval mismatch, or prompt/eval gap).
+- Measuring online success vs offline metrics when labels were delayed or noisy.
+- Making a concrete latency/cost vs model quality tradeoff (quantization, routing, caching, or smaller distilled model).
+- Deciding when *not* to use ML/LLMs in favor of deterministic heuristics or simpler baselines.
 
 ---
 
-## STAR Story Template
+## 6. 10-Question Self-Assessment & Red Flags
 
-```
-Situation: [1-2 sentences — just enough context]
-Task:      [What was your specific responsibility?]
-Action:    [What YOU specifically did — not "we"]
-Result:    [Quantified outcome: %, $, time saved, users impacted]
-Reflection:[If you did it again, what would you improve?]
-```
+Rate your readiness 1–5 on each prompt; anything below 4 needs a written STAR+L outline before your loop:
 
-**Rule:** If you can't quantify the result, estimate and say so. "Reduced build time by roughly 40%" is better than "made it faster."
+1. A genuine failure and the permanent process/code change you made afterward.
+2. A project where you owned end-to-end architecture and tradeoffs.
+3. A technical disagreement with a senior engineer or manager.
+4. Influencing a partner team without authority.
+5. Structuring an ambiguous project with missing specs.
+6. Mastering an unfamiliar domain rapidly under deadline.
+7. Stepping outside your role boundary to fix a systemic issue.
+8. Making a hard speed-vs-quality or latency-vs-accuracy tradeoff.
+9. Mentoring a colleague or raising team engineering standards.
+10. Deeply debugging a non-obvious production bottleneck.
 
-**Timing:** 2–3 minutes per story. Practice out loud — reading ≠ saying. Record yourself once and watch it back; pacing, specificity, and "we vs I" are all visible on playback.
-
-**Practice schedule:** 2× per week, 30 min each.
-
-The **Reflection** line is optional but often separates a safe answer from a strong one. Interviewers skip S/T quickly and probe deeply on A and R — that's where signal density is highest.
-
----
-
-## Story Bank — Prepare These 8
-
-You don't need 20 stories. You need a small set that flexes across questions.
-
-1. **Big impact project** — built or improved something with measurable results
-2. **Conflict / disagreement** — with a teammate, manager, or stakeholder
-3. **Failure / mistake** — a real failure, root cause, and what changed after
-4. **Ambiguity** — unclear requirements; you structured the work yourself
-5. **Influence without authority** — moved a decision without being the boss
-6. **Learning fast** — picked up a new technology or domain under pressure
-7. **Helping others** — mentored, unblocked, or documented for the team
-8. **User / customer focus** — work that measurably improved reliability, latency, or UX
-
-**Coverage check:** technical depth, cross-team collaboration, user impact, failure and recovery, ambiguity, leadership, mentoring. If all your stories come from one project, the round becomes fragile.
+| Red Flag | Why Interviewers Downgrade Immediately |
+|---|---|
+| Zero quantified metrics | Cannot calibrate blast radius or impact |
+| Constant *"we"* instead of *"I"* | Cannot isolate your individual engineering judgment |
+| Fake failure (*"I'm a perfectionist"*) | Signals low self-awareness or dishonesty |
+| Lone-hero framing or blaming teammates | Signals collaboration and trust risk |
+| Rehearsed, rigid monologue | Collapses under Layer-2 *"tell me more"* probing |
 
 ---
 
-## Story Depth Guide — Weak vs Strong
+## 7. Interview-Day & 30-Minute Review Checklist
 
-| Dimension | Weak | Strong |
-|-----------|------|--------|
-| **Specificity** | "We improved performance" | "Reduced p99 latency from 800ms to 120ms by moving N+1 DB queries to a batch fetch" |
-| **Your role** | "We decided to..." | "I proposed X; the team pushed back on Y; I ran a small experiment to validate and presented results" |
-| **Tradeoffs** | None mentioned | "We could have done A (faster) but chose B because it was safer for production rollout" |
-| **Measurable result** | "It went well" | "Shipped in 3 weeks, 0 P1 incidents, 40% reduction in support tickets" |
-| **Learning** | "I learned to communicate better" | "I now prototype contentious changes before lobbying for them" |
+Thirty minutes before your behavioral or LP rounds, do **not** memorize paragraphs verbatim:
 
----
+1. Skim only your **8 story titles**, the **one headline metric**, and the **one-sentence Learning (`+L`)** for each.
+2. Verify each story maps cleanly to both Google attributes and Amazon LPs.
+3. Run a quick mental check on pacing (2–3 minutes spoken), *"I"* for personal decisions, *"we"* for shared credit, and prepare 2–3 sharp questions for the interviewer about architecture, on-call health, and roadmap ownership.
 
-## Question → Attribute Map
-
-| Question | Primary Attribute |
-|----------|------------------|
-| Tell me about yourself | RRK + Googliness |
-| Why Google? | Googliness |
-| Tell me about a time you disagreed with your team | Leadership + GCA |
-| Tell me about a challenging bug you fixed | RRK + GCA |
-| Tell me about a time you failed | Googliness (integrity) |
-| Tell me about a project you led | Leadership |
-| Tell me about a time you influenced without authority | Leadership |
-| Tell me about a time you had to learn something quickly | GCA + Googliness |
-| Tell me about your most impactful project | RRK + Leadership |
-| Tell me about a time you handled ambiguity | GCA |
-
----
-
-## Question Types — What They're Actually Probing
-
-**"Tell me about yourself"** (2–3 min)
-> Current role → scope → 2 concrete wins → why this role/Google. Don't recite your resume.
-
-**"Why Google?"**
-> Be specific: a product area, a problem space, a team mission, the quality bar. Generic "innovation / impact / learning" reads as low-signal unless connected to a real reason — something you've used or a problem you've worked on that matches this team.
-
-**"A time you disagreed"**
-> Must show: you raised the concern clearly, used evidence over emotion, stayed respectful, and either changed your mind with reason or committed fully to the group's decision.
-
-**"A time you failed"**
-> Must show: full ownership (no blame), root cause analysis, action taken after, behavior change. If the story makes you look perfect, it isn't credible.
-
-**"A time you handled ambiguity"**
-> Must show: how you reduced the ambiguity, what assumptions you made explicit, how you validated them, how you adjusted when reality differed.
-
-**"A time you influenced without authority"**
-> Must show: persuasion via data or prototypes, not enthusiasm. Show you understood what mattered to the other person and addressed it.
-
-**"A time you made a technical tradeoff"**
-> Must show: alternatives considered, why you chose one, what risk you accepted, what benefit you got.
-
-**"A time you improved performance or reliability"**
-> Quantify before/after. Name the investigation method (profiling, dashboards, load testing). Mention tradeoffs.
-
-**"A time you received tough feedback"**
-> Must show: you heard it without defensiveness, acted on it, can articulate what changed. Bonus: you sought it out proactively.
-
----
-
-## Common Follow-Ups
-
-Practice these without re-telling the whole story.
-
-| Follow-up | What it's testing |
-|-----------|------------------|
-| "What would you have done differently?" | Self-awareness; don't say "nothing" |
-| "How did your teammate react?" | Empathy; show you noticed the human impact |
-| "What was the timeline?" | Specificity; if unsure, anchor with a range |
-| "Did that approach scale?" | Systems thinking; connect to production impact |
-| "Did you consider X instead?" | Comfort with alternatives; show you weighed tradeoffs |
-| "How did you measure success?" | Rigor; tie to a metric, not a feeling |
-
----
-
-## ML / AI Behavioral Prompts
-
-*(If you have an AI-ML round.)*
-
-- Tell me about an ML project end to end (data → training → serving → impact)
-- A time a model underperformed in production — how did you debug it?
-- How did you measure the success of a model you shipped?
-- A tradeoff you made between latency and model quality
-- A time you decided with incomplete or noisy data
-
-Stay in STAR. Quantify. Be honest about what you used from a library vs what you built.
-
----
-
-## 10-Question Self-Assessment
-
-Rate yourself 1–5. Anything below 3 needs a prepared story.
-
-1. A time you failed and what you learned
-2. A project where you had significant technical ownership
-3. A time you disagreed with your manager or team
-4. Influencing others without direct authority
-5. Ambiguous requirements where you made a judgment call
-6. Learning a new technology or domain quickly
-7. Going above and beyond your role's expectations
-8. A difficult trade-off (speed vs quality, scope vs deadline)
-9. Mentoring or helping a colleague grow
-10. A significant technical decision and its trade-offs
-
----
-
-## Red Flags in Behavioral Rounds
-
-| Red Flag | What It Signals |
-|----------|----------------|
-| No quantified results | Didn't measure impact; may not own outcomes |
-| Always "we", never "I" | Can't isolate own contribution |
-| No failure stories | Lack of self-awareness or honesty |
-| One-person hero stories | Doesn't collaborate well |
-| Badmouthing previous team/company | Low Googliness — team trust risk |
-| "I just did what I was told" | No leadership signal |
-| Overly polished, rehearsed-sounding | May be fabricating; poke with follow-ups |
-
----
-
-## Rapid Prep Checklist
-
-Before the interview, have these stories ready:
-
-- [ ] **Biggest impact project** — lead role, quantified result
-- [ ] **Conflict or disagreement** — how you handled it, resolution
-- [ ] **Something you failed at** — what you learned, what changed
-- [ ] **Ambiguous or undefined problem** — how you structured it
-- [ ] **Technical deep-dive** — something you built end-to-end, tradeoffs explained
-- [ ] **Influencing without authority** — cross-team or peer situation
-- [ ] **Learning something fast** — self-taught under pressure
-
----
-
-## Googliness Quick Checklist (Interview Day)
-
-- Did I give credit where it's due?
-- Did I use "I" for my actions and "we" for team wins?
-- Did I quantify at least one result per story?
-- Did I admit something I didn't know or got wrong?
-- Did I show curiosity — asked at least one thoughtful question at the end?
-
----
-
-## Final Review Order (30 min before)
-
-1. Read your story **titles only** — don't memorize verbatim
-2. Recall the **metric** for each story
-3. Recall the **one-sentence lesson** from each story
-4. Map each story to the 4 attributes — know which covers which
-5. Speak 2–3 minutes per story out loud
-
-Confirm you can answer: biggest impact? failure? conflict? ambiguity? leadership without title? learned fast? made the team better?
-
----
-
-## Mini Practice Prompts
-
-Say these out loud:
-
-1. Tell me about yourself
-2. Why Google?
-3. A disagreement with a teammate
-4. A time you failed
-5. A decision without enough information
-6. Influencing someone without authority
-7. Improving something measurable
-8. Learning quickly
-9. Mentoring or helping a teammate
-10. A tradeoff between speed and quality
-
----
-
-## Final Mental Model
-
-The Googliness round isn't about sounding nice. It's proving you are:
-
-- thoughtful under ambiguity
-- reliable in conflict
-- honest about mistakes
-- useful to the team
-- driven by real impact
-
-If the coding round asks *"Can you solve it?"*, this round asks *"Can we trust you to work here?"*
-
-If you're unsure how to pitch an answer: **less polish, more detail.**
+**Connections:** [Behavioral Index](README.md) · [Google L4 & Amazon SDE-2 Delta](../00-start-here/03-l4-sde2-delta.md) · [SDE-3 / Senior Delta](../00-start-here/04-senior-delta.md) · [Amazon SDE-2 Revision Guide](../amazon-sde2-revision/README.md)

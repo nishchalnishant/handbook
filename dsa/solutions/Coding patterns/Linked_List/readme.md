@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Linked List Manipulation 🔗"
+subtopic: "Coding patterns/Linked_List"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Linked List Manipulation 🔗
 
 ## Description

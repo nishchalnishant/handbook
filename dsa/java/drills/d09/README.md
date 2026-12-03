@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Drill 09 — Streams and lambdas (Java's comprehensions)"
+subtopic: "drills/d09"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Drill 09 — Streams and lambdas (Java's comprehensions)
 
     Python: [x*2 for x in xs if x > 3]

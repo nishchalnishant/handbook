@@ -1,3 +1,10 @@
+---
+module: "System Design / Advanced Topics"
+topic: "Distributed Architecture"
+tags: ["system-design", "04-advanced-topics"]
+status: "unread"
+---
+
 # Distributed Architecture
 
 How to design, deploy, and reason about systems made of many independent services.

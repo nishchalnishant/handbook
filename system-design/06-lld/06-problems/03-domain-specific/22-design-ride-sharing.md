@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "ride-sharing", "state-pattern", "strategy", "observer"]
+status: "unread"
+---
+
+# Design a Ride Sharing System
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** Focus on the interfaces for the Strategy patterns (Matching and Pricing) and the State machine for the Ride. Abstract the complex geospatial math into a black-box `LocationService.getDriversWithinRadius()`.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, ride-sharing, state-pattern, strategy, observer]
----
-# Design a Ride Sharing System
 
 > **Difficulty**: Hard  
 > **Asked at**: Amazon, Uber, Lyft  

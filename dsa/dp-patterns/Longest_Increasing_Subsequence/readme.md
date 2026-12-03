@@ -1,3 +1,12 @@
+---
+module: "dp-patterns"
+topic: "Longest Increasing Subsequence (LIS)"
+subtopic: "Longest_Increasing_Subsequence"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 # Longest Increasing Subsequence (LIS)
 
 ## Introduction

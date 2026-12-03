@@ -1,3 +1,10 @@
+---
+module: "System Design / Advanced Topics"
+topic: "System Internals"
+tags: ["system-design", "04-advanced-topics"]
+status: "unread"
+---
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >

@@ -1,238 +1,226 @@
 ---
-module: 05-review
-topic: Pattern Ladders
-tags: [patterns, ladders, practice, google-l3, l4]
+module: "05 — Review & Interview Judgment"
+topic: "Graded Pattern Ladders"
+subtopic: "Twelve single-delta problem sequences designed to train invariant adaptation rather than lookalike memorization"
+prerequisites: ["../01-foundations/01-how-to-think.md", "01-pattern-sheet.md"]
+difficulty: "intermediate"
+tags: ["patterns", "ladders", "practice", "invariants", "google-l3", "l4"]
+status: "unread"
 ---
 # Pattern Ladders — Graded Problem Sequences
 
-## What this covers
+Topic-first problem lists organize solutions by answer key, which silently trains **lookalike recognition** rather than reasoning. When an unseen interview prompt changes one constraint, lookalike recognition stalls. These twelve ladders build **invariant adaptation**: each ladder states one core invariant at the top, and each rung changes **exactly one assumption** from the rung before it. When an interview problem looks unfamiliar, you test which invariant survives rather than hunting memory for a twin.
 
-> [!abstract] In this file
-> **Covers:** Twelve graded ladders where each rung changes exactly one thing from the previous, plus the study protocol.
-> **You'll be able to:** Solve an unseen problem by testing which invariant applies, not by recalling a lookalike.
-> **Prereqs:** [How to think](../01-foundations/01-how-to-think.md) + the lecture for each pattern · **Pair with:** [Pattern sheet](01-pattern-sheet.md) · **Time:** 2–3 weeks
+```mermaid
+flowchart LR
+    INV["1. Read Ladder Invariant Only"] --> TRY["2. Attempt Rung 20 Min Cold"]
+    TRY -->|"Stuck"| DELTA["3. Read 'What Changed' Hint + 10 Min"]
+    TRY -->|"Solved"| NEXT["Advance to Next Single-Delta Rung"]
+    DELTA --> LOG["4. Log Missed Trigger (+2d / +7d Rep)"]
+```
 
-**Sections:** [The study protocol (non-negotiable)](#the-study-protocol-non-negotiable) · [Ladder 1 — Sliding Window](#ladder-1--sliding-window) · [Ladder 2 — Two Pointers (converging)](#ladder-2--two-pointers-converging) · [Ladder 3 — Binary Search (on index → on answer)](#ladder-3--binary-search-on-index--on-answer) · [Ladder 4 — Hashing for O(n) lookups](#ladder-4--hashing-for-on-lookups) · [Ladder 5 — BFS / DFS on grids & graphs](#ladder-5--bfs--dfs-on-grids--graphs) · [Ladder 6 — Monotonic Stack](#ladder-6--monotonic-stack) · [Ladder 7 — Heaps & Top-K](#ladder-7--heaps--top-k) · [Ladder 8 — Shortest Path Beyond BFS](#ladder-8--shortest-path-beyond-bfs) · [Ladder 9 — Recursion → Backtracking](#ladder-9--recursion--backtracking) · [Ladder 10 — Recursion → DP](#ladder-10--recursion--dp) · [Ladder 11 — Intervals & Sweep](#ladder-11--intervals--sweep) · [Ladder 12 — Design-a-Data-Structure (L4 signature)](#ladder-12--design-a-data-structure-l4-signature) · [After the ladders](#after-the-ladders) · [See Also](#see-also)
+## The Study Protocol (Non-Negotiable)
 
----
+Follow the training rules from [How to Think](../01-foundations/01-how-to-think.md#7-takeaways--connections), specialized to single-delta ladders:
 
-> **The problem this part solves:** the rest of the repo is organized topic-first with per-problem "key insights." That builds *recognition*, which fails on unseen problems. This part builds *derivation*: for each pattern you learn one **invariant** (the reason the pattern works), then climb a ladder of problems where each rung changes exactly **one thing** from the previous. When the interview problem is new, you don't search memory for a lookalike — you check which invariant applies.
+1. **Read only the invariant** at the top of a ladder—cover the rung annotations first.
+2. **Attempt each rung cold for 20 minutes** before looking at any hint. Productive struggle stores the derivation differently than passive reading.
+3. If stuck at minute 20, read **only** the *"What changed"* column and try for 10 more minutes.
+4. Log every miss by cause (*"the trigger or assumption change I missed was..."*).
+5. **Space-repeat triggers, not memorized code:** re-attempt missed rungs at **+2 days** and **+7 days**. If a rung falls cleanly in 5 minutes, advance immediately.
 
-## The study protocol (non-negotiable)
-
-Same rules as [the training protocol](../01-foundations/01-how-to-think.md#the-training-protocol-how-to-study-this-file), specialized to ladders:
-
-1. **Read only the invariant** at the top of a ladder. Not the rungs' annotations.
-2. **Attempt each rung for 20 min** before reading anything. Struggling *is* the mechanism — an insight you derived is stored differently from one you read.
-3. If stuck, read only the **"what changed"** line (the ladder's version of "key insight only"). Try 10 more minutes.
-4. Log the miss by cause: *"the trigger I missed was ___."*
-5. **Spaced repetition on triggers, not solutions.** Re-attempt failed rungs at +2 days and +7 days. Re-reading a solution you've seen is near-zero learning.
-6. One ladder at a time — the single-delta ordering is the point.
-
-Time per rung, not per ladder: if a rung falls in 5 minutes, move on immediately.
-
-Tier tags (`⚡ T1` / `🎯 T2`) match the canonical tiers in `04-practice/`; a rung's tier says how likely it is to appear, not how hard the rung is.
+Tier badges (`⚡ T1` / `🎯 T2`) match the canonical interview priorities in the [Google L3 Roadmap](../00-start-here/01-roadmap.md#tier-legend).
 
 ---
 
 ## Ladder 1 — Sliding Window
 
-**Invariant:** a window `[l, r]` maintains a property P. Grow `r` until P breaks; shrink `l` until P is restored. This is O(n) *because each pointer only moves forward* — every element enters and leaves the window at most once. The pattern applies iff **P is monotone**: extending a bad window keeps it bad (or extending a good one keeps it good). If adding an element can *fix* a violation (e.g., sums with negative numbers), the invariant is dead — use prefix sums instead.
+**Invariant:** A contiguous window `[l, r]` maintains property $P$. Advance `r` to admit elements and advance `l` until $P$ is restored. Because both pointers move strictly forward, total work is $O(N)$—provided **$P$ is monotonic** (extending an invalid window keeps it invalid). If negative values can repair a violated sum, the invariant is dead; switch to prefix sums.
 
-| # | Problem | What changed from previous rung |
-|---|---------|---------------------------------|
-| 1 | Best Time to Buy/Sell Stock `🎯 T2` | Degenerate window: track min-so-far. The "window" is implicit. |
-| 2 | Longest Substring Without Repeating Characters `⚡ T1` | P = "no duplicates," tracked with a set. First real grow/shrink loop. |
-| 3 | Max Consecutive Ones III `⚡ T1` | P becomes a **budget** ("≤ k zeros") instead of a boolean property. |
-| 4 | Longest Repeating Character Replacement `⚡ T1` | Budget is now *derived*: `window_len - max_freq ≤ k`. Bonus insight: `max_freq` never needs to shrink. |
-| 5 | Permutation in String `⚡ T1` | Window becomes **fixed-size**; P = "counts match." Compare via a `matches` counter, not full dict compare. |
-| 6 | Minimum Window Substring `⚡ T1` | Flip the objective: **shrink for the answer** (minimize) instead of grow. Record answer on valid, not on invalid. |
-| 7 | Sliding Window Maximum `⚡ T1` | The tracked property needs a **monotonic deque** — window + mono-structure composition. Bridge to Ladder 6. |
+| # | Problem | What Changed From Previous Rung |
+|---|---|---|
+| 1 | Best Time to Buy/Sell Stock `🎯 T2` | Degenerate window: track minimum price seen so far (`l` stays at the min). |
+| 2 | Longest Substring Without Repeating Characters `⚡ T1` | $P =$ *"no duplicates"*, tracked via a set or `last_seen` index map. |
+| 3 | Max Consecutive Ones III `⚡ T1` | $P$ becomes a numeric **budget** ($\le k$ zeros inside the window). |
+| 4 | Longest Repeating Character Replacement `⚡ T1` | Budget is derived: `window_len - max_freq <= k` (`max_freq` never needs to decrease). |
+| 5 | Permutation in String `⚡ T1` | Window becomes **fixed-size**; maintain an incremental `matches` counter instead of comparing full maps. |
+| 6 | Minimum Window Substring `⚡ T1` | Flip the objective: shrink **while still valid** to minimize length instead of maximize. |
+| 7 | Sliding Window Maximum `⚡ T1` | Property needs a **monotonic deque** to discard dominated elements in $O(1)$ amortized. Bridges to Ladder 6. |
 
-**Failure drill:** "Subarray Sum Equals K" with negatives — explain in one sentence why the window breaks and what replaces it (prefix-sum hashmap).
-
----
-
-## Ladder 2 — Two Pointers (converging)
-
-**Invariant:** on a **sorted** (or otherwise monotone) structure, comparing the two ends lets you discard one element *with certainty* — the discarded element can't be in any better answer. O(n) because every step discards someone forever. If you can't state *why* the discard is safe, the pattern doesn't apply.
-
-| # | Problem | What changed |
-|---|---------|--------------|
-| 1 | Two Sum II (sorted) `⚡ T1` | The base move: sum too small → `l++` (nothing pairs with `a[l]` anymore), too big → `r--`. |
-| 2 | Valid Palindrome `🎯 T2` | Same converging move; the "compare" is equality, not a sum. |
-| 3 | Container With Most Water `⚡ T1` | The discard argument gets subtle: move the **shorter** wall — keeping it can never beat the current answer. Say the proof out loud. |
-| 4 | 3Sum `⚡ T1` | Wrap the two-pointer scan in an outer loop; new sub-skill = **duplicate skipping** at both levels. |
-| 5 | Trapping Rain Water `⚡ T1` | Discard argument on **maxes**: the side with smaller max is fully determined regardless of the other side. Hardest proof in the ladder. |
+**Failure drill:** On *Subarray Sum Equals K* with negative numbers, explain in one sentence why the window fails and why Prefix Sum + Hash Map replaces it.
 
 ---
 
-## Ladder 3 — Binary Search (on index → on answer)
+## Ladder 2 — Two Pointers (Converging)
 
-**Invariant:** you need a **monotone predicate** `f(x)`: false…false,true…true. Binary search finds the boundary. The array being sorted is just the special case `f(x) = a[x] >= target`. The L4 move is inventing `f` when there's no array at all.
+**Invariant:** On a sorted (or structurally monotonic) sequence, comparing both ends lets you discard one candidate **with proof**—it can never belong to a strictly better solution. Total work is $O(N)$ because each step discards one element permanently.
 
-| # | Problem | What changed |
-|---|---------|--------------|
-| 1 | Binary Search / First & Last Position `⚡ T1` | Boundary template: `while l < r`, bias mid correctly. Own ONE template. |
-| 2 | Search in Rotated Sorted Array `⚡ T1` | Array not fully sorted — but **one half always is**; test which, then decide side. |
-| 3 | Find Minimum in Rotated Sorted Array `⚡ T1` | Compare `mid` to `right` instead of to a target. Predicate = "am I in the right segment?" |
-| 4 | Koko Eating Bananas `⚡ T1` | **The big leap:** search the *answer space* (speed k), predicate = "can finish in h hours?" No array anywhere. |
-| 5 | Split Array Largest Sum `⚡ T1` | Same answer-space search; predicate is now a **greedy feasibility check**. Two patterns composed. |
-| 6 | Median of Two Sorted Arrays `⚡ T1` | Search a **partition point**; predicate = "left maxes ≤ right mins." L4 stretch rung. |
-
-**Trigger to burn in:** "minimize the maximum / maximize the minimum" ⇒ binary search on answer, almost always.
+| # | Problem | What Changed |
+|---|---|---|
+| 1 | Two Sum II (Sorted) `⚡ T1` | Base discard: sum too small $\to$ `l += 1`; sum too large $\to$ `r -= 1`. |
+| 2 | Valid Palindrome `🎯 T2` | Same converging walk, testing character equality after skipping non-alphanumerics. |
+| 3 | Container With Most Water `⚡ T1` | Discard proof on area: moving the **shorter** wall is safe because keeping it caps every narrower width. |
+| 4 | 3Sum `⚡ T1` | Wrap converging two pointers inside an outer loop and add **duplicate skipping** at both levels. |
+| 5 | Trapping Rain Water `⚡ T1` | Discard proof on running maxes: the side with smaller `max` fixes water depth regardless of the interior. |
 
 ---
 
-## Ladder 4 — Hashing for O(n) lookups
+## Ladder 3 — Binary Search (Index $\to$ Answer Space)
 
-**Invariant:** you're scanning and repeatedly asking "have I seen X before?" where X is *computable from the current element* (complement, prefix sum, canonical form). The hashmap trades O(n) space to make that question O(1). The creative step is always **choosing the key**.
+**Invariant:** Bisect any **monotonic predicate** `f(x)` shaped `False ... False, True ... True` to locate the exact boundary. A sorted array is merely `f(x) = (a[x] >= target)`. At L4, you invent `f(x)` over an answer range with no explicit array.
 
-| # | Problem | What changed |
-|---|---------|--------------|
-| 1 | Two Sum `⚡ T1` | Key = complement. The archetype. |
-| 2 | Group Anagrams `⚡ T1` | Key = **canonical form** (sorted string / count tuple). |
-| 3 | Subarray Sum Equals K `⚡ T1` | Key = **prefix sum**; count of `prefix - k` seen so far. The single most reusable trick in this repo. |
-| 4 | Longest Consecutive Sequence `⚡ T1` | Set membership + "only start at sequence heads" — the key insight is *when not to start work*. |
-| 5 | Contiguous Array / binary subarrays `⚡ T1` | Prefix-sum key with a **transform** (0 → -1). Recognize "equal counts of A and B" as prefix-sum-equals-zero. |
+| # | Problem | What Changed |
+|---|---|---|
+| 1 | Binary Search / First & Last Position `⚡ T1` | Boundary template (`while l < r`) eliminating off-by-one ambiguity. |
+| 2 | Search in Rotated Sorted Array `⚡ T1` | Global order breaks, yet **one half is always sorted**; test which half first. |
+| 3 | Find Minimum in Rotated Sorted Array `⚡ T1` | Compare `mid` against `right` (`a[mid] <= a[right]`) to locate the rotation cliff. |
+| 4 | Koko Eating Bananas `⚡ T1` | Search the **answer space** (speed $k$); predicate checks total hours in $O(N)$. |
+| 5 | Split Array Largest Sum `⚡ T1` | Same answer-space search with a greedy partitioning feasibility check. |
+| 6 | Median of Two Sorted Arrays `⚡ T1` | Search a **partition cut** where `left_max <= right_min`. L4 stretch rung. |
+
+**Trigger to internalize:** *"Minimize the maximum"* or *"maximize the minimum"* almost always signals Binary Search on Answer.
 
 ---
 
-## Ladder 5 — BFS / DFS on grids & graphs
+## Ladder 4 — Hashing for $O(N)$ Lookups
 
-**Invariant:** BFS explores in rings ⇒ first arrival = shortest path **when all edges cost the same**. DFS explores exhaustively ⇒ use for reachability, components, and anything needing backtrack. The L4-level skill is spotting a graph where the problem gives you none: states are nodes, legal moves are edges.
+**Invariant:** During a linear scan, trade $O(N)$ space to answer *"have I seen X before?"* in $O(1)$, where $X$ is **computable from the current element** (complement, canonical key, or target prefix).
 
-| # | Problem | What changed |
-|---|---------|--------------|
-| 1 | Number of Islands `⚡ T1` | Flood fill; visited-marking discipline. |
-| 2 | Rotting Oranges `⚡ T1` | **Multi-source** BFS: seed the queue with all sources; level = time. |
-| 3 | 01 Matrix / Walls and Gates `⚡ T1` | Invert the direction: BFS **from targets** to everything, not from each cell. |
-| 4 | Word Ladder `⚡ T1` | **Implicit graph**: nodes = words, edges = one-letter change. Nobody hands you an adjacency list. |
-| 5 | Snakes and Ladders `🎯 T2` | Implicit graph + an **encoding chore** (square → cell). The mapping is the problem. |
-| 6 | Bus Routes `🎯 T2` | Choose the right **node type**: BFS over routes, not stops, because the answer counts buses. |
-| 7 | Path With Minimum Effort `⚡ T1` | Edge weights differ ⇒ BFS breaks ⇒ **Dijkstra**. Understand exactly which invariant died. Bridge to Ladder 8. |
+| # | Problem | What Changed |
+|---|---|---|
+| 1 | Two Sum `⚡ T1` | Key = direct complement `target - x`. |
+| 2 | Group Anagrams `⚡ T1` | Key = **canonical equivalence form** (sorted string or 26-count tuple). |
+| 3 | Subarray Sum Equals K `⚡ T1` | Key = **prefix sum**; query `running_sum - k` seeded with `{0: 1}`. |
+| 4 | Longest Consecutive Sequence `⚡ T1` | Set membership plus *"start counting only at sequence heads (`x - 1 not in s`)"*. |
+| 5 | Contiguous Array `⚡ T1` | Prefix-sum key after transforming `0 -> -1` to find equal counts via repeated sums. |
+
+---
+
+## Ladder 5 — BFS / DFS on Grids & Implicit Graphs
+
+**Invariant:** BFS expands in concentric distance rings, guaranteeing shortest paths **when all edges cost 1**. DFS explores exhaustively for components and cycles. The mid-level leap is recognizing an **implicit graph** where states are nodes and legal transitions are edges.
+
+| # | Problem | What Changed |
+|---|---|---|
+| 1 | Number of Islands `⚡ T1` | Standard flood fill; mark visited on discovery. |
+| 2 | Rotting Oranges `⚡ T1` | **Multi-source BFS**: enqueue every rotten orange at `t = 0`. |
+| 3 | 01 Matrix / Walls and Gates `⚡ T1` | Reverse direction: run multi-source BFS **from targets outward**. |
+| 4 | Word Ladder `⚡ T1` | **Implicit graph**: words are nodes, 1-character edits are edges. |
+| 5 | Snakes and Ladders `🎯 T2` | Implicit graph plus a deterministic `square -> (row, col)` coordinate decode. |
+| 6 | Bus Routes `🎯 T2` | Choose the **node granularity** to match the counted unit: nodes are routes, not stops. |
+| 7 | Path With Minimum Effort `⚡ T1` | Unequal edge weights break BFS $\to$ pivot to **Dijkstra** (bridges to Ladder 8). |
 
 ---
 
 ## Ladder 6 — Monotonic Stack
 
-**Invariant:** scanning left→right, the stack holds "elements still waiting for their answer," kept sorted so that the current element **resolves** everyone it beats, in one pop-burst. O(n) because each element is pushed and popped once. Trigger: "next/previous greater/smaller" or "how far until…".
+**Invariant:** Scanning left-to-right, the stack holds unresolved elements sorted monotonically so newcomer `x` resolves and pops every element it dominates in $O(N)$ amortized total time.
 
-| # | Problem | What changed |
-|---|---------|--------------|
-| 1 | Next Greater Element `🎯 T2` | The archetype: pop-and-resolve. |
-| 2 | Daily Temperatures `🎯 T2` | Store **indices**; answer = distance, not value. |
-| 3 | Car Fleet `🎯 T2` | The "elements" are cars sorted by position; the monotone quantity is arrival time. |
-| 4 | Largest Rectangle in Histogram `🎯 T2` | Pop computes an **area** using prev-smaller as boundary. The classic hard rung. |
-| 5 | Sum of Subarray Minimums `🎯 T2` | From "find" to **counting contribution**: `left[i] * right[i] * a[i]`. Strict/non-strict asymmetry for duplicates. |
+| # | Problem | What Changed |
+|---|---|---|
+| 1 | Next Greater Element `🎯 T2` | Base pop-and-resolve loop. |
+| 2 | Daily Temperatures `🎯 T2` | Push **indices** rather than values to compute wait distances. |
+| 3 | Car Fleet `🎯 T2` | Sort by position; monotonic stack/scan tracks arrival times. |
+| 4 | Largest Rectangle in Histogram `🎯 T2` | Popping computes **area** using the new stack top as the left boundary. |
+| 5 | Sum of Subarray Minimums `🎯 T2` | Count **contributions** (`left_span * right_span * a[i]`) using `<` vs `<=` tie-breaking. |
 
 ---
 
 ## Ladder 7 — Heaps & Top-K
 
-**Invariant:** you repeatedly need the current min/max of a *changing* collection — and nothing else. A heap gives that in O(log n) per op. Top-K trick: to keep the K largest, use a **min**-heap of size K (the root is the bouncer). If the collection never changes, just sort.
+**Invariant:** Maintain only the extreme element of a mutating set in $O(\log N)$ per operation. For Top-$K$ **largest**, maintain a **min**-heap of size $K$ whose root acts as the eviction gatekeeper.
 
-| # | Problem | What changed |
-|---|---------|--------------|
-| 1 | Kth Largest Element in a Stream `⚡ T1` | Min-heap of size k. The bouncer idea. |
-| 2 | K Closest Points / Top K Frequent `⚡ T1` | Same, keyed by a derived value. (Mention quickselect as the O(n) alternative.) |
-| 3 | Merge K Sorted Lists `⚡ T1` | Heap as a **k-way frontier**: always extend the smallest head. |
-| 4 | Task Scheduler / Reorganize String `⚡ T1` | **Greedy + heap**: always spend the most constrained resource first. Bridge to greedy. |
-| 5 | Find Median from Data Stream `⚡ T1` | **Two heaps** balanced around the median. Composition of the invariant with itself. |
-| 6 | Stock Price Fluctuation `🎯 T2` | Two heaps + **lazy deletion** (validate on pop). The L4 rung. |
+| # | Problem | What Changed |
+|---|---|---|
+| 1 | Kth Largest Element in a Stream `⚡ T1` | Size-$K$ min-heap gatekeeper. |
+| 2 | K Closest Points / Top K Frequent `⚡ T1` | Heap keyed by derived metric (`-dist_sq` or `freq`); know $O(N)$ Quickselect exists. |
+| 3 | Merge K Sorted Lists `⚡ T1` | Heap acts as a **$K$-way frontier**, pushing the next node from whichever list popped. |
+| 4 | Task Scheduler / Reorganize String `⚡ T1` | **Greedy + max-heap**: spend the most constrained/frequent item first. |
+| 5 | Find Median from Data Stream `⚡ T1` | **Two opposing heaps** partitioned around the median (`|left| - |right| <= 1`). |
+| 6 | Stock Price Fluctuation `🎯 T2` | Two heaps + **lazy deletion** against a truth map. |
 
 ---
 
 ## Ladder 8 — Shortest Path Beyond BFS
 
-**Invariant:** Dijkstra = BFS where the queue becomes a min-heap keyed by distance, valid because with non-negative weights, the closest unvisited node's distance can never improve. Negative edges kill that proof → Bellman-Ford (relax all edges V-1 times).
+**Invariant:** Dijkstra upgrades BFS's queue to a min-heap keyed by distance; it holds iff edge weights are **non-negative**. Negative edges or hop budgets break greedy finality, forcing Bellman-Ford.
 
-| # | Problem | What changed |
-|---|---------|--------------|
-| 1 | Network Delay Time `🎯 T2` | Textbook Dijkstra. Implement cold: heap of `(dist, node)`, skip stale pops. |
-| 2 | Path With Minimum Effort `⚡ T1` | Dijkstra on a **grid**, and "distance" = max edge on path, not sum. The relax rule changes; the proof survives. |
-| 3 | Swim in Rising Water `⚡ T1` | Same shape; distance = max cell value. (Also solvable by BS-on-answer + BFS — say both.) |
-| 4 | Cheapest Flights Within K Stops `⚡ T1` | The **constraint (≤ k stops)** breaks Dijkstra's "final when popped" → Bellman-Ford with **k+1 rounds** (k stops = k+1 edges), relaxing from a copy of the previous round. |
-
----
-
-## Ladder 9 — Recursion → Backtracking
-
-**Invariant:** every backtracking problem is one template — `choose → recurse → unchoose` over a decision tree. The three design questions: (1) what is a *state*? (2) what are the *choices* at each state? (3) what *prunes* a branch early? Complexity = branching^depth; say it before coding.
-
-| # | Problem | What changed |
-|---|---------|--------------|
-| 1 | Subsets `🎯 T2` | The pure template: include/exclude each element. |
-| 2 | Permutations `🎯 T2` | Choices shrink as you pick — `used` set. |
-| 3 | Combination Sum `🎯 T2` | Reuse allowed → recurse with same index; dedup by never going backward. |
-| 4 | Subsets II / Permutations II `🎯 T2` | **Duplicate input**: sort + "skip equal siblings at the same level." The rule to internalize, not memorize. |
-| 5 | Word Search `⚡ T1` | Backtracking on a **grid** — unchoose = unmark cell. |
-| 6 | Palindrome Partitioning `🎯 T2` | Choices = cut points; pruning via a validity check. |
-| 7 | N-Queens `🎯 T2` | All three design questions get nontrivial answers (cols/diagonals sets = pruning). |
+| # | Problem | What Changed |
+|---|---|---|
+| 1 | Network Delay Time `🎯 T2` | Textbook Dijkstra (`(dist, node)` heap + `if d > dist[u]: continue`). |
+| 2 | Path With Minimum Effort `⚡ T1` | Grid Dijkstra minimizing the **maximum edge weight** along a path instead of path sum. |
+| 3 | Swim in Rising Water `⚡ T1` | Minimize max cell elevation (also solvable via Binary Search on Answer + BFS). |
+| 4 | Cheapest Flights Within K Stops `⚡ T1` | Hop constraint breaks Dijkstra's visited check $\to$ run $K + 1$ **Bellman-Ford** rounds from a copied array. |
 
 ---
 
-## Ladder 10 — Recursion → DP
+## Ladder 9 — Recursion $\to$ Backtracking
 
-**Invariant:** DP is *not* a new technique. It's Ladder 9's recursion where (a) subproblems **repeat** and (b) you only need the *value* of a subtree, not its members ⇒ cache it. Derivation order, always: brute recursion → identify state → memoize → (optionally) tabulate → (optionally) compress space. Never start at the table.
+**Invariant:** Walk a decision tree via `choose -> recurse -> un-choose`, defining (1) partial state, (2) valid choices, and (3) pruning rules upfront.
 
-| # | Problem | What changed |
-|---|---------|--------------|
-| 1 | Climbing Stairs `🎯 T2` | State = index. Watch recursion → memo → two variables happen. |
-| 2 | House Robber `🎯 T2` | Add a **decision** to the state transition: rob or skip. |
-| 3 | Coin Change `🎯 T2` | State = amount; answer = min over choices. First "unbounded" feel. |
-| 4 | Longest Increasing Subsequence `⚡ T1` | State = "ending at i" — the first *non-obvious* state definition. (Mention the O(n log n) patience upgrade.) |
-| 5 | Unique Paths → Minimum Path Sum `⚡ T1` | State becomes **2-D (grid)**; transitions from top/left only. |
-| 6 | Longest Common Subsequence `🎯 T2` | 2-D over **two sequences** — the template behind edit distance and friends. |
-| 7 | Edit Distance `🎯 T2` | LCS shape + three-way choice. If LCS is solid this is one delta. |
-| 8 | Longest Increasing Path in a Matrix `⚡ T1` | DP on an **implicit DAG** (memoized DFS on a grid). Where Ladders 5 and 10 meet — the L4 capstone. |
-
-**Failure drill:** for any DP you solve, state in one sentence what the state *means* in English. If you can't, you memorized the table.
+| # | Problem | What Changed |
+|---|---|---|
+| 1 | Subsets `🎯 T2` | Forward-only `start` index prevents duplicate combinations. |
+| 2 | Permutations `🎯 T2` | Any unused index is valid $\to$ track `used[]` instead of `start`. |
+| 3 | Combination Sum `🎯 T2` | Element reuse allowed $\to$ recurse with `i` instead of `i + 1`. |
+| 4 | Subsets II / Permutations II `🎯 T2` | **Duplicate values**: sort input and skip equal siblings at the same recursion depth. |
+| 5 | Word Search `⚡ T1` | Grid backtracking (`un-choose` restores cell character). |
+| 6 | Palindrome Partitioning `🎯 T2` | Choices are substring cut points pruned by palindrome validity. |
+| 7 | N-Queens `🎯 T2` | Row-by-row placement pruned by column and diagonal sets. |
 
 ---
 
-## Ladder 11 — Intervals & Sweep
+## Ladder 10 — Recursion $\to$ Dynamic Programming
 
-**Invariant:** two intervals overlap iff `start_A < end_B and start_B < end_A` (half-open; use `≤` if touching endpoints count — confirm with the interviewer). Learn this symmetric form; it kills off-by-one debates. Almost every interval problem = sort by one endpoint + one linear pass; "max simultaneous" problems = sweep line (sort event points, +1/−1).
+**Invariant:** DP is Ladder 9's recursion when subproblems overlap and only a scalar aggregate is required. Always follow: **brute recurrence $\to$ state tuple $\to$ memoization $\to$ tabulation $\to$ space compression**.
 
-| # | Problem | What changed |
-|---|---------|--------------|
-| 1 | Merge Intervals `🎯 T2` | Sort by start; extend or emit. |
-| 2 | Insert Interval `🎯 T2` | Input pre-sorted → three-phase pass, no sort. |
-| 3 | Non-overlapping Intervals `🎯 T2` | Flip to **greedy**: sort by *end*, keep earliest-ending. Proof: earliest end leaves max room. |
-| 4 | Meeting Rooms II `🎯 T2` | **Sweep line** debut: +1/−1 events, track running max. (Equivalent: min-heap of end times.) |
-| 5 | Interval List Intersections `⚡ T1` | Two sorted lists + two pointers; intersection = `[max(starts), min(ends)]`. |
-| 6 | My Calendar I → II `⚡ T1` → `🎯 T2` | The **online** version: intervals arrive one at a time. II = store overlaps separately. The L4 rung. |
-| 7 | Employee Free Time `🎯 T2` | Merge k interval lists; the answer is the *gaps*. |
+| # | Problem | What Changed |
+|---|---|---|
+| 1 | Climbing Stairs `🎯 T2` | 1D index state $\to$ Fibonacci recurrence $\to$ $O(1)$ rolling variables. |
+| 2 | House Robber `🎯 T2` | Add binary decision (`rob` vs `skip`) inside the recurrence. |
+| 3 | Coin Change `🎯 T2` | State = remaining `amount`; minimize over all coin choices. |
+| 4 | Longest Increasing Subsequence `⚡ T1` | Non-obvious state: *"LIS ending **exactly** at index `i`"* (plus $O(N \log N)$ `tails` upgrade). |
+| 5 | Unique Paths $\to$ Minimum Path Sum `⚡ T1` | **2D grid state** combining top and left neighbors. |
+| 6 | Longest Common Subsequence `🎯 T2` | 2D alignment state `(i, j)` over **two sequences**. |
+| 7 | Edit Distance `🎯 T2` | Same `(i, j)` alignment grid with insert/delete/replace transitions. |
+| 8 | Longest Increasing Path in a Matrix `⚡ T1` | Memoized DFS on an **implicit DAG**—combines Ladders 5 and 10. |
 
----
-
-## Ladder 12 — Design-a-Data-Structure (L4 signature)
-
-**Invariant:** every one of these is "support ops X, Y, Z, each in O(1) or O(log n)" — and no single structure does all of them. The move: **compose two structures so each covers the other's weak op**, then keep them in sync. Always draw the ops-vs-structure table first, out loud.
-
-| # | Problem | What changed |
-|---|---------|--------------|
-| 1 | Min Stack `🎯 T2` | The archetype: second stack shadows the first with running mins. |
-| 2 | Logger Rate Limiter → Hit Counter `💤 warm-up` → `⚡ T1` | Map / deque with time-based eviction. Follow-up: bounded memory via circular buffer. |
-| 3 | Insert Delete GetRandom O(1) `⚡ T1` | Array (random) + map (locate); **swap-with-last** delete keeps both O(1). |
-| 4 | LRU Cache `🎯 T2` | Map (locate) + **doubly linked list** (order). Sync on every touch. |
-| 5 | LFU Cache `⚡ T1` | LRU + one more dimension: freq → DLL buckets + `min_freq`. Hardest sync in the family. |
-| 6 | Snapshot Array / Stock Price Fluctuation `🎯 T2` | Add **time/versioning**: binary search over history, or heaps with lazy deletion. |
-| 7 | Flatten Nested List Iterator `🎯 T2` | **Laziness** as the requirement: stack of iterators, work in `hasNext`. |
+**Failure drill:** State in one plain-English sentence what `dp[...]` represents before coding any recurrence.
 
 ---
 
-## After the ladders
+## Ladder 11 — Intervals & Sweep Line
 
-- Breadth pass: topic indexes [`02-data-structures/README.md`](../02-data-structures/README.md), [`03-algorithms/README.md`](../03-algorithms/README.md) — everything there should now feel like "rung 2 of a ladder I know."
-- Integration: [Mock rounds](03-interview-judgment.md#part-d--mock-rounds) timed, plus the follow-up drill table in [`00-start-here/03-l4-sde2-delta.md`](../00-start-here/03-l4-sde2-delta.md#4-l4-6-week-schedule).
-- If a mock problem stumps you, the postmortem question is never "which problem was this like?" — it's "**which invariant did I fail to test for?**" Log it.
+**Invariant:** Two half-open intervals overlap iff `startA < endB and startB < endA`. Merging sorts by **start**; maximum non-overlapping selection sorts by **end**; peak concurrency sweeps `+1 / -1` endpoint events.
+
+| # | Problem | What Changed |
+|---|---|---|
+| 1 | Merge Intervals `🎯 T2` | Sort by start; extend current interval or start a new one. |
+| 2 | Insert Interval `🎯 T2` | Pre-sorted input $\to$ three-phase linear pass without sorting. |
+| 3 | Non-overlapping Intervals `🎯 T2` | Greedy flip: sort by **end** time to leave maximum room. |
+| 4 | Meeting Rooms II `🎯 T2` | **Sweep line** (+1 / -1 sorted events, or min-heap of end times). |
+| 5 | Interval List Intersections `⚡ T1` | Two pointers over two sorted lists; advance whichever ends earlier. |
+| 6 | My Calendar I $\to$ II `⚡ T1` $\to$ `🎯 T2` | **Online intervals**: II maintains a separate list of pairwise overlaps to catch triple bookings. |
+| 7 | Employee Free Time `🎯 T2` | Flatten or $K$-way merge sorted schedules; output gaps between merged blocks. |
 
 ---
 
-## See Also
+## Ladder 12 — Design-a-Data-Structure (L4 Signature)
 
-- [How to think](../01-foundations/01-how-to-think.md) — the derivation behind each invariant
-- [Pattern sheet](01-pattern-sheet.md) — trigger-phrase lookup
-- [Interview judgment](03-interview-judgment.md) — mocks and senior follow-up chains
+**Invariant:** No single data structure satisfies every $O(1)/O(\log N)$ requirement, so **compose two structures** where each covers the other's bottleneck and maintain strict write synchronization.
+
+| # | Problem | What Changed |
+|---|---|---|
+| 1 | Min Stack `🎯 T2` | Shadow stack mirrors running minimums in $O(1)$. |
+| 2 | Logger Rate Limiter $\to$ Hit Counter `💤` $\to$ `⚡ T1` | Timestamp map/deque evicting expired entries; bounded-memory circular buffer follow-up. |
+| 3 | Insert Delete GetRandom O(1) `⚡ T1` | Array (random index) + map (`val -> idx`); **swap-with-last** keeps delete $O(1)$. |
+| 4 | LRU Cache `🎯 T2` | Hash map + **doubly linked list** synchronized on every `get`/`put`. |
+| 5 | LFU Cache `⚡ T1` | LRU plus frequency buckets (`freq -> DLL`) and `min_freq` tracking. |
+| 6 | Snapshot Array / Stock Price Fluctuation `🎯 T2` | Add **versioning** (`bisect` on `snap_id`) or **lazy deletion** across dual heaps. |
+| 7 | Flatten Nested List Iterator `🎯 T2` | Enforce **lazy evaluation** inside `hasNext()` via an explicit stack of iterators. |
+
+---
+
+## After the Ladders
+
+Once you climb all twelve ladders, verify breadth across [02 — Data Structures](../02-data-structures/README.md) and [03 — Algorithms](../03-algorithms/README.md), then pressure-test your pacing under realistic follow-ups in [Interview Judgment & Mock Rounds](03-interview-judgment.md#part-d--mock-rounds-25-problems--l4-chains) and the [L4 / SDE-2 Delta](../00-start-here/03-l4-sde2-delta.md). When a mock problem stumps you, never ask *"Which problem did I forget?"*—ask **"Which invariant did I fail to test?"**

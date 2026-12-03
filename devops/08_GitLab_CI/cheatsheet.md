@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "GitLab CI"
+subtopic: "Cheatsheet"
+status: unread
+---
 # GitLab CI/CD Cheatsheet
 
 ```

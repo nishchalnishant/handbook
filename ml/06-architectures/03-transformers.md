@@ -4,14 +4,16 @@ topic: Architectures
 subtopic: Transformers
 status: unread
 tags: [deeplearning, ml, components-transformers]
+difficulty: "intermediate"
 ---
-**Primary reference:** [LLM Architecture Deep Dive](../10-llms/03-architecture-deep-dive.md) | [Interview Q&As](../16-interview-prep/llm-interview-notes/01-llm-fundamentals.md)
 
 # Transformers
 
+## 1. The Problem & Intuition
+
 ---
 
-## Why the Sequential Bottleneck Had to Go
+### Why the Sequential Bottleneck Had to Go
 
 **The problem**: RNNs process sequences one token at a time. To learn that a verb at position 1 agrees with its subject at position 20, the relevant information must survive intact through 18 hidden state updates. Gradients flowing back from position 20 to position 1 are multiplied by 18 weight matrices and 18 activation derivatives — they vanish. Long-range dependencies are hard to learn.
 
@@ -21,7 +23,9 @@ The sequential processing also prevents parallelism: you cannot compute hidden s
 
 ---
 
-## The Transformer Block
+## 2. First-Principles Mechanics
+
+### The Transformer Block
 
 A single Transformer layer applies two sub-layers, both wrapped in a residual connection and layer normalization:
 
@@ -47,7 +51,7 @@ The residual connections ensure that gradients flow directly from the output hea
 
 ---
 
-## Self-Attention and Multi-Head Attention
+### Self-Attention and Multi-Head Attention
 
 > Full mechanics of scaled dot-product attention, multi-head attention, causal masking, Q/K/V projections, MQA, and GQA are covered in [attention.md](02-attention.md). This section summarizes what matters for understanding the Transformer block structure.
 
@@ -63,7 +67,7 @@ For autoregressive decoders, a causal mask zeros out future positions. Computati
 
 ---
 
-## Feed-Forward Network (FFN)
+### Feed-Forward Network (FFN)
 
 **The problem**: attention layers aggregate information across positions but are limited in what non-linear transformation they can apply to individual token representations. The model needs per-token computation that does not require cross-token interaction.
 
@@ -93,11 +97,11 @@ where $\text{router}(x) = \text{softmax}(xW_r)$ produces per-expert scores, $\te
 
 **What breaks**: naive top-$k$ routing collapses — the router quickly learns to send most tokens to a handful of "popular" experts, starving the rest of gradient signal (a rich-get-richer dynamic). This is fixed with an auxiliary load-balancing loss that penalizes uneven routing, and at inference, a fixed per-expert capacity that drops or reroutes tokens once an expert's buffer is full. Routing also adds a genuinely new failure surface at serving time — expert-parallel deployments must shard experts across devices and route tokens with all-to-all communication, which is why MoE inference infrastructure (batching, expert placement, capacity tuning) is nontrivial compared to dense models.
 
-> This is only the architectural sketch. Router variants (softmax vs. expert-choice), the load-balancing loss derivations, fine-grained expert segmentation (DeepSeek MoE), token-dropping/capacity-factor mechanics, expert-parallelism sharding, and what experts empirically specialize in are all covered in depth in [05-llms/09-moe-advanced-and-routing.md](../10-llms/09-moe-advanced-and-routing.md) — start there for anything beyond "how does the FFN become sparse."
+> This is only the architectural sketch. Router variants (softmax vs. expert-choice), the load-balancing loss derivations, fine-grained expert segmentation (DeepSeek MoE), token-dropping/capacity-factor mechanics, expert-parallelism sharding, and what experts empirically specialize in are all covered in depth in [05-llms/09-moe-advanced-and-routing.md](../10-llms/README.md) — start there for anything beyond "how does the FFN become sparse."
 
 ---
 
-## Positional Encodings
+### Positional Encodings
 
 > Full treatment of sinusoidal, RoPE, ALiBi, and learned encodings is in [attention.md](02-attention.md). Summary below.
 
@@ -109,7 +113,7 @@ Attention is permutation-invariant — positional encodings inject order informa
 
 ---
 
-## Pre-Norm vs Post-Norm
+### Pre-Norm vs Post-Norm
 
 **The problem**: where does the layer normalization go — before or after the sublayer?
 
@@ -129,7 +133,7 @@ The normalization happens only inside the sublayer. The residual stream $x$ is u
 
 ---
 
-## Encoder-Only, Decoder-Only, Encoder-Decoder
+### Encoder-Only, Decoder-Only, Encoder-Decoder
 
 **The problem**: different tasks have different informational requirements. Understanding a sentence (classification) benefits from seeing the full context. Generating text requires not seeing future tokens. Translating requires encoding a source and generating into a target space.
 
@@ -153,7 +157,7 @@ Examples: T5, BART, Whisper, original Transformer.
 
 ---
 
-## KV Cache
+### KV Cache
 
 > Full mechanics of KV caching, MQA, and GQA are in [attention.md](02-attention.md).
 
@@ -166,7 +170,7 @@ $$\text{cache size} = 2 \times n_\text{layers} \times n_\text{heads} \times d_k 
 
 ---
 
-## Scaling Laws
+### Scaling Laws
 
 **The problem**: given a compute budget, how should you split it between model size and training data? Should you train a very large model on less data, or a smaller model on more data?
 
@@ -180,7 +184,7 @@ Loss decreases as a power law in both model size and data. They contribute appro
 
 ---
 
-## Attention Complexity
+### Attention Complexity
 
 | Method | Time | Memory | Notes |
 | :--- | :--- | :--- | :--- |
@@ -191,20 +195,6 @@ Loss decreases as a power law in both model size and data. They contribute appro
 
 ---
 
-## Canonical Interview Q&As
-
-**Q: Walk through the full forward pass of a transformer encoder layer, specifying what each component does.**  
-A: Input tokens are embedded + positional encoding added → shape [batch, seq_len, d_model]. (1) Layer norm applied to input. (2) Multi-head attention: project input to Q, K, V for each head (W_Q, W_K, W_V projections); compute scaled dot-product attention: softmax(QKᵀ/√d_k)V for each head; concatenate and project with W_O — output shape same as input. (3) Residual connection: input + attention_output. (4) Layer norm again. (5) FFN: two linear layers with activation: FFN(x) = max(0, xW_1 + b_1)W_2 + b_2, where hidden dim is typically 4×d_model. (6) Residual: previous + FFN output. The residual connections are critical — they allow gradients to flow directly to earlier layers, enabling deep transformers to train. Pre-norm (norm before sublayer, as above) is more stable than post-norm for large models.
-
-**Q: Why do transformers use positional encoding, and what are the trade-offs between learned and sinusoidal encodings?**  
-A: Self-attention is permutation-equivariant — without positional encoding, "cat ate fish" and "fish ate cat" produce identical representations. Positional encoding injects order information. Sinusoidal encoding: PE(pos, 2i) = sin(pos/10000^{2i/d_model}), PE(pos, 2i+1) = cos(...). Advantages: fixed, no parameters, can generalize to positions beyond training length through the periodic structure. Learned absolute encodings (e.g., original BERT): each position has a learned embedding vector. Better performance at training lengths but no extrapolation. In modern LLMs, both are replaced by relative encodings (RoPE, ALiBi) because they handle long contexts better. RoPE encodes position by rotating Q, K vectors, making relative positions implicit in the dot product — length generalization is better, though not perfect without fine-tuning on longer sequences.
-
-**Q: What architectural change makes LLaMA/Mistral different from the original transformer, and why does it matter?**  
-A: Several key changes: (1) RMSNorm instead of LayerNorm — removes mean subtraction, ~10% faster with no quality loss; (2) SwiGLU activation instead of ReLU in FFN — SwiGLU(x, W, V, W2) = (xW ⊙ SiLU(xV))W2; requires 3 weight matrices instead of 2, so FFN hidden dim is scaled down to keep params constant, but empirically converges 15-20% faster; (3) RoPE instead of absolute position encodings — handles long contexts better; (4) GQA instead of MHA — 4-8 KV heads instead of 32-64, reduces KV cache size by 8-16× which is the primary serving bottleneck; (5) Pre-normalization throughout. Together these changes make models faster to train (SwiGLU, RMSNorm), much cheaper to serve at long contexts (GQA), and better at long-context tasks (RoPE). At interview level: GQA's KV cache reduction is the most practically impactful change for production systems.
-
----
-
-## Flash Attention — I/O-Aware Attention
 
 ### Why Standard Attention Is Memory-Bound
 
@@ -223,22 +213,13 @@ Flash Attention (Dao et al., 2022) observes that GPU on-chip SRAM (~19 TB/s) is 
 | FA-2 (2023) | 2× over FA-1 | Better warp-level parallelism, reduced overhead |
 | FA-3 (2024) | ~2× over FA-2 | FP8 support, overlapped GEMM+softmax for H100 |
 
-```python
-import torch
-import torch.nn.functional as F
 
-# PyTorch 2.0+ dispatches to Flash Attention automatically on CUDA
-def attention(q, k, v, is_causal=True):
-    """q, k, v: (batch, heads, seq_len, head_dim)"""
-    with torch.backends.cuda.sdp_kernel(enable_flash=True, enable_math=False):
-        return F.scaled_dot_product_attention(q, k, v, is_causal=is_causal)
+The runnable pattern is in section 4.
 
-print(torch.backends.cuda.flash_sdp_enabled())  # True if Flash Attention available
-```
 
 ---
 
-## RoPE — Rotary Position Embedding
+### RoPE — Rotary Position Embedding
 
 **Problem with absolute encodings:** attention score q_m · k_n depends on absolute positions m, n — not relative distance m−n. Models fail to extrapolate beyond training length.
 
@@ -258,13 +239,13 @@ The dot product identity (R_m q)^T(R_n k) = q^T R_{m−n} k guarantees relative-
 
 ---
 
-## ALiBi — Attention with Linear Biases
+### ALiBi — Attention with Linear Biases
 
 No positional encoding. Subtract a linear penalty: score_ij = q_i·k_j − m_h·|i−j| where m_h is a per-head constant. Zero parameters. Strong extrapolation (train 1K → inference 2K+ without fine-tuning). Hardcoded local bias limits long-range tasks. Used in MPT, BLOOM.
 
 ---
 
-## Architecture Comparison Table
+### Architecture Comparison Table
 
 | Architecture | Position | Normalization | FFN Activation | Attention | Notes |
 |---|---|---|---|---|---|
@@ -288,8 +269,53 @@ No positional encoding. Subtract a linear penalty: score_ij = q_i·k_j − m_h·
 
 ---
 
-## Where to Next
+## 3. Worked Numerical / Trace Example
+
+Scores $q\cdot k$ of $(2, 0, -2)$ divided by $\sqrt{d_k}$ with $d_k = 4$ become $(1, 0, -1)$. Softmax weights are proportional to $(e^{1}, e^{0}, e^{-1}) \approx (2.718, 1, 0.368)$, which normalize to about $(0.665, 0.245, 0.090)$. Without the $\sqrt{d_k}$ scale the same dots of $(4, 0, -4)$ would collapse the mass onto the first key.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import torch
+import torch.nn.functional as F
+
+# PyTorch 2.0+ dispatches to Flash Attention automatically on CUDA
+def attention(q, k, v, is_causal=True):
+    """q, k, v: (batch, heads, seq_len, head_dim)"""
+    with torch.backends.cuda.sdp_kernel(enable_flash=True, enable_math=False):
+        return F.scaled_dot_product_attention(q, k, v, is_causal=is_causal)
+
+print(torch.backends.cuda.flash_sdp_enabled())  # True if Flash Attention available
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### Canonical Interview Q&As
+
+**Q: Walk through the full forward pass of a transformer encoder layer, specifying what each component does.**  
+A: Input tokens are embedded + positional encoding added → shape [batch, seq_len, d_model]. (1) Layer norm applied to input. (2) Multi-head attention: project input to Q, K, V for each head (W_Q, W_K, W_V projections); compute scaled dot-product attention: softmax(QKᵀ/√d_k)V for each head; concatenate and project with W_O — output shape same as input. (3) Residual connection: input + attention_output. (4) Layer norm again. (5) FFN: two linear layers with activation: FFN(x) = max(0, xW_1 + b_1)W_2 + b_2, where hidden dim is typically 4×d_model. (6) Residual: previous + FFN output. The residual connections are critical — they allow gradients to flow directly to earlier layers, enabling deep transformers to train. Pre-norm (norm before sublayer, as above) is more stable than post-norm for large models.
+
+**Q: Why do transformers use positional encoding, and what are the trade-offs between learned and sinusoidal encodings?**  
+A: Self-attention is permutation-equivariant — without positional encoding, "cat ate fish" and "fish ate cat" produce identical representations. Positional encoding injects order information. Sinusoidal encoding: PE(pos, 2i) = sin(pos/10000^{2i/d_model}), PE(pos, 2i+1) = cos(...). Advantages: fixed, no parameters, can generalize to positions beyond training length through the periodic structure. Learned absolute encodings (e.g., original BERT): each position has a learned embedding vector. Better performance at training lengths but no extrapolation. In modern LLMs, both are replaced by relative encodings (RoPE, ALiBi) because they handle long contexts better. RoPE encodes position by rotating Q, K vectors, making relative positions implicit in the dot product — length generalization is better, though not perfect without fine-tuning on longer sequences.
+
+**Q: What architectural change makes LLaMA/Mistral different from the original transformer, and why does it matter?**  
+A: Several key changes: (1) RMSNorm instead of LayerNorm — removes mean subtraction, ~10% faster with no quality loss; (2) SwiGLU activation instead of ReLU in FFN — SwiGLU(x, W, V, W2) = (xW ⊙ SiLU(xV))W2; requires 3 weight matrices instead of 2, so FFN hidden dim is scaled down to keep params constant, but empirically converges 15-20% faster; (3) RoPE instead of absolute position encodings — handles long contexts better; (4) GQA instead of MHA — 4-8 KV heads instead of 32-64, reduces KV cache size by 8-16× which is the primary serving bottleneck; (5) Pre-normalization throughout. Together these changes make models faster to train (SwiGLU, RMSNorm), much cheaper to serve at long contexts (GQA), and better at long-context tasks (RoPE). At interview level: GQA's KV cache reduction is the most practically impactful change for production systems.
+
+---
+
+## 7. Takeaways & Connections
+
+### Where to Next
 
 - **Attention mechanics, KV cache, MQA, GQA** → [attention.md](02-attention.md)
-- **Full LLM architecture from first principles** → [05-llms/03-architecture-deep-dive.md](../10-llms/03-architecture-deep-dive.md)
+- **Full LLM architecture from first principles** → [05-llms/03-architecture-deep-dive.md](../10-llms/README.md)
 - **Production serving: vLLM, PagedAttention** → [llm-serving.md](../12-systems-and-scale/03-llm-serving.md)

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "LLD 02 — Elevator System"
+subtopic: "lld/02_elevator"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # LLD 02 — Elevator System
 
 > **Spoiler warning — this folder now contains a worked solution.**

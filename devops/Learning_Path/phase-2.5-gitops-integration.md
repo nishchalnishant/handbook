@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "DevOps Learning Path"
+subtopic: "phase-2.5-gitops-integration"
+status: unread
+---
 # Phase 2.5 — GitOps Integration (1–2 Week Deep Dive)
 
 GitOps has moved from nice-to-have to table-stakes in mature DevOps organizations. This phase sits between Phase 2 (CI/CD fundamentals) and Phase 3 (SRE/Observability) because it requires Kubernetes maturity but should be established before you are dealing with production reliability concerns.

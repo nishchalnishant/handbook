@@ -1,102 +1,127 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Step 1 of the LLD process — turning a one-line prompt ("Design a parking lot") into a concrete, bounded requirements list before touching classes or diagrams.
->
-> **Key ideas:**
-> - Never start designing from the raw prompt; the raw prompt is deliberately underspecified — that's the test.
-> - Ask clarifying questions across 5 fixed categories: Scope, Actors, Core Flow, Constraints, Non-functional. Same 5 categories, every problem.
-> - Write down the answers as a numbered requirements list before Step 2. This list is your contract — every class you draw later must trace back to a line in it.
-> - Silence from the interviewer on a question means "use reasonable judgment, state your assumption out loud."
->
-> **Key takeaway:** A requirements list with 8-12 concrete bullet points is the actual deliverable of Step 1. If you can't write that list, you're not ready to draw classes yet — go back and ask more questions.
-
 ---
-module: 06-lld
-topic: Methodology
-status: unread
-tags: [06-lld, methodology, requirements, clarifying-questions]
----
-# Step 1 — Problem Decomposition
-
-Every LLD prompt ("design a parking lot," "design Splitwise") is intentionally underspecified. The interviewer wants to see whether you design blind or whether you scope the problem first. Skipping this step is the single most common reason candidates redesign mid-interview — a constraint surfaces at minute 25 that invalidates the class diagram from minute 10.
-
+module: "System Design / Low-Level Design"
+topic: "Problem Decomposition"
+subtopic: "Five clarifying-question categories and the numbered requirements list"
+prerequisites: ["README.md"]
+difficulty: "beginner"
+tags: ["06-lld", "methodology", "requirements", "clarifying-questions"]
+status: "unread"
 ---
 
-## The 5 fixed categories
+# Step 1: Problem Decomposition
 
-Ask questions from all five, every time, regardless of domain. The specific questions change; the categories don't.
-
-```
-[Clarifying Question Categories]
-├── 1. Scope
-│   ├── Single instance or multiple? (one parking lot, or a chain of them?)
-│   ├── What's explicitly out of scope? (payments? reservations? admin panel?)
-│   └── Is this a library/API, a service, or a full application?
-├── 2. Actors
-│   ├── Who/what interacts with the system? (User, Admin, external Payment Gateway)
-│   └── Do actors have different permissions or views?
-├── 3. Core Flow
-│   ├── What's the primary happy-path sequence? (enter → get spot → exit → pay)
-│   └── What triggers each step — user action, timer, external event?
-├── 4. Constraints & Edge Cases
-│   ├── What happens when a resource is exhausted? (no spot available)
-│   ├── What are the business rules that vary? (pricing, eligibility, matching rules)
-│   └── Are there rules the interviewer says are "fixed" vs "should be pluggable"?
-└── 5. Non-functional
-    ├── Concurrency — multiple actors acting simultaneously on shared state?
-    ├── Scale — rough order of magnitude (affects data structure choice, not just architecture)
-    └── Extensibility — what's the "if we add X later" the interviewer hints at?
+```mermaid
+flowchart LR
+    P["One-line prompt"] --> Q["Five question categories"]
+    Q --> A["Answers and stated assumptions"]
+    A --> R["Numbered requirements list"]
+    R --> N["Step 2: nouns to classes"]
 ```
 
-The **non-functional** category is the one candidates skip most and interviewers care about most — it's where Strategy, Observer, and thread-safety requirements come from. A pluggable pricing rule *is* a request for the Strategy pattern, stated as a requirement instead of a pattern name.
+## 1. The Problem & Intuition
 
----
+Every LLD prompt ("design a parking lot", "design Splitwise") is deliberately underspecified. A candidate who starts drawing classes from the raw prompt commits to a model built on guesses, and at minute 25 a constraint surfaces ("a driver can reject a match") that invalidates the diagram from minute 10. Redesigning mid-interview is the single most common way a round collapses, and it is entirely avoidable by spending three to five minutes of a 45-minute round scoping the problem first.
 
-## Worked mini-example: "Design a ride-sharing service"
+The mental model: the requirements list is a contract. Every class, arrow, and pattern you add later must trace back to one numbered line. A class that maps to no line is either a missing requirement you should state out loud, or over-engineering. This lesson produces that contract; [Step 2](02-nouns-to-classes.md) mines it for classes.
 
-**Scope**
-- Q: "Single city or multi-region?" → A: "Single city, don't worry about geo-sharding."
-- Q: "Are we building rider + driver apps, or just the matching backend?" → A: "Just the matching and trip lifecycle logic."
+## 2. First-Principles Mechanics
 
-**Actors**
-- Q: "Just Rider and Driver, or is there a Dispatcher/Admin role?" → A: "Rider and Driver only."
+### The five fixed categories
 
-**Core Flow**
-- Q: "Walk me through one trip end to end?" → A: "Rider requests → system matches nearest available driver → driver accepts/rejects → trip starts → trip ends → fare calculated."
+Ask from all five categories every time. The specific questions change per domain; the categories do not.
 
-**Constraints**
-- Q: "What happens if no driver is available?" → A: "Request times out after N seconds, rider is notified."
-- Q: "Is fare calculation fixed or should it support surge pricing later?" → A: "Assume it'll need surge pricing — make it swappable."
-- Q: "Can a driver reject a match?" → A: "Yes, and the system should retry with the next-nearest driver."
+| Category | Questions it forces | Typical parking-lot / ride-share example |
+|---|---|---|
+| Scope | Single instance or many? What is explicitly out of scope? Library, service, or full app? | One lot, no payments, no admin panel |
+| Actors | Who or what interacts? Do actors have different permissions? | Rider and Driver only; external payment gateway out of scope |
+| Core flow | What is the happy-path sequence and what triggers each step (user, timer, external event)? | request, match, accept/reject, start, end, fare |
+| Constraints and edge cases | What happens when a resource is exhausted? Which business rules vary and which are fixed versus pluggable? | No driver available: time out after N seconds, notify rider |
+| Non-functional | Concurrency on shared state? Rough scale (affects data structure choice)? What does "if we add X later" hint at? | Matching must not serialize on one global lock; surge pricing later |
 
-**Non-functional**
-- Q: "How many concurrent ride requests should this handle conceptually?" → A: "Don't worry about literal scale, but the matching should not block on a single global lock."
+The non-functional category is the one candidates skip most and interviewers care about most. It is where Strategy, Observer, and thread-safety requirements originate. "Pluggable pricing" is a request for the Strategy pattern, stated as a requirement instead of a pattern name. If the interviewer stays silent on a question, that means "use reasonable judgment": state your assumption out loud and move on.
 
-That "make it swappable" line is a direct signal for Strategy on fare calculation (see [05-spotting-the-pattern.md](05-spotting-the-pattern.md)). The reject-and-retry line tells you `Driver` needs a status/availability state, which becomes a candidate for State pattern if the states get complex enough with transitions and side effects — otherwise a plain enum is enough (see [02-nouns-to-classes.md](02-nouns-to-classes.md) on when NOT to reach for a pattern).
+### From answers to a requirements list
 
----
+The deliverable of Step 1 is a flat, numbered list of roughly 8 to 12 concrete lines. If you cannot write that list, you are not ready to draw classes; go back and ask more. Each line should be testable: a reader should be able to say whether a design satisfies it.
 
-## Turning answers into a requirements list
+## 3. Worked Numerical / Trace Example
 
-After the Q&A, write it down as a flat, numbered list — this is the actual artifact of Step 1:
+Running example for Steps 1 to 5: "Design a ride-sharing service."
+
+| Category | Question | Answer |
+|---|---|---|
+| Scope | Single city or multi-region? | Single city, no geo-sharding |
+| Scope | Rider and driver apps, or just the backend? | Matching and trip lifecycle only |
+| Actors | Dispatcher or admin role? | Rider and Driver only |
+| Core flow | Walk me through one trip. | Rider requests, nearest available driver matched, driver accepts/rejects, trip starts, trip ends, fare calculated |
+| Constraints | No driver available? | Request times out after N seconds, rider notified |
+| Constraints | Fare fixed or extensible? | Will need surge pricing, make it swappable |
+| Constraints | Can a driver reject? | Yes, retry with next-nearest driver |
+| Non-functional | Concurrent requests? | No literal scale target, but matching must not block on one global lock |
+
+The resulting requirements list:
 
 1. System matches one rider to one nearest available driver per request.
-2. Driver can accept or reject; on reject, system retries with next-nearest driver.
+2. Driver can accept or reject; on reject, retry with next-nearest driver.
 3. Request times out after N seconds with no match; rider is notified.
-4. Fare calculation must be pluggable (flat rate now, surge pricing later).
-5. Trip has a lifecycle: requested → matched → in-progress → completed / cancelled.
+4. Fare calculation is pluggable (flat rate now, surge later).
+5. Trip lifecycle: requested, matched, in-progress, completed or cancelled.
 6. Matching must not serialize on a single lock across all requests.
 7. Out of scope: payments, multi-city, driver onboarding.
 
-Every class and relationship you introduce in Steps 2–3 should be traceable to one of these lines. If you find yourself adding a class that doesn't map to any line, either you've discovered a missing requirement (go back and state the assumption out loud) or you're over-engineering (see [YAGNI in principles.md](../01-oop-fundamentals/principles.md)).
+Two answers already point forward. "Make it swappable" is a direct Strategy signal on fare calculation (see [Step 5](05-spotting-the-pattern.md)). The reject-and-retry rule means `Driver` needs an availability status, which becomes a State candidate only if transitions carry side effects; otherwise a plain enum suffices (see [Step 2](02-nouns-to-classes.md)).
 
----
+## 4. Minimal Code / Config / Execution Pattern
 
-## Interview Angles
+There is no code in Step 1, but the requirements list is best captured as a structured checklist you can literally type into the shared doc at the top of the round. Keeping it in code-comment form makes it survive into the final solution.
 
-- State assumptions explicitly when the interviewer says "use your judgment" — e.g., "I'll assume a rider can only have one active trip at a time; let me know if that's wrong." This is worth more than guessing silently.
-- If the interviewer gives you a firm constraint ("just one parking lot"), don't over-generalize past it — a `List<ParkingLot>` when they said "just one" reads as not listening, not as forward-thinking.
-- Budget this step to 3-5 minutes of a 45-minute round. Long enough to avoid rework, short enough to leave time for the diagram and code.
+```java
+/*
+ * REQUIREMENTS (ride-sharing)
+ * R1 match one rider to nearest available driver
+ * R2 driver accept/reject, retry on reject
+ * R3 timeout after N seconds, notify rider
+ * R4 fare pluggable (flat now, surge later)  -> Strategy
+ * R5 trip lifecycle REQUESTED..COMPLETED/CANCELLED
+ * R6 no single global matching lock
+ * OUT: payments, multi-city, onboarding
+ */
+```
 
-**Next:** [02-nouns-to-classes.md](02-nouns-to-classes.md) — turn this requirements list into candidate classes.
+Later, annotate each class with the requirement ids it serves (`// serves R4`). That is how you prove traceability at the end.
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Designing from the raw prompt | Diagram rewritten at minute 25 | Constraints discovered late | Spend 3-5 minutes on the five categories first |
+| Over-generalizing past a firm answer | `List<ParkingLot>` when told "just one" | Not listening; reads as poor judgment | Honor stated constraints; note extensions verbally |
+| Silent assumptions | Interviewer disagrees at the end | Ambiguity resolved privately | Say "I'll assume one active trip per rider, tell me if wrong" |
+| Skipping non-functional | No place for Strategy, Observer, locks | Category felt like HLD territory | Always ask concurrency and extensibility |
+| Endless questioning | No time left for code | No time box | Cap at 5 minutes; write the list, then move |
+
+What breaks first in practice is time, not knowledge: candidates either skip Step 1 entirely or let it run to ten minutes. The five categories exist so you finish in a predictable few minutes and can show the list on the board as evidence.
+
+## 6. Interview Angles
+
+**[Easy] What do you do first when given "Design a parking lot"?**
+Ask clarifying questions across scope, actors, core flow, constraints, and non-functional concerns, then write a numbered requirements list. Only then identify classes.
+**Cross-questions to expect:** How long do you spend on this? What if the interviewer won't answer?
+**Trap:** Jumping straight to "I'll have a ParkingLot, a Floor, and a Spot class."
+
+**[Medium] The interviewer says "use your judgment" on a question. What now?**
+State the assumption explicitly ("one active trip per rider") and record it in the requirements list so it can be revisited cheaply.
+**Cross-questions to expect:** What if the assumption turns out wrong at minute 30? (Change the model visibly; see [Step 7](07-interview-playbook.md).)
+**Trap:** Guessing silently, which turns a cheap clarification into a late redesign.
+
+**[Hard] How do you decide which requirements imply a design pattern?**
+Look for phrases describing variation: "pluggable", "swappable", "we may add more later" signal an interface seam (Strategy, Factory); "notify multiple parts" signals Observer; "behaves differently by status with transitions" signals State. The non-functional category is where most of these surface.
+**Cross-questions to expect:** What if the requirement is hypothetical? What if there is only one implementation today?
+**Trap:** Adding a pattern because the problem is "usually solved with" it, with no requirement line to justify it.
+
+## 7. Takeaways & Connections
+
+- The requirements list (8-12 numbered, testable lines) is the Step 1 deliverable; every later class traces to a line.
+- Five categories, every problem: scope, actors, core flow, constraints, non-functional.
+- Silence means state your assumption aloud; firm constraints must not be over-generalized.
+- Next: [Step 2, Nouns to Classes](02-nouns-to-classes.md). Canonical framework: [LLD template](../../07-interview-templates/01-frameworks/02-lld-template.md). Related: [YAGNI and principles](../01-oop-fundamentals/principles.md), [Strategy](../03-design-patterns/03-behavioral/strategy-pattern.md).

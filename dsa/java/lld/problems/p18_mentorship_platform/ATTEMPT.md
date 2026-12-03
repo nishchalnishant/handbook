@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Mentorship Platform — my attempt"
+subtopic: "lld/problems/p18_mentorship_platform"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Mentorship Platform — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

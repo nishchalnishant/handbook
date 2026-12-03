@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design a Food Delivery System"
+subtopic: "lld/problems/p14_food_delivery_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design a Food Delivery System
 
 > **Difficulty**: Medium  |  **Asked at**: Amazon, Uber, DoorDash
@@ -20,7 +29,7 @@ Design a food delivery platform like Swiggy or DoorDash where users can browse r
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/02-frequent-problems/14-design-food-delivery.md`
+   `../../../../system-design/06-lld/06-problems/02-frequent-problems/14-design-food-delivery.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

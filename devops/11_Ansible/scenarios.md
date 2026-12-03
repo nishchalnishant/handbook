@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Ansible"
+subtopic: "Scenarios"
+status: unread
+---
 # Production Scenarios & Troubleshooting Drills (Senior Level)
 
 ```
@@ -423,7 +429,7 @@ grep -n "migrate\|schema\|flyway\|alembic\|django.*migrate" roles/app/tasks/main
     - include_role: name=app
 ```
 
-**Prevention:** Mark all tasks that touch shared state (DB, shared filesystem, load balancer registration) with `throttle: 1` or `run_once: true`. Document which plays are safe to run in parallel in a `RUNBOOK.md`.
+**Prevention:** Mark all tasks that touch shared state (DB, shared filesystem, load balancer registration) with `throttle: 1` or `run_once: true`. Document which plays are safe to run in parallel in your team operations runbook.
 
 ***
 

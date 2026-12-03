@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Kong"
+subtopic: "Scenarios"
+status: unread
+---
 # Kong Gateway — Scenarios & Troubleshooting
 
 These scenarios outline real-world production incidents, latency bottlenecks, and traffic routing configurations, walking through isolation steps, root causes, and technical resolutions.

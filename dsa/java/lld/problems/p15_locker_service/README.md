@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Locker Service"
+subtopic: "lld/problems/p15_locker_service"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Locker Service
 
 > **Difficulty**: Medium  |  **Asked at**: Amazon, DoorDash, Shopify
@@ -19,7 +28,7 @@ Design a package locker service (like Amazon Locker) where customers can pick up
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/02-frequent-problems/15-design-locker-service.md`
+   `../../../../system-design/06-lld/06-problems/02-frequent-problems/15-design-locker-service.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

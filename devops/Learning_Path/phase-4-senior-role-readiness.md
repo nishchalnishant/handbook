@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "DevOps Learning Path"
+subtopic: "phase-4-senior-role-readiness"
+status: unread
+---
 # Phase 4 - Senior Role Readiness
 
 ```
@@ -147,11 +153,11 @@ For senior roles with ML platform or AI infrastructure scope, you should also be
 
 ## What To Study In This Repository For Senior Prep
 
-1. `../07_Interview_Preparation/devops-interview-playbook.md`
-2. `../12_Azure/scenarios.md`
-3. `../07_Interview_Preparation/general-interview-questions.md`
-4. `../07_Interview_Preparation/interview-questions-hard.md`
-5. `../Career_and_Community.md`
+1. [DevOps Interview Playbook](../Interview_Prep/devops-interview-playbook.md)
+2. [Azure Production Scenarios](../12_Azure/scenarios.md)
+3. [Scenario-Based Interview Drills](../Interview_Prep/scenario-drills.md)
+4. [Persistent Questions Bank](../persistent.md)
+5. [Career and Community](../Career_and_Community.md)
 6. `../system-design.md`
 7. `../16_Platform_Engineering_and_FinOps/README.md`
 8. `../17_MLOps/interview.md`
@@ -187,12 +193,12 @@ You are senior-ready when you can:
 
 ## Related Resources
 
-- [DevOps Interview Playbook](../07_Interview_Preparation/devops-interview-playbook.md)
+- [DevOps Interview Playbook](../Interview_Prep/devops-interview-playbook.md)
 - [Azure DevOps Interview Playbook](../12_Azure/scenarios.md)
 - [Career and Community](../Career_and_Community.md)
 - [Enterprise Scale Architecture](../system-design.md)
 - [Platform Engineering and FinOps](../16_Platform_Engineering_and_FinOps/README.md)
-- [Hard Interview Questions](../07_Interview_Preparation/interview-questions-hard.md)
+- [Scenario-Based Interview Drills](../Interview_Prep/scenario-drills.md)
 - [MLOps Interview Playbook](../17_MLOps/interview.md) (for ML specialization)
 - [Capstone Projects](capstone-projects.md)
 

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "01 Parking Lot — THE SCRIPT, run end to end"
+subtopic: "lld/01_parking_lot"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # 01 Parking Lot — THE SCRIPT, run end to end
 
 Procedure: `notes/THE_SCRIPT.md`. Decision tree: `notes/TEXT_TO_CODE.md`.

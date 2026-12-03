@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design HTTP Tunneling Service — my attempt"
+subtopic: "lld/problems/p30_http_tunneling_service"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design HTTP Tunneling Service — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

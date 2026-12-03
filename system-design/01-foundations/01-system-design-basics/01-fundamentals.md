@@ -1,188 +1,91 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The absolute basics of system design. Think of this as the "mental model" you need before building any massive application.
->
-> **Key topics:**
-> - **Scalability:** When your app gets popular, how do you handle it? You can buy a bigger server (Vertical Scaling) or buy many small servers (Horizontal Scaling).
-> - **Availability:** How often is your app online? We measure this in "nines" (99.9% uptime means your app is down for about 8.7 hours a year).
-> - **Consistency:** When one user changes their profile picture, does everyone in the world instantly see the new picture, or is it okay if some people see the old one for a few seconds?
-> - **Performance:** Measured in Latency (how fast one person gets a response) and Throughput (how many total people can get responses at the same time).
-> - **The 8 Building Blocks:** Load Balancers, Caches, Databases, Message Queues, CDNs, Reverse Proxies, API Gateways, and Service Discovery.
->
-> **Key takeaway:** Every big app is just a combination of these 8 building blocks, balanced against the trade-offs of Speed, Availability, and Consistency.
+---
+module: "System Design / Foundations"
+topic: "System Design: The Mental Model"
+subtopic: "Scalability, availability math, consistency (CAP/PACELC), tail latency, the eight building blocks, latency numbers"
+prerequisites: []
+difficulty: "beginner"
+tags: ["system-design", "foundations", "scalability", "availability", "cap-theorem", "pacelc", "tail-latency"]
+status: "unread"
+---
 
----
-module: 01-foundations
-status: unread
-tags: [01-foundations, system-design, foundations]
----
 # System Design: The Mental Model
 
-> Start here! This is the entry point to system design. Before you learn how to build Netflix or Twitter, you need to understand the physical limits of computers and the trade-offs engineers make every day.
+```mermaid
+flowchart LR
+    U["Users"] -->|"HTTPS"| LB["Load Balancer"]
+    LB --> S1["App Server 1"]
+    LB --> S2["App Server 2"]
+    S1 --> C["Cache (RAM)"]
+    S2 --> C
+    C -->|"miss"| DB["Database (Disk)"]
+    S1 -->|"async work"| Q["Message Queue"]
+    Q --> W["Workers"]
+    W --> DB
+```
 
----
+## 1. The Problem & Intuition
 
-## 🤷‍♂️ Why Should I Care?
+Build a website for a local bakery and it runs happily on one machine for 100 users. Then a celebrity mentions it, and 10 million people load it in the same second. The site falls over, and the cause is not bad code. A CPU only executes so many instructions per second, a disk only serves so many reads per second, and a network card only moves so many bits per second. System design is the discipline of predicting which of those physical limits breaks first and spreading the work so that no single limit becomes a ceiling.
 
-Imagine you build a website for your local bakery. It works perfectly for 100 users. 
-Then, a famous celebrity tweets about the bakery. Suddenly, 10 million people try to load your website at the exact same second. 
+Every large system answers four questions, and each answer costs something.
 
-**What happens?** The website crashes. 
+**Scalability: can it grow?** One server handles 1,000 requests per second today and 10,000 tomorrow. *Vertical scaling* buys a bigger machine. It is simple because no code changes, but it has a hard ceiling (no single box runs all of Google) and a single point of failure. *Horizontal scaling* adds many ordinary machines behind a load balancer. It has no practical ceiling, but your software must now tolerate state living on different machines.
 
-Why? Because computers are bound by physics. A single computer processor can only do so many calculations per second. A hard drive can only spin so fast. 
+**Availability: is it online?** If your only server's power supply dies at 2 AM, the product is down until a human wakes up. The cure is to remove single points of failure: run redundant copies so that when one dies the others absorb its traffic.
 
-System Design is the art of figuring out *what* is going to break before it breaks, and spreading the work out across many computers so the app stays online. If you don't know system design, your app will crash the moment it becomes successful.
+**Consistency: does everyone see the same thing?** Update your balance on a replica in New York and read it a microsecond later from London. Either London waits for New York (strong consistency, safe but slower) or London answers with what it has (eventual consistency, fast but possibly stale). Fine for a "like" count, catastrophic for a bank balance.
 
----
+**Performance: is it fast?** *Latency* is how long one request takes. *Throughput* is how many requests per second the system completes. On a highway, latency is the speed limit and throughput is the number of lanes. You can add lanes (throughput) without making any single car faster (latency), and many designs trade one for the other.
 
-## ⚖️ The 4 Core Questions of Every System
+The mental model for the rest of the handbook: every large product (Netflix, Uber, Amazon) is a composition of the same building blocks, balanced against speed, availability and consistency.
 
-Every time you build a big app, you have to answer four questions.
-
-### 1. Scalability (Can it grow?)
-**The Problem:** Your server can handle 1,000 requests per second. Tomorrow, you will get 10,000 requests per second. What do you do?
-
-- **Vertical Scaling (The "Hulk" Method):** Just buy a bigger, more expensive server. This is easy, but eventually, you hit a physical limit (there is no server on Earth big enough to run all of Google on one machine).
-- **Horizontal Scaling (The "Army" Method):** Buy 10 small, cheap servers and split the work between them. This is how massive companies grow indefinitely.
-
-### 2. Availability (Is it online?)
-**The Problem:** Your only server's power supply randomly dies at 2:00 AM. 
-
-- If you have one server, your app is dead until you wake up and fix it. 
-- **The Fix:** Eliminate "Single Points of Failure." Run your app on multiple servers at the same time. If one dies, the others take over instantly. 
-
-Availability is measured in "Nines":
-- **99% (Two nines):** Down for 3.65 days a year. (Bad for a business).
-- **99.9% (Three nines):** Down for 8.7 hours a year. (Okay for a blog).
-- **99.999% (Five nines):** Down for just 5.3 minutes a year! (Needed for pacemakers and airplanes).
-
-### 3. Consistency (Does everyone see the same thing?)
-**The Problem:** You have two database servers (Server A in New York, Server B in London). You update your bank account balance on Server A. A microsecond later, your phone checks your balance on Server B. 
-
-- **Strong Consistency:** The system forces Server B to wait until it gets the new balance from Server A before answering your phone. It's safe, but it makes the app feel slow (adds Latency).
-- **Eventual Consistency:** Server B just gives you the old balance because it's faster. It promises to "eventually" update to the new balance in a few seconds. This is great for Facebook "Likes", but terrible for bank accounts!
-
-### 4. Performance (Is it fast?)
-**The Problem:** How do we measure "fast"?
-- **Latency:** How long does it take for *one* user to get a response? (Measured in milliseconds).
-- **Throughput:** How many total requests can the system handle per second? (Measured in Queries Per Second, or QPS).
-
-> **💡 Analogy:** Think of a highway. Latency is how fast a single car can drive from A to B (speed limit). Throughput is how many cars can cross the bridge per minute (number of lanes). 
-
----
-
-## 🧱 The 8 Core Building Blocks
-
-Every massive app you use (Netflix, Uber, Amazon) is built using these same 8 lego blocks:
-
-1. **Load Balancer:** The traffic cop. It stands in front of your 10 servers and directs incoming users to the server that is least busy.
-2. **Database:** The filing cabinet. Where permanent data (like user accounts) is safely stored on hard drives.
-3. **Cache:** The sticky note on your monitor. It stores frequently accessed data in lightning-fast RAM so you don't have to constantly dig through the slow Database.
-4. **Message Queue:** The waiting room. If users upload 10,000 photos at once, the queue holds them safely in a line so your photo-processing servers can work on them one by one without crashing.
-5. **CDN (Content Delivery Network):** The local branch. Instead of sending a heavy video file from New York to a user in Tokyo, the CDN stores a copy of the video on a server *in* Tokyo for instant loading.
-6. **Reverse Proxy:** The bouncer. It sits in front of your servers and handles things like security (SSL) and compressing files.
-7. **API Gateway:** The receptionist. For modern apps with hundreds of microservices, this is the single front door that checks your ID (Auth) before routing you to the right department.
-8. **Service Discovery:** The phonebook. When Server A needs to talk to Server B, it looks up Server B's current IP address here.
-
----
-
-## ⏱️ Numbers Every Engineer Should Know
-
-In system design, we talk about speed in terms of physical distance. Memorize this table. 
-
-**Human-scale analogy:** If checking the L1 cache took 1 second, then checking a hard drive would take 7.5 months!
-
-| Operation | Latency (Time taken) |
-|-----------|---------|
-| L1 cache reference (CPU) | 0.5 ns (Instant) |
-| RAM reference (Memory) | 100 ns (Very Fast) |
-| SSD read (Solid State Drive)| ~1 ms (Fast) |
-| HDD seek (Hard Drive) | ~10 ms (Slow) |
-| Cross-region (NY to London) | ~150 ms (Very Slow, limited by speed of light) |
-
----
-
-## 🎓 The CAP Theorem (The Golden Rule)
-
-The **CAP Theorem** states that in a distributed system (an app running on multiple servers), you can only guarantee two out of these three things:
-
-1. **Consistency (C):** Everyone sees the same data at the same time.
-2. **Availability (A):** The system always responds to requests.
-3. **Partition Tolerance (P):** The system keeps working even if the network cable between the servers is cut.
-
-**The catch:** On the internet, network cables *always* get cut eventually. So you MUST choose 'P'. 
-That means when a network breaks, you have to make a painful choice:
-- **Choose CP:** The app refuses to answer users until the network is fixed (Protects the data, hurts the user).
-- **Choose AP:** The app keeps answering users, but might give them stale or outdated data (Helps the user, risks bad data).
-
----
-
-## 🎤 Interview Questions to Practice
-
-1. **"Explain the CAP theorem with a real example."**
-   *Answer:* Imagine an ATM network. If the network between the ATM and the central bank goes down (Partition), the bank has to choose. It can shut down the ATM (Consistency over Availability), or it can let the user withdraw $100 hoping they have it in their account (Availability over Consistency).
-2. **"What is the difference between latency and throughput?"**
-   *Answer:* Latency is how fast a single drop of water travels through a pipe. Throughput is how many gallons of water flow out of the pipe per minute. 
-3. **"When would you use vertical scaling instead of horizontal scaling?"**
-   *Answer:* If the app is small, you don't have time to rewrite the code to support multiple servers, and buying a slightly bigger server solves the problem instantly for cheap.
-
----
-
-# 🎯 SDE-3 Deep Dive
-
-The section above is the mental model. This section is the depth an SDE-3 / Staff interviewer is actually probing for. The gap between a mid-level and a senior answer is almost never *knowing the term* — it's being able to reason quantitatively about the trade-off and name the failure mode.
-
-## CAP is not enough — use PACELC
-
-CAP only describes behavior **during a partition**, which is rare. PACELC extends it to the common case:
-
-> **If** there is a **P**artition, choose between **A**vailability and **C**onsistency; **E**lse (normal operation), choose between **L**atency and **C**onsistency.
-
-| System | PACELC | Reading |
+| Block | Role | Where it is covered |
 |---|---|---|
-| DynamoDB, Cassandra (default) | **PA/EL** | Sacrifice consistency both during partition and normally, to minimize latency |
-| MongoDB | **PA/EC** | Available under partition, but favors consistency when healthy |
-| HBase, BigTable, Spanner | **PC/EC** | Consistency always; pays latency (Spanner uses TrueTime + Paxos) |
-| PostgreSQL (single-node) | **PC/EC** | Not partition-tolerant by design; strong consistency |
+| Load balancer | Spreads requests across servers, removes dead ones | [Load balancers](../../02-building-blocks/01-networking/01-load-balancers.md) |
+| Cache | Keeps hot data in RAM so the database is not hammered | [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md) |
+| Database | Durable storage on disk | [Databases](../03-database-foundations/01-databases.md) |
+| Message queue | Absorbs bursts, decouples producers from slow consumers | [Message brokers](../../02-building-blocks/04-coordination/01-message-brokers.md) |
+| CDN | Serves static content from a server near the user | [CDN](../../02-building-blocks/01-networking/05-cdn.md) |
+| Reverse proxy | TLS termination, compression, buffering in front of servers | [Reverse proxy](../../02-building-blocks/01-networking/02-reverse-proxy.md) |
+| API gateway | Single front door: auth, routing, rate limits for many services | [API gateway](../../02-building-blocks/01-networking/03-api-gateway.md) |
+| Service discovery | Phonebook so services find each other's current addresses | [Service discovery](../../02-building-blocks/01-networking/04-service-discovery.md) |
 
-**Why this matters in an interview:** saying "Cassandra is AP" is a mid-level answer. Saying "Cassandra is PA/EL — it gives up consistency *even without a partition* to keep tail latency low, which is why you tune it with per-query `QUORUM` vs `ONE`" is a senior answer. The consistency knob is per-request, not per-database.
+## 2. First-Principles Mechanics
 
-## Tail latency is the real SLO — averages lie
+### Availability is arithmetic on nines
 
-The average latency is nearly useless. What matters is the **tail**: p99, p99.9.
-
-- **p50 (median):** half of requests are faster than this.
-- **p99:** 99% of requests are faster; 1% are slower. At 1M requests, that's **10,000 slow requests**.
-- **p99.9:** the number your biggest customers feel, because a single page view fans out to many backend calls.
-
-**Fan-out amplifies the tail.** If one user request makes 100 parallel backend calls and each backend has a p99 of 10ms, the probability that *at least one* of the 100 is a tail call is `1 − 0.99^100 ≈ 63%`. So **the median user experiences your p99 latency.** This is why tail latency, not average, is what you optimize.
-
-**Fixes for tail latency:**
-- **Hedged requests** — send the same read to two replicas, take the first to answer, cancel the other. Google's Dapper showed this cuts p99.9 dramatically for ~5% extra load.
-- **Request the second replica only after p95** (tied requests) — cheaper than always-hedging.
-- **Fan-out with a timeout budget** — return partial results rather than waiting for the slowest shard.
-
-## Availability math you must be able to do live
-
-Availability in "nines" and the downtime it implies:
+Availability is the fraction of time the system serves correctly. Downtime per year is `(1 - A) x 8,766 hours` (using 365.25 days).
 
 | SLA | Downtime / year | Downtime / month | Typical use |
 |---|---|---|---|
 | 99% (two nines) | 3.65 days | 7.2 hours | Internal tools |
 | 99.9% (three nines) | 8.77 hours | 43.8 min | Standard SaaS |
 | 99.99% (four nines) | 52.6 min | 4.38 min | Payments, e-commerce |
-| 99.999% (five nines) | 5.26 min | 26.3 sec | Telecom, critical infra |
+| 99.999% (five nines) | 5.26 min | 26.3 sec | Telecom, critical infrastructure |
 
-**Composing availability (the part people get wrong):**
-- **Sequential dependencies multiply.** If a request must pass through a load balancer (99.99%), a service (99.9%), and a database (99.95%) *in series*, total availability = `0.9999 × 0.999 × 0.9995 ≈ 99.84%` — **worse than any single component.** Every dependency in the critical path drags availability down.
-- **Redundant components use the complement.** Two independent replicas each at 99% give `1 − (0.01 × 0.01) = 99.99%`. Redundancy is how you *buy back* the nines that serial dependencies cost you.
+Two composition rules matter more than the table:
 
-The senior instinct: **count the components in the critical path, and add redundancy or remove hops until the math clears your SLO.**
+- **Serial dependencies multiply.** If a request must pass through components with availabilities `a1, a2, a3`, the total is `a1 x a2 x a3`, which is worse than the weakest component. Every hop in the critical path costs nines.
+- **Independent redundancy uses the complement.** With two replicas each available with probability `a`, the system is down only if both are: `1 - (1 - a)^2`. Redundancy is how you buy back the nines that serial dependencies spend.
 
-## The latency numbers, with the reasoning
+The practical instinct: count the components in the critical path, then add redundancy or remove hops until the product clears the SLO.
 
-Memorizing the table is table-stakes. Knowing *why* is the signal:
+### CAP, and why PACELC is the better frame
+
+CAP says a distributed system that must tolerate network partitions (P) can guarantee only one of consistency (C, every read sees the latest write) or availability (A, every request gets a non-error response) while the partition lasts. Partitions are not optional on real networks, so the real choice is CP (refuse to answer rather than risk stale data) or AP (answer, possibly stale).
+
+CAP only speaks about the rare partition. PACELC extends it to normal operation: **if** Partition, choose A or C; **Else**, choose Latency or Consistency. Waiting for replicas to agree costs round trips even when nothing is broken.
+
+| System | PACELC | Reading |
+|---|---|---|
+| DynamoDB, Cassandra (default) | PA/EL | Gives up consistency during a partition and in normal operation to keep latency low |
+| MongoDB | PA/EC | Available under partition, favors consistency when healthy |
+| HBase, Bigtable, Spanner | PC/EC | Consistent always; pays latency (Spanner uses TrueTime plus Paxos) |
+| PostgreSQL (single node) | PC/EC | Not partition tolerant by design; strong consistency |
+
+"Cassandra is AP" is a mid-level answer. "Cassandra is PA/EL and the consistency level is a per-query knob (`ONE` versus `QUORUM`)" is a senior one. For the consistency spectrum and conflict handling see [Consistency and conflicts](../05-advanced-distributed-theory/01-consistency-and-conflicts.md).
+
+### Latency numbers and why they dictate design
 
 | Operation | Latency | Why |
 |---|---|---|
@@ -190,22 +93,160 @@ Memorizing the table is table-stakes. Knowing *why* is the signal:
 | Branch mispredict | 5 ns | Pipeline flush |
 | L2 cache reference | 7 ns | Still on-die |
 | Mutex lock/unlock | 25 ns | Uncontended |
-| Main memory (RAM) | 100 ns | ~200× slower than L1 — *cache misses are expensive* |
-| Compress 1KB (Zippy/Snappy) | 3 µs | |
-| Send 1KB over 1 Gbps | 10 µs | |
-| SSD random read | 150 µs | ~1000× slower than RAM |
-| Read 1MB sequentially from RAM | 250 µs | |
-| Round trip within same datacenter | 500 µs | |
-| Read 1MB sequentially from SSD | 1 ms | 4× RAM |
-| Disk (HDD) seek | 10 ms | Mechanical head movement — avoid on the hot path |
-| Read 1MB sequentially from HDD | 20 ms | |
-| Round trip CA → Netherlands → CA | 150 ms | **Speed of light is the floor** — no engineering fixes this |
+| Main memory (RAM) | 100 ns | About 200x L1, so cache misses are expensive |
+| Compress 1 KB (Snappy) | 3 us | CPU-bound |
+| Send 1 KB over 1 Gbps | 10 us | Serialization delay |
+| SSD random read | 150 us | About 1,000x slower than RAM |
+| Read 1 MB sequentially from RAM | 250 us | Memory bandwidth |
+| Round trip within a datacenter | 500 us | Switch hops |
+| Read 1 MB sequentially from SSD | 1 ms | About 4x RAM |
+| HDD seek | 10 ms | Mechanical head movement |
+| Read 1 MB sequentially from HDD | 20 ms | Platter rotation |
+| Round trip CA to Netherlands and back | 150 ms | Speed of light in fiber is the floor |
 
-**The three cliffs to internalize:** RAM is ~200× L1, SSD is ~1000× RAM, and cross-region is bounded by *physics* (`~150ms` RTT is `c` through fiber, not a slow server). This is why you (1) keep hot data in memory, (2) avoid random disk on the request path, and (3) replicate data to the user's region rather than round-tripping across the planet.
+Scale it to human time: if an L1 hit took one second, an HDD seek would take roughly 230 days, and a cross-ocean round trip about nine years. Three cliffs follow: RAM is ~200x L1, SSD is ~1,000x RAM, and cross-region latency is bounded by physics, not by a slow server. Hence the standing advice: keep hot data in memory, avoid random disk reads on the request path, and replicate data toward the user instead of crossing the planet per request. The full reference is [Numbers to know](../../08-reference/numbers-to-know.md).
 
-## Interview probes you should survive
+### Tail latency is the real SLO
 
-- *"Your service is 99.99% but calls three dependencies each at 99.99% — what's your real availability?"* → `0.9999^3 ≈ 99.97%`. Serial dependencies multiply. To hit 99.99% end-to-end, each hop needs more nines than the target, or you add redundancy/fallbacks.
-- *"Average latency is 20ms, why are users complaining?"* → The average hides the tail. Ask for p99/p99.9. A 20ms average with a 2s p99 means a meaningful fraction of requests — and, under fan-out, most *page loads* — are slow.
-- *"Is Cassandra CP or AP?"* → Neither statically — it's PA/EL and tunable per query. `CL=ONE` is fast/eventual; `CL=QUORUM` reads+writes give read-your-writes if `R+W>N`.
-- *"How do you improve p99 without making the median slower?"* → Hedged/tied requests, timeouts with partial results, and removing serial hops — not by making the average server faster.
+Averages hide the slow minority. p99 means 99% of requests are faster and 1% are slower; at 1M requests that is 10,000 slow ones. Worse, **fan-out amplifies the tail**: a page that makes `n` parallel backend calls, each with probability `p` of being slow, hits at least one slow call with probability `1 - (1 - p)^n`. At `n = 100` and `p = 0.01` that is about 63%, so the typical page load experiences your p99.
+
+Mitigations: *hedged requests* (send the read to two replicas, take the first answer, cancel the other, for a few percent of extra load), *tied requests* (issue the second copy only after the p95 delay passes), and *deadline budgets* that return partial results rather than waiting on the slowest shard.
+
+## 3. Worked Numerical / Trace Example
+
+### A. Composite availability
+
+A request passes a load balancer (99.99%), an app service (99.9%) and a database (99.95%) in series.
+
+```text
+A = 0.9999 x 0.999 x 0.9995
+  = 0.9989001 x 0.9995
+  = 0.99840...  ~ 99.84%
+```
+
+99.84% of a year is `0.0016 x 8,766 h` = about 14 hours of downtime, even though each component alone looks respectable. Now put the database behind two independent replicas with automatic failover, treating the pair as `1 - (1 - 0.9995)^2 = 0.99999975`:
+
+```text
+A = 0.9999 x 0.999 x 0.99999975
+  = 0.9989001 x 0.99999975
+  = 0.9988998  ~ 99.89%
+```
+
+Redundancy on the database lifted the system from 99.84% to 99.89%, and the app service (99.9%) is now the weakest link. The next dollar goes into a second app instance: `1 - 0.001^2 = 0.999999`, giving `0.9999 x 0.999999 x 0.99999975 ~ 99.99%`. The exercise shows you attack the lowest term first.
+
+### B. Latency budget across regions
+
+A client in Frankfurt calls an API in us-east (RTT 90 ms to 150 ms depending on route; use 150 ms). A naive design makes four sequential calls: authenticate, load profile, load feed, load ads.
+
+```text
+4 serial round trips x 150 ms = 600 ms before any compute
+```
+
+Fix 1: batch profile, feed and ads into one request: `2 x 150 = 300 ms`. Fix 2: serve from a regional edge or replica so each round trip is ~10 ms: `2 x 10 = 20 ms`. Latency is mostly round trips times distance, which is why batching and colocation beat faster CPUs.
+
+### C. Tail amplification
+
+A page fans out to 100 backends with a 1% slow-call rate each:
+
+```text
+P(at least one slow) = 1 - 0.99^100 = 1 - 0.366 = 0.634
+```
+
+If a slow call takes 1 s, 63% of page loads take at least a second even though 99% of individual calls are fast. Hedging the slowest 5% of calls with a second replica adds about 5% load and removes most of that tail.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+A small calculator for the two compositions you will do live in an interview:
+
+```python
+from functools import reduce
+
+HOURS_PER_YEAR = 8766  # 365.25 * 24
+
+
+def serial(*avail: float) -> float:
+    """Availability of components that must all be up."""
+    return reduce(lambda a, b: a * b, avail, 1.0)
+
+
+def parallel(*avail: float) -> float:
+    """Availability of independent redundant replicas (any one suffices)."""
+    down = reduce(lambda a, b: a * (1 - b), avail, 1.0)
+    return 1 - down
+
+
+def downtime_hours(avail: float) -> float:
+    return (1 - avail) * HOURS_PER_YEAR
+
+
+def p_any_slow(p_slow: float, fanout: int) -> float:
+    """Probability that at least one of `fanout` parallel calls is a tail call."""
+    return 1 - (1 - p_slow) ** fanout
+
+
+if __name__ == "__main__":
+    lb, app, db = 0.9999, 0.999, 0.9995
+    print(f"serial   : {serial(lb, app, db):.5f}")
+    print(f"db x2    : {serial(lb, app, parallel(db, db)):.5f}")
+    print(f"downtime : {downtime_hours(serial(lb, app, db)):.1f} h/yr")
+    print(f"tail     : {p_any_slow(0.01, 100):.3f}")
+```
+
+A latency-friendly client call with a deadline budget and a hedge, in pseudo-code:
+
+```text
+send read to replica A
+if no reply within p95 (e.g. 20 ms): send same read to replica B
+take first reply, cancel the other
+if total elapsed > deadline: return partial result
+```
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Single point of failure | Total outage when one box or AZ dies | One instance of a critical-path component | Redundant replicas across failure domains; remove hops |
+| Serial dependency erosion | Availability below the SLO although each service "looks fine" | Product of component availabilities in the critical path | Add redundancy, fallbacks, or cut synchronous dependencies |
+| Averages hide the tail | Mean latency 20 ms but users complain | p99 is seconds; fan-out amplifies it | Track p99/p99.9, hedged requests, deadlines, partial results |
+| Wrong consistency choice | Stale balance or double spend; or an over-slow feed | Strong consistency where eventual suffices, or the reverse | Decide per data class; tune consistency per query |
+| Premature horizontal scale | Complexity with no throughput gain | Scaling out a stateful, unpartitioned design | Scale vertically first; make state external before cloning |
+| Cross-region chatter | 600 ms API despite fast servers | Serial round trips over 150 ms links | Batch, colocate, replicate toward users, CDN |
+
+**What breaks first in practice:** rarely the CPU. It is usually the database (connection limits, random disk I/O) or a serial dependency whose p99 you never measured. Teams that look only at averages discover the tail when a fan-out page starts timing out. Design reviews should therefore ask two questions first: what is in the critical path, and what is the p99 of each hop?
+
+## 6. Interview Angles
+
+**[Easy] What is the difference between latency and throughput?**
+Latency is the time one request takes; throughput is the number of requests completed per unit time. They are related but independent: adding servers raises throughput without improving single-request latency, and batching can raise throughput while worsening latency.
+**Cross-questions to expect:** How do you measure each? (percentiles for latency, QPS for throughput.) Can they conflict? (yes: batching, queuing.)
+**Trap:** Quoting average latency. State percentiles.
+
+**[Medium] Your service needs 99.99% but depends serially on three services each at 99.99%. What do you get, and what do you do?**
+`0.9999^3 ~ 99.97%`, below the target. Each hop needs more nines than the goal, or you add redundancy, caching, or fallbacks so a dependency failure degrades rather than fails the request, or you make the dependency asynchronous so it leaves the critical path.
+**Cross-questions to expect:** What if the replicas share a failure domain (same rack, same bug)? What about correlated failures?
+**Trap:** Applying the parallel formula to non-independent replicas. Shared deploys and shared dependencies break the independence assumption.
+
+**[Hard] Average latency is 20 ms but a fan-out page is slow for most users. Why, and how do you fix it without slowing the median?**
+With fan-out `n = 100` and a 1% per-call tail, `1 - 0.99^100 ~ 63%` of pages contain a slow call, so the typical user sees your p99. Fix the tail, not the average: hedged or tied requests, per-call deadlines with partial results, removing serial hops, and reducing fan-out through caching or pre-aggregation.
+**Cross-questions to expect:** What is the cost of hedging? (extra load, so cap it and make reads idempotent.) How do you pick the hedge delay? (around p95.)
+**Trap:** Proposing faster servers. The tail comes from queuing, GC pauses, and noisy neighbors, not mean speed.
+
+**[Medium] Is Cassandra CP or AP?**
+Neither statically. It is PA/EL by default and tunable: with replication factor N=3, `W=QUORUM` and `R=QUORUM` satisfies `R + W > N`, giving read-your-writes at higher latency; `ONE` is fast and eventual.
+**Cross-questions to expect:** What changes during a partition at `QUORUM`? (the minority side cannot reach quorum.)
+**Trap:** Treating CAP as a per-database label rather than a per-operation choice.
+
+**[Easy] When is vertical scaling the right answer?**
+When the system is small, state makes horizontal scaling expensive to retrofit, and a larger instance solves the problem cheaply now. It buys time; it does not remove the ceiling or the single point of failure.
+**Cross-questions to expect:** What changes first when you go horizontal? (session state, locks, caches.)
+**Trap:** Saying horizontal is always better.
+
+## 7. Takeaways & Connections
+
+- Design starts from the first physical limit that breaks; RAM, SSD, HDD and the network differ by orders of magnitude, so place data accordingly.
+- Availability composes by multiplication in series and by complement in parallel; fix the lowest term first.
+- Prefer PACELC over bare CAP: consistency costs latency even without partitions.
+- Optimize p99, not the mean, and remember that fan-out makes the tail typical.
+- Next: [Storage fundamentals](../02-hardware-and-networking/01-storage-fundamentals.md), [Networking](../02-hardware-and-networking/02-networking.md), [Databases](../03-database-foundations/01-databases.md).
+- Scaling this model out: [Scaling fundamentals](../../03-scaling/01-scaling-fundamentals.md); estimation method: [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md); latency table: [Numbers to know](../../08-reference/numbers-to-know.md).
+- Interview structure: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md).

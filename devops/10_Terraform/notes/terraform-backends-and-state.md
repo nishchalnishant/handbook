@@ -1,4 +1,7 @@
 ---
+module: "Terraform & IaC"
+topic: "Remote Backends, State & Recovery"
+status: "unread"
 description: Terraform remote backends, state locking, state operations, and disaster recovery patterns.
 ---
 

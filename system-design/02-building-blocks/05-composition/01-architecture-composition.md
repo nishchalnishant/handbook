@@ -1,136 +1,175 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** How to put all the building blocks together to create a final, working architecture.
->
-> **Key topics:**
-> - **The Goal:** You now understand Load Balancers, CDNs, API Gateways, Caches, and Message Brokers. How do they actually connect?
-> - **The 3-Tier Architecture:** The classic way to build web apps (Presentation, Logic, Data).
-> - **The Path of a Request:** Following a user's click from their mobile phone, through the CDN, into the Gateway, down to the Database, and back.
-> - **Putting it together:** A high-level view of how a modern tech company wires these components to handle millions of users without crashing.
->
-> **Key takeaway:** In an interview, nobody expects you to build a perfect system. They expect you to draw a logical flow of boxes where every box protects the next box from failing.
-
 ---
-module: 02-building-blocks
-status: unread
-tags: [02-building-blocks, system-design, composition]
----
-# Architecture Composition - System Design Guide
-
-> This guide explains how to connect the building blocks together using simple analogies.
-
+module: "System Design / Building Blocks"
+topic: "Architecture Composition"
+subtopic: "Three-tier layout, request path, layer-shedding principle, latency budget, read vs write path"
+prerequisites: ["../01-networking/01-load-balancers.md", "../02-performance/01-caching-layer.md", "../04-coordination/01-message-brokers.md"]
+difficulty: "intermediate"
+tags: ["architecture", "composition", "request-path", "latency-budget", "stateless"]
+status: "unread"
 ---
 
-## 🤷‍♂️ Why Should I Care?
+# Architecture Composition
 
-Imagine you are building a car. 
-You spent all week learning how a steering wheel works (API Gateway). You learned how the transmission works (Message Broker). You learned how the gas tank works (Database). 
+```mermaid
+flowchart LR
+    U["Client"] -->|"DNS"| CDN["CDN (static + edge)"]
+    CDN -->|"miss"| LB["Load Balancer"]
+    LB --> GW["API Gateway (auth, rate limit)"]
+    GW --> SVC["Stateless Services"]
+    SVC -->|"read"| C["Cache (Redis)"]
+    C -->|"miss"| R["Read Replica"]
+    SVC -->|"write"| P["Primary DB"]
+    P -->|"CDC / outbox"| K["Message Broker"]
+    K --> D["Search, Analytics, Notifications"]
+```
 
-But if you just throw all those parts into a pile on the floor, you don't have a car. You have a pile of junk. 
+## 1. The Problem & Intuition
 
-In a System Design interview, the interviewer isn't testing if you know what a Cache is. They are testing if you know *where* to put the Cache. 
-If you put the Cache in front of the CDN, your car is going to explode. You have to know how to connect the building blocks in the correct order. 
+You can know what a load balancer, CDN, gateway, cache and broker each do and still fail the interview, because the real question is *where each one goes and why*. A cache placed in front of the CDN is useless; a rate limiter placed behind the services lets abusive traffic burn CPU first. A pile of correct components is not an architecture.
 
----
+The organizing principle is that **every box exists to shed one class of work before the next, more expensive layer sees it**. The database is the scarcest, hardest-to-scale resource, so the design pushes work outward and drops bad or cheap traffic as early as possible, so that the stateful tier sees as little as possible.
 
-## 🏗️ The Standard 3-Tier Architecture
+## 2. First-Principles Mechanics
 
-Almost every system in the world is built on the exact same 3 layers. 
+### The three tiers
 
-1. **The Presentation Tier (The Front Door):** This is the mobile app, the website, and the CDN. Its only job is to look pretty and load fast.
-2. **The Logic Tier (The Brain):** This is your API Gateway and your Application Microservices. Its job is to do math, check passwords, and process payments. 
-3. **The Data Tier (The Filing Cabinet):** This is your Main Database and your Cache. Its only job is to save information safely.
+1. **Presentation tier:** mobile app, website, CDN. Optimized to look right and load fast.
+2. **Logic tier:** API gateway and application services. Does computation, authentication, payments.
+3. **Data tier:** primary database and cache. Stores information safely.
 
----
-
-## 🗺️ The Path of a Request (Tracing the Flow)
-
-Let's trace a single click. A user opens Instagram on their phone and clicks the "Profile" button. Here is the exact path that request takes through a modern architecture:
-
-1. **The User's Phone:** The user clicks the button.
-2. **The DNS:** The phone asks the DNS Phonebook for the IP address of Instagram. 
-3. **The CDN:** The request hits the global CDN first. If the user's Profile Picture is saved in the CDN, it returns it instantly! (If not, we move to step 4).
-4. **The Load Balancer:** The request hits a massive Load Balancer. It looks at the 1,000 servers Instagram owns, finds one that isn't busy, and forwards the request.
-5. **The API Gateway:** The request hits the API Gateway. The Gateway checks the user's VIP Wristband (JWT token) to make sure they are actually logged in. It also checks the Rate Limiter to ensure the user isn't a spam bot. It passes the test!
-6. **The Application Service (Microservice):** The Gateway forwards the request to the `User Profile Microservice`. 
-7. **The Cache:** The Microservice asks the Redis Cache: "Do you have this user's profile text?" 
-   - *If Yes (Cache Hit):* It grabs the text and runs back to the user!
-   - *If No (Cache Miss):* It moves to step 8.
-8. **The Database:** The Microservice goes to the giant PostgreSQL database, finds the profile text, hands it back to the Microservice, and the Microservice saves a copy in the Cache for next time.
-9. **The Message Broker (Optional):** As the profile is loading, the Microservice quietly drops a sticky note into Kafka saying: "User 123 just logged in." Later, an Analytics server will read that note and update a graph. 
-
-The data travels all the way back up the chain, and the user's phone displays the Profile. All of this happens in less than **200 milliseconds**.
-
----
-
-## 🎤 Interview Questions to Practice
-
-1. **"Draw a high-level architecture for a standard web application."**
-   *Answer:* (You should be able to draw this flow on a whiteboard: Client -> CDN -> Load Balancer -> API Gateway -> Microservices -> Cache -> Database).
-2. **"Where would you place the Rate Limiter in this architecture?"**
-   *Answer:* At the API Gateway (or a dedicated proxy just behind the edge load balancer). You want to drop malicious traffic as early as possible before it consumes CPU cycles on your internal microservices or database.
-3. **"If the database is slow, how would you protect the microservices from a cascading failure?"**
-   *Answer:* I would implement a Circuit Breaker pattern inside the Microservice, wrap the database calls with timeouts, and ensure that if the database fails, the Microservice returns a Fallback response (perhaps from the Cache) instead of hanging indefinitely.
-
----
-
-# 🎯 SDE-3 Deep Dive
-
-The happy-path flow above is table stakes. Seniors are judged on **why each box is where it is, what the request budget looks like, and how the read and write paths diverge.**
-
-## Every box exists to shed a specific concern
-
-The interviewer's real question is *"defend this ordering."* Each layer removes one class of work before the next, most expensive, layer sees it:
+### What each layer sheds
 
 | Layer | Sheds | If you skip it |
 |---|---|---|
-| CDN | Static-asset traffic + DDoS volume | Origin serves every image; melts under load |
-| L4 LB | Uneven connection distribution | Hot servers, cold servers |
-| API Gateway | Unauthed / rate-exceeded / malformed requests | Bad traffic reaches (and can crash) services |
-| Cache | Repeated identical reads | Every read hits the DB — the scarcest resource |
-| Message broker | Synchronous coupling to slow work | User waits on email/analytics; failures cascade |
+| CDN | Static-asset traffic and DDoS volume | Origin serves every image and melts |
+| L4 load balancer | Uneven connection distribution | Hot servers beside cold ones |
+| API gateway | Unauthenticated, rate-exceeded, malformed requests | Bad traffic reaches and can crash services |
+| Cache | Repeated identical reads | Every read hits the DB |
+| Message broker | Synchronous coupling to slow work | User waits on email and analytics; failures cascade |
 
-The principle to state out loud: **push work outward and drop bad/cheap traffic as early as possible, so the expensive, stateful, hard-to-scale layer (the database) sees the least.**
+### Read path and write path are different systems
 
-## The latency budget — think in a request budget
+- **Read path:** CDN, LB, gateway, service, cache, read replica. Optimized for throughput and low latency; tolerates slight staleness. Scale by adding replicas and cache.
+- **Write path:** LB, gateway, service, primary DB (single writer), replicate out, invalidate or update cache, emit an event to the broker for downstream consumers (search index, analytics, notifications) through [CDC](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md) or the [outbox pattern](../../09-patterns/01-data-consistency/01-outbox-pattern.md).
 
-A senior traces the flow *with a time budget*, not just boxes. For a 200ms p99 target:
+The write path is where consistency lives: cache-invalidation order, replication lag (read-your-writes) and the dual-write problem all bite here. The broker layer exists to fan one write out to many derived stores asynchronously and reliably.
 
-- CDN/edge TLS: ~10–30ms (user→edge RTT)
-- LB + gateway (auth, rate check): ~1–5ms
-- Service logic: ~5–20ms
-- Cache hit: ~1ms; **cache miss + DB: ~10–50ms** (the cliff)
-- Cross-service fan-out multiplies **tail** latency — see the tail-latency math in [`../../01-foundations/01-system-design-basics/01-fundamentals.md`](../../01-foundations/01-system-design-basics/01-fundamentals.md).
+### Stateless services, externalized state
 
-The insight: your p99 is dominated by the cache-miss + DB path and by any **fan-out** (calling N services means waiting on the slowest of N). Cut tail latency by reducing fan-out, hedging requests, and raising cache hit-rate — not by shaving the median.
+The logic tier scales horizontally because services hold no state: sessions, cache and data live in the data tier. Any request can hit any instance, so you scale by cloning behind the LB. Local state (in-memory sessions, WebSocket connections) introduces sticky routing and a scaling ceiling.
 
-## Read path vs write path — they're different systems
+### Latency is a budget
 
-The single flow above hides that **reads and writes compose differently**:
+For a 200 ms p99 target, a typical allocation: CDN or edge TLS 10 to 30 ms (user to edge RTT); LB plus gateway 1 to 5 ms; service logic 5 to 20 ms; cache hit about 1 ms; cache miss plus DB 10 to 50 ms (the cliff). p99 is dominated by the miss path and by fan-out, because calling N services means waiting for the slowest of N. Tail-latency math is in [fundamentals](../../01-foundations/01-system-design-basics/01-fundamentals.md); numbers are in [numbers to know](../../08-reference/numbers-to-know.md).
 
-- **Read path:** CDN → LB → gateway → service → **cache → read replica**. Optimized for throughput and low latency; tolerates slight staleness. Scale by adding replicas + cache.
-- **Write path:** LB → gateway → service → **primary DB** (single writer) → replicate out → **invalidate/update cache** → emit event to broker for downstream (search index, analytics, notifications via CDC/outbox).
-- The write path is where consistency lives: cache invalidation ordering, replication lag (read-your-writes), and the dual-write problem all bite here. This is why the broker/CDC layer exists — to fan a single write out to many derived stores **asynchronously and reliably**.
+## 3. Worked Numerical / Trace Example
 
-## Stateless services, externalized state
+**Trace: user opens a profile.**
 
-The reason this composition scales horizontally: **application/logic-tier services hold no state** — session, cache, and data all live in the data tier. Any request can hit any service instance, so you scale by cloning services behind the LB. The moment a service holds local state (in-memory session, a WebSocket connection), you've introduced sticky routing and a scaling ceiling — call that out as the thing to avoid.
+1. Phone resolves the domain via DNS.
+2. CDN serves the profile picture if cached; otherwise the request goes to origin.
+3. The LB picks a healthy instance among, say, 1,000.
+4. The gateway validates the JWT and checks the rate limiter; failures stop here.
+5. The profile service asks Redis; a hit returns immediately.
+6. On a miss it reads PostgreSQL (replica), then populates the cache.
+7. Asynchronously it emits `user.login` to Kafka; analytics consumes later.
 
-## Interview probes you should survive
+Budget: 20 (edge) + 4 (LB, gateway) + 10 (service) + 35 (miss, replica read) = 69 ms on a miss, about 35 ms on a hit. Well inside 200 ms.
 
-- *"Defend this ordering — why gateway before service, cache before DB?"* → Each layer sheds a cheaper class of work so the expensive stateful layer sees the least; drop bad traffic at the edge.
-- *"Where does your p99 latency actually come from?"* → Cache-miss + DB path and service fan-out (slowest-of-N). Raise hit-rate, cut fan-out, hedge — don't chase the median.
-- *"How does a write propagate to search, cache, and analytics without dual-write bugs?"* → Write to the primary in one transaction, then fan out asynchronously via CDC/outbox → broker → consumers. Each derived store is eventually consistent and independently retriable.
-- *"What breaks horizontal scaling of the logic tier?"* → Local state. Keep services stateless and push all state to the data tier so any instance serves any request.
+**Capacity impact of the cache.** 50 M DAU, 30 requests each:
 
----
+```text
+requests/day = 50M x 30 = 1.5B
+avg QPS      = 1.5B / 86,400 ~ 17,361
+peak (3x)    ~ 52,083 QPS
+no cache     : DB sees 52,083 QPS
+95% hit rate : DB sees 52,083 x 0.05 ~ 2,604 QPS
+```
 
-## Applied In
+A 95% hit rate cuts DB load 20x, which is the whole argument for the cache layer.
 
-**High-Level Design** — full designs that compose these building blocks end to end; read them as worked examples of everything above:
+**Fan-out tail.** A request calls 5 services in parallel, each meeting its p99 target 99% of the time. Probability all five are fast: `0.99^5 = 0.951`, so about 4.9% of end-user requests hit at least one tail event. Fan-out turns one service's p99 into the caller's p95.
 
-- [Design Instagram](../../05-hld-problems/02-medium/instagram.md) — CDN + gateway + cache + fan-out + object store in one flow
-- [Design an E-Commerce Platform](../../05-hld-problems/02-medium/e-commerce-platform.md) — gateway composition across many services
-- [Design a Payment System](../../05-hld-problems/03-hard/payment-system.md) — the read/write-path split and CDN-free strong-consistency core
-- [Design a Chat System](../../05-hld-problems/03-hard/chat-system.md) — stateful edge (WebSockets) fronting a stateless logic tier
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import time
+
+class CircuitOpen(Exception):
+    pass
+
+def get_profile(user_id, cache, replica, breaker, emit):
+    """Read path: cache-aside with a circuit breaker and stale fallback."""
+    key = f"profile:{user_id}"
+    hit = cache.get(key)
+    if hit is not None:
+        return hit
+    if not breaker.allow():
+        stale = cache.get(key + ":stale")
+        if stale is not None:
+            return stale                  # degrade instead of hanging
+        raise CircuitOpen()
+    start = time.monotonic()
+    try:
+        row = replica.query_one("SELECT * FROM profiles WHERE id = %s", (user_id,), timeout=0.05)
+        breaker.record_success()
+    except TimeoutError:
+        breaker.record_failure()
+        raise
+    cache.set(key, row, ttl=300)
+    cache.set(key + ":stale", row, ttl=86400)
+    emit("user.profile_viewed", {"user_id": user_id, "ms": (time.monotonic() - start) * 1000})
+    return row
+```
+
+```text
+Placement rule of thumb
+edge:    CDN -> L4 LB -> L7 LB / gateway (TLS, authN, rate limit, routing)
+logic:   stateless services (scale by cloning)
+data:    cache -> read replicas -> primary; async fan-out through broker
+```
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Cascading failure | Slow DB makes every service hang | No timeouts or breaker on DB calls | Timeouts, [circuit breaker](../02-performance/03-circuit-breaker.md), fallback to cache |
+| Cache stampede | DB spike when a hot key expires | Many misses recompute at once | Request coalescing, jittered TTL |
+| Stale reads after write | User sees old data | Replica lag, cache not invalidated | Read-your-writes routing, invalidate on write |
+| Dual-write drift | Search index disagrees with DB | App writes to both without atomicity | Outbox or CDC |
+| Sticky-state ceiling | Uneven load, lost sessions on deploy | Local session or connection state | Externalize state to Redis/DB |
+| Gateway bottleneck | Latency at edge for all traffic | Gateway does heavy per-request logic | Keep it thin; push business logic to services |
+| Tail latency from fan-out | p99 far above service p99 | Waiting on slowest of N calls | Cut fan-out, hedge requests, raise hit rate |
+
+**What breaks first in practice:** the database, then tail latency. Adding stateless servers is easy, so the stateful tier saturates first; once cache hit rate dips (deploy, cold cache, key churn), the miss path dominates p99. Design the app so the DB is never on the hot path of every request.
+
+## 6. Interview Angles
+
+**[Easy] Draw a high-level architecture for a standard web application.**
+Client, CDN, load balancer, API gateway, stateless services, cache, database, with a broker for async work. Name what each layer protects.
+**Cross-questions to expect:** Why a gateway and an LB? Where does TLS terminate? Where do sessions live?
+**Trap:** Drawing boxes without stating what each one sheds.
+
+**[Medium] Where do you place the rate limiter, and why?**
+At the gateway or a proxy just behind the edge, so abusive traffic is dropped before it spends service CPU or touches the DB. See [rate limiting](../02-performance/02-rate-limiting.md).
+**Cross-questions to expect:** Per-user or per-IP? Where is the counter stored? What if Redis is down?
+**Trap:** Putting it inside each service, which wastes the work already done.
+
+**[Hard] The database is slow. How do you stop a cascading failure?**
+Timeouts on every DB call, a circuit breaker that opens after repeated failures, a fallback (stale cache), bulkheads so one dependency cannot exhaust all threads ([bulkhead](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md)), and load shedding at the gateway.
+**Cross-questions to expect:** How does Little's Law explain the thread exhaustion? What threshold opens the breaker?
+**Trap:** Retrying aggressively, which multiplies load on a struggling DB.
+
+**[Hard] How does a write reach search, cache and analytics without dual-write bugs?**
+Write once to the primary in one transaction; fan out asynchronously via outbox or CDC to the broker; each derived store is eventually consistent and independently retriable.
+**Cross-questions to expect:** How do consumers handle duplicates? How do you backfill a new index?
+**Trap:** Writing to DB and search in the request handler.
+
+## 7. Takeaways & Connections
+
+- Each layer sheds a cheaper class of work so the database sees the least.
+- Reads and writes compose differently; consistency problems live on the write path.
+- Keep the logic tier stateless; budget latency; fan-out dominates the tail.
+- Building blocks: [load balancers](../01-networking/01-load-balancers.md), [API gateway](../01-networking/03-api-gateway.md), [CDN](../01-networking/05-cdn.md), [caching](../02-performance/01-caching-layer.md), [message brokers](../04-coordination/01-message-brokers.md).
+- Next: [scaling fundamentals](../../03-scaling/01-scaling-fundamentals.md).
+- Worked examples: [Instagram](../../05-hld-problems/02-medium/instagram.md), [E-Commerce Platform](../../05-hld-problems/02-medium/e-commerce-platform.md), [Payment System](../../05-hld-problems/03-hard/payment-system.md), [Chat System](../../05-hld-problems/03-hard/chat-system.md).

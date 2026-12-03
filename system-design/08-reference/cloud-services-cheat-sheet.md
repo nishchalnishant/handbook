@@ -1,296 +1,256 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** A Rosetta Stone for cloud computing. It maps generic architectural components to their specific AWS, GCP, and Azure service names.
->
-> **Key concepts:**
-> - Object Storage: AWS S3 == GCP Cloud Storage == Azure Blob Storage.
-> - Message Queues: AWS SQS == GCP Pub/Sub == Azure Service Bus.
-> - Managed Relational DBs: AWS RDS == GCP Cloud SQL == Azure SQL Database.
-> - Serverless Compute: AWS Lambda == GCP Cloud Functions == Azure Functions.
->
-> **Key takeaway:** In an interview, it's safer to use generic terms ("I will use a managed message queue") rather than vendor-specific ones. But if an interviewer specifically asks "How would you implement this on AWS?", this cheat sheet ensures you know the right managed service to name-drop.
+---
+module: "System Design / Reference"
+topic: "Cloud Services Cheat Sheet"
+subtopic: "AWS, GCP and Azure service equivalents, storage selection, and managed-service properties"
+prerequisites: ["numbers-to-know.md", "../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md"]
+difficulty: "intermediate"
+tags: ["cloud", "aws", "gcp", "azure", "reference", "storage", "managed-services"]
+status: "unread"
+---
 
----
-module: 08-reference
-status: unread
-tags: [08-reference, system-design, reference]
----
 # Cloud Services Cheat Sheet
 
-> **AWS vs GCP vs Azure service equivalents — know the right tool in any cloud.**
-
----
-
-## Reference Mindmap
-
-```
-Cloud Services Cheat Sheet
-├── Core Problem
-│   └── Know which managed service to name in interviews; show cloud fluency without vendor lock-in bias
-├── Compute
-│   ├── VMs → EC2 (AWS) / Compute Engine (GCP) / Azure VMs
-│   ├── Managed Kubernetes → EKS / GKE (most mature) / AKS
-│   ├── Serverless Functions → Lambda / Cloud Functions / Azure Functions
-│   └── Serverless Containers → Fargate / Cloud Run (best DX) / Container Apps
-├── Storage
-│   ├── Object Storage → S3 / GCS / Azure Blob (S3 is the standard reference)
-│   ├── Block Storage → EBS / Persistent Disk / Azure Disk
-│   └── File Storage → EFS / Filestore / Azure Files
-├── Databases
-│   ├── Managed SQL → RDS / Cloud SQL / Azure SQL
-│   ├── Global Distributed SQL → Aurora Global / Spanner (gold standard) / Cosmos DB (SQL API)
-│   ├── Key-Value NoSQL → DynamoDB / Firestore / Cosmos DB
-│   └── In-Memory Cache → ElastiCache (Redis) / Memorystore / Azure Cache for Redis
-├── Messaging
-│   ├── Message Queue → SQS / Cloud Tasks / Azure Service Bus
-│   └── Event Streaming → Kinesis / Pub/Sub / Azure Event Hubs (all Kafka-compatible)
-├── Managed vs Self-Hosted
-│   ├── Use Managed → when ops overhead > engineering cost (most cases at <500 eng org)
-│   └── Use Self-Hosted → when cost at scale exceeds managed price, or need deep config control
-├── When to Use
-│   ├── ✓ "What DB would you use?" → name managed equivalent for the cloud given in prompt
-│   └── ✓ Multi-cloud question → show awareness of feature parity and gaps
-└── Interview Angles
-    ├── "Why S3 over self-hosted storage?" → 11 nines durability, no ops, pay-per-use
-    ├── "When would you use Spanner?" → global strong consistency; accept higher cost + latency
-    └── "Lambda vs Fargate?" → Lambda for event-driven <15 min; Fargate for long-running containers
+```mermaid
+flowchart LR
+    A["Workload requirement"] --> B{"Access pattern"}
+    B -->|"Whole objects (HTTP)"| C["Object: S3 / GCS / Blob"]
+    B -->|"Random block I/O (one host)"| D["Block: EBS / PD / Disk"]
+    B -->|"Shared POSIX (many hosts)"| E["File: EFS / Filestore / Files"]
 ```
 
----
+## 1. The Problem & Intuition
 
-## Compute
+An interviewer says "design this on AWS" and you freeze on a service name, or you say "a managed queue" for the third time and the interviewer asks which one. The opposite failure is just as common: reciting vendor names where the design question is about the property you need (ordering, replay, strong consistency). The right habit is to reason in generic components first ("a durable queue with at-least-once delivery"), then map to the vendor product when asked. This sheet is that map, plus the handful of properties per service that change a design decision.
+
+The mapping is approximate by design. Names correspond, but limits, consistency modes, and pricing do not. Treat each row as "same job, check the limits," and spend your interview time on the properties in §2.
+
+## 2. First-Principles Mechanics
+
+### Compute
 
 | Category | AWS | GCP | Azure | Notes |
-|----------|-----|-----|-------|-------|
-| Virtual Machines | EC2 | Compute Engine | Azure VMs | AWS dominates market share |
-| Container (Managed K8s) | EKS | GKE | AKS | GKE is most mature |
-| Serverless Functions | Lambda | Cloud Functions | Azure Functions | Same concept, different limits |
-| Serverless Containers | Fargate | Cloud Run | Container Apps | Cloud Run = best DX |
-| Batch Processing | AWS Batch | Cloud Batch | Azure Batch | |
-| VM Auto-Scaling | EC2 Auto Scaling Group | Managed Instance Group | VM Scale Set | |
+|---|---|---|---|---|
+| Virtual machines | EC2 | Compute Engine | Azure VMs | AWS has the largest market share |
+| Managed Kubernetes | EKS | GKE | AKS | GKE is the most mature |
+| Serverless functions | Lambda | Cloud Functions | Azure Functions | Same concept, different limits |
+| Serverless containers | Fargate | Cloud Run | Container Apps | Cloud Run has the best developer experience |
+| Batch processing | AWS Batch | Cloud Batch | Azure Batch | |
+| VM auto-scaling | EC2 Auto Scaling Group | Managed Instance Group | VM Scale Set | |
 
----
+Lambda versus Fargate: Lambda for event-driven work shorter than 15 minutes; Fargate (or Cloud Run) for long-running containers. Use managed services when operations overhead exceeds engineering cost (most organisations under roughly 500 engineers). Self-host when cost at scale exceeds the managed price or you need deep configuration control. For Kubernetes operations see [../../devops/](../../devops/README.md).
 
-## Storage
-
-| Category | AWS | GCP | Azure | Notes |
-|----------|-----|-----|-------|-------|
-| Object Storage | S3 | GCS | Azure Blob Storage | S3 is the gold standard |
-| Block Storage (SSD) | EBS | Persistent Disk | Azure Disk | EBS gp3: 16K IOPS, 1TB |
-| File Storage (NFS) | EFS | Filestore | Azure Files | |
-| Archive/Cold Storage | S3 Glacier | Archive Storage | Archive Tier | Retrieval: hours to days |
-| Local NVMe (ephemeral) | EC2 Instance Store | Local SSD | Temp Disk | High IOPS, data lost on stop |
-
-**S3 key properties:**
-```
-Durability: 99.999999999% (11 nines) — 3+ AZ replication
-Availability: 99.99% standard tier
-Eventual consistency: Object updates/deletes are eventually consistent
-Latency: first-byte-out ~100-200ms (not suitable for sub-50ms workloads)
-Use for: Static assets, backups, data lake, model artifacts
-```
-
----
-
-## Databases
-
-### Relational (OLTP)
-
-| AWS | GCP | Azure | Notes |
-|-----|-----|-------|-------|
-| RDS PostgreSQL/MySQL | Cloud SQL | Azure Database for PostgreSQL | Managed, easy ops |
-| Aurora PostgreSQL | AlloyDB | — | 3-5× faster than RDS; Aurora is AWS-proprietary |
-| Aurora Serverless v2 | AlloyDB Omni | Hyperscale (Citus) | Auto-scales compute |
-
-**Aurora vs RDS:**
-```
-Aurora: Storage shared across 6 copies in 3 AZs, auto-grows to 128TB
-        Read replicas: up to 15 (vs 5 for RDS)
-        Failover: < 30 seconds (vs ~1-2 minutes for RDS)
-        Cost: ~20% more than RDS
-
-RDS: Standard single-server Postgres/MySQL with managed ops
-     Use when: don't need Aurora's scale, want lower cost
-```
-
-### Key-Value & Wide-Column NoSQL
-
-| AWS | GCP | Azure | Notes |
-|-----|-----|-------|-------|
-| DynamoDB | Firestore/Bigtable | Cosmos DB | All serverless/managed |
-| ElastiCache (Redis) | Memorystore (Redis) | Azure Cache for Redis | Managed Redis |
-| ElastiCache (Memcached) | Cloud Memorystore | — | |
-
-**DynamoDB key properties:**
-```
-Capacity: On-Demand (pay per request) or Provisioned (WCU/RCU)
-Single-digit ms latency at any scale
-Global Tables: multi-region active-active replication
-Limits: Item max 400KB, GSI/LSI limits apply
-Partition key: Choose carefully — hot partitions = performance cliff
-  Bad: createdAt as partition key (all writes to same partition)
-  Good: userId (high cardinality, even distribution)
-DAX: DynamoDB Accelerator — in-memory cache, microsecond reads
-```
-
-**Bigtable (GCP):**
-```
-Wide-column store (like HBase, which is based on Google Bigtable paper)
-Row key: single indexed key — choose for scan patterns
-Column families: group related columns
-Use for: time-series, IoT sensor data, analytics (billions of rows)
-Latency: < 10ms for row reads
-Not for: ad-hoc queries (no secondary indexes), small datasets
-```
-
-### Document
-
-| AWS | GCP | Azure | Notes |
-|-----|-----|-------|-------|
-| DocumentDB | Firestore | Cosmos DB (MongoDB API) | |
-| DynamoDB (can be used as document store) | | | |
-
----
-
-## Messaging & Streaming
+### Storage
 
 | Category | AWS | GCP | Azure | Notes |
-|----------|-----|-----|-------|-------|
-| Message Queue | SQS | Cloud Tasks / Pub/Sub | Azure Service Bus | SQS: simple queue |
-| Pub/Sub | SNS | Pub/Sub | Azure Event Grid | Fan-out |
-| Event Streaming | Kinesis Data Streams | Pub/Sub | Azure Event Hubs | Kafka-compatible options |
-| Managed Kafka | MSK (Managed Streaming for Kafka) | Confluent on GCP | Azure Event Hubs (Kafka protocol) | |
+|---|---|---|---|---|
+| Object | S3 | GCS | Blob Storage | S3 is the reference implementation |
+| Block (SSD) | EBS | Persistent Disk | Azure Disk | EBS gp3: 16K IOPS, 1 TB (figure used in this sheet) |
+| File (NFS) | EFS | Filestore | Azure Files | Shared across hosts |
+| Archive | S3 Glacier | Archive Storage | Archive Tier | Retrieval takes hours to days |
+| Local NVMe (ephemeral) | Instance Store | Local SSD | Temp Disk | High IOPS, data lost on stop |
 
-**SQS vs SNS vs Kinesis:**
-```
-SQS (Queue):
-  At-least-once delivery, no ordering (Standard) or FIFO with ordering
-  Max message size: 256KB
-  Retention: up to 14 days
-  Use: job queues, decoupling services, task distribution
+S3 properties that matter in a design:
 
-SNS (Pub/Sub fanout):
-  Push to multiple SQS queues / Lambda / HTTP endpoints simultaneously
-  No persistence — if subscriber is down, message is lost
-  Use: notifications, fanout to multiple consumers
-
-Kinesis (Streaming):
-  Ordered, partitioned stream (like Kafka)
-  Replay data (24h default, up to 365 days with extended retention)
-  Multiple consumers can read independently (like Kafka consumer groups)
-  Use: real-time analytics, event sourcing, CDC
+```text
+Durability:   99.999999999% (11 nines), 3+ AZ replication
+Availability: 99.99% (standard tier)
+Latency:      first byte ~100-200 ms (unsuitable for sub-50 ms paths)
+Consistency:  source notes state updates/deletes are eventually consistent
+Use for:      static assets, backups, data lake, model artifacts
 ```
 
----
+"Why S3 over self-hosted storage?" Eleven nines of durability, no operations, pay-per-use.
 
-## Networking & CDN
+### Databases
 
 | Category | AWS | GCP | Azure | Notes |
-|----------|-----|-----|-------|-------|
+|---|---|---|---|---|
+| Managed relational | RDS PostgreSQL/MySQL | Cloud SQL | Azure Database for PostgreSQL | Managed, easy ops |
+| Cloud-native relational | Aurora PostgreSQL | AlloyDB | (none listed) | Aurora is AWS-proprietary, 3-5x faster than RDS |
+| Auto-scaling relational | Aurora Serverless v2 | AlloyDB Omni | Hyperscale (Citus) | Auto-scales compute |
+| Global distributed SQL | Aurora Global | Spanner | Cosmos DB | Spanner is the gold standard |
+| Key-value / wide-column | DynamoDB | Firestore / Bigtable | Cosmos DB | Serverless / managed |
+| In-memory cache | ElastiCache (Redis) | Memorystore | Azure Cache for Redis | Managed Redis |
+| Document | DocumentDB | Firestore | Cosmos DB (MongoDB API) | DynamoDB also works as a document store |
+
+```text
+Aurora vs RDS
+  Aurora: storage shared across 6 copies in 3 AZs, auto-grows to 128 TB
+          up to 15 read replicas (RDS: 5); failover < 30 s (RDS: ~1-2 min)
+          cost ~20% above RDS
+  RDS:    single-server Postgres/MySQL with managed ops; pick when you do
+          not need Aurora's scale and want lower cost
+
+DynamoDB
+  On-Demand (per request) or Provisioned (WCU/RCU); single-digit ms at any scale
+  Global Tables: multi-region active-active; item max 400 KB
+  Partition key: high cardinality (userId) good; createdAt bad (hot partition)
+  DAX: in-memory cache in front, microsecond reads
+
+Bigtable
+  Wide-column (HBase lineage); one indexed row key, so design it for scans
+  Column families group related columns; < 10 ms row reads
+  Use: time series, IoT, analytics over billions of rows
+  Not for: ad-hoc queries (no secondary indexes) or small datasets
+```
+
+"When would you use Spanner?" When you need global strong consistency with SQL and accept higher cost and latency.
+
+### Messaging and streaming
+
+| Category | AWS | GCP | Azure | Notes |
+|---|---|---|---|---|
+| Queue | SQS | Cloud Tasks / Pub/Sub | Service Bus | SQS is the simple queue |
+| Pub/sub fan-out | SNS | Pub/Sub | Event Grid | |
+| Event streaming | Kinesis Data Streams | Pub/Sub | Event Hubs | Kafka-compatible options |
+| Managed Kafka | MSK | Confluent on GCP | Event Hubs (Kafka protocol) | |
+
+```text
+SQS     at-least-once; Standard = no ordering, FIFO = ordered
+        max message 256 KB; retention up to 14 days; job queues, decoupling
+SNS     pushes to many SQS/Lambda/HTTP subscribers; no persistence, so a down
+        subscriber loses the message; notifications and fan-out
+Kinesis ordered partitioned stream; replay 24 h default, up to 365 days extended;
+        independent consumers; real-time analytics, event sourcing, CDC
+```
+
+For delivery semantics and retries, see [../09-patterns/](../09-patterns/README.md).
+
+### Networking, CDN and security
+
+| Category | AWS | GCP | Azure | Notes |
+|---|---|---|---|---|
 | CDN | CloudFront | Cloud CDN | Azure CDN / Front Door | CloudFront + Lambda@Edge for edge compute |
-| Load Balancer (L7 HTTP) | ALB | Cloud Load Balancing | Azure Application Gateway | |
-| Load Balancer (L4 TCP) | NLB | Cloud Load Balancing | Azure Load Balancer | Ultra-low latency |
-| API Gateway | API Gateway / AppSync | Apigee | Azure API Management | |
-| Private Network | VPC | VPC | Virtual Network | |
+| L7 load balancer | ALB | Cloud Load Balancing | Application Gateway | |
+| L4 load balancer | NLB | Cloud Load Balancing | Azure Load Balancer | Ultra-low latency |
+| API gateway | API Gateway / AppSync | Apigee | API Management | |
+| Private network | VPC | VPC | Virtual Network | |
 | DNS | Route 53 | Cloud DNS | Azure DNS | Route 53: health checks + GeoDNS |
-| VPN / Private Connect | Direct Connect / PrivateLink | Cloud Interconnect | ExpressRoute | |
+| Private connectivity | Direct Connect / PrivateLink | Cloud Interconnect | ExpressRoute | |
+| IAM | IAM | Cloud IAM | Azure RBAC + AAD | |
+| Secrets | Secrets Manager / Parameter Store | Secret Manager | Key Vault | |
+| Keys | KMS | Cloud KMS | Key Vault | |
+| Certificates | ACM | Certificate Manager | App Service Certificate | |
+| WAF | WAF (ALB/CloudFront) | Cloud Armor | Azure WAF | |
+| DDoS | Shield Standard / Advanced | Cloud Armor | DDoS Protection | |
 
-**CloudFront key configs:**
-```
-Origins: S3, ALB, EC2, custom HTTP server
-Cache behaviors: route by path pattern (/api/* → no cache, /static/* → cache 1 year)
-Lambda@Edge: run code at 400+ PoPs globally (auth, URL rewriting, A/B testing)
-Cache key: customize by headers, query strings, cookies
-Price class: All (world) / 200 (most) / 100 (cheapest, US + Europe only)
-```
-
----
-
-## Security & Identity
-
-| Category | AWS | GCP | Azure | Notes |
-|----------|-----|-----|-------|-------|
-| Identity & Access Management | IAM | Cloud IAM | Azure RBAC + AAD | |
-| Secret Management | Secrets Manager / Parameter Store | Secret Manager | Key Vault | |
-| Key Management | KMS | Cloud KMS | Azure Key Vault | |
-| Certificate Management | ACM | Certificate Manager | App Service Certificate | |
-| Web Application Firewall | WAF (via ALB/CloudFront) | Cloud Armor | Azure WAF | |
-| DDoS Protection | Shield Standard / Advanced | Cloud Armor | DDoS Protection | |
-
-**AWS IAM best practices:**
-```
-Least privilege: grant minimum permissions needed
-Roles over users: EC2/Lambda assume roles (no long-lived credentials)
-Resource-based policies: S3 bucket policies, SQS resource policies
-Condition keys: restrict by source IP, MFA required, time of day
-Service Control Policies (SCPs): org-wide guardrails
+```text
+CloudFront: origins S3/ALB/EC2/custom; behaviors by path (/api/* no cache,
+  /static/* cache 1 year); Lambda@Edge at 400+ PoPs (auth, rewrites, A/B);
+  cache key by headers/query/cookies; price class All / 200 / 100 (US+Europe)
+AWS IAM: least privilege; roles over users (no long-lived credentials);
+  resource policies (S3, SQS); condition keys (source IP, MFA, time);
+  Service Control Policies as org-wide guardrails
 ```
 
----
+### Observability, ML and data
 
-## Observability & Monitoring
+| Category | AWS | GCP | Azure |
+|---|---|---|---|
+| Metrics / dashboards / alerts | CloudWatch | Cloud Monitoring | Azure Monitor |
+| Tracing | X-Ray | Cloud Trace | Application Insights |
+| Logging | CloudWatch Logs | Cloud Logging | Log Analytics |
+| ML platform | SageMaker | Vertex AI | Azure ML |
+| Data warehouse | Redshift | BigQuery | Synapse |
+| Data lake | S3 + Athena | GCS + BigQuery | Data Lake + Synapse |
+| Stream processing | Kinesis Data Analytics | Dataflow | Stream Analytics |
+| Batch ETL | Glue | Dataflow | Data Factory |
+| LLM APIs | Bedrock | Vertex AI (Gemini) | Azure OpenAI |
 
-| Category | AWS | GCP | Azure | Notes |
-|----------|-----|-----|-------|-------|
-| Metrics | CloudWatch | Cloud Monitoring | Azure Monitor | |
-| Distributed Tracing | X-Ray | Cloud Trace | Application Insights | |
-| Logging | CloudWatch Logs | Cloud Logging | Log Analytics | |
-| Alerting | CloudWatch Alarms | Cloud Alerting | Azure Alerts | |
-| Dashboards | CloudWatch Dashboards | Cloud Monitoring | Azure Dashboards | |
-
----
-
-## ML & Data
-
-| Category | AWS | GCP | Azure | Notes |
-|----------|-----|-----|-------|-------|
-| ML Platform | SageMaker | Vertex AI | Azure ML | |
-| Data Warehouse | Redshift | BigQuery | Azure Synapse | BigQuery: serverless, pay-per-query |
-| Data Lake | S3 + Athena | GCS + BigQuery | Azure Data Lake + Synapse | |
-| Stream Processing | Kinesis Data Analytics | Dataflow | Azure Stream Analytics | |
-| Batch ETL | Glue | Dataflow | Azure Data Factory | |
-| LLM APIs | Amazon Bedrock | Vertex AI (Gemini) | Azure OpenAI | |
-
-**BigQuery key properties:**
-```
-Serverless: no cluster to manage
-Price: $5/TB scanned (columnar — only scans relevant columns)
-Latency: seconds for GB-scale, minutes for TB-scale queries
-Partitioning: partition by date column for cost/performance
-Clustering: sort within partitions for faster filtering
-Streaming inserts: < 1 second freshness (vs batch load: 1-2 minutes)
-Best for: Ad-hoc analytics, data exploration, reporting on large datasets
+```text
+BigQuery: serverless; $5/TB scanned (columnar, only touched columns);
+  seconds for GB scale, minutes for TB scale; partition by date, cluster within;
+  streaming inserts < 1 s freshness (batch load 1-2 min); best for ad-hoc analytics
 ```
 
----
+### Service selection matrix
 
-## Service Selection Decision Matrix
+| Workload | AWS / GCP / Azure |
+|---|---|
+| 100K+ writes/s, flexible schema | DynamoDB / Bigtable / Cosmos DB |
+| ACID, complex queries | Aurora PostgreSQL / AlloyDB / Azure PostgreSQL |
+| Global strong consistency, SQL | Spanner / CockroachDB (multi-cloud) / Cosmos DB strong mode |
+| Leaderboards, sessions, cache | ElastiCache / Memorystore / Azure Cache for Redis |
+| Event streaming with replay | Kinesis / Pub/Sub / Event Hubs (or managed Kafka) |
+| Full-text search | OpenSearch / Elasticsearch / Azure Cognitive Search |
+| Objects behind a CDN | S3 + CloudFront / GCS + Cloud CDN / Blob + CDN |
+| Serverless HTTP APIs | Lambda + API Gateway / Cloud Run / Container Apps |
 
+## 3. Worked Numerical / Trace Example
+
+Workload: a photo service with 5M uploads/day at 2 MB each, a 10:1 read-to-write ratio, 20 app servers that share a 200 GB configuration and template directory, and a metadata database needing 5K IOPS. Which storage goes where?
+
+1. Upload rate: 5M / 86,400 s ≈ 58 uploads/s average; with a 3x peak factor, about 174/s.
+2. Ingest bandwidth: 174 x 2 MB ≈ 348 MB/s ≈ 2.8 Gbps at peak.
+3. Daily volume: 5M x 2 MB = 10 TB/day; yearly 10 x 365 = 3,650 TB ≈ 3.65 PB/yr.
+4. Block storage test: at the 1 TB per volume figure in the table, 3.65 PB is 3,650 volumes, each attached to one host with no cross-host sharing. That is unmanageable, so photos are not block data.
+5. File storage test: EFS shares across hosts, but the photos need HTTP delivery and PB-scale, not POSIX semantics. Reject for photos.
+6. Object storage: S3 holds 3.65 PB/yr with 11 nines durability and no capacity planning. Verdict: photos go to S3, and old ones tier to Glacier (hours-to-days retrieval is acceptable for cold photos).
+7. Reads: 10 x 174 = 1,740 reads/s x 2 MB ≈ 3.5 GB/s ≈ 28 Gbps at peak. With S3 first-byte latency of 100-200 ms, put CloudFront in front so hot photos are served from the edge.
+8. Metadata DB: 5K IOPS is well under one gp3 volume's 16K IOPS, so one EBS volume (or RDS/Aurora backed by it) suffices, with headroom of 11K IOPS.
+9. Shared 200 GB config: needs POSIX and cross-host sharing, which is EFS (Filestore/Azure Files elsewhere).
+
+Result: S3 + CloudFront for photos, EBS-backed relational DB for metadata, EFS for the shared directory. Prices are intentionally omitted because they are not in this sheet; look up current price lists before quoting cost.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+A least-privilege IAM policy for the upload service (writes only to its prefix, TLS required):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:PutObject"],
+      "Resource": "arn:aws:s3:::photos-prod/uploads/*",
+      "Condition": {"Bool": {"aws:SecureTransport": "true"}}
+    }
+  ]
+}
 ```
-Workload → Service
 
-High-throughput writes (100K+/sec, flexible schema):
-  → DynamoDB (AWS) / Bigtable (GCP) / Cosmos DB (Azure)
+A CloudFront-style cache behavior expressed as intent: `/static/*` cache one year, `/api/*` no cache, selected by path pattern.
 
-ACID transactions, complex queries, relational:
-  → Aurora PostgreSQL (AWS) / AlloyDB (GCP) / Azure PostgreSQL
+A DynamoDB table with a high-cardinality partition key:
 
-Global strong consistency with SQL:
-  → Google Spanner / CockroachDB (multi-cloud) / Azure Cosmos DB (strong consistency mode)
-
-Real-time leaderboards, session storage, caching:
-  → ElastiCache Redis / Memorystore / Azure Cache for Redis
-
-Event streaming with replay:
-  → Kinesis / Pub/Sub / Event Hubs (or managed Kafka on any cloud)
-
-Full-text search:
-  → OpenSearch (AWS managed Elasticsearch) / Elasticsearch (self-managed) / Azure Cognitive Search
-
-Object storage with global CDN:
-  → S3 + CloudFront / GCS + Cloud CDN / Azure Blob + CDN
-
-Serverless HTTP APIs:
-  → Lambda + API Gateway / Cloud Run / Container Apps
+```bash
+aws dynamodb create-table --table-name photos \
+  --attribute-definitions AttributeName=userId,AttributeType=S AttributeName=photoId,AttributeType=S \
+  --key-schema AttributeName=userId,KeyType=HASH AttributeName=photoId,KeyType=RANGE \
+  --billing-mode PAY_PER_REQUEST
 ```
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Hot DynamoDB partition | Throttling despite spare table capacity | Low-cardinality key such as `createdAt` | Use `userId`-style keys; add write sharding suffix |
+| S3 on a latency-critical path | p99 above 100 ms | First-byte latency 100-200 ms | Cache in CloudFront, Redis, or DAX-style layer |
+| Lost SNS message | Subscriber misses events during downtime | SNS has no persistence | Fan out SNS to SQS queues per consumer |
+| Block volume used as shared store | Cannot mount on several hosts | EBS is single-host | Use EFS/Filestore or object storage |
+| Ephemeral NVMe holds state | Data gone after stop | Instance Store is not durable | Treat as cache; replicate or use EBS |
+| Vendor-name answer | Interviewer probes properties you did not state | Names given without requirements | State the property first, then the service |
+
+What breaks first in practice: partition-key hot spots and treating "equivalent" services as identical. Limits (message size, retention, IOPS, consistency modes) differ across vendors even where names correspond, so check them before promising a design is portable.
+
+## 6. Interview Angles
+
+**[Easy] What is the AWS equivalent of GCP Pub/Sub and Azure Service Bus?** Pub/Sub maps to SNS (fan-out) and Kinesis (streaming); Service Bus maps to SQS for queues. Name the property you need (fan-out, ordering, replay) before the product.
+**Cross-questions to expect:** Which of these persists messages? SQS and Kinesis do; SNS does not.
+**Trap:** Treating SNS as a durable queue.
+
+**[Medium] Lambda or Fargate for an image-processing worker?** Lambda for event-driven jobs under 15 minutes with spiky traffic; Fargate or Cloud Run for long-running or steady containers.
+**Cross-questions to expect:** What changes at sustained high load? Managed cost can exceed self-hosted at scale.
+**Trap:** Ignoring the 15-minute limit.
+
+**[Hard] When would you choose Spanner or Aurora Global over RDS?** For global strong consistency with SQL (Spanner) or multi-region read scale with fast failover (Aurora); accept higher cost and latency. RDS suffices when you do not need that scale and want lower cost.
+**Cross-questions to expect:** Failover times (Aurora under 30 s versus 1-2 min for RDS), replica limits (15 versus 5).
+**Trap:** Claiming strong consistency is free; it costs cross-region latency.
+
+## 7. Takeaways & Connections
+
+- Reason in generic components, then map to vendors; know each service's limiting property.
+- Pick storage by access pattern: object for HTTP and scale, block for single-host random I/O, file for shared POSIX.
+- Key hot spots: partition keys, S3 first-byte latency, SNS non-persistence.
+- Related: [numbers-to-know](numbers-to-know.md), [decision trees](decision-trees.md), [capacity estimation](../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [database selection tree](../07-interview-templates/02-cheat-sheets/03-database-selection-tree.md), [patterns](../09-patterns/README.md), [ML system design](ml-system-design.md).

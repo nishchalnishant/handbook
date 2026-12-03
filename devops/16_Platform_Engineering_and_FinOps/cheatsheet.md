@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Platform Engineering and FinOps"
+subtopic: "Cheatsheet"
+status: unread
+---
 # DevOps Terms and Concepts
 
 ```
@@ -113,7 +119,7 @@ Here is the refined, industry-grade expansion of Section 1: Foundations, Linux I
 
 ***
 
-#### 🔹 1. Improved Notes: The SRE Foundation
+### 1. The SRE Foundation
 
 **The Linux Kernel & User Space**
 
@@ -313,7 +319,7 @@ The following terms are the vocabulary of Senior and Staff engineers. In an inte
 ## Related Resources
 
 - [Senior DevOps Learning Path](../Learning_Path/README.md)
-- [DevOps Interview Playbook](../07_Interview_Preparation/devops-interview-playbook.md)
+- [DevOps Interview Playbook](../Interview_Prep/devops-interview-playbook.md)
 - [Linux Fundamentals](../01_Linux_and_Scripting/README.md)
 - [Networking Fundamentals](../02_Networking/README.md)
 
@@ -335,4 +341,4 @@ The following terms are the vocabulary of Senior and Staff engineers. In an inte
 - Error budget policy: if a team burns > 50% of their monthly error budget, freeze feature deploys until reliability work is completed.
 - Runbook automation: the first step of every runbook should be a link to the IDP self-service action (rollback, scale-out, cert rotation) — reduce mean time to mitigate by removing manual steps.
 - GameDay cadence: quarterly chaos exercises targeting the IDP itself (Backstage outage, ArgoCD unavailability, Crossplane provider failure) — validate that developer self-service degrades gracefully.
-- [Senior DevOps Roadmap](senior-devops-roadmap.md)
+- Senior DevOps Roadmap (see `devops/roadmap.md`)

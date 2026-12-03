@@ -1,136 +1,118 @@
-# Docker & Containerization
+---
+module: "DevOps"
+topic: "Docker and Containers"
+subtopic: "Module overview"
+prerequisites: ["../03_Git_and_Version_Control/README.md"]
+difficulty: "beginner"
+tags: [docker, containers, dockerfile, networking, security, overlay2, buildkit, multi-stage]
+status: "unread"
+---
 
-```
-Docker & Containerization
-├── Container vs VM
-│   ├── VM — virtualizes hardware (full OS per VM, GBs, seconds to start)
-│   └── Container — virtualizes OS (shared kernel, MBs, milliseconds to start)
-├── Docker Architecture
-│   ├── docker CLI → dockerd (daemon) via REST on /var/run/docker.sock
-│   ├── dockerd → containerd via gRPC
-│   ├── containerd → containerd-shim → runc
-│   └── runc → Linux kernel (namespaces + cgroups)
-├── Core Concepts
-│   ├── Dockerfile — instructions to build an image layer by layer
-│   ├── Image — read-only layered filesystem snapshot (OCI image spec)
-│   └── Container — running instance: image + writable layer + process
-├── Linux Primitives
-│   ├── Namespaces — isolation (pid, net, mnt, uts, ipc, user, cgroup)
-│   └── cgroups — resource limits (memory, CPU, PIDs, blkio)
-├── Image Engineering
-│   ├── Layer caching — stable layers first, volatile layers last
-│   ├── Multi-stage builds — build in full image, ship minimal runtime
-│   ├── Distroless / scratch — minimal attack surface, no shell
-│   └── .dockerignore — exclude .git, node_modules, __pycache__
-├── Networking
-│   ├── bridge (default docker0, no DNS) / user-defined bridge (DNS)
-│   ├── host (no isolation, no NAT, highest performance)
-│   ├── overlay (VXLAN multi-host, Swarm)
-│   └── none (loopback only, air-gapped)
-├── Storage
-│   ├── Named volumes — Docker-managed, persist after container rm
-│   └── Bind mounts — host path, dev hot-reload use case
-├── Power User Commands
-│   ├── docker stats, docker top, docker diff, docker events
-│   └── docker system prune, docker buildx
-├── Security
-│   ├── Non-root USER, --read-only, --cap-drop ALL
-│   ├── Vulnerability scanning (trivy, docker scout, grype)
-│   └── Image signing (Cosign / Sigstore)
-└── Best Practices
-    ├── Immutable tags (no :latest in production)
-    ├── HEALTHCHECK + restart policies
-    └── PID 1 signal handling (exec form CMD, tini/dumb-init)
+# Docker and Containers
+
+Containers are ordinary Linux processes wrapped in kernel isolation, not lightweight virtual machines. Three Linux primitives build that illusion: **namespaces** (what a process can see), **cgroups** (how much CPU/memory it can consume), and **OverlayFS union mounts** (immutable image layers stacked beneath one thin copy-on-write layer). Understanding those mechanics immediately explains PID 1 signal failures, exit code `137` OOMKills, and Dockerfile cache busting.
+
+```mermaid
+flowchart TD
+    A["Dockerfile Instructions"] -->|"docker build (BuildKit)"| B["Immutable Read-Only Image Layers"]
+    B --> C["Layer 0: Distroless Base"]
+    C --> D["Layer 1: Pinned Deps"]
+    D --> E["Layer 2: Compiled Binary"]
+    E --> F["Writable Container Layer (CoW)"]
+    F --> G["Running Process (PID 1)"]
+    G --> H["Namespaces: pid, net, mnt, uts, ipc"]
+    G --> I["Cgroups: cpu.max & memory.max"]
 ```
 
-## First Principles
+## 1. The Problem & Intuition
 
-- **Why containers instead of VMs?** VMs boot a full OS kernel — GBs of disk, seconds of startup. Containers share the host kernel — only the application and its user-space libraries are packaged. This enables millisecond startup, MB-sized images, and running thousands of containers on a single host.
-- **Why namespaces for isolation?** Without isolation, two containers would share PID numbers (process A in container 1 could kill process B in container 2), network interfaces, and filesystems. Namespaces give each container its own view of these resources — they believe they're the only process on the machine.
-- **Why cgroups for resource limits?** A misbehaving container could consume all CPU or RAM and starve other containers. cgroups let the kernel enforce hard limits — when a container exceeds its memory limit, the kernel's OOM killer terminates it rather than letting it take down the host.
-- **Why layers in Docker images?** Layers enable two things: (1) caching — if your dependencies didn't change, Docker reuses the cached layer; (2) sharing — if 10 containers use the same base image, those layers are stored once on disk, not 10 times.
-- **Why multi-stage builds?** A Go compiler is 400MB but a compiled Go binary can be 10MB in a scratch image. Without multi-stage, the compiler lives in your production image — a massive, unnecessary attack surface. Multi-stage separates "what you need to build" from "what you need to run."
-- **Why exec form CMD vs shell form?** Shell form wraps your command in `/bin/sh -c`. When Docker sends SIGTERM to PID 1 (the shell), the shell does not forward it to your app — the app dies via SIGKILL after the timeout. Exec form makes your app PID 1 directly, receiving SIGTERM for graceful shutdown.
+Container failures look baffling when treated as VM errors: an application crashes on startup with zero log line (`exit 137`), CI image builds take 14 minutes after changing a one-line typo in `main.go`, or an image shipped to production carries `gcc`, `curl`, and root shell access waiting for a single RCE exploit. All three trace directly to misunderstanding **overlay layer caching**, **multi-stage trimming**, **PID 1 signal forwarding**, and **cgroup enforcement**.
 
-Docker revolutionized DevOps by solving the "works on my machine" problem. It allows you to package an application with all its dependencies into a single, immutable artifact.
+## 2. First-Principles Mechanics
 
-#### 1. Container vs. Virtual Machine
-*   **Virtual Machine (VM):** Virtualizes the hardware. Each VM includes a full Operating System (Kernel + User Space). Slow, heavy, and resource-intensive.
-*   **Container:** Virtualizes the Operating System. Shares the host's Kernel and only includes the application and its libraries. Fast, light, and portable.
+- **Namespaces create isolated views:** Each container typically isolates `pid` (its own PID 1), `net` (loopback + `veth` pair bridged to `docker0` / CNI), `mnt` (chroot-like root filesystem), `uts` (hostname), and `ipc` — optionally `user` namespace for rootless UID remapping. Because containers share the host Linux kernel, dangerous capabilities (e.g., `CAP_SYS_ADMIN`, mounting `/var/run/docker.sock`) break out to host root cleanly.
+- **Cgroups enforce accounting & OOMKill:** Setting `--memory 256m` writes `268435456` into `memory.max` (`cgroup v2`). Exceeding that limit triggers the kernel's cgroup OOM killer, sending immediate `SIGKILL` (`exit code = 128 + 9 = 137`) without triggering graceful cleanup. CPU `--cpus 0.5` enforces CFS quota slices (`50 ms` out of every `100 ms` period) — throttling bursts without killing the pod.
+- **Overlay2 copy-on-write layers:** Every Dockerfile `FROM`, `RUN`, and `COPY` adds a read-only diff cached by instruction hash plus upstream layer digest. Invalidating step $N$ cascades cache misses through steps $N+1 \dots k$. Likewise, deleting a 500 MB SDK in a *later* `RUN` instruction leaves those 500 MB permanently baked inside the earlier layer!
+- **Shell vs. Exec `ENTRYPOINT`:** Using shell syntax (`ENTRYPOINT /server`) wraps your app under `/bin/sh -c`, trapping `SIGTERM` inside the shell instead of reaching PID 1. Always use exec array syntax (`ENTRYPOINT ["/server"]`).
 
-#### 2. The Docker Architecture
-Docker uses a client-server architecture:
-*   **Docker CLI:** The tool you interact with.
-*   **Docker Daemon (dockerd):** The background service that manages images and containers.
-*   **Docker Hub/Registry:** The "store" where images are saved and shared.
+| Mechanism | Container Role | Common Misconception | Real Impact |
+|---|---|---|---|
+| **Namespaces (`pid/net/mnt`)** | Process isolation view | "Secure VM sandbox" | Shares host kernel; never mount `docker.sock` into untrusted workloads |
+| **Cgroups (`memory.max/cpu.max`)** | Hard resource caps | "App uses host swap safely" | Hitting memory limit emits immediate uncatchable `SIGKILL` (`137`) |
+| **Overlay2 layers** | Cached immutable diffs | "Subsequent `RUN rm` shrinks image" | Only deletions inside the *same* `RUN` or multi-stage `COPY --from` reduce size |
+| **User-defined bridge network** | Built-in container DNS | "Default `docker0` resolves service names" | Only custom bridge networks (`docker network create`) provide embedded DNS |
 
-#### 3. Core Concepts (The Big Three)
-1.  **Dockerfile:** The "recipe" or build instructions for your image.
-2.  **Image:** The "frozen" or read-only snapshot of your application.
-3.  **Container:** The "running" instance of an image.
+## 3. Worked Numerical / Trace Example
 
-#### 4. The "Magic" Behind Containers
-Docker doesn't use magic; it uses two Linux Kernel features:
-*   **Namespaces:** Provide **Isolation**. They make the container think it's the only process on the machine (PID, Network, Mount namespaces).
-*   **Control Groups (Cgroups):** Provide **Resource Limits**. They ensure a single container doesn't eat all the CPU or RAM on the host.
+Trace **image size and CI rebuild speed** comparing a naive Python/Go Dockerfile vs a layered multi-stage Dockerfile (`source edit = 1 KB change`):
+- **Naive single-stage (`FROM golang:1.22` + `COPY . .` + `RUN go mod download && go build`):**
+  - Final image size: **`940 MB`** (compiler toolchain + apt caches + Go source ship to prod).
+  - Every 1-line edit in `handler.go` invalidates `COPY . .`, busting `go mod download` downstream and forcing `190 MB` of dependency redownload + `110s` CI rebuild every commit.
+- **Ordered multi-stage (`COPY go.mod go.sum` $\to$ `RUN go mod download` $\to$ `COPY . .` $\to$ `FROM gcr.io/distroless/static-debian12`):**
+  - Final runtime image: **`18 MB`** (**98% smaller**, zero package manager or shell attack surface).
+  - Code-only commits hit cached dependency layers cleanly, cutting incremental CI build time from `110s` down to **`6s`**.
 
-***
+## 4. Minimal Configuration Pattern
 
-#### 🔹 1. Improved Notes: Image Engineering
-*   **Layering:** Every instruction in a Dockerfile creates a "layer." Docker caches these layers to make builds lightning fast.
-*   **Distroless & Scratch:** Senior engineers use minimal images like `alpine` or `distroless` to reduce the "attack surface" and keep image sizes under 50MB.
-*   **Multi-Stage Builds:** A technique to separate the "Build" environment (with compilers and tools) from the "Runtime" environment (just the app binary).
+Hardened multi-stage Dockerfile with BuildKit layer hygiene, non-root `USER`, and `exec` PID-1 entrypoint:
 
-#### 🔹 2. Interview View (Q&A)
-*   **Q:** What is the difference between `CMD` and `ENTRYPOINT`?
-*   **A:** `ENTRYPOINT` is the fixed command that the container runs. `CMD` provides default arguments that can be overridden by the user.
-*   **Q:** How do you persist data in a container?
-*   **A:** Use **Volumes**. Containers are ephemeral (they die and lose data), but Volumes are stored on the host's disk and survive container restarts.
+```dockerfile
+# syntax=docker/dockerfile:1
+FROM golang:1.22-alpine AS builder
+WORKDIR /app
 
-***
+# Cache dependencies cleanly before copying volatile application code
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
-#### 🔹 3. Architecture & Design: The Container Lifecycle
-1.  **Build:** Create the image from a Dockerfile.
-2.  **Ship:** Push the image to a registry.
-3.  **Run:** Pull and start the container on any environment.
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/server ./cmd/server
 
-***
+# Final runtime contains static binary only (no shell, no package manager)
+FROM gcr.io/distroless/static-debian12:nonroot
+USER 65532:65532
+COPY --from=builder /out/server /server
+EXPOSE 8080
+ENTRYPOINT ["/server"]
+```
 
-#### 🔹 4. Commands & Configs (Power User)
+Runtime least-privilege verification flags:
+
 ```bash
-# Clean up everything (Stopped containers, unused images, networks)
-docker system prune -a --volumes
-
-# Look inside a running container to debug
-docker exec -it <container_id> /bin/bash
-
-# Check the resource usage of all containers
-docker stats
+DOCKER_BUILDKIT=1 docker build -t myapp:v1.2.3 .
+docker run -d --name myapp \
+  --memory 256m --memory-swap 256m --cpus 0.5 \
+  --read-only --tmpfs /tmp:size=64m \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  -p 8080:8080 myapp:v1.2.3
 ```
 
-***
+## 5. Failure Modes, Edge Cases & Reality
 
-#### 🔹 5. Troubleshooting & Debugging
-*   **Scenario:** Your container starts but immediately exits.
-*   **Fix:** Check the logs using `docker logs <container_id>`. Usually, it's because the "foreground" process finished or crashed. A container only stays alive as long as its PID 1 process is running.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Exit code `137` (`OOMKilled`)** | Container dies abruptly under peak payload | Process breached cgroup `memory.max` (128 + `SIGKILL` = 137) | Inspect `docker inspect \| jq '.[0].State.OOMKilled'`; raise limit or fix allocation leak |
+| **Graceful shutdown ignored** | 30-second stall before `SIGKILL` on rolling restart | Shell-form `CMD my-app` leaves `sh` as PID 1 blocking `SIGTERM` | Switch to JSON exec array `ENTRYPOINT ["/app"]` or wrap with `tini` |
+| **Bloated GB image despite `rm -rf`** | Image weighs 1.4 GB with dev compilers removed in step 4 | Deleted bytes remain preserved in lower Overlay2 layer | Collapse cleanup inside same `RUN` or copy only compiled binary via multi-stage build |
+| **CPU throttling jitter** | Tail latency spikes while overall node CPU looks low | Tight `--cpus` CFS quota exhausted early in each 100 ms window | Inspect `nr_throttled` in `/sys/fs/cgroup/cpu.stat`; relax CPU limits or tune worker threads |
+| **Root container breakout risk** | Malicious library reads host secrets / mutates host Docker | Running as UID `0` or mounting `/var/run/docker.sock` | Enforce `USER nonroot`, `--cap-drop ALL`, read-only rootfs, rootless daemon |
 
-***
+*What breaks first in practice:* Leaving `COPY . .` above dependency installation (`pip install` / `npm ci`) — invalidating dependency cache on every whitespace change and quadrupling CI build minutes.
 
-#### 🔹 6. Production Best Practices
-*   **Immutable Tags:** Never use `latest` in production. Always use specific version tags (e.g., `v1.2.3`) or image digests.
-*   **Non-Root User:** By default, containers run as root. Always add a `USER` instruction to your Dockerfile to run as a low-privileged user for security.
-*   **Scan for Vulnerabilities:** Use tools like `trivy` or `snyk` to scan your images for security holes before deploying.
+## 6. Interview Angles
 
-***
+- **[Easy]** Differentiate a Docker image from a running container, and explain how namespaces and cgroups cooperate.
+  - *Answer:* An image is an immutable stack of read-only Overlay2 layers plus JSON runtime config. A container adds one writable copy-on-write layer atop that image and launches a process constrained by Linux **namespaces** (private PID, network stack, mount tree) and **cgroups** (enforced CPU shares/quotas and memory ceiling).
+- **[Medium]** Why does `docker run` allow two containers on a user-defined bridge (`docker network create appnet`) to resolve each other by service name while default `docker0` fails?
+  - *Answer:* User-defined bridge networks wire Docker's embedded DNS server (`127.0.0.11`) into container `/etc/resolv.conf` plus provide automatic network isolation per subnet. The legacy default `docker0` bridge intentionally disables dynamic service name resolution for backward compatibility and requires deprecated `--link` hacks.
+- **[Hard]** A Go/Java microservice suffers intermittent `300 ms` latency spikes inside Docker even though average CPU stays below `20%` in `docker stats`. What kernel mechanism do you inspect?
+  - *Answer:* Inspect **cgroup CFS CPU throttling** (`cat /sys/fs/cgroup/cpu.stat` checking `nr_throttled` and `throttled_usec`). Suppose a `--cpus 0.5` cap enforces a `50 ms` quota per `100 ms` period across an 8-thread runtime: all 8 threads run simultaneously for `6.25 ms`, exhaust the full `100 ms` quota immediately, and get frozen by the kernel for the remaining **`93.75 ms`**! Align runtime thread pools (`GOMAXPROCS`) or raise/remove overly tight CPU limits while keeping CPU requests accurate.
+- **Cross-questions to expect:** How do `containerd` and `runc` relate to Docker today (`OCI image & runtime specs`)? Why is `distroless` safer than `alpine` beyond image size (`CVE surface & missing shell`)?
+- **Trap:** Putting `RUN rm -rf /var/cache/apt` in a separate `RUN` layer thinking it shrinks the final image — it actually hides metadata whiteouts while keeping the original cached bytes inside the prior layer.
 
-#### 🔹 Cheat Sheet / Quick Revision
-| **Command** | **Purpose** | **DevOps Context** |
-| :--- | :--- | :--- |
-| `docker build` | Create an image | The core step in a CI pipeline. |
-| `docker-compose` | Manage multi-container apps | Great for local development (App + DB + Redis). |
-| `docker inspect` | Show low-level info | Used to find the IP address or volume mounts. |
-| `docker cp` | Copy files to/from container | Useful for extracting logs or config files. |
+## 7. Takeaways & Connections
 
-***
-
-This is Section 4: Docker & Containerization. At a senior level, you should focus on **BuildKit** optimizations, **Rootless Docker**, and **OCI (Open Container Initiative)** standards.
+- Put least-frequently changing instructions (`FROM`, dependency manifests) at the top of Dockerfiles and compile into minimal **`distroless` multi-stage runtimes** running as non-root with `exec` PID-1 entrypoints.
+- Separate **cgroup memory kills (`137`)** from **CFS CPU quota throttling (`cpu.stat`)** when tuning container resources.
+- **Deepen:** [Container runtimes & security](notes/container-runtimes-and-security.md) · [Dockerfile best practices](notes/dockerfile-best-practices.md) · [Docker networking internals](notes/docker-networking-internals.md) · [Interview Q&A](interview.md)
+- **Next module:** [05 — Kubernetes Orchestration](../05_Kubernetes/README.md)

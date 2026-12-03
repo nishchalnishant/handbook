@@ -1,3 +1,10 @@
+---
+module: "System Design / Interview Templates"
+topic: "Interview Templates"
+tags: ["system-design", "07-interview-templates"]
+status: "unread"
+---
+
 # Interview Templates
 
 > [!NOTE]

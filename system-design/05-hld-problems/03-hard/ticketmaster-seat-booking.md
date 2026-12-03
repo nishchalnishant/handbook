@@ -1,3 +1,12 @@
+---
+module: "System Design / HLD Problems"
+topic: "Hard"
+tags: ["05-hld-problems", "system-design", "hard", "ticketmaster", "seat-booking", "concurrency", "flash-sale", "waitlist"]
+status: "complete"
+---
+
+# Design a Ticket Booking System (Ticketmaster)
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** Redis SETNX + 10-min TTL is the atomic seat locking mechanism — it's the only way to guarantee a single winner under millions of concurrent hold attempts without DB deadlocks.
 
----
-module: 05-hld-problems
-topic: Hard
-status: complete
-tags: [05-hld-problems, system-design, hard, ticketmaster, seat-booking, concurrency, flash-sale, waitlist]
----
-# Design a Ticket Booking System (Ticketmaster)
 
 > **Difficulty**: Hard | **Asked at**: Amazon, Ticketmaster, StubHub, Airbnb, Google
 

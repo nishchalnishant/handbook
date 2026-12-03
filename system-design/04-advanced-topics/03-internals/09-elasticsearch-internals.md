@@ -1,152 +1,159 @@
-> [!NOTE]
-> ** 5-Minute Summary**
->
-> **What this covers:** How websites let you search for "black running shoes" and instantly find the exact product out of 10 million items.
->
-> **Key topics:**
-> - **The Problem:** Standard databases are terrible at searching paragraphs of text. If you use a SQL `LIKE '%running%'` query, it has to scan every single word in the database. It takes minutes.
-> - **The Inverted Index:** Instead of mapping "Document -> Words", Elasticsearch maps "Word -> Documents". (Like the Glossary at the back of a textbook).
-> - **Tokenization:** Before saving a document, Elasticsearch rips it apart. It removes punctuation, makes everything lowercase, and converts words to their root (e.g., "Running" becomes "run").
-> - **Apache Lucene:** The actual core engine that does the searching. Elasticsearch is just a giant wrapper around Lucene that allows it to scale across 100 servers.
-> - **Shards:** Chopping the Inverted Index into pieces so multiple servers can search at the exact same time.
->
-> **Key takeaway:** Elasticsearch isn't really a database. It is a highly specialized search engine. You should use a normal database (like PostgreSQL) to store your real data, and copy it to Elasticsearch purely for the search bar.
-
 ---
-module: 04-advanced-topics
-status: unread
-tags: [04-advanced-topics, system-design, internals, search, nosql]
----
-# Elasticsearch Internals - System Design Guide
-
-> This guide explains the internal magic of Elasticsearch using simple analogies.
-
+module: "System Design / Advanced Topics"
+topic: "Elasticsearch Internals"
+subtopic: "Inverted index, analyzers, Lucene segments, refresh/translog, BM25, shard routing and sizing"
+prerequisites: ["01-index-structures.md"]
+difficulty: "advanced"
+tags: ["elasticsearch", "lucene", "inverted-index", "bm25", "sharding", "search"]
+status: "unread"
 ---
 
-## Why Should I Care?
+# Elasticsearch Internals
 
-Imagine a library with 1 million books. A patron walks in and says, "I need to find a book that mentions a 'Quick Brown Fox' in chapter 3."
-If you use a SQL database, the librarian has to open all 1 million books and read every single page. This is called a Full Table Scan. It is unbelievably slow.
+```mermaid
+flowchart LR
+    D["Document"] --> A["Analyzer (tokenize, lowercase, stem)"]
+    A --> B["In-memory buffer + translog"]
+    B -->|"refresh (1s)"| S["New immutable segment (searchable)"]
+    S -->|"merge"| M["Larger segment"]
+    Q["Query"] --> CO["Coordinator"]
+    CO -->|"scatter"| SH["Shards (primary or replica)"]
+    SH -->|"gather top hits"| CO
+```
 
-If you use **Elasticsearch**, the librarian walks directly to a massive Glossary on the wall.
-They look up "Quick" (found in Books 1 and 4).
-They look up "Brown" (found in Books 1 and 9).
-They look up "Fox" (found in Books 1 and 2).
+## 1. The Problem & Intuition
 
-The librarian does a quick mental intersection: Book 1 is the only book that has all 3 words! They fetch Book 1 instantly.
-This is why Elasticsearch is used to power the search bar on almost every major website in the world (Wikipedia, GitHub, Uber).
+A SQL `LIKE '%running%'` cannot use a B-Tree because the prefix is unknown, so the database scans every row and string-matches each one. For a million documents that is slow; for a billion it is unusable. Search also needs ranking, typo and plural tolerance, and combination of many terms, none of which a table scan offers.
 
----
+Elasticsearch flips the storage direction. Instead of document to words, it stores word to documents, like the glossary at the back of a textbook. A multi-word query becomes a lookup of a few posting lists and an intersection or union. Because one machine cannot hold the whole index, Elasticsearch wraps the single-node Apache Lucene library in a distributed layer that splits the index into shards. The mental model that follows from this: Elasticsearch is a derived, search-optimized read model, not a source of truth.
 
-## The Inverted Index (The Glossary)
+## 2. First-Principles Mechanics
 
-The magic behind Elasticsearch is the **Inverted Index**.
+### Inverted index and analyzers
 
-A normal database maps an ID to the text:
-- `ID 1` -> "The quick brown fox"
-- `ID 2` -> "The lazy dog"
+Indexing `"The foxes are running"` passes through an analyzer: a character filter strips markup, the tokenizer splits on word boundaries, token filters lowercase, drop stop words, and stem (`foxes` to `fox`, `running` to `run`). The root terms go into the index as `term -> [doc ids]`, with frequencies and positions. The query string passes through the same analyzer, so `fox run` matches. A query like `lazy fox` fetches two posting lists and merges them. Postings and scoring structures are covered in [index structures](01-index-structures.md).
 
-An Inverted Index flips it backwards:
-- `quick` -> [ID 1]
-- `brown` -> [ID 1]
-- `fox` -> [ID 1]
-- `lazy` -> [ID 2]
-- `dog` -> [ID 2]
+### Segments, refresh, translog
 
-When a user searches for "lazy fox", the computer doesn't read any text. It just looks up the two arrays in the Index, and merges them: `[ID 1, ID 2]`. It is pure, instant math.
+A Lucene shard is a set of **immutable segments**. New documents sit in an in-memory buffer and become searchable only when a **refresh** writes a new segment, by default every 1 second. That is why search is near-real-time, not real-time. Immutability has consequences:
 
----
+- A delete only marks a tombstone, and an update is delete plus re-index. Space returns only when a background **merge** compacts small segments into larger ones, an LSM-like cost (compare [database internals](../../03-scaling/02-database-internals.md)).
+- Durability comes from the **translog**, a write-ahead log fsynced before acknowledging. Refresh makes data searchable; **flush** makes it durable in segment files and trims the translog.
+- For bulk loads, raise `refresh_interval` (or set `-1`) and refresh once at the end to cut segment churn.
 
-## Tokenization (The Woodchipper)
+### Scoring
 
-If the document says "The foxes are running," and the user types "fox run", how does it match?
+Results are ranked with **BM25**. Score rises with term frequency in the document, falls with how many documents contain the term (IDF), and is normalized by field length, so a hit in a short title outranks one in a long body.
 
-Before Elasticsearch saves a document into the Inverted Index, it throws the text into an Analyzer (A Woodchipper).
+### Shards, replicas, routing
 
-1. **Character Filter:** Strips out HTML tags. (Turns `<b>Foxes</b>` into `Foxes`).
-2. **Tokenizer:** Chops the sentence into individual words based on spaces.
-3. **Token Filter (Lowercasing):** Turns `Foxes` into `foxes`.
-4. **Token Filter (Stop Words):** Throws away useless words like "the", "and", "is".
-5. **Token Filter (Stemming):** Chops words down to their root dictionary form. `foxes` becomes `fox`. `running` becomes `run`.
+A document goes to shard `hash(routing_key) % number_of_primary_shards`, with `_id` as the default routing key. Because the divisor is baked into routing, the **primary shard count is fixed at index creation**; resharding means reindexing into a new index (or using the split/shrink APIs). **Replicas** are extra copies for read throughput and failover; a search hits one copy of each shard. A query runs scatter-gather: the coordinator asks one copy of every shard for its top `from+size` hits, then merges them.
 
-*After* the woodchipper is finished, it puts the root words (`fox`, `run`) into the Inverted Index. When the user searches, their search query goes through the exact same woodchipper!
+### Cluster behavior
 
----
+Master-eligible nodes elect a master by quorum (`2f+1` voting nodes), the same logic as the [consensus algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md) lesson. Elasticsearch is a JVM process: keep heap at or below roughly 31GB (compressed object pointers), use `doc_values` for aggregations and sorting, and avoid fielddata on high-cardinality text.
 
-## Shards & Apache Lucene
+## 3. Worked Numerical / Trace Example
 
-Elasticsearch doesn't actually do the searching. The searching is done by a much older, highly optimized Java library called **Apache Lucene**.
+### Shard sizing for log search
 
-The problem with Lucene is that it only works on one single computer.
-**Elasticsearch** is essentially a giant wrapper around Lucene that allows it to work on 100 computers at once.
+Requirement: 100GB/day raw ingest, 30 days retention, 1 replica, daily indices, target shard size about 30GB. Assume the on-disk index is about 1.1 times raw.
 
-> ** Analogy:**
-> - **Lucene** is a really smart librarian who can search an Index incredibly fast.
-> - **Elasticsearch** is the Manager who hires 10 Lucene librarians, chops the massive Index into 10 smaller books (called **Shards**), gives one book to each librarian, and coordinates them.
+```text
+indexed per day            = 100GB * 1.1             = 110GB
+primaries per daily index  = ceil(110 / 30)          = 4 shards (~27.5GB each)
+retained primary data      = 110GB * 30              = 3,300GB = 3.3TB
+with 1 replica             = 3.3TB * 2               = 6.6TB
+primary shards total       = 4 * 30                  = 120
+all shards (with replicas) = 120 * 2                 = 240
+```
 
-When you search for "Shoes", Elasticsearch asks all 10 librarians to search their specific Shard at the exact same time, and then merges their 10 answers into one final list for the user.
+Disk watermark: plan to use at most 85 percent of each 1TB node.
 
----
+```text
+nodes = ceil(6.6TB / (1TB * 0.85)) = ceil(7.76) = 8 data nodes
+shards per node = 240 / 8 = 30   (comfortably below thousands-of-shards territory)
+```
 
-## Interview Questions to Practice
+Using 5 shards for a 110GB day would give 22GB shards, also fine; using 100 shards per day would give 1.1GB shards and 3,000 primaries in total, the oversharding trap.
 
-1. **"Why use Elasticsearch instead of just using a SQL `LIKE '%keyword%'` query?"**
-   *Answer:* A SQL `LIKE` query with a leading wildcard cannot use a standard B-Tree index, forcing the database to perform a Full Table Scan (checking every row, string-matching character by character), which is incredibly slow at scale. Elasticsearch uses an Inverted Index, making full-text search as fast as an `O(1)` dictionary lookup and an array intersection.
-2. **"What is the role of an Analyzer (Tokenization/Stemming) in Elasticsearch?"**
-   *Answer:* It transforms raw text into standardized tokens before placing them in the Inverted Index. By lowercasing, removing stop words, and stemming words to their root (e.g., turning "jumped" into "jump"), it ensures that a user searching for "jump" will successfully match a document containing the word "jumped."
-3. **"What is the relationship between Elasticsearch, Lucene, and Shards?"**
-   *Answer:* Apache Lucene is the underlying search library that actually builds the Inverted Indexes and executes the queries on a single machine. Elasticsearch is a distributed wrapper around Lucene. It divides your data into logical 'Shards', where each Shard is a fully functional, independent Lucene instance, allowing the search workload to be distributed across multiple physical servers.
+### Routing and gather trace
 
----
+```text
+index docs, 5 primaries: hash("order-42") % 5 = 2  -> primary P2, replicate to R2
+search "black running shoes" size=10:
+  coordinator -> one copy each of P0..P4, each returns top 10 (score, id)
+  coordinator merges 50 candidates -> global top 10 -> fetch phase gets _source
+deep page from=9990,size=10: every shard returns 10,000 hits -> 50,000 merged
+```
 
-# 🎯 SDE-3 Deep Dive
+## 4. Minimal Code / Config / Execution Pattern
 
-Inverted index + tokenization + shards is the mechanism. Seniors get asked about **segments and the near-real-time refresh model, scoring (BM25), the shard/replica architecture and why you can't reshard, and the operational failure modes that make Elasticsearch notoriously hard to run.**
+```json
+PUT /logs-2026.06.30
+{
+  "settings": {
+    "number_of_shards": 4,
+    "number_of_replicas": 1,
+    "refresh_interval": "5s"
+  },
+  "mappings": {
+    "properties": {
+      "msg":     { "type": "text", "analyzer": "english" },
+      "service": { "type": "keyword" },
+      "ts":      { "type": "date" }
+    }
+  }
+}
+```
 
-## Segments, refresh, and "near real time" (not real time)
+```json
+GET /logs-*/_search
+{
+  "size": 20,
+  "query": { "bool": {
+    "must":   [ { "match": { "msg": "timeout error" } } ],
+    "filter": [ { "term": { "service": "checkout" } } ] } },
+  "sort": [ { "ts": "desc" }, { "_id": "asc" } ],
+  "search_after": [ 1782800000000, "a1b2c3" ]
+}
+```
 
-A Lucene shard isn't one file — it's a set of **immutable segments**. New docs land in an in-memory buffer and only become searchable when a **refresh** flushes the buffer into a new segment (default **every 1 second**). This is why Elasticsearch is **near-real-time**: a just-indexed doc isn't searchable for up to ~1s.
+## 5. Failure Modes, Tradeoffs & Reality
 
-- Because segments are **immutable**, a "delete" only marks a tombstone and an "update" is a **delete + re-index** — the old doc lingers until **merge**. Segment **merging** compacts many small segments into fewer large ones (LSM-like) and reclaims deleted-doc space — a background I/O cost, same family as compaction in [`02-database-internals`](../../03-scaling/02-database-internals.md).
-- Durability is the **translog** (write-ahead log): a doc is written to the translog before the next `fsync`/**flush**, so a crash between refreshes doesn't lose data. Refresh ≠ flush: refresh makes docs *searchable*; flush makes them *durable* on disk.
-- Tuning lever: bulk-loading? Raise the refresh interval (or set `-1`) to cut segment churn, then refresh once at the end.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Doc not found right after index | Search misses new doc | Near-real-time refresh interval | Wait ~1s or use `?refresh` in tests |
+| Cannot add capacity by shards | Index full, hot shards | Primary count fixed by routing formula | Reindex or split into a larger index |
+| Oversharding | Heap pressure, slow cluster state | Thousands of tiny shards, fixed overhead each | Target 10 to 50GB shards, use rollover |
+| Space not freed on update | Disk stays high | Immutable segments, delete is a tombstone | Wait for merge, avoid frequent updates |
+| Node looks dead | Timeouts, no crash | Long JVM GC from fielddata or big aggregations | Cap heap, use `doc_values` |
+| Deep pagination OOM | Slow or failing late pages | Each shard returns `from+size` | `search_after` or scroll |
+| Data loss on rebuild | Index lost, no recovery path | Used as source of truth | Feed from DB via [CDC](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md), reindex on demand |
 
-## Relevance scoring — it's not a boolean match
+What breaks first in practice is shard topology: too many shards from default per-day indices, or too few primaries chosen at creation that later force a reindex under load.
 
-Results are **ranked**, and seniors should know the model: modern Elasticsearch uses **BM25** (an improved TF-IDF). Score rises with **term frequency** (how often the term appears in the doc), falls with **document frequency** (common terms across the corpus matter less — the IDF), and normalizes by **field length** (a match in a short title beats one in a long body). See the postings-list/scoring internals in [`01-index-structures.md`](01-index-structures.md).
+## 6. Interview Angles
 
-## Shards, replicas, and the resharding wall
+**[Easy]** Why Elasticsearch instead of `LIKE '%kw%'`?
+A leading-wildcard `LIKE` cannot use a B-Tree and scans every row. An inverted index maps terms to documents, so search is a few posting-list lookups plus intersection, and it adds analysis and ranking.
+**Cross-questions to expect:** What does the analyzer do? Why use the same analyzer at query time?
+**Trap:** Saying Elasticsearch replaces the primary database.
 
-- A **primary shard** count is **fixed at index creation** — you cannot add primaries later, because the routing formula is `hash(routing_key) % number_of_primary_shards`. Changing the divisor would misroute every existing doc. To "reshard" you **reindex into a new index** (or use the split/shrink APIs). This is *the* Elasticsearch capacity-planning trap — same class as the DynamoDB "model up front" and sharding-key problems.
-- **Replica shards** are copies for read-scaling + HA; a search hits one copy (primary or replica) of each shard. More replicas → more read throughput and fault tolerance, at storage cost.
-- **Oversharding** is the common mistake: thousands of tiny shards each carry fixed heap/segment overhead and crush the cluster. Rule of thumb: keep shards ~10–50GB, size for the future but don't over-split.
+**[Medium]** You indexed a document and search cannot find it. Is that a bug?
+No. Documents become visible on the next refresh (default 1s); the translog protects durability meanwhile. Refresh is about visibility, flush about durability.
+**Cross-questions to expect:** What is a segment? How does update work? How tune for bulk load?
+**Trap:** Confusing refresh with flush.
 
-## Operational failure modes seniors must name
+**[Hard]** The index is at capacity. Why can you not just add shards?
+Routing is `hash % primary_count`; changing the count would misroute existing documents. You reindex into a new index with more primaries, use split/shrink, or design time-based indices with rollover so new capacity arrives with each new index. Size shards 10 to 50GB; avoid oversharding.
+**Cross-questions to expect:** How does a search execute across shards? How does BM25 rank? Why deep pagination is costly?
+**Trap:** Increasing replicas, which adds read capacity but not write or storage capacity per document.
 
-- **It's not your source of truth.** ES is a derived read model fed from your primary DB via CDC/dual-write ([`../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md`](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md)); index loss should be recoverable by reindexing.
-- **Split-brain / quorum:** master-eligible nodes elect a master; with an even count a partition can elect two masters. Modern ES enforces a quorum (`2f+1` voting nodes) automatically — but know *why* odd master-eligible counts matter.
-- **JVM heap & GC:** ES is a JVM app; fielddata/aggregations on high-cardinality fields blow the heap and trigger long GC pauses that look like node failures. Cap heap ≤ ~31GB (compressed oops), use `doc_values` for aggregations.
-- **Deep pagination** (`from + size` at page 10,000) forces every shard to return `from+size` hits to the coordinator — O(N) memory. Use **`search_after`** / scroll for deep traversal.
+## 7. Takeaways & Connections
 
-## Interview probes you should survive
-
-- *"You indexed a doc but a search doesn't find it — bug?"* → No: near-real-time. It becomes searchable on the next refresh (~1s). Force `?refresh` in tests if needed.
-- *"Your index is at capacity — just add shards?"* → Can't add primary shards; routing is `hash % primary_count`. Reindex into a new index with more shards (or split API).
-- *"How does ES decide result order?"* → BM25 scoring: term frequency up, document frequency down (IDF), normalized by field length. Not a boolean filter.
-- *"Why does an update not immediately free space?"* → Segments are immutable; update = delete-marker + re-index; space is reclaimed only at merge.
-- *"A node went unresponsive with no crash — why?"* → Likely a long JVM GC pause from heap pressure (fielddata/aggregations on high-cardinality fields). Cap heap, use doc_values, avoid unbounded aggregations.
-
----
-
-## Applied In
-
-This concept is used by **5 problems** in this repo:
-
-**High-Level Design**
-
-- [Design Autocomplete / Typeahead Search](../../05-hld-problems/01-easy/autocomplete.md)
-- [Design Typeahead Search (Google Search Bar)](../../05-hld-problems/02-medium/typeahead-search.md)
-- [Design GitHub (Code Repository Hosting)](../../05-hld-problems/03-hard/github-code-repo.md)
-- [Design a RAG System (Retrieval-Augmented Generation)](../../05-hld-problems/03-hard/rag-system.md)
-- [Design a Web Search Engine (Google)](../../05-hld-problems/03-hard/search-system.md)
-
+- Inverted index plus analyzer gives fast ranked text search; Lucene segments are immutable, so deletes and updates are deferred to merges.
+- Refresh controls visibility (1s), translog and flush control durability.
+- Primary shard count is a one-way door; size shards 10 to 50GB and plan retention with rollover.
+- Treat it as a derived index fed by CDC; keep the source of truth elsewhere.
+- Related: [index structures](01-index-structures.md), [autocomplete](../../05-hld-problems/01-easy/autocomplete.md), [typeahead search](../../05-hld-problems/02-medium/typeahead-search.md), [web search engine](../../05-hld-problems/03-hard/search-system.md), [GitHub design](../../05-hld-problems/03-hard/github-code-repo.md), [RAG system](../../05-hld-problems/03-hard/rag-system.md).

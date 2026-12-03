@@ -1,125 +1,153 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** All 5 methodology steps run back-to-back on one fresh prompt — "Design a Gym Membership & Class Booking System" — a problem not already solved elsewhere in this repo, so you can follow the reasoning without recalling a memorized answer.
->
-> **Key ideas:**
-> - This doc is meant to be read *after* Steps 1-5, as proof the process produces a real design mechanically, not as a shortcut to skip the individual step docs.
-> - Every artifact shown (requirements list, class table, diagram, method table, pattern list) is the literal deliverable each step doc says to produce.
-> - Cover the final diagram and try to redo Steps 2-5 yourself from just the Step 1 requirements list before reading further — that's the actual practice rep.
->
-> **Key takeaway:** Nothing in this design was pattern-matched from memory. Every decision traces back to one line in the Step 1 requirements list — that traceability is what makes the process work on a problem you've genuinely never seen.
-
 ---
-module: 06-lld
-topic: Methodology
-status: unread
-tags: [06-lld, methodology, worked-example, uml]
----
-# Step 6 — Worked Example, End to End
-
-**Prompt:** "Design a gym membership and class booking system. Members can hold a membership, book into scheduled group classes (yoga, spin, etc.) up to capacity, and cancel a booking. The gym wants to experiment with different cancellation-fee policies over time."
-
-Try Steps 2–5 yourself from the requirements list below before reading past it.
-
+module: "System Design / Low-Level Design"
+topic: "Worked Example End to End"
+subtopic: "Gym membership and class booking through all five steps"
+prerequisites: ["05-spotting-the-pattern.md"]
+difficulty: "intermediate"
+tags: ["06-lld", "methodology", "worked-example", "strategy", "concurrency"]
+status: "unread"
 ---
 
-## Step 1 — Problem Decomposition
+# Step 6: Worked Example, End to End
 
-Clarifying questions and answers:
+```mermaid
+classDiagram
+    Member "1" --> "1" Membership
+    Booking "0..*" --> "1" Member
+    Booking "0..*" --> "1" GymClass
+    GymClass *-- TimeSlot
+    Booking ..> CancellationFeePolicy : uses
+    CancellationFeePolicy <|.. FreeWithinWindowPolicy
+    CancellationFeePolicy <|.. FlatFeePolicy
+```
 
-- Q: "One gym location or a chain?" → A: "One location for now."
-- Q: "What membership tiers exist?" → A: "Basic and Premium; Premium gets priority booking when a class is full."
-- Q: "What happens when a class is at capacity?" → A: "Basic members go on a waitlist; Premium members can bump the last waitlisted Basic member... actually, keep it simple: just waitlist everyone, FIFO, no bumping."
-- Q: "How does cancellation-fee policy vary?" → A: "Free if cancelled >24h before class; a flat fee otherwise. But we want to swap this logic later without touching booking code."
-- Q: "Who triggers waitlist promotion when a spot opens?" → A: "The system automatically promotes the next waitlisted member when someone cancels."
-- Q: "Concurrency — can two members book the last spot simultaneously?" → A: "Yes, assume concurrent booking attempts on the same class."
-- Q: "Out of scope?" → A: "Payments processing itself, just fee *calculation*. No trainer scheduling."
+## 1. The Problem & Intuition
 
-**Requirements list:**
-1. Member holds exactly one Membership (Basic or Premium tier).
-2. GymClass has a schedule (time slot) and a fixed capacity.
-3. Member books into a GymClass; booking fails/waitlists if at capacity.
-4. If at capacity, member is placed on a FIFO waitlist, regardless of tier (simplified).
+[Step 5](05-spotting-the-pattern.md) ended the method on a running ride-sharing example. The doubt that remains is whether the process transfers to a problem you have never seen. This lesson runs all five steps back to back on a fresh prompt. Try Steps 2 to 5 yourself from the requirements list before reading on.
+
+**Prompt:** "Design a gym membership and class booking system. Members hold a membership, book into scheduled group classes (yoga, spin) up to capacity, and cancel a booking. The gym wants to experiment with different cancellation-fee policies over time."
+
+## 2. First-Principles Mechanics
+
+Four mechanical filters do all the work: underline nouns and classify them, ask the four relationship questions, underline verbs and apply the ownership test, and look up signals with the justification check. Nothing needs prior knowledge of gym systems.
+
+### Step 1: requirements
+
+Clarifications: one location; tiers Basic and Premium; at capacity, everyone goes on a FIFO waitlist with no bumping (simplified); fee is free if cancelled more than 24h before class, otherwise flat, and must be swappable without touching booking code; cancellation auto-promotes the next waitlisted member; concurrent attempts on the same class are possible; payment processing and trainer scheduling are out of scope (fee calculation only).
+
+1. Member holds exactly one Membership (Basic or Premium).
+2. GymClass has a time slot and fixed capacity.
+3. Member books a GymClass; at capacity the booking is waitlisted.
+4. Waitlist is FIFO regardless of tier.
 5. Member can cancel a booking.
-6. On cancellation, the next waitlisted member is automatically promoted to a confirmed booking.
-7. Cancellation fee is calculated by a policy that must be swappable without modifying booking code.
-8. Concurrent booking attempts on the same class must not overbook capacity.
-9. Out of scope: payment processing, trainer scheduling.
+6. On cancellation, the next waitlisted member is promoted.
+7. Cancellation fee is a swappable policy.
+8. Concurrent bookings must not overbook.
+9. Out of scope: payments, trainer scheduling.
 
----
+## 3. Worked Numerical / Trace Example
 
-## Step 2 — Nouns to Classes
-
-Underlined nouns: *member, membership, tier, class (GymClass), schedule/time slot, capacity, booking, waitlist, cancellation fee, policy*.
+### Step 2: nouns to classes
 
 | Candidate | Classification | Why |
 |---|---|---|
-| Member | Entity | Identity persists across many bookings |
-| Membership | Value Object (arguably Entity — see note) | Defined by tier + validity dates; treated as Entity here since it has its own lifecycle (renew, expire) independent of being "just data" |
-| MembershipTier | Enum | Closed set: BASIC, PREMIUM |
-| GymClass | Entity | Identity — two classes at the same time slot with the same name are still distinct sessions |
-| TimeSlot | Value Object | Defined fully by start/end time; interchangeable if equal |
-| Booking | Entity | Needs identity — join entity between Member and GymClass, carries its own status and timestamp (per the Step 3 many-to-many rule) |
+| Member | Entity | Identity across bookings |
+| Membership | Entity (arguably value object) | Tier plus validity; has its own lifecycle (renew, expire) |
+| MembershipTier | Enum | BASIC, PREMIUM |
+| GymClass | Entity | Two same-time same-name classes are distinct sessions |
+| TimeSlot | Value Object | Fully defined by start/end |
+| Booking | Entity | Join entity with status and timestamp |
 | BookingStatus | Enum | CONFIRMED, WAITLISTED, CANCELLED |
-| CancellationFeePolicy | Interface (behavior varies — flagged in Step 4) | "must be swappable" is the direct signal |
-| Waitlist | Not a separate class | It's a `Queue<Booking>` owned by `GymClass`, not an independent entity with its own identity |
+| CancellationFeePolicy | Interface | "Swappable" signal |
+| Waitlist | Not a class | `Queue<Booking>` owned by `GymClass` |
 
----
+### Step 3: relationships
 
-## Step 3 — Relationships & UML
+- Member to Membership: association (membership can be renewed or swapped independent of the member record).
+- Booking to Member and Booking to GymClass: associations; Booking is the join entity of the many-to-many, carrying status and timestamp.
+- GymClass to TimeSlot: composition.
+- GymClass to Booking: aggregation or composition are both defensible; state your reasoning.
+- Booking to CancellationFeePolicy: association, used at cancellation time.
 
-- `Member` **association** `Membership` (1) — a member has one membership; membership could arguably be swapped/renewed independent of the member record, so association rather than tight composition.
-- `Booking` **composition** relationship from both `Member` and `GymClass` conceptually, but structurally: `Booking` **association** `Member` (many bookings reference one member) and `Booking` **association** `GymClass` (many bookings reference one class) — this is the join-entity pattern flagged in Step 3's methodology (many-to-many with its own attributes: status, timestamp).
-- `GymClass` **composition** `TimeSlot` — a time slot has no meaning outside its class session.
-- `GymClass` **aggregation** `Booking` (0..capacity confirmed + 0..* waitlisted) — bookings reference the class but the class doesn't "own" them in a strict deletion-cascade sense; cancelling a booking shouldn't be structurally impossible if implemented as aggregation vs composition — either is defensible, state your reasoning.
-- `Booking` **association** `CancellationFeePolicy` — used at cancellation time, not owned.
+### Step 4: verbs
 
-```
-Member "1"────"1" Membership "1"────"1" MembershipTier(enum)
-  |
-  | "1"
-  |
-Booking "0..*"────"1" GymClass "1"────"1" TimeSlot
-  |
-  | uses (association)
-  v
-CancellationFeePolicy (interface)
-      ^                    ^
-      |                    |
-FreeWithinWindowPolicy   FlatFeePolicy
-```
-
----
-
-## Step 4 — Verbs to Methods & Interfaces
-
-| Verb | Owning class | Method | Interface? |
+| Verb | Owner | Method | Interface? |
 |---|---|---|---|
-| "member books into a class" | Neither alone — needs GymClass's capacity/waitlist state and creates a Booking | `GymClass.book(Member): Booking` (GymClass owns capacity, so it decides confirmed vs. waitlisted) | No |
-| "booking fails/waitlists if at capacity" | GymClass (owns capacity + waitlist) | same `book()` method, internal branch | No |
-| "member cancels a booking" | Booking (owns its own status) | `Booking.cancel(CancellationFeePolicy): Money` | No |
-| "next waitlisted member is automatically promoted" | GymClass (owns the waitlist queue) | `GymClass.promoteNextWaitlisted()`, called from within `Booking.cancel()` or by GymClass after removing a confirmed booking | No |
-| "cancellation fee calculated by a policy, must be swappable" | Delegated to policy | `CancellationFeePolicy.calculateFee(Booking): Money` | **Yes** — flagged directly by requirement 7 |
-| "concurrent booking must not overbook" | GymClass (guards its own capacity mutation) | `book()` synchronizes on the class's internal spot counter / uses a concurrent-safe structure | No (concurrency mechanism, not a new interface — see [concurrency-patterns.md](../04-concurrency/concurrency-patterns.md)) |
+| member books | GymClass (owns capacity, waitlist) | `GymClass.book(Member): Booking` | No |
+| waitlist at capacity | GymClass | internal branch of `book()` | No |
+| member cancels | Booking (owns status) | `Booking.cancel(CancellationFeePolicy): Money` | No |
+| promote waitlisted | GymClass | `promoteNextWaitlisted()` | No |
+| fee swappable | Policy | `CancellationFeePolicy.calculateFee(Booking): Money` | Yes (req 7) |
+| no overbooking | GymClass | synchronized capacity mutation; see [concurrency patterns](../04-concurrency/concurrency-patterns.md) | No |
 
----
+### Step 5: patterns
 
-## Step 5 — Spotting the Pattern
+- Strategy on `CancellationFeePolicy`: confirmed by requirement 7.
+- Factory for `Booking`: rejected; one kind of booking, trivial construction.
+- Observer for promotion: borderline, skipped. Requirement 6 describes one reaction, so a direct method call suffices; upgrade if notification, billing, and analytics must all react.
+- Thread safety: synchronized method or an `AtomicInteger` spot counter on `GymClass`; see [thread-safe singleton](../04-concurrency/thread-safe-singleton.md) for the shared-counter vocabulary.
 
-Running the signal table from [05-spotting-the-pattern.md](05-spotting-the-pattern.md):
+Final count: 6 classes, 1 interface, 1 pattern, 1 concurrency guard. Stating why Factory and Observer were rejected is itself a signal of judgment.
 
-- **Strategy** on `CancellationFeePolicy` — direct match: "must be swappable without modifying booking code" is the canonical Strategy signal. Justification traces to requirement 7.
-- **Factory**, considered for creating `Booking` objects — **rejected** by the justification check: there's only one kind of `Booking`, construction is trivial, no varying sub-type. Adding a `BookingFactory` here would fail the "can you point to the requirement that needs it" test.
-- **Observer**, considered for waitlist promotion ("automatically promoted") — **borderline**. If promotion is just one direct method call (`GymClass.promoteNextWaitlisted()` invoked from `cancel()`), a plain method call is simpler and sufficient. Observer would be justified only if *multiple, independent* parts of the system (e.g., a notification service AND a billing service AND an analytics logger) all need to react to the same cancellation event without `Booking` knowing about any of them. Since requirement 6 only describes one reaction, skip Observer — note it as "would upgrade to Observer if more listeners are added."
-- **Thread-safety mechanism** (not a GoF pattern, but the concurrency layer from requirement 8) — a synchronized method or `AtomicInteger` spot counter on `GymClass`, following [concurrency-patterns.md](../04-concurrency/concurrency-patterns.md) and the same shared-counter problem discussed in [thread-safe-singleton.md](../04-concurrency/thread-safe-singleton.md).
+## 4. Minimal Code / Config / Execution Pattern
 
-**Final pattern list:** Strategy (confirmed, requirement 7) + a concurrency-safe capacity guard (requirement 8). Factory and Observer both explicitly considered and rejected with reasons — that rejection is worth stating out loud in an interview, it demonstrates the same judgment as picking a pattern correctly.
+```java
+interface CancellationFeePolicy { Money calculateFee(Booking b); }
 
----
+class GymClass {
+    private final int capacity;
+    private final List<Booking> confirmed = new ArrayList<>();
+    private final Deque<Booking> waitlist = new ArrayDeque<>();
+    GymClass(int capacity) { this.capacity = capacity; }
 
-## What this demonstrates
+    synchronized Booking book(Member m) {
+        Booking b = new Booking(m, this);
+        if (confirmed.size() < capacity) { b.confirm(); confirmed.add(b); }
+        else { b.waitlist(); waitlist.addLast(b); }
+        return b;
+    }
 
-Six classes, one interface, one pattern, one concurrency mechanism — produced entirely by running the requirements list through four mechanical filters. Nothing here required having seen a "gym booking" problem before; it required underlining nouns and verbs and asking the same four relationship questions and one pattern-justification check every time.
+    synchronized void cancel(Booking b) {
+        if (confirmed.remove(b) && !waitlist.isEmpty()) {
+            Booking next = waitlist.pollFirst();
+            next.confirm();
+            confirmed.add(next);
+        }
+    }
+}
+```
 
-**Next:** [07-interview-playbook.md](07-interview-playbook.md) — how to run this process live, under a clock, while narrating it.
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Overbooking last spot | Capacity exceeded | Unsynchronized check-then-add | Synchronize or atomic counter in `GymClass` |
+| Factory/Observer added reflexively | Extra classes with one use | No requirement line | Run the justification check |
+| Lock scope too wide | All classes contend | One global lock | Lock per `GymClass`, as here |
+| Waitlist promotion skipped | Spot empty with people waiting | Cancel path forgot promotion | Promote inside the same critical section |
+| Fee logic inside booking | Policy change edits `Booking` | Missed Strategy | Inject `CancellationFeePolicy` |
+
+What breaks first in practice is the race on the last spot, because check-then-act is easy to write without a guard. At scale it moves from an in-memory counter to an atomic DB decrement.
+
+## 6. Interview Angles
+
+**[Easy] Why is Waitlist not a class?**
+It is a queue owned by `GymClass` with no independent identity or behavior.
+**Cross-questions to expect:** When would it become a class? (Priority rules, persistence, separate lifecycle.)
+**Trap:** A class per noun.
+
+**[Medium] Why is Observer rejected for promotion?**
+Only one reaction exists, so a direct call is simpler. Adopt Observer once several independent listeners must react.
+**Cross-questions to expect:** What would change with notifications?
+**Trap:** Adding patterns for appearances.
+
+**[Hard] How do you prevent two members taking the last spot?**
+Make the capacity check and the add one atomic step on `GymClass`; across processes use an atomic DB decrement or a unique constraint.
+**Cross-questions to expect:** Deadlocks? Fairness of the waitlist?
+**Trap:** Locking at the whole-system level.
+
+## 7. Takeaways & Connections
+
+- Four filters, applied mechanically, produced the whole design.
+- Rejections with reasons are as valuable as chosen patterns.
+- Previous: [Step 5](05-spotting-the-pattern.md). Next: [Step 7, Interview Playbook](07-interview-playbook.md). See [Strategy](../03-design-patterns/03-behavioral/strategy-pattern.md), [LLD template](../../07-interview-templates/01-frameworks/02-lld-template.md).

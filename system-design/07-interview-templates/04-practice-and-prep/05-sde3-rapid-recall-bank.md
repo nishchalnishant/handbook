@@ -1,152 +1,242 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** A staff-level rapid-recall deck — the questions a senior interviewer fires *after* you've drawn the boxes, to test whether you understand the machinery. Unlike the beginner ["gotcha" bank](./02-interview-question-bank.md), every answer here quantifies a trade-off instead of just naming a component.
->
-> **How to use it:**
-> - Cover the **A:** line. Say your answer out loud in ≤ 60 seconds. Then reveal and compare.
-> - The bar is not "correct" — it's "correct *and* quantified *and* names the failure mode."
-> - Drill the whole deck once a day for the 5 days before an on-site.
->
-> **Key takeaway:** SDE-3 signal = you name the number, the tradeoff, and when the default breaks. "Use a cache" is SDE-2. "Cache-aside with a 30s TTL + jitter, single-flight on miss, accept a stampede window ≤ one DB call per key per TTL" is SDE-3.
+---
+module: "System Design / Interview Templates"
+topic: "SDE-3 Rapid-Recall Question Bank"
+subtopic: "Twenty-three quantified staff-level questions across storage, caching, messaging, consistency, scale math, reliability, and design defence"
+prerequisites: ["02-interview-question-bank.md", "06-45-minute-walkthrough.md"]
+difficulty: "advanced"
+tags: ["interview", "sde-3", "rapid-recall", "tail-latency", "littles-law", "fencing-token"]
+status: "unread"
+---
 
----
-module: 07-interview-templates
-topic: SDE-3 Rapid-Recall Question Bank
-status: unread
-tags: [07-interview-templates, interview, sde-3, flashcards, rapid-recall]
----
 # SDE-3 Rapid-Recall Bank
 
-> **Format:** Q → 60-second spoken answer. The 🎯 line is the *staff signal* — the specific phrase that separates E5 from E6. If your answer didn't contain that idea, you answered at SDE-2.
+```mermaid
+flowchart LR
+    Q["Question"] --> A["Answer in 60 s"]
+    A --> N["Name the number"]
+    N --> T["Name the trade-off"]
+    T --> B["Name where the default breaks"]
+```
 
----
+## 1. The Problem & Intuition
 
-## 1. Databases & Storage
+After you draw the boxes, a senior interviewer fires questions to test whether you understand the machinery. "Use a cache" is a mid-level answer. "Cache-aside with a 30 s TTL plus jitter, single-flight on miss, accepting a stampede window of at most one DB call per key per TTL" is a staff-level answer. The difference is a number, a trade-off, and the condition where the default breaks. This deck has exactly 23 questions (5 storage, 3 caching, 3 messaging, 3 consistency, 3 scale math, 3 reliability, 3 design defence). It builds on the beginner [question bank](./02-interview-question-bank.md).
 
-**Q: SQL vs NoSQL — give me a decision rule, not a preference.**
-**A:** "Start relational. Move a table off SQL only when one of three things breaks: (1) write throughput exceeds what a single primary + vertical scaling can absorb (~tens of k writes/s), (2) the access pattern is a pure key lookup with no cross-entity joins, or (3) the data is schemaless/append-heavy (events, logs). Absent those, Postgres with read replicas and partitioning goes surprisingly far."
-> 🎯 Staff signal: you gave a *threshold* that triggers the switch, not "NoSQL scales better."
+## 2. First-Principles Mechanics
 
-**Q: You have replication lag of 2s. How do you give a user read-your-own-writes?**
-**A:** "Three options, cheapest first: (1) route that user's reads to the primary for a short window after they write, (2) sticky-read from the replica but track a per-user write timestamp/LSN and only serve replicas caught up past it, (3) read from cache you updated on write. Pick (1) for simplicity; (2) when primary read load is the bottleneck."
-> 🎯 Staff signal: you named the LSN/version-token approach, not just "read from primary."
+How to use it: cover the answer, say yours aloud in 60 seconds or less, then compare. The bar is not "correct"; it is correct, quantified, and names the failure mode. Drill the whole deck daily for the five days before an on-site. Each answer below ends with a "staff signal", the specific idea whose absence marks the answer as mid-level.
 
-**Q: Pick a shard key for a messaging app. Defend it.**
-**A:** "`conversation_id`, not `user_id`. It co-locates all messages of a thread on one shard (single-shard reads for the hot path), spreads load evenly since conversations are numerous, and is immutable. `user_id` would make a group chat's messages span shards and would hot-spot on power users."
-> 🎯 Staff signal: you evaluated the key against cardinality + immutability + query locality, and named the anti-pattern.
+| Dimension | Mid-level answer | Staff answer |
+|---|---|---|
+| Decision | Preference ("NoSQL scales") | Threshold that triggers the switch |
+| Mechanism | Component name | The interleaving, protocol, or constraint |
+| Quantity | None | Computed (QPS, 0.99^100, 200/0.05) |
+| Weakness | Hidden | Volunteered before being pushed |
 
-**Q: How do you reshard a live sharded database with zero downtime?**
-**A:** "Double-write + backfill. Stand up the new shard map, write to both old and new topology, backfill historical data, verify parity with a checksum job, then flip reads to the new map and stop the old writes. Consistent hashing minimizes the keys that move in the first place."
-> 🎯 Staff signal: you described the *migration mechanism*, not just "add more shards."
+## 3. Worked Numerical / Trace Example
 
-**Q: LSM-tree vs B-tree — when does each win?**
-**A:** "LSM (Cassandra, RocksDB): write-heavy, sequential-write-optimized, no read-before-write, but reads pay a bloom-filter + multi-SSTable + compaction tax. B-tree (Postgres, MySQL): read-heavy, in-place updates, predictable read latency, but random writes hurt. Choose LSM when writes ≫ reads and you can tolerate read amplification."
-> 🎯 Staff signal: you named *write amplification vs read amplification* as the axis.
+The three scale-math questions, worked.
 
----
+### Estimate QPS and storage for a 100M-DAU photo app
 
-## 2. Caching
+- Writes: 100M DAU x 0.2 photos/day = 20M/day / 86,400 s = **231 writes/s** average; 5x peak = **1,157/s**.
+- Reads at 50:1: 231 x 50 = **11.6k/s** average, about **58k/s** at peak.
+- Storage: 20M x 1.5 MB = **30 TB/day** raw; thumbnails plus 3x replication is about 100 TB/day; 100 TB x 365 = **36.5 PB/year**, so tier cold photos to object storage and keep only hot ones on SSD.
+- Staff signal: you carried the peak multiplier, replication factor, and a tiering conclusion.
 
-**Q: Design the full cache read path for a hot key. Name every failure mode.**
-**A:** "Cache-aside: check Redis, on miss fetch DB, write back with TTL. Failure modes and fixes: **stampede** on expiry → single-flight/mutex so one request refills; **stale reads** → short TTL or write-through invalidation; **synchronized expiry** → add TTL jitter; **hot key overwhelming one Redis node** → client-side local cache or key replication across nodes."
-> 🎯 Staff signal: you enumerated stampede + jitter + hot-node, not just "use Redis."
+### A request fans out to 100 services, each with p99 = 10 ms. Overall p99?
 
-**Q: Write-through vs write-back vs write-around — pick one for a like-counter.**
-**A:** "Write-back (write to cache, async flush to DB). A like counter is high-write, loss-tolerant for a few seconds, and read-hot. Write-through would double every write's latency; write-around would tank the read hit rate right after a write. Batch the flush to collapse many increments into one DB write."
-> 🎯 Staff signal: you tied the policy to the write/read ratio and loss tolerance.
+- P(a given call is under its p99) = 0.99, so P(all 100 are) = 0.99^100 = 0.366, about **37%**. About **63%** of requests hit at least one slow tail call.
+- This is tail-latency amplification. Fixes: hedged requests (send a duplicate after the p95 latency), reduce fan-out, tighten the tail rather than the median.
+- Staff signal: computing 0.99^100 and naming hedged requests.
 
-**Q: Your cache and DB disagree. How did that happen and how do you prevent it?**
-**A:** "Classic race: reader gets a miss, DB returns v1, meanwhile a writer sets v2 and invalidates the (empty) cache, then the slow reader writes v1 back — cache now holds stale v1 forever. Fixes: write-through with versioned writes, or delete-on-write + short TTL as a backstop, or use a CDC stream to invalidate."
-> 🎯 Staff signal: you described the *specific interleaving*, not "cache invalidation is hard."
+### How many requests per second can one server handle?
 
----
+- Little's Law: concurrency = throughput x latency. 200 threads, each holding 50 ms: throughput = 200 / 0.05 = **4,000 req/s**, if CPU and I/O are not the limit first.
+- The real cap is usually downstream (DB connections) or CPU, so load-test to find the utilization knee (about 70-80%) rather than trust the arithmetic alone.
+- Staff signal: Little's Law and the utilization knee.
 
-## 3. Messaging & Async
+## 4. Minimal Code / Config / Execution Pattern
 
-**Q: Exactly-once delivery — does it exist? How do you fake it?**
-**A:** "Not end-to-end in general; the network can always redeliver. You get *effectively-once* by combining at-least-once delivery + idempotent consumers. Three idempotency patterns: (1) natural idempotency (SET not INCR), (2) a dedup table keyed on message-id, (3) transactional outbox so producing the event and committing state are atomic."
-> 🎯 Staff signal: you said "at-least-once + idempotent = effectively-once" and named the outbox.
+Reusable answer shape and a fencing-token check (the safety fix for distributed locks):
 
-**Q: A consumer is falling behind — lag is growing. Walk me through the diagnosis.**
-**A:** "Is it a throughput or a poison-pill problem? Check: consumer CPU/IO saturated → scale consumers up to the partition count (can't exceed it — repartition if needed). One partition lagging → hot key, need a better partition key. Lag on all partitions after a deploy → slow processing regression. A single message retrying forever → route to DLQ after N attempts."
-> 🎯 Staff signal: you separated scale-out (bounded by partitions) from poison-pill (DLQ).
+```text
+Decision:  "Default to X until [threshold] breaks."
+Mechanism: "Specifically: [protocol/interleaving]."
+Number:    "[computed value], therefore [consequence]."
+Weakness:  "It fails when [condition]; then I switch to Y."
+```
 
-**Q: Why can't you just add consumers to make Kafka faster?**
-**A:** "Parallelism is capped at the partition count — a partition is consumed by at most one consumer in a group. Beyond that, adding consumers leaves them idle. To go faster you repartition (which reshuffles keys and breaks in-flight ordering) or make each consumer faster."
-> 🎯 Staff signal: you named the partition = unit-of-parallelism constraint.
+```python
+class Resource:
+    """Rejects writes carrying a stale fencing token."""
+    def __init__(self):
+        self.highest_token = 0
 
----
+    def write(self, token, value):
+        if token < self.highest_token:
+            raise PermissionError("stale fencing token")
+        self.highest_token = token
+        return value
+```
 
-## 4. Consistency & Coordination
+Retry with jitter and a budget:
 
-**Q: CAP is a bumper sticker. Give me PACELC for a real system.**
-**A:** "PACELC: on Partition, choose A or C; Else (normal ops), choose Latency or Consistency. DynamoDB default = PA/EL (available + low latency, eventually consistent). A bank ledger = PC/EC (consistent even if it costs availability and latency). The 'Else' clause is the one people forget — most of the time there's no partition, and you're still trading latency for consistency on every quorum read."
-> 🎯 Staff signal: you used the EL/EC 'else' clause, not just CA/CP.
+```python
+import random, time
 
-**Q: You need a distributed lock. What's wrong with `SETNX` in Redis?**
-**A:** "A single-node lock isn't fault-tolerant, and even Redlock has a correctness gap: a GC pause or clock skew can let a client hold a lock it thinks is valid past expiry, so two clients act at once. The fix is a **fencing token** — a monotonic number handed out with the lock that the protected resource checks and rejects if stale. The lock alone is never sufficient."
-> 🎯 Staff signal: you named fencing tokens as the real safety mechanism.
+def backoff(attempt, base=0.1, cap=10.0):
+    return random.uniform(0, min(cap, base * (2 ** attempt)))
 
-**Q: Two-phase commit — why do we avoid it and what do we use instead?**
-**A:** "2PC blocks: if the coordinator crashes after prepare, participants hold locks indefinitely — it's a synchronous availability killer across services. We use the **Saga** pattern instead: a sequence of local transactions with compensating actions on failure, coordinated by choreography (events) or orchestration (a central saga). We trade atomicity for availability and get eventual consistency."
-> 🎯 Staff signal: you named the coordinator-crash blocking failure and Saga + compensation.
+def call_with_retry(fn, retries=3, budget=None):
+    for attempt in range(retries + 1):
+        try:
+            return fn()
+        except Exception:
+            if attempt == retries or (budget is not None and not budget.try_acquire()):
+                raise
+            time.sleep(backoff(attempt))
+```
 
----
+## 5. Failure Modes, Tradeoffs & Reality
 
-## 5. Scale & Performance Math
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Cache stampede | DB spike on expiry | Synchronized TTL, no single-flight | Mutex, jitter, serve stale |
+| Stale cache forever | Cache disagrees with DB | Slow reader writes old value after invalidation | Versioned writes, delete-on-write plus TTL backstop, CDC invalidation |
+| Retry storm | Downstream stays down | Lockstep retries | Backoff with jitter, retry budget, breaker |
+| Lock held past expiry | Two clients act at once | GC pause or clock skew | Fencing token checked by the resource |
+| Consumer lag growing | Backlog climbs | Throughput limit, hot partition, or poison pill | Scale to partition count, fix key, DLQ |
+| Tail latency | p99 far above component p99 | Fan-out amplification | Hedging, less fan-out |
+| Queue-to-death | Latency unbounded under overload | Unbounded queues | Bounded queues, priority shedding |
 
-**Q: Estimate QPS and storage for a 100M-DAU photo app. Show the arithmetic.**
-**A:** "100M DAU, say each posts 0.2 photos/day → 20M writes/day ÷ 86,400s ≈ **230 writes/s average, ~5× peak ≈ 1,150/s**. Reads at ~50:1 → ~12k reads/s peak. Storage: 20M photos/day × 1.5MB ≈ **30 TB/day** raw; with thumbnails + replication ×3 ≈ 100 TB/day; that's ~36 PB/year — so we tier cold photos to object storage and only keep hot ones on SSD."
-> 🎯 Staff signal: you carried peak multiplier + replication factor + a tiering conclusion.
+What breaks first in practice: timeouts. A missing timeout lets one slow dependency silently consume the whole thread pool, the most common cascade, and every retry policy built on top of it then amplifies the load.
 
-**Q: A request fans out to 100 services. Each has p99 = 10ms. What's the overall p99?**
-**A:** "Much worse than 10ms — with 100 parallel calls, the slowest almost certainly hits a tail. P(all under p99) = 0.99^100 ≈ 37%, so ~63% of requests hit at least one 10ms+ tail. This is **tail-latency amplification**. Fixes: hedged requests (send a duplicate after p95), reduce fan-out, or make the tail tighter, not the median."
-> 🎯 Staff signal: you computed 0.99^100 and named hedged requests.
+## 6. Interview Angles
 
-**Q: How many requests/sec can one server handle? Reason it out.**
-**A:** "Little's Law: concurrency = throughput × latency. If each request holds a thread for 50ms and I have 200 threads, throughput = 200 / 0.05 = **4,000 req/s** — if CPU/IO isn't the limit first. The real cap is usually the downstream (DB connections) or CPU, so I'd load-test to find the utilization knee (~70–80%) rather than trust the arithmetic alone."
-> 🎯 Staff signal: you invoked Little's Law and the utilization knee.
+### Databases and storage
 
----
+**[Medium] SQL vs NoSQL: a decision rule, not a preference.**
+"Start relational. Move a table off SQL only when one of three things breaks: (1) write throughput exceeds what a single primary plus vertical scaling absorbs (about tens of thousands of writes/s), (2) the access pattern is a pure key lookup with no cross-entity joins, or (3) the data is schemaless and append-heavy (events, logs). Otherwise Postgres with read replicas and partitioning goes surprisingly far."
+Staff signal: a threshold, not "NoSQL scales better."
 
-## 6. Reliability
+**[Medium] Replication lag of 2 s: give a user read-your-own-writes.**
+"Three options, cheapest first: (1) route that user's reads to the primary for a short window after they write, (2) read from a replica but track a per-user write timestamp or LSN and serve only replicas caught up past it, (3) read from a cache updated on write. Pick (1) for simplicity, (2) when primary read load is the bottleneck."
+Staff signal: the LSN or version-token approach.
 
-**Q: Design the retry policy for a flaky downstream. What breaks a naive retry?**
-**A:** "Naive fixed retries cause **retry storms** — the downstream hiccups, everyone retries in lockstep, and the synchronized load keeps it down. Fix: exponential backoff **with jitter**, a **retry budget** (cap retries to e.g. 10% of requests so you never more-than-double load), and a **circuit breaker** that fails fast when the downstream is clearly down. Only retry idempotent operations."
-> 🎯 Staff signal: you named jitter + retry budget + circuit breaker + idempotency-gating.
+**[Medium] Pick a shard key for a messaging app.**
+"`conversation_id`, not `user_id`. It co-locates a thread's messages on one shard (single-shard reads on the hot path), spreads load evenly because conversations are numerous, and is immutable. `user_id` would scatter group chats across shards and hot-spot on power users."
+Staff signal: cardinality, immutability, query locality, and the named anti-pattern.
 
-**Q: What's your load-shedding strategy when the system is overloaded?**
-**A:** "Shed *before* you fall over, by priority. Ladder: reject non-critical/batch traffic first, then degrade features (serve stale cache, drop personalization), then throttle by tier, and only then reject at the edge with 429 + Retry-After. Bounded queues so latency doesn't grow unboundedly — a full queue sheds immediately rather than queuing to death."
-> 🎯 Staff signal: you described a priority ladder + bounded queues, not just "return 503."
+**[Hard] Reshard a live database with zero downtime.**
+"Double-write plus backfill. Stand up the new shard map, write to both topologies, backfill history, verify parity with a checksum job, flip reads to the new map, then stop old writes. Consistent hashing minimizes keys that move."
+Staff signal: the migration mechanism, not "add shards."
 
-**Q: How do you prevent a single failure from cascading?**
-**A:** "Bulkheads + circuit breakers + timeouts. Isolate resource pools per dependency (a slow service can't exhaust all threads), trip a breaker when a dependency is failing, and set aggressive timeouts so a hung call doesn't pin a thread. Without timeouts, one slow dependency silently consumes your whole thread pool — the most common cascade."
-> 🎯 Staff signal: you named the thread-pool-exhaustion cascade and bulkheads.
+**[Hard] LSM-tree vs B-tree.**
+"LSM (Cassandra, RocksDB): write-heavy, sequential writes, no read-before-write, but reads pay bloom-filter, multi-SSTable, and compaction cost. B-tree (Postgres, MySQL): read-heavy, in-place updates, predictable read latency, but random writes hurt. Choose LSM when writes far exceed reads and you tolerate read amplification."
+Staff signal: write amplification versus read amplification as the axis.
 
----
+**Cross-questions to expect:** What is your write throughput limit per primary? How do you verify shard parity? What compaction strategy?
+**Trap:** Answering with a product preference instead of a trigger condition.
 
-## 7. The "why" behind your own design
+### Caching
 
-These are the interrupts that catch people who memorized a diagram.
+**[Medium] The full cache read path for a hot key, with every failure mode.**
+"Cache-aside: check Redis, on miss read the DB and write back with TTL. Stampede on expiry: single-flight or mutex so one request refills. Stale reads: short TTL or write-through invalidation. Synchronized expiry: TTL jitter. A hot key overwhelming one Redis node: client-side local cache or key replication across nodes."
+Staff signal: stampede, jitter, and hot node enumerated.
 
-**Q: You put a queue there. What does it actually buy you, and what does it cost?**
-**A:** "Buys: decoupling (producer doesn't wait), buffering (absorbs spikes), and retry/durability. Costs: eventual consistency (the work isn't done when the API returns), ordering complexity, and now I own a DLQ and lag monitoring. If the operation must be synchronous for the user, the queue is the wrong tool."
+**[Medium] Write-through vs write-back vs write-around for a like counter.**
+"Write-back: write to cache, flush to the DB asynchronously. A like counter is high-write, loss-tolerant for a few seconds, and read-hot. Write-through doubles each write's latency; write-around tanks the hit rate right after a write. Batch flushes to collapse many increments into one DB write."
+Staff signal: policy tied to write/read ratio and loss tolerance.
 
-**Q: You said 'add a cache.' What's your cache invalidation strategy — specifically?**
-**A:** "TTL as a backstop, plus event-driven invalidation on write. Pure TTL means staleness up to the TTL; pure event-driven means a missed event = permanent staleness. Combining them bounds worst-case staleness to the TTL even if an invalidation event is lost."
+**[Hard] Cache and DB disagree. How, and how do you prevent it?**
+"A race: a reader misses and the DB returns v1; meanwhile a writer sets v2 and invalidates the (empty) cache; then the slow reader writes v1 back, so the cache holds stale v1 until it expires. Fixes: versioned writes with write-through, delete-on-write with a short TTL backstop, or CDC-driven invalidation." See [change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md).
+Staff signal: the specific interleaving.
 
-**Q: Where's the single point of failure in what you just drew?**
-**A:** "[Name it before they do.] The [coordinator/primary/gateway]. I'd make it HA with a standby + automated failover, health-checked, and I'd confirm failover is *tested* — an untested failover is a SPOF you haven't discovered yet."
-> 🎯 Staff signal across all three: you volunteer the weakness and its cost before being pushed.
+**Cross-questions to expect:** What TTL and jitter range? How do you detect a hot key? What does write-back lose on a crash?
+**Trap:** "Cache invalidation is hard" with no scenario.
 
----
+### Messaging and async
 
-## Applied In
+**[Medium] Does exactly-once delivery exist?**
+"Not end-to-end in general; the network can always redeliver. You get effectively-once by combining at-least-once delivery with idempotent consumers. Three patterns: natural idempotency (SET, not INCR), a dedup table keyed on message ID, and a transactional outbox so producing the event and committing state are atomic." See [outbox](../../09-patterns/01-data-consistency/01-outbox-pattern.md).
+Staff signal: at-least-once plus idempotent equals effectively-once, and the outbox.
 
-Drill these against the real problems:
+**[Medium] Consumer lag is growing. Diagnose.**
+"Throughput problem or poison pill? Consumer CPU or I/O saturated: scale consumers up to the partition count (cannot exceed it; repartition if needed). One partition lagging: hot key, fix the partition key. All partitions lag after a deploy: processing regression. One message retrying forever: DLQ after N attempts."
+Staff signal: scale-out bounded by partitions separated from poison pill.
 
-- [HLD Problems](../../05-hld-problems/) — pick one per tier, answer its by-level interviewer questions cold
-- [Mock Interview Problems](./03-mock-interview-problems.md) — timed practice
-- [45-Minute Walkthrough](./06-45-minute-walkthrough.md) — pacing rubric
-- [The "Gotcha" Question Bank](./02-interview-question-bank.md) — the SDE-2 foundation layer
+**[Easy] Why can't you just add consumers to make Kafka faster?**
+"Parallelism is capped at the partition count; a partition is consumed by at most one consumer in a group, so extras sit idle. To go faster, repartition (which reshuffles keys and breaks in-flight ordering) or make each consumer faster."
+Staff signal: partition is the unit of parallelism.
+
+**Cross-questions to expect:** How do you preserve ordering after repartitioning? What is your DLQ replay procedure?
+**Trap:** Claiming exactly-once with no mention of the consumer side effect.
+
+### Consistency and coordination
+
+**[Medium] PACELC for a real system.**
+"On Partition choose A or C; Else (normal operation) choose Latency or Consistency. DynamoDB default is PA/EL: available, low latency, eventually consistent. A bank ledger is PC/EC. The Else clause is the one people forget: most of the time there is no partition and you are still trading latency for consistency on every quorum read."
+Staff signal: using the EL/EC clause.
+
+**[Hard] What is wrong with `SETNX` as a distributed lock?**
+"A single node is not fault-tolerant, and even Redlock has a correctness gap: a GC pause or clock skew lets a client hold a lock it believes valid past expiry, so two clients act at once. The fix is a fencing token, a monotonic number issued with the lock that the protected resource checks and rejects if stale (code in section 4). The lock alone is never sufficient." See [consensus](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md).
+Staff signal: fencing tokens as the real safety mechanism.
+
+**[Medium] Why avoid two-phase commit, and what instead?**
+"2PC blocks: if the coordinator crashes after prepare, participants hold locks indefinitely, a synchronous availability killer across services. Use Saga: local transactions with compensating actions, coordinated by choreography (events) or orchestration (a central saga). You trade atomicity for availability and get eventual consistency." See [2PC](../../09-patterns/01-data-consistency/02-two-phase-commit.md) and [Saga](../../09-patterns/01-data-consistency/03-saga-pattern.md).
+Staff signal: coordinator-crash blocking and compensation.
+
+**Cross-questions to expect:** How does the resource issue and check tokens? How do you design a compensation that itself fails?
+**Trap:** Presenting Redlock as safe without fencing.
+
+### Scale and performance math
+
+**[Medium] 100M-DAU photo app QPS and storage.** Worked in section 3: 231 writes/s average, 1,157/s peak, 36.5 PB/year.
+
+**[Hard] Fan-out to 100 services, each p99 = 10 ms.** Worked in section 3: 0.99^100 is about 37%, so about 63% of requests see a tail call; hedge and reduce fan-out.
+
+**[Medium] Requests per second for one server.** Worked in section 3: 200 threads / 0.05 s = 4,000 req/s, bounded by the utilization knee and downstream limits.
+
+**Cross-questions to expect:** What peak multiplier and why? How do you hedge without doubling load? What is your connection pool limit?
+**Trap:** Giving an average-only number and omitting peak and replication.
+
+### Reliability
+
+**[Hard] Retry policy for a flaky downstream.**
+"Naive fixed retries cause retry storms: the downstream hiccups, everyone retries in lockstep, and the synchronized load keeps it down. Use exponential backoff with jitter, a retry budget (cap retries to about 10% of requests so load never more than doubles), and a circuit breaker that fails fast when the downstream is clearly down. Retry only idempotent operations." See [retry and idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).
+Staff signal: jitter, budget, breaker, idempotency gating.
+
+**[Hard] Load-shedding strategy.**
+"Shed before you fall over, by priority. Reject non-critical or batch traffic first, then degrade features (serve stale cache, drop personalization), then throttle by tier, and only then reject at the edge with 429 plus Retry-After. Use bounded queues so a full queue sheds immediately rather than queuing to death."
+Staff signal: a priority ladder and bounded queues.
+
+**[Medium] Preventing cascading failure.**
+"Bulkheads, circuit breakers, and timeouts. Isolate resource pools per dependency so a slow service cannot exhaust all threads, trip a breaker on a failing dependency, and set aggressive timeouts so a hung call does not pin a thread. Without timeouts one slow dependency silently consumes your thread pool, the most common cascade." See [bulkhead](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md).
+Staff signal: the thread-pool-exhaustion cascade and bulkheads.
+
+**Cross-questions to expect:** How do you size the retry budget? Which traffic is non-critical? How do you pick timeouts from latency percentiles?
+**Trap:** Returning 503 as the entire shedding strategy.
+
+### The "why" behind your own design
+
+These interrupts catch people who memorized a diagram. Staff signal across all three: you volunteer the weakness and its cost before being pushed.
+
+**[Medium] You put a queue there. What does it buy and cost?**
+"Buys decoupling (the producer does not wait), buffering (absorbs spikes), and retry and durability. Costs eventual consistency (work is not done when the API returns), ordering complexity, and a DLQ and lag monitoring to own. If the operation must be synchronous for the user, a queue is the wrong tool."
+
+**[Medium] You said "add a cache". What is your invalidation strategy, specifically?**
+"TTL as a backstop plus event-driven invalidation on write. Pure TTL means staleness up to the TTL; pure event-driven means a missed event is permanent staleness. Combining them bounds worst-case staleness to the TTL even if an invalidation event is lost."
+
+**[Hard] Where is the single point of failure in what you just drew?**
+"[Name it before they do.] The [coordinator, primary, or gateway]. I would make it HA with a standby and automated failover, health-checked, and confirm failover is tested; an untested failover is a SPOF you have not discovered yet."
+
+**Cross-questions to expect:** What is the cost of your queue in operational terms? What is the maximum staleness you accept?
+**Trap:** Defending the design instead of naming its weakest point.
+
+## 7. Takeaways & Connections
+
+- 23 questions, every answer should carry a number, a trade-off, and the condition where the default breaks.
+- Recurring staff signals: thresholds, interleavings, fencing tokens, jitter plus budget, partition-bounded parallelism, volunteering the SPOF.
+- Drill against real problems: [HLD problems](../../05-hld-problems/README.md), timed with [Mock Interview Problems](./03-mock-interview-problems.md) and the [45-Minute Walkthrough](./06-45-minute-walkthrough.md).
+- Foundation layer: [The "Gotcha" Question Bank](./02-interview-question-bank.md); numbers reference: [numbers to know](../../08-reference/numbers-to-know.md).

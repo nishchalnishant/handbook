@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "DevOps Learning Path"
+subtopic: "certification-and-tool-progression"
+status: unread
+---
 # Certification and Tool Progression Guide
 
 This guide maps certifications and tool mastery to career stages. Use it to plan your learning sequence and understand which credentials deliver the highest return.

@@ -1,200 +1,128 @@
-# Configuration Management (Ansible)
+---
+module: "DevOps"
+topic: "Ansible Configuration Management"
+subtopic: "Module overview"
+prerequisites: ["../10_Terraform/README.md"]
+difficulty: "intermediate"
+tags: [ansible, playbooks, roles, inventory, idempotency, automation, vault, awx]
+status: "unread"
+---
 
-```
-Ansible Configuration Management
-├── Core Philosophy
-│   ├── Agentless: uses SSH — no software to install on targets
-│   ├── Push-based: control node sends tasks to managed nodes
-│   ├── Idempotent: running same playbook N times = same result
-│   └── YAML: human-readable task definitions (playbooks)
-├── Architecture
-│   ├── Control Node → runs ansible-playbook, has Python + SSH client
-│   ├── Managed Nodes → only need Python (+ SSH daemon)
-│   ├── Inventory → list of hosts grouped by role
-│   └── SSH → transport layer (no agent, no daemon on targets)
-├── Key Concepts
-│   ├── Inventory   → host list: static (.ini/.yml) or dynamic (plugin)
-│   ├── Module      → idempotent unit of work (apt, copy, service, file)
-│   ├── Task        → one module call with arguments
-│   ├── Playbook    → ordered list of tasks mapped to host groups
-│   ├── Role        → reusable, structured group of tasks + vars + handlers
-│   ├── Handler     → task triggered only when notified (e.g., restart nginx)
-│   ├── Variable    → parameterization (group_vars, host_vars, extra vars)
-│   ├── Jinja2      → template engine for dynamic config files
-│   ├── Vault       → AES-256 encryption of secrets in playbooks
-│   └── Galaxy      → community role registry
-├── Idempotency
-│   ├── Modules check state before acting (apt checks if installed)
-│   ├── shell/command are NOT idempotent by default
-│   ├── Use creates: / removes: args on shell to add idempotency
-│   └── Use lineinfile/blockinfile instead of shell >> file
-├── Interview Focus Areas
-│   ├── Easy   → agentless, idempotency, inventory, modules, playbooks, push vs pull
-│   ├── Medium → roles, variable precedence, Vault, dynamic inventory, handlers
-│   └── Hard   → custom modules, AWX, performance at scale, rolling updates
-├── Variable Precedence (highest → lowest)
-│   ├── extra vars (-e flag) → always wins
-│   ├── task vars / block vars / role vars / set_facts
-│   ├── host facts, playbook vars, host_vars, group_vars
-│   └── role defaults (defaults/main.yml) → always loses
-└── Ansible vs Alternatives
-    ├── Puppet     → agent-based, declarative DSL, pull model
-    ├── Chef       → agent-based, Ruby DSL, procedural
-    ├── SaltStack  → agent or agentless, event-driven, high speed
-    └── Terraform  → IaC (complementary: TF provisions, Ansible configures)
+# Ansible Configuration Management
+
+Terraform provisions cloud infrastructure; Ansible converges software state inside hosts and network appliances over SSH/WinRM without requiring persistent agents. Its core engineering property is **idempotency**: running a playbook once or ten times reaches the exact same system state (`changed` only when drift exists), notifying service reloads *only* when configuration bytes genuinely change.
+
+```mermaid
+flowchart TD
+    A["Control Node / AWX"] -->|"SSH + Dynamic Inventory"| B["Web Fleet (serial: 25%)"]
+    A -->|"SSH + throttle: 1"| C["Database Nodes"]
+    B --> D["tasks/main.yml (Idempotent Modules)"]
+    D -->|"template checksum diff"| E{"Config Changed?"}
+    E -->|"Yes -> notify"| F["Handler: systemctl reload nginx"]
+    E -->|"No -> ok"| G["Zero Service Restart"]
 ```
 
-## First Principles
+## 1. The Problem & Intuition
 
-- You need to configure many servers consistently. SSH already exists on every Linux server — no new protocol or agent required. Ansible exploits this: the control node SSHes out and runs Python on the target.
-- Describing desired state as YAML tasks that check-before-act (idempotent) means you can safely re-run playbooks without fear of breaking already-configured systems. This is the opposite of shell scripts that blindly execute.
-- Grouping servers by role (webservers, dbservers) in inventory lets you write one playbook that applies to all members of a group. Adding a new server to the group automatically enrolls it in all associated playbooks.
-- Roles are reusable packages of configuration. A `webserver` role knows how to install nginx, configure it, and set up a systemd service. Any playbook that needs a web server just includes the role — no copy-paste.
-- Push-based means the control node is the single source of truth and the executor. Pull-based (ansible-pull, Puppet, Chef) distributes execution to the targets — better at very high scale (10,000+ nodes) but requires agents.
+Manual VM administration turns fleets into brittle "snowflakes": node 3 runs Python 3.10 while node 7 got patched by hand to 3.11 and carries a forgotten sysctl edit. Worse, naive automation scripts (`bash deploy.sh`) break idempotency — re-running an `echo "line" >> /etc/hosts` script appends duplicate config lines or blindly restarts every production web server even when zero files changed! Ansible fixes both with declarative idempotent modules (`template`, `package`, `lineinfile`) paired with change-driven `handlers`.
 
-Ansible is the most widely-used agentless configuration management and automation tool. It uses SSH to connect to target machines, executes tasks defined in YAML playbooks, and is idempotent by design.
+## 2. First-Principles Mechanics
 
-***
+- **Immutable Infra (Packer/AMIs) vs. Mutable Config Management:** Modern cloud-native teams pair Packer + Terraform for stateless immutable compute pools, reserving Ansible for baseline OS hardening (CIS benchmarks), golden-image baking (`Packer + Ansible provisioner`), stateful on-prem Linux/DB servers, or bastion/network device orchestration.
+- **Static vs. Dynamic Inventory & Precedence:** Static INI files fail the moment Auto Scaling groups recycle IPs. Production inventories query AWS EC2 (`aws_ec2`), Azure VMSS, or GCP tags dynamically at runtime, layered with explicit `group_vars/` and `host_vars/`.
+- **Idempotent Modules vs. Escape Hatches (`shell`/`command`):** Native modules (`ansible.builtin.package`, `service`, `template`) inspect target state before mutating. Dropping down to `shell:` destroys idempotency *unless* explicitly bounded with `creates:`, `removes:`, or `changed_when: false`.
+- **Handlers & Serial Rolling Control:** `notify: Restart app` triggers handlers strictly once at play completion **only** if one or more tasks reported `changed`. Rolling fleets add `serial: "25%"` and `max_fail_percentage: 10` so a broken package never knocks out 100% of web capacity simultaneously.
 
-## What Is in This Module
+| Feature | Fragile Ad-Hoc Usage | Production Ansible Pattern | Operational Gain |
+|---|---|---|---|
+| **Commands** | Raw `shell: systemctl restart app` | Native `template` + `notify:` **Handler** | Zero unnecessary restarts when config matches |
+| **Rollout Blast** | Unbounded parallel across all hosts | **`serial: "25%"`** + `max_fail_percentage: 10` + `health check` | Preserves 75%+ capacity; halts automatically on batch failure |
+| **Shared Mutations** | 50 nodes execute DB migration concurrently | **`throttle: 1` / `run_once: true`** + `delegate_to` | Stops migration lock storms cleanly |
+| **Secrets** | Plaintext `group_vars` or shared Vault password on disk | `ansible-vault` keyed at runtime via **Vault OIDC** | No plaintext secret files on disk or in Git |
 
-| File | Purpose |
-|:---|:---|
-| `notes/ansible-playbooks.md` | Playbooks, roles, variables, templates, handlers |
-| `notes/ansible-advanced.md` | Dynamic inventory, Vault, callbacks, AWX/Automation Platform |
-| `cheatsheet.md` | Module reference, CLI commands, common patterns, Jinja2 |
-| `interview.md` | Consolidated Interview Questions: Easy, Medium, and Hard levels |
-| `scenarios.md` | Real-world troubleshooting and automation design scenarios |
+## 3. Worked Numerical / Trace Example
 
-***
+Trace **parallel rollout execution (`forks` vs `serial`) & failure isolation** on a **40-host** web tier:
+- Naive config: default `forks = 5`, no `serial:` specified.
+  1. Task 1 (`apt install`) runs in batches of 5 across 40 hosts; **every host updates**, and all 40 execute Task 2 (`template nginx.conf`). If Nginx config contains a typo, **all 40 hosts simultaneously write the bad config and reload (`100% site outage`)!**
+- Production config: `forks = 20`, `serial: [1, "25%"]` (canary 1 host, then chunks of 10 hosts), `max_fail_percentage: 0`:
+  1. **Batch 1 (`1 host` = canary):** Runs all tasks + `validate: "nginx -t -c %s"` pre-write check + local HTTP health probe. If anything fails, `max_fail_percentage: 0` aborts the entire playbook immediately — **39 of 40 hosts untouched (`97.5%` capacity preserved)**!
+  2. **Batches 2–5 (`10 hosts` at a time with `forks=20`):** Each wave finishes cleanly in 1 parallel RTT rather than waiting across `forks=5` stalls, maintaining `>= 75%` fleet availability throughout the deploy.
 
-## Architecture — How Ansible Works
+## 4. Minimal Configuration Pattern
 
-```
-Control Node (your laptop or CI server)
-    │
-    ├── Reads: inventory.yml (or dynamic inventory script)
-    ├── Reads: playbook.yml
-    │
-    ├── SSH connection ──► Target: web-server-01 (192.168.1.10)
-    │       │                       └── Python (only requirement)
-    │       ├── Upload module (Python script)
-    │       ├── Execute module
-    │       └── Remove module + return JSON result
-    │
-    ├── SSH connection ──► Target: web-server-02 (192.168.1.11)
-    └── SSH connection ──► Target: db-server-01  (192.168.1.20)
-
-No agent installed. No daemon running. Pure SSH.
-```
-
-***
-
-## Key Concepts Reference
-
-| Concept | Purpose | Example |
-|:---|:---|:---|
-| **Inventory** | List of target hosts grouped logically | `[webservers]` group with 5 IPs |
-| **Module** | Idempotent unit of work | `apt`, `copy`, `service`, `file`, `template` |
-| **Task** | Single module execution with args | `- name: Install nginx\n  apt: name=nginx` |
-| **Playbook** | Ordered list of tasks for a host group | `site.yml` — maps `webservers` to tasks |
-| **Role** | Reusable, structured group of tasks | `roles/webserver/` with tasks, vars, handlers |
-| **Handler** | Task triggered only when notified | Restart nginx only when config changes |
-| **Variable** | Parameterization across environments | `group_vars/production/vars.yml` |
-| **Jinja2 template** | Dynamic config file generation | `nginx.conf.j2` → renders with host-specific vars |
-| **Vault** | Encrypted secrets in playbooks | `ansible-vault encrypt vars/secrets.yml` |
-| **Galaxy** | Community role registry | `ansible-galaxy install geerlingguy.docker` |
-
-***
-
-## Idempotency — The Golden Rule
-
-Idempotency means running the same playbook multiple times produces the same result:
+Idempotent role task + atomic config validation + conditional handler + safe rolling playbook controls:
 
 ```yaml
-# IDEMPOTENT (use modules):
-- name: Ensure nginx is installed
-  apt:
+# playbook/site.yml
+- name: Rolling deploy web application
+  hosts: tag_role_web
+  become: true
+  serial: [1, "25%"]
+  max_fail_percentage: 0
+  roles:
+    - webapp
+
+# roles/webapp/tasks/main.yml
+- name: Ensure non-login service account exists
+  ansible.builtin.user:
+    name: webapp
+    system: true
+    shell: /sbin/nologin
+
+- name: Render nginx config with syntax validation before swapping
+  ansible.builtin.template:
+    src: nginx.conf.j2
+    dest: /etc/nginx/conf.d/app.conf
+    mode: "0640"
+    validate: "/usr/sbin/nginx -t -c %s"
+  notify: Reload nginx
+
+- name: Ensure nginx stays enabled and running
+  ansible.builtin.service:
     name: nginx
-    state: present    # Check first; install only if not present
+    state: started
+    enabled: true
 
-# NOT IDEMPOTENT (avoid shell/command unless necessary):
-- name: Install nginx
-  shell: apt-get install nginx   # Runs every time; "already installed" is an error
+# roles/webapp/handlers/main.yml
+- name: Reload nginx
+  ansible.builtin.service:
+    name: nginx
+    state: reloaded
 ```
 
-**When you must use `shell` or `command`:**
-```yaml
-- name: Check if app is initialized
-  command: /opt/app/bin/check-init
-  register: init_result
-  changed_when: false           # Never mark this task as "changed"
-  failed_when: init_result.rc > 1
+Execution & dry-run verification:
 
-- name: Initialize app (only if needed)
-  command: /opt/app/bin/init
-  when: init_result.rc == 1
+```bash
+ansible-playbook -i inventory/aws_ec2.yml playbook/site.yml --check --diff --limit "tag_env_staging"
+ansible-playbook -i inventory/aws_ec2.yml playbook/site.yml --vault-password-file ./scripts/fetch_vault_key.sh
 ```
 
-***
+## 5. Failure Modes, Edge Cases & Reality
 
-## Interview Focus Areas
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Task runs every time (`changed` spam)** | Playbook restarts services on consecutive no-op runs | Used `command:`/`shell:` without `creates:` or `changed_when:` check | Replace with native idempotent modules or declare `changed_when: false` for read probes |
+| **Handler never executes after failure** | Config file changed on disk, failed later task aborted play before handler | Handlers wait until **end of play** unless `meta: flush_handlers` is called | Call `- ansible.builtin.meta: flush_handlers` between rolling waves or add `--force-handlers` |
+| **Slow 30-min playbook across 100 hosts** | Tasks appear stalled sequentially | Default `forks = 5` plus SSH ControlPersist disabled + `gather_facts` overhead | Raise `forks = 50`, enable `pipelining = True` in `ansible.cfg`, cache facts (`redis`/`jsonfile`) |
+| **Shared state race across 20 nodes** | Multiple app hosts execute `db-migrate` or DNS update simultaneously | Task runs across entire `hosts:` inventory concurrently | Annotate shared migration steps with `run_once: true` or `throttle: 1` |
 
-| Difficulty | Key Topics |
-|:---|:---|
-| **Easy** | Agentless via SSH, idempotency, inventory, modules, playbooks, ad-hoc commands |
-| **Medium** | Roles structure, variable precedence (18 levels!), dynamic inventory (AWS/GCP), Ansible Vault, handlers, `when` conditionals |
-| **Hard** | Custom module development (Python), AWX/Automation Platform vs CLI, performance (Mitogen, pipelining, forks), rolling updates with `serial`, fact caching |
+*What breaks first in practice:* **SSH `gather_facts` + `forks = 5` bottleneck plus missing `meta: flush_handlers`** — slow runs prompt engineers to skip staging dry-runs (`--check --diff`) cleanly or leave half-converged services when a downstream task fails before play end.
 
-***
+## 6. Interview Angles
 
-## Variable Precedence (high → low)
+- **[Easy]** Explain idempotency in Ansible and give one example of breaking it accidentally.
+  - *Answer:* Idempotency guarantees re-running the same playbook yields the exact same final state (`ok` on second pass, zero redundant restarts). Using `shell: echo "export FOO=1" >> /etc/profile` breaks idempotency by appending lines every run — use `ansible.builtin.lineinfile` or `template` instead.
+- **[Medium]** Why do Ansible Handlers wait until the end of the play, and when must you run `meta: flush_handlers`?
+  - *Answer:* Batching handlers cleanly guarantees that even if three config tasks trigger `notify: Reload nginx`, Nginx reloads **once** at play completion. However, if a subsequent task inside the same play *requires* that reloaded Nginx config immediately (or if you want early waves verified in a multi-phase rollout), insert `meta: flush_handlers` right before validation.
+- **[Hard]** You manage 300 stateful hosts in Ansible. Runs take 40 minutes, secrets sit inside encrypted `ansible-vault` files shared across 4 teams, and bad template pushes previously took down entire regions. Redesign the control architecture cleanly.
+  - *Answer:* (1) **Performance:** Enable `pipelining = True` in `ansible.cfg` (cuts SSH connections per task from 3 to 1), set `forks = 50`, enable fact caching, and switch stateless tiers cleanly to baked golden AMIs (**Packer + Ansible**) rather than runtime `apt install`. (2) **Blast radius:** Enforce `--check --diff` on PR CI (Molecule / Check mode), use `validate:` hooks inside `template`, and roll via `serial: [1, "10%", "25%"]` with `max_fail_percentage: 0` + URI health assertion per batch. (3) **Secrets isolation:** Encrypt per-team keys cleanly via **SOPS/KMS** or inject CI-fetched `ANSIBLE_VAULT_PASSWORD_FILE` dynamically from **HashiCorp Vault via OIDC** so no team shares a static plaintext passphrase.
+- **Cross-questions to expect:** How do `import_tasks` (static parse-time) and `include_tasks` (dynamic runtime) differ? Where do Terraform and Ansible cleanly divide responsibility?
+- **Trap:** Assuming `--check` mode runs cleanly when downstream `shell:` tasks register variables (`register: result`) consumed by later conditionals — skipped `command:` tasks leave registered dicts empty unless tagged with `check_mode: false` on safe read commands.
 
-```
-1.  Extra vars (-e flag)               ← Highest — overrides everything
-2.  Task vars (within a task)
-3.  Block vars
-4.  Role vars (vars/main.yml)
-5.  Include vars
-6.  Set_facts
-7.  Registered vars
-8.  Host facts (gathered by setup)
-9.  Playbook vars
-10. Host vars
-11. Group vars (children)
-12. Group vars (all)
-13. Role defaults (defaults/main.yml)   ← Lowest — easily overridden
-```
+## 7. Takeaways & Connections
 
-This ordering is one of the most common exam and interview questions. Remember: `extra vars` win always; `role defaults` lose always.
-
-***
-
-## Ansible vs Alternatives
-
-| Tool | Paradigm | Best For |
-|:---|:---|:---|
-| **Ansible** | Agentless, push-based, YAML | General-purpose config management; no agent install possible |
-| **Puppet** | Agent-based, declarative (Puppet DSL) | Large Windows + Linux fleets with strict compliance |
-| **Chef** | Agent-based, procedural (Ruby DSL) | Development-heavy orgs; complex logic |
-| **SaltStack** | Agent or agentless, event-driven | High-speed at scale; real-time event response |
-| **Terraform** | IaC, declarative | Provisioning infrastructure (complementary to Ansible) |
-
-***
-
-## System Design Perspective
-
-**Ansible at scale (1000+ hosts):**
-- Forks (default 5): increase to 50-100. Ansible runs tasks on `forks` hosts simultaneously. Higher forks = faster execution, higher SSH connection overhead.
-- Pipelining: runs multiple module steps in a single SSH connection rather than creating a new connection per task. Requires `requiretty` disabled in sudoers.
-- Mitogen strategy plugin: replaces the SSH transport with a multiplexed connection that reuses a single process per target. Typically 3-10x faster than default.
-- Fact caching (Redis or JSON files): avoids re-running the `setup` module (fact gathering) on every run. Facts are gathered once and cached for N hours.
-
-**ansible-pull for auto-scaling environments:**
-- In AWS Auto Scaling Groups, new instances appear and disappear dynamically. Running `ansible-pull` at boot (via cloud-init/user-data) lets each instance configure itself by pulling playbooks from Git — no push from a control node required.
-- The tradeoff: pull mode is harder to debug (no central execution log) and requires Git access from each instance. AWX with dynamic inventory is usually preferable for large ASGs.
-
-**AWX/Automation Platform as an enterprise control plane:**
-- RBAC: team A can only run templates for their services. Team B cannot accidentally apply team A's playbooks.
-- Execution Environments (EEs): containers with a specific Ansible version, collections, and Python packages. Reproducible execution regardless of where the job runs.
-- Smart inventory: dynamically filter hosts from existing inventories using complex criteria (group + tag + last job status). Enables targeted re-runs without custom scripts.
+- Prefer **native idempotent modules** + `template` `validate:` hooks + change-only **handlers**, never raw `shell:` scripts without `creates:`/`changed_when:`.
+- Bound multi-host blast radius cleanly via `serial: [1, "25%"]`, `max_fail_percentage: 0`, `run_once: true` on shared steps, and `pipelining = True`.
+- **Deepen:** [Roles, collections & Molecule](notes/ansible-roles-and-collections.md) · [Interview Q&A](interview.md)
+- **Next module:** [12 — Microsoft Azure for DevOps](../12_Azure/README.md)

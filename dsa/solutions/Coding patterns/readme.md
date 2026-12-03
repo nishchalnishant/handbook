@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Coding Patterns 🧩"
+subtopic: "Coding patterns"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Coding Patterns 🧩
 
 A comprehensive collection of common coding interview patterns, strategies, and associated problems.

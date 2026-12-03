@@ -1,98 +1,136 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Step 4, the centerpiece of the process — a signal table mapping specific requirement phrasings and capacity numbers to the component each one forces, plus the discipline to draw a box only when you can cite what forced it.
->
-> **Key ideas:**
-> - Read the table by symptom, not by component name — you'll rarely think "I should add a cache"; you'll notice "same data read far more than it's written" and the table tells you that's a cache.
-> - Every component needs a one-sentence justification tied to a specific Step 1 requirement or Step 2 number. No justification → don't draw it.
-> - Build the diagram left to right, following the request path: client → edge → app tier → data tier → async/background paths last. This ordering itself prevents the common mistake of drawing infrastructure before the request path that needs it.
-> - Most solved HLD problems combine 4-8 components, not one clever trick. The signal table composes — a real prompt usually triggers several rows at once.
->
-> **Key takeaway:** If you can't point to the requirement or number that demands a component, you're adding it from memory of a similar-looking problem, and an interviewer probing "why is that there" will expose it immediately.
-
 ---
-module: 05-hld-problems
-topic: Methodology
-status: unread
-tags: [05-hld-problems, methodology, architecture, decision-tree]
----
-# Step 4 — Deriving the Architecture
-
-By this point you have requirements ([Step 1](01-requirements-and-scope.md)), numbers ([Step 2](02-capacity-estimation.md)), and a contract ([Step 3](03-api-and-data-model.md)). This step turns those into boxes on a diagram. It's a lookup against symptoms you already have in hand, not a creative leap — the table below is the lookup, the same way [05-spotting-the-pattern.md](../../06-lld/00-methodology/05-spotting-the-pattern.md) is the lookup on the LLD side.
-
+module: "System Design / HLD Problems"
+topic: "Step 4: Deriving the Architecture"
+subtopic: "Signal table from symptoms to components, request-path build order, justified diagram"
+prerequisites: ["03-api-and-data-model.md"]
+difficulty: "intermediate"
+tags: ["hld", "methodology", "architecture", "components"]
+status: "unread"
 ---
 
-## The signal table
+# Step 4: Deriving the Architecture
 
-| Requirement / number symptom | Component it forces | Why it fits | Full reference |
-|---|---|---|---|
-| Multiple app servers needed (QPS beyond one box's capacity, per [Step 2](02-capacity-estimation.md)) | **Load Balancer** | Distributes requests across horizontally scaled instances; also gives you health-check-based failover | [02-building-blocks/](../../02-building-blocks/) |
-| Same data read far more often than it's written (read:write ratio skewed, e.g., 10:1+) | **Cache** (Redis/Memcached, or CDN if content is static/media) | Absorbs read load off the primary DB; cache-aside is the default pattern | [decision-trees.md](../../08-reference/decision-trees.md) |
-| Storage volume in the multi-TB+ range, or content is large binary (images, video, article HTML) | **Object Storage** (S3-class) | Relational DBs aren't built for blob volume at this scale; store a reference, not the blob, in the DB row | [architecture-by-scale.md](../../07-interview-templates/02-cheat-sheets/04-architecture-by-scale.md) |
-| An operation is slow, unreliable-external-dependency-based, or doesn't need to block the caller's response (fetch-and-clean, video transcode, email send) | **Message Queue + Worker** | Decouples the fast synchronous path from the slow/unreliable async work; also smooths traffic spikes | [02-building-blocks/](../../02-building-blocks/) |
-| A single DB instance's storage or write-QPS exceeds what one machine can hold/serve (per Step 2 numbers) | **Sharding / Partitioning** | Splits data across multiple DB instances by a key (user ID, geographic region, hash) | [decision-trees.md](../../08-reference/decision-trees.md) |
-| Read-heavy DB load that a cache alone doesn't fully absorb, but writes stay on one primary | **Read Replicas** | Scales read capacity independently of write capacity; introduces replication lag to reason about | [decision-trees.md](../../08-reference/decision-trees.md) |
-| Consistency requirement says "a user must see their own write immediately" (read-your-writes) | **Route reads-after-write to the primary** (or use sticky sessions / read-your-writes tokens) | A stale replica read right after a write breaks this specific requirement — must be handled explicitly, not assumed away | [system-design-glossary.md](../../08-reference/system-design-glossary.md) |
-| Requirement explicitly tolerates eventual consistency across devices/replicas (per Step 1) | **Async replication is acceptable** — don't over-engineer strong consistency | Matching the actual tolerance from Step 1 avoids adding consensus machinery (e.g., Paxos/Raft-backed strong consistency) nothing in the requirements asked for | [system-design-glossary.md](../../08-reference/system-design-glossary.md) |
-| Need to find "nearest" or "most relevant" item among many nodes/servers that can be added/removed | **Consistent Hashing** | Minimizes redistribution when nodes are added/removed, vs. naive `hash % N` | [system-design-glossary.md](../../08-reference/system-design-glossary.md) |
-| Global user base, or requirement explicitly states multi-region / low-latency-worldwide | **CDN + Multi-region deployment** | Pushes static/cacheable content close to users; multi-region duplicates the whole stack, which is a large jump in complexity — only take it if Step 1 actually asked for it | [architecture-by-scale.md](../../07-interview-templates/02-cheat-sheets/04-architecture-by-scale.md) |
-| Search/filter across free text or many attributes at scale | **Search Index** (inverted index / Elasticsearch-class system) | A relational `LIKE '%term%'` doesn't scale; a dedicated index does prefix/full-text search efficiently | [02-building-blocks/](../../02-building-blocks/) |
-| Real-time push to many connected clients (chat, live scores, notifications) | **WebSockets / long-polling + pub-sub fanout** | HTTP request/response can't push; a persistent connection plus a fanout layer is needed for many-to-many delivery | [02-building-blocks/](../../02-building-blocks/) |
-| A single write path is a bottleneck because many producers write the same hot key/record | **Write batching / buffering, or a dedicated counter service** | Prevents lock contention on one row; batches writes to reduce per-write overhead | [system-design-glossary.md](../../08-reference/system-design-glossary.md) |
-
-Notice the shape: the left column is always something you already wrote down in Steps 1-3. If you find yourself wanting to add a row's component but can't point to the matching left-column phrase in your own requirements/numbers, that's the signal you're pattern-matching from a memorized problem, not deriving.
-
----
-
-## Build order: draw left to right, along the request path
-
-```
-[Diagram Build Order]
-client → [CDN, if static/media-heavy]
-       → [Load Balancer]
-       → [App/API tier, horizontally scaled]
-       → [Cache] ←→ [Primary DB (+ read replicas / shards, if justified)]
-       → [Object Storage, if large blobs]
-       → (branch) [Message Queue] → [Workers] → (writes back to DB/storage)
+```mermaid
+flowchart LR
+    C["Client"] -->|"static content"| CDN["CDN"]
+    C --> LB["Load Balancer"]
+    LB --> API["App/API tier"]
+    API --> CA["Cache"]
+    CA --> DB["Metadata DB (sharded by userId)"]
+    API --> Q["Message Queue"]
+    Q --> W["Worker pool"]
+    W --> OS["Object Storage"]
+    W -->|"status: ready"| DB
+    CDN --> OS
 ```
 
-Drawing in this order — request path first, async/background paths last — mirrors how the system actually processes a request and keeps you from front-loading infrastructure (queues, search indexes) before you've established *why* the synchronous path alone isn't enough.
+## 1. The Problem & Intuition
 
----
+You have requirements ([Step 1](01-requirements-and-scope.md)), numbers ([Step 2](02-capacity-estimation.md)), and a contract ([Step 3](03-api-and-data-model.md)). The temptation now is to draw every component you have ever heard of. The failure mode is a diagram where boxes exist "for scale" with no number attached, or a queue floating with no arrow showing what feeds it. The fix is to treat architecture as a lookup: each component is forced by a symptom you already wrote down, and if you cannot point to the symptom in your own list, you are reciting a memorized design, not deriving one.
 
-## Worked mini-example: continuing the read-it-later service
+## 2. First-Principles Mechanics
 
-Pulling from Steps 1-3: 10M users, ~1,500-4,500 QPS, 10 TB/day storage, async save-and-clean flow, eventual-consistency-tolerant read-state sync.
+### The signal table
 
-| Symptom (from Steps 1-3) | Component |
+| Symptom (from Steps 1-3) | Component it forces | Why it fits |
+|---|---|---|
+| QPS beyond one box | **Load balancer** | Spreads requests over scaled instances; health-check failover |
+| Reads far exceed writes (10:1+) | **Cache** (Redis/Memcached) or **CDN** for static/media | Absorbs read load from the primary; cache-aside is the default |
+| Multi-TB volume or large binary content | **Object storage** | Relational DBs are not built for blob volume; keep a reference in the row |
+| Slow, unreliable, or non-blocking operation (fetch, transcode, email) | **Queue + workers** | Decouples fast sync path from slow async work; smooths spikes |
+| One DB exceeds storage or write QPS of a machine | **Sharding / partitioning** | Splits data by a key (user, region, hash) |
+| Read-heavy DB beyond what cache absorbs; writes on one primary | **Read replicas** | Scale reads independently; introduces replication lag |
+| "User must see own write immediately" | **Route read-after-write to primary** (or sticky/token reads) | A stale replica read breaks this explicitly |
+| Eventual consistency tolerated | **Async replication is fine** | Avoids consensus machinery nothing asked for |
+| Nodes join/leave; find owner among many | **Consistent hashing** | Minimal redistribution vs `hash % N` |
+| Global users or explicit multi-region | **CDN + multi-region** | Content near users; multi-region duplicates the stack, so only if Step 1 asked |
+| Free-text or many-attribute search | **Search index** | `LIKE '%term%'` does not scale |
+| Real-time push to many clients | **WebSockets/long-poll + pub-sub fanout** | HTTP request/response cannot push |
+| Many writers hitting one hot key | **Batching/buffering or counter service** | Avoids lock contention on one row |
+
+Building blocks are explained in [02-building-blocks](../../02-building-blocks/README.md); the decision trees and glossary are in [decision trees](../../08-reference/decision-trees.md) and the [glossary](../../08-reference/system-design-glossary.md). For scale tiers see [architecture by scale](../../07-interview-templates/02-cheat-sheets/04-architecture-by-scale.md).
+
+### Build order
+
+Draw left to right along the request path: client, CDN (if static/media heavy), load balancer, app tier, cache with primary DB (plus replicas or shards if justified), object storage if blobs, then branch off the async path (queue, workers, writes back). Request path first and async last mirrors real processing and stops you front-loading infrastructure before showing why the synchronous path alone is insufficient.
+
+## 3. Worked Numerical / Trace Example
+
+Applying the table to the read-it-later numbers (4,500 peak read QPS, 1,500 peak write QPS, 10 TB/day content, 25 GB/day metadata, async save, eventual-sync tolerant):
+
+| Symptom | Component |
 |---|---|
-| ~4,500 QPS peak, beyond one server | Load balancer + horizontally scaled app tier |
-| Reads (list articles, view content) >> writes (saves), and content doesn't change once cleaned | Cache in front of the `Article` metadata DB; CDN for serving cleaned content (mostly static once written) |
-| 10 TB/day of article content | Object storage for `ArticleContent`; DB stores only the reference |
-| `POST /articles` triggers fetch-and-clean, which is slow and can fail (dead links, slow origin sites) | Message queue + worker pool: API enqueues a job, returns `202`, worker fetches/cleans/writes to object storage, updates `Article.status` to `ready` |
-| Read-state sync tolerates eventual consistency (Step 1) | No need for synchronous cross-device consistency machinery — async replication between the primary DB and any read replicas is sufficient |
-| Metadata storage (~10M users × tens of rows each) isn't yet at a scale requiring sharding (Step 2's numbers don't demand it) | Single logical primary DB with read replicas — sharding is not yet justified; explicitly note this as a decision, not an oversight |
+| 4,500 peak read QPS exceeds one server | Load balancer + horizontally scaled app tier |
+| Reads about 3x writes; cleaned content immutable once written | Cache in front of metadata (about 50 GB for 2 days of rows); CDN for cleaned content |
+| 10 TB/day content | Object storage; DB keeps `contentRef` |
+| `POST /articles` triggers slow, failure-prone fetch-and-clean | Queue + worker pool; API returns `202` |
+| Read-state sync tolerates seconds of lag | Async replication; no strong-consistency machinery |
+| 9.1 TB/year, 18B rows/year metadata | Partition by `userId`; explicit decision, though QPS alone (1,500/s) would not demand it |
 
-**Resulting diagram (left to right):** Client → CDN (serves cached cleaned content) → Load Balancer → App tier → [Cache ←→ Primary DB + read replicas] for metadata; App tier also → Message Queue → Worker pool → Object Storage (writes cleaned content) + DB (updates status).
+Request trace for a save: client to LB to API; API inserts `Article(status=processing)`, enqueues job, returns `202` (a few ms). Worker pops job, fetches origin, cleans, writes object, updates row to `ready`. Trace for a read: client to CDN; on miss, to object storage via `contentRef`; metadata list goes API to cache, falling back to its shard.
 
-Every box above has a one-line justification citing a specific requirement or number — that traceability is the actual deliverable of this step, not the diagram's visual polish.
+Every box has a one-line citation to a requirement or number; that traceability is the deliverable, not diagram polish.
 
----
+## 4. Minimal Code / Config / Execution Pattern
 
-## Common mistakes
+The cache-aside read path for the metadata list, and shard routing, in a sketch:
 
-- **Drawing components in isolation from the request path.** A queue floating on the diagram with no arrow showing what enqueues to it or what consumes from it signals the box was added by reflex, not derivation.
-- **Adding a component whose justification is "for scale" with no number attached.** "For scale" is not a citation — "because Step 2 says 10 TB/day" is.
-- **Skipping sharding-or-not as an explicit decision.** Even "we don't need sharding yet, because Step 2's numbers are well within a single instance's capacity" is a decision worth stating — silence here reads as not having considered it.
-- **Solving for a consistency requirement stronger than what Step 1 actually specified.** Adding Raft-backed strong consistency for a system that explicitly said "a few seconds of lag is fine" is over-engineering exactly as much as under-engineering the reverse case.
+```python
+import hashlib
 
----
+N_SHARDS = 16
 
-## Interview Angles
 
-- Narrate the row you're applying as you draw: "reads dominate writes here, so — cache" — this makes the derivation visible instead of leaving the interviewer to infer whether you derived it or recalled it.
-- When two rows conflict or trade off against each other (e.g., strong consistency vs. horizontal read scaling), say so explicitly and state your choice — this is where the conversation naturally hands off to [Step 5](05-identifying-the-bottleneck.md).
-- If you're unsure whether a component is justified, default to leaving it out and stating the boundary condition that would add it later ("if write volume grew 10x, I'd shard by user ID here") — this reads as calibrated judgment, not a gap.
+def shard_for(user_id: int) -> int:
+    h = hashlib.md5(str(user_id).encode()).digest()
+    return int.from_bytes(h[:4], "big") % N_SHARDS
 
-**Next:** [05-identifying-the-bottleneck.md](05-identifying-the-bottleneck.md) — picking the one piece worth a deep dive, and going deep on it.
+
+def list_articles(user_id, cursor, cache, shards):
+    key = f"list:{user_id}:{cursor}"
+    hit = cache.get(key)
+    if hit is not None:
+        return hit
+    rows = shards[shard_for(user_id)].query_page(user_id, cursor, limit=20)
+    cache.set(key, rows, ttl=60)
+    return rows
+```
+
+Note `hash % N` is only acceptable if the shard count is fixed; if shards will be added, use consistent hashing or a directory to avoid mass reshuffling.
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Component in isolation | Queue with no producer/consumer arrows | Added by reflex | Trace each box on the request path |
+| "For scale" justification | Cannot cite a number | No Step 2 link | Cite the figure ("10 TB/day") |
+| Silent on sharding | Interviewer asks "why not shard?" | No explicit decision | State shard or not, with the number |
+| Over-strong consistency | Raft added where seconds of lag was fine | Ignoring Step 1 | Match the stated tolerance |
+| Under-strong consistency | Users miss own writes | Replica read after write | Route to primary or use tokens |
+
+What breaks first in practice is justification, not technology: the diagram is usually plausible, but half the boxes cannot answer "which requirement forced you?"
+
+## 6. Interview Angles
+
+**[Easy] Why cache and a CDN in the same design?**
+Model answer: the cache fronts hot metadata reads for the DB; the CDN serves immutable content near users and offloads object storage bandwidth.
+**Cross-questions to expect:** Eviction policy? What do you invalidate on mark-read?
+**Trap:** Caching 10 TB of content in memory.
+
+**[Medium] Why a queue only for the save path?**
+Model answer: fetch-and-clean is slow and dependent on arbitrary origins; the queue decouples it and absorbs bursts. Metadata writes at 1,500/s do not need one.
+**Cross-questions to expect:** At-least-once or exactly-once? (At-least-once with idempotent workers; see [retry and idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).) What if the queue backs up?
+**Trap:** Putting every write behind a queue.
+
+**[Hard] Two rows conflict: read-your-writes versus read replicas. How do you resolve it?**
+Model answer: the requirement says only read state may lag; the article list after a save must show the new row. Route the post-save list read to the primary (or carry a version token), and leave other reads on replicas. State the cost: extra primary load for a short window.
+**Cross-questions to expect:** How long do you pin? What about multi-region?
+**Trap:** Choosing strong consistency globally to avoid thinking about it.
+
+## 7. Takeaways & Connections
+
+- Each component is the answer to a written symptom; no symptom, no box.
+- Draw along the request path first, async branches last.
+- State "no sharding yet" or "shard by user" as an explicit, number-backed decision.
+- Previous: [03-api-and-data-model.md](03-api-and-data-model.md). Next: [05-identifying-the-bottleneck.md](05-identifying-the-bottleneck.md).
+- Lookup side of LLD: [spotting the pattern](../../06-lld/00-methodology/05-spotting-the-pattern.md). Framework: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md).

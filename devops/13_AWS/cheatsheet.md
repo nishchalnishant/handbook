@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "AWS"
+subtopic: "Cheatsheet"
+status: unread
+---
 # AWS Cheatsheet
 
 ```

@@ -1,3 +1,10 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Frequent Problems (Tier 2)"
+tags: ["system-design", "06-lld"]
+status: "unread"
+---
+
 # Frequent Problems (Tier 2)
 
 Commonly asked. Know the class diagram and the key pattern for each; solve the ones near your target domain.

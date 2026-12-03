@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Solid Principles"
+tags: ["06-lld", "system-design", "solid-principles"]
+status: "unread"
+---
+
+# Dependency Inversion Principle (DIP)
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** "Depend on abstractions, not concretions." You should never use `new` inside a high-level class to create a low-level dependency. Pass it in via the constructor as an interface.
 
----
-module: 06-lld
-topic: Solid Principles
-status: unread
-tags: [06-lld, system-design, solid-principles]
----
-# Dependency Inversion Principle (DIP)
 
 **Question**: Your `OrderService` calls `new GmailEmailSender()` inside a method to send confirmation emails. The company switches to SendGrid. How many places in `OrderService` do you have to touch? Can you write a unit test for `OrderService` without actually sending emails?
 

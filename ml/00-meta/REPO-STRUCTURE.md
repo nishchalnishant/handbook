@@ -85,7 +85,7 @@ Every leaf folder carries the same set, so navigation becomes muscle memory:
 
 The `_` prefix sorts modality files below content files.
 
-> **Note:** the current repo merges two modalities into `CHEATSHEET-COMPARISON.md`. Keep them separate going forward — a cheatsheet is for cramming, a comparison table is for deciding. They're used at different moments.
+> **Note:** the current repo merges two modalities into `CHEATSHEET-COMPARISON`. Keep them separate going forward — a cheatsheet is for cramming, a comparison table is for deciding. They're used at different moments.
 
 ---
 
@@ -109,13 +109,6 @@ last-reviewed: YYYY-MM-DD
 ---
 # Topic
 
-## The Problem It Solves      ← always first; motivation before mechanism
-## Intuition                  ← the analogy that makes it stick
-## The Mechanics              ← math + minimal code
-## Worked Example             ← hand-computable, 3–5 data points
-## When It Breaks             ← failure modes, edge cases
-## Production Notes           ← latency, cost, scale, what breaks first
-## Interview Angles           ← questions, cross-questions, traps
 ## Connections                ← links to related topics
 ```
 
@@ -196,7 +189,7 @@ Placed at slot `04` rather than the target's `09` because `04` was vacant betwee
 | `08-generative/` — VAE, GAN, diffusion | `07-interview-prep/dl/03-dl-architectures.md` §4–6 — ~4k words incl. WGAN-GP, ELBO + reparameterization, DDPM/DDIM, latent diffusion, consistency models. Already carries interviewer-framing and traps sections. | **Misfiled, not missing.** Phase 3 move. |
 | `12-systems-and-scale/` — distributed training | `05-llms/06-fine-tuning-at-scale.md`, `05-llms/interview-notes/12-ai-infrastructure-and-scalability.md` | **Exists.** Phase 3 consolidation. |
 | `07-domains/recsys` | Scattered across system-design case studies | **Partial.** Genuine gap for a *standalone* treatment (matrix factorization, ALS, two-tower). Re-evaluate after Phase 2. |
-| `16-anomaly-detection.md` | Referenced by `unsupervised-learning.md` as a TODO marker | **Genuine gap**, but small — a single file, not a phase. Fold into Phase 2. |
+| `16-anomaly-detection.md` | Referenced by `unsupervised-learning` as a TODO marker | **Genuine gap**, but small — a single file, not a phase. Fold into Phase 2. |
 | `14-responsible-ai/` | `07-interview-prep/ml/20-privacy-and-fairness.md`, `05-llms/interview-notes/10-ai-safety-...md` | **Exists**, thinly and split across two sections. Phase 3 consolidation. |
 
 **Process note worth keeping:** the survey was nearly derailed twice — once by an `-E` regex whose escaped alternation matched nothing (reads as "topic absent" rather than "pattern broken"), and once by ranking hits by file size, which surfaced only the repo's largest files for every query. Rank by keyword density (`grep -rioE | cut -d: -f1 | sort | uniq -c | sort -rn`) and treat a zero result as suspect until the pattern is proven on a known match.
@@ -210,12 +203,11 @@ Placed at slot `04` rather than the target's `09` because `04` was vacant betwee
 | Split `01-supervised-learning.md` per-algorithm | `03-algorithms.md` **already covers the same eight algorithms** — but as *interview framing* ("what the interviewer is testing", traps, formulas cold) vs. the deep-dive's derivations. Not duplicates: different modalities. | **Not split.** Splitting would have created a third copy. Added a routing table to the folder README making the modality split explicit. |
 | Extract gradient boosting to its own file | Already in three places: `01-supervised-learning.md` §XGBoost/LightGBM/CatBoost (732 words), `03-algorithms.md` §4, `04-ensemble-methods.md` §Boosting. | **Not extracted.** A fourth home makes the duplication worse. Consolidation is a separate decision. |
 | Move `_interview-questions.md` content inline | Content is substantive and already tiered Easy/Medium/Hard, but has **no cross-questions and no traps**. Distributing it means authoring Interview Angles fresh per topic, and loses the end-to-end drillable ladder. | **Not moved.** The tiered ladder is a study asset; scattering it to satisfy a format spec is a net loss. |
-| Split `_cheatsheet-comparison.md` → `_cheatsheet.md` + `_comparison.md` | All 7 files are a **single uniform comparison format** (What it is / Pros / Cons / Pick over alternatives when / Key hyperparameters; 578 table rows). There is no separable cram-sheet half — splitting means bisecting entries that read as a unit, or duplicating "What it is" into both. | **Renamed** `_cheatsheet-comparison.md` → `_comparison.md` (7 files). They were misnamed, not merged. |
+| Split `_cheatsheet-comparison` → `_cheatsheet.md` + `_comparison.md` | All 7 files are a **single uniform comparison format** (What it is / Pros / Cons / Pick over alternatives when / Key hyperparameters; 578 table rows). There is no separable cram-sheet half — splitting means bisecting entries that read as a unit, or duplicating "What it is" into both. | **Renamed** `_cheatsheet-comparison` → `_comparison.md` (7 files). They were misnamed, not merged. |
 | Write anomaly detection file | Genuine gap. (`16-interview-prep/ea/.../16-anomaly-detection.md` exists but is an EA streaming *case study*, not an algorithms reference.) | **Written** as `03-classical-ml/10-anomaly-detection.md`, resolving the TODO in `02-unsupervised-learning.md`. |
 
 Also fixed: **20 files outside `16-interview-prep/` carried stale `module: Interview Prep` frontmatter** from the migration — which is *why* `03-algorithms.md` read as a duplicate rather than as a distinct modality. Corrected to their actual module, with an `interview-framing` tag added to keep them discoverable.
 
-#### Still open
 
 ## Phase 4 — generative split + responsible-AI routing (COMPLETE)
 
@@ -225,7 +217,7 @@ not a move at all.
 | Planned | Found | Action |
 | :--- | :--- | :--- |
 | Move `04-dl-architectures.md` §4–6 → `08-generative/` | §4 (GAN) and §6 (Diffusion) had no counterpart — clean move. §5 (VAE) **collided** with an existing deep-dive in `01-autoencoders.md` and is a different modality of the same subject. | Moved §4 → `02-gans.md`, §6 → `03-diffusion.md`, each with new Interview Angles. §5 kept in place with a reciprocal cross-reference. |
-| Consolidate LLM safety → `14-responsible-ai/` | The three candidate files are LLM-*behavioural* (jailbreaks, prompt injection, RLHF, sycophancy, reward hacking), sit in a numbered 1–18 arc, and one has a paired `-snappy.md` modality file. Genuine overlap with the fairness math is ~3 questions of ~50. | **Not moved.** Added a routing table to `14-responsible-ai/README.md` splitting model-agnostic math (here) from LLM behaviour (there), plus cross-links. Corrected the README's own stale "should be consolidated here" claim. |
+| Consolidate LLM safety → `14-responsible-ai/` | The three candidate files are LLM-*behavioural* (jailbreaks, prompt injection, RLHF, sycophancy, reward hacking), sit in a numbered 1–18 arc, and one has a paired `-snappy` modality file. Genuine overlap with the fairness math is ~3 questions of ~50. | **Not moved.** Added a routing table to `14-responsible-ai/README.md` splitting model-agnostic math (here) from LLM behaviour (there), plus cross-links. Corrected the README's own stale "should be consolidated here" claim. |
 
 **Lesson, fourth occurrence.** The README in `08-generative/` asserted §4–6 was "misfiled, not
 missing" — written from the plan, not from the files. It was two-thirds right. A folder that
@@ -262,7 +254,7 @@ files became 308.
 
 | Finding | Resolution |
 | :--- | :--- |
-| `introduction-to-ai.md` was deleted in `15b8e41` and its definitional prose survived nowhere. | Restored the orientation section only (~60 of 875 lines) as `00-meta/00-what-is-ai.md`, with routing links. The rest is covered at greater depth by the new sections. |
+| `introduction-to-ai` was deleted in `15b8e41` and its definitional prose survived nowhere. | Restored the orientation section only (~60 of 875 lines) as `00-meta/00-what-is-ai.md`, with routing links. The rest is covered at greater depth by the new sections. |
 | Acronym casing was inconsistent from an earlier migration: `Classical Ml`/`Classical ML`, `Llms`/`LLMs`, `Production Ml`/`Production ML`. | Normalized to the acronym form across 104 files. |
 | **Merged the wrong branch.** Session metadata named `interview-prep/ea-ml-deep-learning`; that ref stopped at Phase 1. Phases 2–5 were on `restructure/phase-3-target-layout`. The bad merge produced a tree that was neither layout. | Reset `main` to `e3e6e22`, verified the correct ref's tree and commit list, re-merged. Nothing had been pushed, so it was fully reversible. |
 
@@ -346,7 +338,7 @@ git log --all --diff-filter=A --name-only --pretty=format: -- "**/<old-basename>
 
 #### Notes from execution
 
-- **Link repair was the bulk of the work, not the moves.** The moves produced 718 broken links. Path-remapping fixed 381; the remainder needed *basename* resolution (286) and then git's own rename detection (51), because many files were both moved *and* renamed (`flashcards.md` → `_flashcards.md`, `24-search-ranking-system.md` → `cases/09-search-ranking.md`). Git rename detection is the authoritative source here — prefer it over hand-built mappings.
+- **Link repair was the bulk of the work, not the moves.** The moves produced 718 broken links. Path-remapping fixed 381; the remainder needed *basename* resolution (286) and then git's own rename detection (51), because many files were both moved *and* renamed (`flashcards` → `_flashcards.md`, `24-search-ranking-system` → `cases/09-search-ranking.md`). Git rename detection is the authoritative source here — prefer it over hand-built mappings.
 - **`11-llm-applications/` initially nested as `11-llm-applications/applications/`.** Flattened. Subtree moves need the destination checked, not just the source.
 - **4 folder READMEs were deleted rather than moved** (`03-deep-learning/components/`, `07-interview-prep/{dl,llm,ml}/`) — they indexed folders that no longer exist.
 

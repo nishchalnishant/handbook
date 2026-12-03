@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Persistent Notes"
+subtopic: "Reference"
+status: unread
+---
 # Persistent Interview Prep — Kong Competency Role
 
 Simple explanations with real-world analogies. Written to understand the concept first, then the technical detail.

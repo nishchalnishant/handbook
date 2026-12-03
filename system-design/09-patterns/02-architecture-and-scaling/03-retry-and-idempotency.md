@@ -1,241 +1,220 @@
 ---
-module: 09-patterns
-topic: Retries, Backoff, and Idempotency
-status: unread
-tags: [09-patterns, system-design, resiliency, idempotency, retries]
+module: "System Design / Patterns"
+topic: "Retries, Backoff, and Idempotency"
+subtopic: "Retry classification, exponential backoff with jitter, retry budgets, idempotency keys, naturally idempotent designs"
+prerequisites: ["02-bulkhead-pattern.md", "../../02-building-blocks/02-performance/03-circuit-breaker.md"]
+difficulty: "intermediate"
+tags: ["retries", "backoff", "jitter", "idempotency", "exactly-once", "resilience"]
+status: "unread"
 ---
+
 # Retries, Backoff, and Idempotency
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** How to safely retry a failed request without making things worse — and how to make retries safe to begin with.
->
-> **Key concepts:**
-> - **Retries fix transient failures**, not broken systems. Retrying a genuinely-down service just adds load.
-> - **Exponential backoff:** Wait 1s, 2s, 4s, 8s between attempts instead of hammering immediately.
-> - **Jitter:** Add randomness to the wait. Without it, every retrying client fires at the same instant and you get a *thundering herd* — the single most common wrong answer in interviews.
-> - **Idempotency:** An operation you can safely run twice. Because "the request timed out" never tells you whether the work actually happened.
-> - **Idempotency keys:** The client sends a unique ID; the server remembers what it already did with that ID and replays the same answer.
->
-> **Key takeaway:** Retries and idempotency are one topic, not two. Any retry you add is a duplicate-execution bug unless the operation on the other end is idempotent. Say both in the same breath and you sound senior.
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Payment Service
+    participant K as Key Store
+    C->>S: POST /charges (Idempotency-Key K)
+    S->>K: insert K as IN_PROGRESS (atomic)
+    S-->>C: response lost (timeout)
+    C->>S: retry after backoff plus jitter (same K)
+    S->>K: K exists with DONE
+    S-->>C: replay stored response
+```
 
----
+## 1. The Problem & Intuition
 
-## 🤷‍♂️ Why Should I Care?
+Your service calls the Payment Service and the connection times out after 30 seconds. Did the customer get charged? You cannot tell. Either the request never arrived (you must retry or the order is lost), or it arrived, the card was charged, and the response was lost (a retry charges twice). The two cases look identical from the caller. This ambiguity is a fundamental property of distributed systems, so the only correct design is one where **it does not matter**: make the operation idempotent so you can retry without knowing.
 
-Your service calls the Payment Service. You get back... nothing. The connection times out after 30 seconds.
+Retrying is itself dangerous. A downstream that timed out is probably struggling, and immediate retries triple its load. Retries fix transient failures, not broken systems. And if 10,000 clients fail together, they retry together, a synchronized battering ram that kills the service again the moment it recovers. So the topic is really one coupled problem: retry safely (backoff, jitter, budgets, one layer) and make duplicates harmless (idempotency). Any retry you add is a duplicate-execution bug unless the receiver is idempotent.
 
-Here is the uncomfortable question: **did the customer get charged?**
+## 2. First-Principles Mechanics
 
-You genuinely cannot tell. There are two possibilities and they look identical from where you're standing:
+### 2.1 What to retry
 
-1. The request never arrived. Nothing happened. You *must* retry or the order is lost.
-2. The request arrived, the card was charged, and the *response* got lost on the way back. If you retry, you charge them twice.
-
-This ambiguity is permanent. No amount of clever networking removes it — it is a fundamental property of distributed systems. You cannot know, so you must design so that **it doesn't matter**.
-
-That is what idempotency buys you: the freedom to retry without knowing.
-
----
-
-## 🔁 Part 1: Retrying Correctly
-
-### Retry only what's worth retrying
-
-Not every failure deserves a second attempt.
+Retry infrastructure failures, never business rejections.
 
 | Failure | Retry? | Why |
-|---------|--------|-----|
-| Connection timeout, `503`, `429` | ✅ Yes | Transient. The service may be fine in 2 seconds. |
-| `500` from a downstream bug | ⚠️ Maybe once | If it's a deterministic bug, retrying gets the same crash. |
-| `400 Bad Request`, `401`, `404` | ❌ Never | Your request is wrong. It will be wrong the second time too. |
-| Payment declined (insufficient funds) | ❌ Never | A business outcome, not a failure. Retrying is harassment. |
+|---|---|---|
+| Connection timeout, 503, 429 | Yes | Transient; honor `Retry-After` if present |
+| 500 from a downstream bug | Maybe once | A deterministic bug returns the same crash |
+| 400, 401, 404 | Never | The request is wrong and will be wrong again |
+| Payment declined (insufficient funds) | Never | A business outcome; repeated retries can trigger bank fraud locks |
 
-> **💡 The rule:** Retry *infrastructure* failures. Never retry *business* rejections.
+### 2.2 Exponential backoff and jitter
 
-### The naive retry (and why it's dangerous)
+Wait longer after each failure so the dependency can recover: `wait = base x 2^attempt`, capped at `max_backoff`. Without jitter, all clients that failed together wait identical times and retry in lockstep (a **thundering herd**). **Jitter** randomizes the wait:
 
-```python
-for attempt in range(3):
-    try:
-        return call_service()
-    except TimeoutError:
-        continue          # immediately try again
-```
+- **Full jitter** (recommended): `wait = uniform(0, min(cap, base x 2^attempt))`. Best spreading.
+- **Equal jitter:** `temp/2 + uniform(0, temp/2)`. Guarantees a minimum wait, spreads less.
+- **No jitter:** synchronized storms; never in production.
 
-This is worse than not retrying. The downstream service is already struggling — that's *why* it timed out — and you just tripled your traffic against it. This is how a small blip becomes a full outage.
+"Exponential backoff" is the mid-level answer; "exponential backoff with jitter, otherwise every client retries in lockstep" is the senior one.
 
-### Exponential backoff
+### 2.3 Retry budgets, layers, and circuit breakers
 
-Wait longer after each failure, giving the downstream service room to recover:
+Retries multiply load exactly when capacity is lowest. A **retry budget** caps retries at about 10% of total requests; past it, fail immediately. Retry at **one layer** only (usually the outermost): 3 attempts at the client, 3 at the gateway and 3 at the service is 3 x 3 x 3 = 27 downstream calls per user request. A [circuit breaker](../../02-building-blocks/02-performance/03-circuit-breaker.md) handles consistent failure: when open, do not even attempt the call. Retry attempts also consume [bulkhead](02-bulkhead-pattern.md) capacity, and the server-side counterpart is [rate limiting](../../02-building-blocks/02-performance/02-rate-limiting.md).
 
-```
-attempt 1 → fail → wait 1s
-attempt 2 → fail → wait 2s
-attempt 3 → fail → wait 4s
-attempt 4 → fail → wait 8s   → give up
-```
+### 2.4 Idempotency
 
-The formula is `wait = base * (2 ** attempt)`, usually with a ceiling (`max_backoff`) so you don't end up waiting 17 minutes.
+An operation is idempotent if running it five times leaves the same state as running it once. `GET`, `PUT` (set to 30), `DELETE` are idempotent; `POST /charges` is not.
 
-### Jitter — the part everyone forgets
+**Idempotency keys:** the client generates a unique ID per *operation* (not per request) and reuses it on every retry. The server atomically records the key before doing the work, then stores the response.
 
-Exponential backoff alone still has a fatal flaw.
+| Question | Answer |
+|---|---|
+| Who generates the key? | The client; a server-side key changes per retry and defeats the purpose |
+| How long to retain keys? | About 24 hours (Stripe-style window): outlives retries, bounds storage |
+| Same key, different body? | Reject with 422; the client reused a key for a different operation |
+| Where to store? | Redis for speed, or the same database as the work so key and effect commit in one transaction |
+| Key insertion | Must be atomic: a unique constraint or Redis `SET NX`. Check-then-insert is a race |
 
-Picture 10,000 clients all talking to a service that goes down for 1 second. All 10,000 fail *at the same moment*. All 10,000 back off *by exactly the same amount*. All 10,000 retry *at exactly the same instant*.
+**Naturally idempotent designs:** client-supplied deterministic IDs (duplicate insert hits the primary key); absolute rather than relative updates (`SET balance = 100`, not `balance = balance + 50`); conditional updates (`UPDATE ... SET status='SHIPPED' WHERE id=1 AND status='PENDING'` matches zero rows the second time); deduplication on a natural key (consumers record processed `message_id`s).
 
-You have built a synchronized battering ram. The service comes back up, gets hit by 10,000 simultaneous requests, and dies again — and now they're synchronized even harder for the next round.
+### 2.5 Exactly-once
 
-> **💡 Analogy:** A whole classroom is told "wait 5 minutes, then ask your question." In five minutes, 30 hands go up at once and the teacher is overwhelmed. Instead: "wait somewhere between 0 and 5 minutes." Now the questions trickle in and get answered.
+Exactly-once *delivery* over an unreliable network is impossible. Real systems provide **at-least-once delivery plus idempotent consumers**, producing exactly-once *effects*. Kafka's exactly-once semantics works this way: idempotent producers with sequence numbers plus transactional offset commits. The [outbox](../01-data-consistency/01-outbox-pattern.md) guarantees at-least-once publishing, and [sagas](../01-data-consistency/03-saga-pattern.md) require idempotent steps.
 
-**Jitter** adds randomness so the herd spreads out:
+## 3. Worked Numerical / Trace Example
+
+### 3.1 Backoff schedule
+
+Base 1 s, factor 2, cap 30 s, 4 attempts after the first failure:
+
+| Retry | Computed ceiling | No jitter waits | Full jitter waits (uniform) | Expected full-jitter wait |
+|---|---|---|---|---|
+| 1 | 1 s | 1 s | 0 to 1 s | 0.5 s |
+| 2 | 2 s | 2 s | 0 to 2 s | 1 s |
+| 3 | 4 s | 4 s | 0 to 4 s | 2 s |
+| 4 | 8 s | 8 s | 0 to 8 s | 4 s |
+
+Total expected wait with full jitter: 0.5 + 1 + 2 + 4 = 7.5 s versus 15 s without jitter (the cost of jitter is lower average delay, since it only reduces waits).
+
+### 3.2 Thundering herd with 10,000 clients
+
+All fail at t = 0. Without jitter, 10,000 retries arrive at t = 1 s (one instant), then 10,000 at t = 3 s, and so on. With full jitter, the first retry spreads over [0, 1 s): about 10,000 per second (10 per ms). The second spreads over 2 s: about 5,000 per second. The peak load drops from 10,000 at once to roughly 10,000/s then 5,000/s, which the recovering service can absorb.
+
+Retry budget: at 1,000 rps, a 10% budget allows at most 100 retries/s; if the dependency fails everything, total load is capped at about 1,100 rps instead of 3,000 to 4,000 (every request retried 2 to 3 times).
+
+### 3.3 Idempotency key trace (POST /charges, USD 50)
+
+| Event | Key store state | Server action | Response |
+|---|---|---|---|
+| Request 1 arrives, key K | none, insert K = IN_PROGRESS | Charge card | pending |
+| Retry 1 arrives while charge runs | K = IN_PROGRESS | Do nothing | 409 Conflict |
+| Charge completes, response lost | K = DONE + response | Store response | (client sees timeout) |
+| Retry 2 arrives after backoff | K = DONE | No charge | Replay original 200 |
+| Retry 3 same K, amount 70 | K = DONE, body hash differs | Reject | 422 |
+| 24 h later | K expired | Treated as new | New operation |
+
+Storage: at 1,000 writes/s, 86,400 x 1,000 = 86.4 M keys/day; at about 500 B each, about 43.2 GB for a 24 h window.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Backoff with full jitter (Python):
 
 ```python
 import random
+import time
 
-# Full jitter (AWS's recommendation — the one to quote)
-wait = random.uniform(0, min(max_backoff, base * (2 ** attempt)))
+RETRYABLE = (TimeoutError, ConnectionError)
 
-# Equal jitter — half fixed, half random. Smoother, less spread.
-temp = min(max_backoff, base * (2 ** attempt))
-wait = temp / 2 + random.uniform(0, temp / 2)
+def call_with_retry(fn, attempts=4, base=1.0, cap=30.0):
+    for attempt in range(attempts + 1):
+        try:
+            return fn()
+        except RETRYABLE:
+            if attempt == attempts:
+                raise
+            ceiling = min(cap, base * (2 ** attempt))
+            time.sleep(random.uniform(0, ceiling))   # full jitter
 ```
 
-| Strategy | Behaviour |
-|----------|-----------|
-| No jitter | Synchronized retry storms. Never use in production. |
-| Full jitter | Best load spreading. The default choice. |
-| Equal jitter | Guarantees some minimum wait; slightly worse spreading. |
-
-> **🎤 Interview note:** Saying "retry with exponential backoff" is a *mid-level* answer. Saying "exponential backoff **with jitter**, because otherwise every client retries in lockstep and you get a thundering herd" is the senior one. It takes four extra words.
-
-### Retries and circuit breakers work together
-
-They solve adjacent problems and belong in the same conversation:
-
-- **Retries** handle a request that failed by accident.
-- **[Circuit breakers](../../02-building-blocks/02-performance/03-circuit-breaker.md)** handle a service that is failing *consistently* — stop retrying entirely and fail fast.
-
-Retries without a circuit breaker will keep pounding a dead service until it can never recover. Put the retry logic *inside* the breaker: when the breaker is OPEN, don't even attempt the call.
-
-### Retry budgets
-
-Even with backoff and jitter, retries multiply load exactly when the system is least able to absorb it. A **retry budget** caps the damage: allow retries to be at most ~10% of total requests. Past that, fail immediately. This stops a retry storm from becoming a self-inflicted DDoS.
-
----
-
-## 🔑 Part 2: Idempotency
-
-An operation is **idempotent** if running it five times leaves the system in the same state as running it once.
-
-```
-GET /users/123          → idempotent (reading changes nothing)
-PUT /users/123 {age:30} → idempotent (setting to 30 twice = 30)
-DELETE /users/123       → idempotent (deleted twice = still deleted)
-POST /charges {$50}     → NOT idempotent (charged twice = $100) ⚠️
-```
-
-That last one is the problem. And it's the one that involves money.
-
-### Idempotency keys
-
-The client generates a unique ID for the *operation* (not the request) and sends it along. If it retries, it sends **the same key**.
-
-```http
-POST /v1/charges
-Idempotency-Key: 8f14e45f-ea2b-4c1e-9d3a-7b6f0c2e1a99
-
-{ "amount": 5000, "currency": "usd", "customer": "cus_123" }
-```
-
-Server-side logic:
+Idempotent charge endpoint (Python sketch; `store.insert_if_absent` is atomic):
 
 ```python
-def charge(key, request):
+def charge(key, request, store, do_the_actual_charge):
     existing = store.get(key)
-
     if existing:
+        if existing.request_hash != request.hash():
+            raise HttpError(422)                 # same key, different body
         if existing.status == "IN_PROGRESS":
-            raise Conflict(409)          # a retry arrived mid-flight
-        return existing.response         # replay the original answer
+            raise HttpError(409)                 # retry arrived mid-flight
+        return existing.response                 # replay
 
-    store.put(key, status="IN_PROGRESS")  # atomic insert; unique index on key
+    if not store.insert_if_absent(key, status="IN_PROGRESS", request_hash=request.hash()):
+        raise HttpError(409)                     # lost the race
     try:
         response = do_the_actual_charge(request)
         store.put(key, status="DONE", response=response)
         return response
     except Exception:
-        store.delete(key)                # allow a genuine retry
+        store.delete(key)                        # allow a genuine retry
         raise
 ```
 
-The critical detail: **inserting the key must be atomic** — a unique constraint in the database, or `SET NX` in Redis. If two retries arrive simultaneously, exactly one wins the insert and the other gets the `409`. Checking-then-inserting in two steps is a race condition that will charge someone twice.
+Key table with unique constraint and request:
 
-### Design decisions worth naming
+```sql
+CREATE TABLE idempotency_key (
+    idem_key      VARCHAR(64) PRIMARY KEY,        -- unique index = atomic insert
+    request_hash  CHAR(64)    NOT NULL,
+    status        VARCHAR(12) NOT NULL,           -- IN_PROGRESS | DONE
+    response      JSONB,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_idem_created ON idempotency_key (created_at);  -- TTL sweep
+```
 
-| Question | Answer |
-|----------|--------|
-| Who generates the key? | The **client**. A server-generated key changes on every retry, defeating the purpose. |
-| How long to store keys? | 24h is typical (Stripe's window). Long enough to outlive any retry, short enough to bound storage. |
-| What if the same key arrives with a *different* body? | Reject with `422`. The client has a bug — it's reusing a key for a different operation. |
-| Where to store them? | Redis for speed, or the same DB as the operation so the key and the work commit in one transaction. |
+```http
+POST /v1/charges
+Idempotency-Key: 8f14e45f-ea2b-4c1e-9d3a-7b6f0c2e1a99
+Content-Type: application/json
 
-### Making things naturally idempotent
+{ "amount": 5000, "currency": "usd", "customer": "cus_123" }
+```
 
-Idempotency keys are the general tool, but sometimes you can restructure so the problem disappears:
+## 5. Failure Modes, Tradeoffs & Reality
 
-- **Use a deterministic ID.** Instead of "create an order and assign an ID", have the client supply the order ID. A duplicate insert then fails on the primary key — harmless.
-- **Prefer absolute over relative.** `SET balance = 100` is idempotent; `balance = balance + 50` is not.
-- **Use conditional updates.** `UPDATE orders SET status='SHIPPED' WHERE id=1 AND status='PENDING'` — the second execution matches zero rows and does nothing.
-- **Deduplicate on a natural key.** A message queue consumer can record processed `message_id`s and skip repeats. (This is what "exactly-once processing" actually means in practice: at-least-once delivery plus idempotent consumers.)
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Retry without idempotency | Duplicate charges, orders, emails | Non-idempotent receiver | Idempotency key or naturally idempotent operation |
+| Non-atomic key check | Two retries both charge | Check-then-insert race | Unique constraint or Redis `SET NX` |
+| Backoff without jitter | Periodic load spikes, service cannot recover | Synchronized clients | Full jitter |
+| Retrying business failures | Account locked by bank fraud systems | Treating declines as transient | Retry only infrastructure errors |
+| Retries at every layer | Load multiplied (3 x 3 x 3 = 27) | Layered retry logic | Retry at one layer; inner layers fail fast |
+| Retries into a dead service | Sustained overload | No circuit breaker or budget | Breaker plus 10% retry budget |
+| Key stored outside the work's transaction | Key recorded but charge lost, or vice versa | Two non-atomic stores | Same DB transaction, or recover IN_PROGRESS with a reaper |
+| Stuck IN_PROGRESS | Retries get 409 forever | Crash after insert | Lease timeout on IN_PROGRESS |
 
----
+**What breaks first in practice:** the crash window between "key inserted as IN_PROGRESS" and "key marked DONE". Without a lease or same-transaction storage, retries are rejected forever or the work is repeated. Designing that recovery path is what separates a real idempotency layer from a demo.
 
-## ⚠️ Where This Bites You
+## 6. Interview Angles
 
-- **Retry without idempotency** → duplicate charges, duplicate orders, duplicate emails. The classic production incident.
-- **Idempotency without atomic key insertion** → a race between two retries defeats the whole mechanism.
-- **Backoff without jitter** → synchronized thundering herd; the service can never get back up.
-- **Retrying business failures** → a declined card retried 5 times may trigger the bank's fraud detection and lock the customer's account.
-- **Retries at every layer** → client retries 3×, gateway retries 3×, service retries 3× = 27 calls downstream. Retry at **one** layer, usually the outermost.
+**[Easy] Your payment request times out. What do you do?**
+I cannot tell whether the charge happened, so I retry safely. The client sends an idempotency key with the original request and reuses it on retry. The Payment Service checks the key and replays the stored response if it already processed it. Retries use exponential backoff with jitter inside a circuit breaker.
 
----
+**Cross-questions to expect:** How long do you keep keys? What if the body differs? What if the server crashed mid-charge?
+**Trap:** Retrying with a fresh key, or generating the key on the server.
 
-## 🎤 Interview Questions to Practice
+**[Medium] Why is exponential backoff not enough, and how do you make `POST /orders` idempotent?**
+All failing clients back off the same amount and retry in lockstep, creating a thundering herd; full jitter randomizes waits between 0 and the computed ceiling. For `POST /orders`, the client sends a UUID key, the server atomically inserts it under a unique constraint before working and returns the stored response on duplicates; alternatively the client supplies the order ID so a duplicate is a primary-key collision. Keys expire after about 24 hours.
 
-1. **"Your payment request times out. What do you do?"**
-   *Answer:* I can't tell whether the charge succeeded, so I retry — but only safely. The client sends an idempotency key with the original request and reuses it on retry. The Payment Service checks the key: if it already processed it, it replays the stored response instead of charging again. The retry itself uses exponential backoff with jitter, wrapped in a circuit breaker so I stop entirely if the service is consistently down.
+**Cross-questions to expect:** Full versus equal jitter? Where is the retry budget enforced? Redis or SQL for keys?
+**Trap:** Describing check-then-insert in two steps; it is a race.
 
-2. **"Why isn't exponential backoff enough on its own?"**
-   *Answer:* Because all failing clients back off by the same amount and retry in lockstep, creating a thundering herd that re-kills the service the moment it recovers. Jitter randomizes each client's wait so the load spreads out. Full jitter — a random wait between 0 and the computed backoff — gives the best distribution.
+**[Hard] What is the difference between at-least-once and exactly-once, and where do you put retry logic in a three-tier call chain?**
+Exactly-once delivery over a lossy network is impossible; systems give at-least-once delivery plus idempotent consumers (deduplicating on message ID, or Kafka's idempotent producer plus transactional offsets), yielding exactly-once effects. For retries, choose one layer, ideally the outermost caller, because three layers of three attempts amplify to 27 downstream calls; inner layers fail fast, propagate deadlines, and surface retryable versus non-retryable errors. Add a retry budget (about 10%) and a circuit breaker.
 
-3. **"How do you make `POST /orders` idempotent?"**
-   *Answer:* The client generates a UUID as an idempotency key. The server atomically inserts it with a unique constraint before doing work — if the insert fails, this is a duplicate, so return the stored response. Alternatively, let the client supply the order ID so a duplicate becomes a primary-key collision. Keys expire after ~24 hours.
+**Cross-questions to expect:** How do deadlines propagate? What about Kafka transactions across topics? How do retries interact with a bulkhead?
+**Trap:** Claiming a protocol or broker setting gives true exactly-once delivery.
 
-4. **"What's the difference between at-least-once and exactly-once delivery?"**
-   *Answer:* Exactly-once delivery over an unreliable network is impossible. What systems actually provide is at-least-once delivery plus idempotent consumers, which produces exactly-once *effects*. Kafka's "exactly-once semantics" works this way — idempotent producers with sequence numbers, plus transactional offset commits.
+## 7. Takeaways & Connections
 
-5. **"Where would you put the retry logic — client, gateway, or service?"**
-   *Answer:* One layer only, ideally the outermost caller. Retries at multiple layers multiply: 3 layers of 3 retries is 27 downstream calls from a single user request. Inner layers should fail fast and let the outer layer decide.
-
----
-
-## Related
-
-**Builds on**
-
-- [Circuit Breakers](../../02-building-blocks/02-performance/03-circuit-breaker.md) — stop retrying a service that is consistently down
-- [Rate Limiting](../../02-building-blocks/02-performance/02-rate-limiting.md) — the server-side counterpart to a retry budget
-- [Bulkhead Pattern](02-bulkhead-pattern.md) — isolate resources so one slow dependency can't exhaust your threads
-- [Saga Pattern](../01-data-consistency/03-saga-pattern.md) — compensating transactions depend on idempotent steps
-- [Outbox Pattern](../01-data-consistency/01-outbox-pattern.md) — guarantees at-least-once publishing, which requires idempotent consumers
-
-**Applied in**
-
-- [Payment System](../../05-hld-problems/03-hard/payment-system.md) — idempotency keys preventing double charges
-- [Distributed Job Scheduler](../../05-hld-problems/03-hard/distributed-job-scheduler.md) — retry and failure handling for job execution
-- [Notification Service](../../05-hld-problems/02-medium/notification-service.md) — at-least-once delivery with deduplication
-- [Distributed Message Queue](../../05-hld-problems/03-hard/distributed-message-queue.md) — consumer-side deduplication
-
-**Frameworks**: [API Design Template](../../07-interview-templates/01-frameworks/03-api-design-template.md) · [Failure Recovery Playbook](../../07-interview-templates/03-pitfalls-and-recovery/02-failure-recovery-playbook.md) · [Anti-Patterns](../03-migration-and-pitfalls/02-anti-patterns.md)
+- Retry infrastructure failures only; always with exponential backoff and full jitter, at one layer, under a retry budget and circuit breaker.
+- Idempotency is what makes retries safe: client-generated keys, atomic insertion, replayed responses, request-hash check, about 24 h TTL.
+- Prefer naturally idempotent designs (absolute updates, conditional updates, deterministic IDs).
+- Exactly-once effects = at-least-once delivery + idempotent consumers.
+- Related: [Bulkhead](02-bulkhead-pattern.md), [Circuit breaker](../../02-building-blocks/02-performance/03-circuit-breaker.md), [Rate limiting](../../02-building-blocks/02-performance/02-rate-limiting.md), [Saga](../01-data-consistency/03-saga-pattern.md), [Outbox](../01-data-consistency/01-outbox-pattern.md), [Anti-patterns](../03-migration-and-pitfalls/02-anti-patterns.md), [API design template](../../07-interview-templates/01-frameworks/03-api-design-template.md), [Failure recovery playbook](../../07-interview-templates/03-pitfalls-and-recovery/02-failure-recovery-playbook.md).
+- Applied in: [Payment System](../../05-hld-problems/03-hard/payment-system.md), [Distributed Job Scheduler](../../05-hld-problems/03-hard/distributed-job-scheduler.md), [Notification Service](../../05-hld-problems/02-medium/notification-service.md), [Distributed Message Queue](../../05-hld-problems/03-hard/distributed-message-queue.md).

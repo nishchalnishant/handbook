@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design an ATM System"
+subtopic: "lld/problems/p12_atm_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design an ATM System
 
 > **Difficulty**: Medium  |  **Asked at**: Amazon, Goldman Sachs
@@ -21,7 +30,7 @@ Design an ATM system where a user can insert a card, authenticate with a PIN, ch
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/02-frequent-problems/12-design-atm.md`
+   `../../../../system-design/06-lld/06-problems/02-frequent-problems/12-design-atm.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

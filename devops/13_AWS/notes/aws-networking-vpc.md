@@ -1,4 +1,7 @@
 ---
+module: "AWS Cloud & DevOps"
+topic: "VPC Networking, Subnets & Connectivity"
+status: "unread"
 description: AWS VPC networking internals, subnets, routing, security groups, NACLs, and connectivity patterns for senior engineers.
 ---
 

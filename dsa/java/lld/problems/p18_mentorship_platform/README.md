@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Mentorship Platform"
+subtopic: "lld/problems/p18_mentorship_platform"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Mentorship Platform
 
 > **Difficulty**: Medium  |  **Asked at**: Amazon, Coursera, LinkedIn
@@ -19,7 +28,7 @@ Design a mentorship platform where mentors set their availability, mentees book 
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/03-domain-specific/18-design-mentorship-platform.md`
+   `../../../../system-design/06-lld/06-problems/03-domain-specific/18-design-mentorship-platform.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "DevSecOps"
+subtopic: "Tips And Tricks"
+status: unread
+---
 # DevSecOps Tips & Tricks
 
 ```

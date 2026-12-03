@@ -1,3 +1,10 @@
+---
+module: "System Design / Patterns"
+topic: "Data Consistency Patterns"
+tags: ["system-design", "09-patterns"]
+status: "unread"
+---
+
 # Data Consistency Patterns
 
 Keeping data correct across service boundaries when you cannot use one transaction.

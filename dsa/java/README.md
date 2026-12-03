@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Java, by writing it"
+subtopic: "README"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Java, by writing it
 
 A practice repo, not a reading repo. Almost every file here is incomplete

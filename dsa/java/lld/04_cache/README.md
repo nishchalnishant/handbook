@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "LLD 04 — LRU Cache"
+subtopic: "lld/04_cache"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # LLD 04 — LRU Cache
 
 > **Spoiler warning — this folder now contains a worked solution.**

@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Solid Principles"
+tags: ["06-lld", "system-design", "solid-principles"]
+status: "unread"
+---
+
+# SOLID Principles
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,14 +21,6 @@
 >
 > **Key takeaway:** They build on each other. SRP tells you when a class is too big. OCP tells you how to extend it. LSP ensures inheritance is sound. ISP ensures interfaces are clean. DIP wires it all together safely.
 
----
-module: 06-lld
-topic: Solid Principles
-status: unread
-tags: [06-lld, system-design, solid-principles]
----
-
-# SOLID Principles
 
 An SDE-3 level cheat sheet for the SOLID principles — the rule, the intuition, the code smell that signals a violation, and the fix, for each.
 

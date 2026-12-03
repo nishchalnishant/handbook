@@ -1,3 +1,12 @@
+---
+module: "amazon-sde2-revision"
+topic: "Special Algorithms — Amazon SDE-2 Reference"
+subtopic: "misllanious"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "amazon-sde2-revision"]
+status: "unread"
+---
 # Special Algorithms — Amazon SDE-2 Reference
 
 > Reference for the non-trivial algorithms tested at Amazon SDE-2.
@@ -457,7 +466,7 @@ def backtrack(state, start, choices):
 ---
 
 **2D — inclusion-exclusion:**
-```python
+```text
 P[r+1][c+1] = matrix[r][c] + P[r][c+1] + P[r+1][c] - P[r][c]
 rect_sum(r1,c1, r2,c2) = P[r2+1][c2+1] - P[r1][c2+1] - P[r2+1][c1] + P[r1][c1]
 ```

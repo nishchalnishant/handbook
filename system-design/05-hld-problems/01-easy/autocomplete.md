@@ -1,225 +1,204 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design autocomplete/typeahead search — returning the top 5–10 ranked completions for a prefix within 100ms, at Google-scale.
->
-> **Key design decisions:**
-> - Data structure: Trie (prefix tree) for prefix lookup; each node stores top-K suggestions cached; O(prefix length) lookup
-> - Ranking: suggestions scored by search frequency; updated via Hadoop batch job hourly or Kafka streaming in real-time
-> - Scale: Trie doesn't fit in RAM on one server (billions of terms) → shard Trie by prefix range; each server owns A–F, G–M, N–Z
-> - Prefix cache: Redis cache top prefixes (2-char and 3-char prefixes handle 80% of queries); re-compute on score change
-> - Freshness: trending queries (breaking news) need minutes-fresh data → stream Kafka → real-time frequency update pipeline
-> - API design: GET /suggestions?q=sys&limit=10; backend routes to correct Trie shard based on prefix
-> - Personalization: blend global frequency score with user's recent queries; weighted combination; stored in user session cache
->
-> **Key takeaway:** Cache top suggestions for the most common prefixes in Redis — most queries are short (2–3 chars); the Trie itself only needs to serve cache misses for long-tail prefixes.
+---
+module: "System Design / HLD Problems"
+topic: "Autocomplete / Typeahead Search"
+subtopic: "Trie with cached top-K, hybrid batch plus streaming freshness, CDN and replica scaling"
+prerequisites: ["../../02-building-blocks/02-performance/01-caching-layer.md"]
+difficulty: "beginner"
+tags: ["hld", "autocomplete", "trie", "typeahead", "ranking", "caching"]
+status: "unread"
+---
 
----
-module: 05-hld-problems
-topic: Easy
-status: unread
-tags: [05-hld-problems, system-design, easy, autocomplete, trie, typeahead, ranking]
----
 # Design Autocomplete / Typeahead Search
 
-> **Difficulty**: Easy | **Asked at**: Amazon, Google, LinkedIn, Twitter
+```mermaid
+flowchart LR
+    U["Browser (debounced 150ms)"] -->|"GET /autocomplete?q=sys"| CDN["CDN (TTL 60s)"]
+    CDN -->|"miss"| LB["Load Balancer"]
+    LB --> S["Autocomplete Service"]
+    S -->|"hit"| R["Redis (prefix to top-10)"]
+    S -->|"miss"| T["In-memory Trie (top-K per node)"]
+    L["Search Logs"] --> K["Kafka"]
+    K --> A["Aggregator (hourly counts)"]
+    A --> B["Trie Builder"]
+    B -->|"hot swap snapshot"| T
+    K --> F["Flink (5-min window)"]
+    F -->|"trending"| R
+```
 
----
+## 1. The Problem & Intuition
 
-## Problem Statement
+A user types "sys" into a search box and expects "system design", "system error", "syscall" to appear before their next keystroke. Asked at Amazon, Google, LinkedIn and Twitter; difficulty easy, but the interviewer is testing whether you can turn a ranking problem into an O(prefix length) read.
 
-Design a typeahead search / autocomplete system that suggests completions as a user types. For example, typing "sys" into a search box returns suggestions like "system design", "system error", "syscall". Suggestions are ranked by popularity.
+**Functional requirements**
 
----
+1. Given a prefix, return the top 5-10 completions ranked by popularity.
+2. Trending queries (breaking news) show up within minutes, not at the next nightly rebuild.
+3. Optionally boost the user's own history (personalization).
+4. Support Unicode and non-ASCII prefixes.
 
-## Functional Requirements
+**Non-functional requirements**
 
-1. **Suggestions**: Given a prefix string, return the top 5–10 most popular completions
-2. **Ranking**: Suggestions ranked by search frequency / popularity score
-3. **Freshness**: Trending queries appear in suggestions within minutes (not days)
-4. **Personalization**: Optionally weight suggestions by user's own search history
-5. **Multiple languages**: Support Unicode / non-ASCII prefixes
+- Scale: 10M users, 1B searches/day, roughly 5 autocomplete requests per search (one per keystroke after debouncing).
+- Latency: under 50 ms P99; it must feel instant.
+- Freshness: a new trending query visible within 5 minutes.
+- Storage: the top 1M suggested queries at about 100 bytes each is 100 MB of raw text.
 
----
+**Why the naive design breaks.** The obvious approach is `SELECT query FROM queries WHERE query LIKE 'sys%' ORDER BY freq DESC LIMIT 10`. A prefix scan plus a sort over every match runs on every keystroke, and short prefixes like "s" match millions of rows. Even with a B-tree on `query`, ranking by frequency forces you to touch the entire matching range. A plain trie fixes the prefix lookup, but finding the top 10 under node "s" still means walking its whole subtree. The design hinges on removing that subtree walk from the read path.
 
-## Non-Functional Requirements
+## 2. First-Principles Mechanics
 
-- **Scale**: 10M users, 1B searches/day → 12K searches/sec; each search triggers ~5 autocomplete requests (one per character)
-- **Latency**: Autocomplete response < 50ms P99 (must feel instant)
-- **Throughput**: 60K autocomplete requests/sec
-- **Freshness**: New trending query appears in suggestions within 5 minutes
-- **Storage**: Top 1M suggested queries × 100 bytes each = 100 MB (fits in memory)
+### Trie with precomputed top-K per node
 
----
+A trie has one character per node; the path from the root spells a prefix. The key move is to store the top-10 suggestions at every node, computed at build time:
 
-## Core Entities
+```text
+Node "s":    top10 = ["system design", "search", "sports", ...]
+Node "sy":   top10 = ["system design", "syscall", "syntax error", ...]
+Node "sys":  top10 = ["system design", "syscall", "sys info", ...]
+```
 
-| Entity | Key Fields |
-|--------|-----------|
-| `Query` | query_string, frequency, last_seen |
-| `TrieNode` | char, children, is_terminal, top_suggestions (cached) |
-| `Suggestion` | query_string, score, display_text |
+A lookup walks the trie to the prefix node and returns its cached list: O(prefix length), independent of how many queries share the prefix. You are trading build-time work and extra memory for a bounded, sub-millisecond read, which is the right trade because reads outnumber trie rebuilds by millions to one. A candidate who describes a trie but still ranks at query time has the data structure without the insight.
 
----
+**Size.** 1M queries at an average of 20 characters is up to 20M nodes. At about 50 bytes per node (char, children map, score) that is roughly 1 GB, which fits on one modern server. **Compression** merges chains of single-child nodes ("sys" followed only by "t" becomes "syst"), cutting memory 2-5x. **Serialization** is a flat DFS pre-order byte array, loaded from S3 or Redis on startup; servers pick up a new snapshot every 5 minutes and hot-swap it without downtime.
 
-## API Design
+### Freshness: two paths with different cost profiles
+
+A trie rebuilt every 15 minutes cannot show a query that started trending 90 seconds ago. Options:
+
+| Approach | Freshness | Cost / risk |
+|---|---|---|
+| Batch rebuild every 5 min (Kafka to aggregator to trie builder) | about 5 min lag | Rebuild and swap on every server; simple |
+| Streaming (Kafka to Flink, 5-min sliding window, push to Redis hot tier) | seconds to 30 s | Streaming infra; only covers spikes |
+| **Hybrid (recommended)** | trie 15 min, hot tier 30 s | Merge, dedupe and re-rank at read time |
+
+In the hybrid, the stable long tail comes from the trie and a Redis hot tier overlays currently trending queries; the service merges both. Ranking uses a decayed score so spikes rise fast and stale queries fall off:
+
+```text
+score = freq_last_1h * 4 + freq_last_24h * 2 + freq_last_week * 1
+```
+
+### Scaling: replicate first, shard reluctantly
+
+Because the trie is only about 1 GB, every server holds all of it and you scale by adding identical replicas, with no cross-shard fan-out. Shard by prefix range (a-f, g-m, ...) only when the trie outgrows RAM. First-character sharding hot-spots on popular letters such as "s" and "t", so shard on a hash of a longer prefix instead (see [sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md)).
+
+**CDN and client caching.** About 80% of requests are common prefixes ("the", "how", "sys"). A CDN caches `GET /autocomplete?q=sys` for 60 s, cutting origin load about 5x. The client debounces 150 ms after the last keystroke and keeps the last 5 prefixes in memory, so deleting a character serves the shorter prefix instantly.
+
+**Personalization.** Blend after the base lookup: `personalized = global * 0.7 + user_affinity * 0.3`, with affinity from the user's recent queries held in session cache. It adds under 1 ms and avoids a per-user database call on the hot path.
+
+## 3. Worked Numerical / Trace Example
+
+```text
+Searches:        1B / day
+Avg search QPS:  1e9 / 86,400            = ~11.6K  -> ~12K/s
+Autocomplete:    12K * 5 keystrokes      = 60K QPS average
+Peak (3x):                               = ~180K QPS
+CDN hit 80%:     180K * 0.2              = 36K QPS reach origin
+Server capacity: < 1 ms per lookup       = ~5K QPS/server (conservative)
+Origin servers:  36K / 5K                = ~8 (use 12-15 for headroom and N+2)
+Without CDN:     180K / 5K               = 36 servers
+Trie memory:     1M queries * 20 chars   = 20M nodes * 50 B = 1 GB per replica
+Raw text:        1M * 100 B              = 100 MB
+Response size:   10 suggestions * ~30 B  = ~300 B -> 36K * 300 B = ~11 MB/s origin egress
+```
+
+Trace for "sys": the CDN misses, the service checks Redis (`prefix:sys`), misses, walks s then y then s in the trie, returns the cached top-10 from node "sys", merges any trending entries from the hot tier, applies the personalization boost, and writes the result back to Redis with a 60 s TTL.
+
+## 4. Minimal Code / Config / Execution Pattern
 
 ```http
 GET /api/v1/autocomplete?q=sys&limit=5&user_id=u123
-Response 200: {
+200 OK
+{
   "suggestions": [
     { "text": "system design", "score": 98250 },
-    { "text": "system error", "score": 45100 },
-    { "text": "syscall", "score": 12300 }
+    { "text": "system error",  "score": 45100 },
+    { "text": "syscall",       "score": 12300 }
   ]
 }
 ```
 
-- `q`: The current prefix string typed by the user
-- `limit`: Max suggestions to return (default 5)
-- `user_id`: Optional; enables personalized ranking
+`q` is the typed prefix, `limit` defaults to 5, `user_id` is optional and enables personalization.
 
-**Client-side optimization**: Debounce requests — only send a request 150ms after the user stops typing. Client-side cache: cache the last 5 prefixes in memory. If the user deletes a character, serve the cached result for the shorter prefix immediately.
+```python
+import heapq
 
----
 
-## High-Level Design
+class TrieNode:
+    __slots__ = ("children", "top")
 
-```
-User types "sys" → client debounces → GET /autocomplete?q=sys
-  │
-  ▼
-CDN (caches top-N suggestions per prefix, TTL=60s)
-  │  ← ~80% of requests served here
-  ▼
-Load Balancer
-  │
-  ▼
-Autocomplete Service
-  │
-  ├── Check Redis (prefix → top 10 suggestions, TTL=60s)
-  │    └── Cache hit → return immediately
-  │
-  └── Trie lookup (in-memory trie loaded from build pipeline)
-       └── Return top-K suggestions
-  │
-  ▼
-Response: sorted suggestions list
-```
+    def __init__(self):
+        self.children = {}
+        self.top = []  # list of (score, query), best first, length <= K
 
-**Trie data structure**: A trie (prefix tree) where each node represents one character. Traversing from the root to any node spells a prefix. Each terminal node stores the query's frequency score. Each internal node caches the top-10 suggestions for that prefix (computed offline).
 
-**Aggregation pipeline** (background):
-```
-User search logs → Kafka → Query Aggregator (count frequency per query per hour)
-  → top-1M query list → Trie Builder (build trie in memory) → upload to trie store
-  → Autocomplete Servers load new trie (hot swap, no downtime)
-```
+class Trie:
+    def __init__(self, k=10):
+        self.root = TrieNode()
+        self.k = k
 
----
+    def insert(self, query, score):
+        node = self.root
+        for ch in query:
+            node = node.children.setdefault(ch, TrieNode())
+            # maintain top-K at every node on the path
+            node.top.append((score, query))
+            node.top = heapq.nlargest(self.k, node.top)
 
-## Deep Dive 1: Trie Design and Storage
+    def suggest(self, prefix):
+        node = self.root
+        for ch in prefix:
+            node = node.children.get(ch)
+            if node is None:
+                return []
+        return [q for _, q in node.top]
 
-**Naive trie problem**: A full trie for 1M queries × average length 20 chars = 20M nodes. At 50 bytes/node (char + children map + score), that's 1 GB in memory. Acceptable on a modern server.
 
-**Top-K caching at each node**: Instead of traversing the entire subtree under a prefix to find the top 10 suggestions (expensive), precompute and cache top-10 at every node during the trie build.
-
-```
-Node "s":      top10 = ["system design", "search", "sports", ...]
-Node "sy":     top10 = ["system design", "syscall", "syntax error", ...]
-Node "sys":    top10 = ["system design", "syscall", "sys info", ...]
+def merge_hot(trie_results, hot_results, limit=10):
+    seen, out = set(), []
+    for q in hot_results + trie_results:  # trending first
+        if q not in seen:
+            seen.add(q)
+            out.append(q)
+    return out[:limit]
 ```
 
-Lookup is now O(prefix_length) — just traverse the trie to the prefix node and return its cached top-10.
+Insertion is O(L * K log K) per query, paid at build time; `suggest` is O(L).
 
-**Trie compression**: Merge chains of single-child nodes. "sys" with only one child "t" → "syst" stored as a single compressed node. Reduces memory 2–5× for typical tries.
+## 5. Failure Modes, Tradeoffs & Reality
 
-**Serialization**: Serialize the trie as a flat byte array (DFS pre-order) for fast loading. Stored in Redis as a blob or loaded from S3 on startup. Servers load a new trie snapshot every 5 minutes.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Stale suggestions | Breaking news absent for 15+ min | Trie only rebuilt on batch schedule | Redis hot tier fed by Flink, merged at read |
+| Trie too big for RAM | OOM on load, slow swaps | Long-tail queries kept forever | Prune to top-N, compress chains, then shard by prefix hash |
+| Shard hot-spot | One server saturated | Sharding by first letter | Hash-based or finer-grained prefix shards |
+| Cache stampede on trend | Origin spike when CDN TTL expires | Many clients miss on the same popular prefix | Request coalescing, jittered TTL |
+| Offensive or spam suggestions | Bad autocomplete shown | Ranked purely on frequency | Blocklist filter at build and at read |
+| Bad hot swap | Latency spikes at snapshot load | Loading while serving | Load into a new object, atomic pointer swap |
 
-> 🎯 **Staff signal:** The whole design turns on *pre-computing top-K at every node* — that's the move that converts an autocomplete lookup from "traverse the entire subtree under a prefix and rank" (O(subtree)) into O(prefix length). Say explicitly that you're trading write-time/build-time cost and extra memory for a bounded, sub-millisecond read, because reads outnumber trie rebuilds by millions to one. Candidates who describe a trie but still rank at query time have the data structure without the insight.
+**What breaks first in practice:** freshness and abuse, not QPS. A 1 GB read-only replica serving a CDN-fronted 60 s cache is nearly free to scale; the pain is a stale trie during a news event and a coordinated query-spam campaign gaming the frequency counts.
 
----
+## 6. Interview Angles
 
-## Deep Dive 2: Freshness — Handling Trending Queries
+**[Easy] Why cache top-K at each trie node instead of searching the subtree?**
+Without it, a lookup walks and ranks every query under the prefix (O(subtree), and "s" covers a huge subtree). Precomputing top-K at build time makes reads O(prefix length) at the cost of build time and memory.
+**Cross-questions to expect:** What does it cost to update one query's score? (Re-propagate to every ancestor, O(L).) Why debounce on the client?
+**Trap:** Describing a trie but ranking at query time.
 
-**Problem**: A breaking news event starts trending at 2:00 PM. Users should see it in autocomplete by 2:05 PM, not 2:00 AM (next rebuild).
+**[Medium] How do you surface trending queries that are not in the trie yet?**
+Hybrid freshness: the trie rebuilds every 15 min for the stable tail, while a Flink job counts queries in a 5-min sliding window and pushes spikes to a Redis hot tier every 30 s. The service merges, dedupes and re-ranks, using a decayed score.
+**Cross-questions to expect:** How do you pick the spike threshold? How do you stop spam from trending?
+**Trap:** Choosing only batch (stale) or only streaming (loses the cheap O(L) read for the long tail).
 
-**Approach 1: Batched rebuild** (every 5 minutes). Kafka consumer aggregates the past 5 minutes of search logs. Top-N queries computed. Trie rebuilt and hot-swapped on all servers. 5-minute lag.
+**[Hard] How would you serve personalized suggestions at 60K QPS and shard the trie when it outgrows memory?**
+Keep personalization to an in-memory re-rank of the 10 cached candidates using a small per-user affinity map from session cache (under 1 ms), never a DB call. Replicate the trie first; only when it exceeds RAM shard by hash of a prefix of length 2-3, with the router mapping prefix to shard, so letters like "s" do not hot-spot. Fuzzy matching adds an edit-distance fallback only on empty or low-quality results.
+**Cross-questions to expect:** How does fuzzy matching work for misspellings? How do you handle Chinese or Arabic (tokenize by character or word, normalize Unicode)?
+**Trap:** Sharding by first letter, or adding a per-user lookup on the critical path.
 
-**Approach 2: Streaming update** (near real-time). 
-```
-Search event → Kafka → Flink streaming job → count queries in 5-minute sliding window
-  → if query count crosses threshold → push to Redis hot tier
-  → Autocomplete service checks Redis hot tier first (prefix → trending suggestions)
-```
+## 7. Takeaways & Connections
 
-**Hybrid (recommended)**:
-- Trie rebuilt every 15 minutes (stable, historical)
-- Redis hot tier updated every 30 seconds with currently trending queries
-- On lookup: merge trie results with Redis hot tier results, deduplicate, re-rank
+- Precompute top-K per trie node: it converts ranking from O(subtree) into an O(prefix) read.
+- The trie is replicated first, sharded only when it exceeds RAM, and then by hash, not first letter.
+- Freshness needs two paths (batch trie plus streaming hot tier) merged at read time.
+- CDN, Redis and client debounce absorb most traffic before the trie is touched.
 
-**Decay function**: Weight recent searches more heavily:
-```
-score = frequency_last_1h × 4 + frequency_last_24h × 2 + frequency_last_week × 1
-```
-Trending queries (spike in last 1h) rise fast; stale queries fall off naturally.
-
-> 🎯 **Staff signal:** The precomputed trie and freshness are in tension — a trie you rebuild every 15 min for efficiency can't reflect a query that started trending 90 seconds ago. The senior answer is the *hybrid*: keep the trie for the stable long tail, and overlay a 30-second Redis hot tier for the spikes, merging at read time. Framing it as "two data paths with different freshness/cost profiles, unioned on lookup" — rather than picking batch *or* streaming — is the E5→E6 line; picking only one loses either freshness or the O(prefix) read.
-
----
-
-## Deep Dive 3: Scaling and Personalization
-
-**Scaling the autocomplete service**: The trie fits in 1 GB of RAM per server. With 60K QPS and each request taking < 1ms (trie lookup), one server handles ~5K QPS. 15 servers handle 60K QPS. Horizontally scalable — add servers as QPS grows.
-
-**CDN caching**: 80% of autocomplete requests are for common prefixes ("the", "how", "sys"). CDN caches `GET /autocomplete?q=sys → top 10 suggestions` with a 60-second TTL. Reduces origin server load 5×.
-
-**Personalization**:
-- User's own recent searches (stored in their session / cookie) are boosted in ranking.
-- `personalized_score = global_score × 0.7 + user_affinity × 0.3`
-- User affinity: count how many times this user has searched for this query or similar queries.
-- Personalization runs on the autocomplete server after the base trie lookup. Adds < 1ms (in-memory user history lookup).
-
-**Prefix sharding** (if needed at very large scale): Shard autocomplete servers by prefix range. Server 1 handles "a-f", server 2 handles "g-m", etc. Load balancer routes by first character of the prefix. Each server holds only its shard of the trie. Reduces per-server memory to 1/26 of total.
-
-> 🎯 **Staff signal:** The scale insight is that the trie is *replicated, not sharded* by default — it's only ~1 GB, so every server holds the whole thing and you scale reads by adding identical replicas, no cross-shard fan-out. Only reach for prefix-range sharding when the trie outgrows RAM, and name its cost: first-character sharding hot-spots on popular initial letters ("s", "t") unless you shard on a hash of the prefix. Knowing that *replication is the right first answer and sharding is the reluctant second* — with the hot-spot caveat — is the judgment signal.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**:
-- What is a trie? How does it support prefix lookups?
-- Why do you cache top-K suggestions at each trie node instead of searching the subtree on every request?
-- What is debouncing and why does the client use it?
-
-**Mid-level**:
-- How do you update the trie when query frequencies change? How often do you rebuild?
-- How does the CDN help with autocomplete? What's the cache TTL and why?
-- How do you handle trending queries that aren't in the current trie?
-
-**Senior**:
-- How would you support personalized suggestions at 60K QPS without a per-user database lookup on the hot path?
-- Design the aggregation pipeline that computes query frequencies from raw search logs.
-- How would you support fuzzy matching — showing suggestions even when the user misspells the prefix?
-- How do you handle autocomplete for languages with non-Latin scripts (Chinese, Arabic)?
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md)
-- [Elasticsearch Internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md)
-- [Index Structures](../../04-advanced-topics/03-internals/01-index-structures.md)
-- [Bloom Filter](../../02-building-blocks/02-performance/04-bloom-filter.md)
-
-**Practice next**
-
-- [Typeahead Search](../02-medium/typeahead-search.md)
-- [Leaderboard](../01-easy/leaderboard.md)
-
-Typeahead is the full-scale version of this problem.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Bloom filter](../../02-building-blocks/02-performance/04-bloom-filter.md), [Index structures](../../04-advanced-topics/03-internals/01-index-structures.md), [Elasticsearch internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md), [Leaderboard](leaderboard.md), [Typeahead Search (medium)](../02-medium/typeahead-search.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

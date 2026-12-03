@@ -1,265 +1,215 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** API gateways in production — what they actually do beyond "routing," how they relate to service meshes, and patterns like BFF and API composition that come up in design interviews.
->
-> **Key topics:**
-> - **Core functions** — routing, AuthN, rate limiting, SSL termination
-> - **API composition** — aggregating multiple backend calls into one client response
-> - **BFF (Backend for Frontend)** — why mobile and web get different gateway shapes
-> - **Gateway vs service mesh** — what lives at the edge vs what lives east-west
-> - **Service discovery** — how gateways know where to route
-> - **Request/response transformation** — header injection, payload reshaping
->
-> **Key takeaway:** The API gateway is the north-south traffic boundary (external → internal). The service mesh is the east-west boundary (service → service). They're complementary, not competing.
+---
+module: "System Design / Building Blocks"
+topic: "API Gateways"
+subtopic: "Routing, auth, rate limiting, TLS termination, transformation, API composition, BFF, gateway vs service mesh"
+prerequisites: ["02-reverse-proxy.md"]
+difficulty: "intermediate"
+tags: ["api-gateway", "bff", "api-composition", "service-mesh", "authentication", "networking"]
+status: "unread"
+---
 
----
-module: 02-building-blocks
-status: unread
-tags: [02-building-blocks, system-design, networking]
----
 # API Gateways
 
----
-
-## What Problem It Solves
-
-In a monolith, a client calls one URL. The app handles routing internally. When you decompose into microservices — 20, 50, 100 services — the client can't call each one directly:
-- The client would need to know the address of every service.
-- Auth, rate limiting, and SSL termination would need to be reimplemented in every service.
-- The internal network topology would be exposed.
-
-An **API gateway** is the single entry point for all external clients. It handles the shared concerns once, centrally.
-
-```
-Mobile App ─────┐
-                ├──→ API Gateway ──→ User Service
-Web Client ─────┤                ──→ Order Service
-3rd Party API ──┘                ──→ Payment Service
+```mermaid
+flowchart LR
+    M["Mobile App"] --> GW["API Gateway (north-south)"]
+    W["Web Client"] --> GW
+    P["3rd Party API"] --> GW
+    GW -->|"/users"| U["User Service"]
+    GW -->|"/orders"| O["Order Service"]
+    GW -->|"/payments"| PAY["Payment Service"]
+    U <-->|"mTLS (east-west)"| O
 ```
 
----
+## 1. The Problem & Intuition
 
-## Core Gateway Functions
+A monolith has one URL and routes internally. Decompose it into 50 services and the client either has to know 50 addresses or something has to stand in front. Without that front door, each service reimplements JWT validation, rate limiting and TLS. The internal topology leaks to the internet, and a mobile app makes 6 round trips to render one screen. An API gateway is the single entry point for external clients: it handles shared concerns once and centrally, and the services behind it stay small and focused.
 
-### 1. Request Routing
+The gateway is a specialized L7 reverse proxy (see [Reverse Proxy](02-reverse-proxy.md)) with application awareness. The tension is that everything you centralize in it also becomes a bottleneck and a coupling point, so most of the design is deciding what belongs there.
 
-Routes incoming requests to the correct backend service based on URL path, Host header, or request attributes.
+## 2. First-Principles Mechanics
 
-```
-GET /users/123     → User Service
-GET /orders/456    → Order Service
-POST /payments     → Payment Service
-GET /videos/abc    → Video Service (different cluster, different region)
-```
+### Core functions
 
-Gateway maintains a routing table (static config or pulled from a service registry). On a path match, the request is proxied to the corresponding upstream.
+1. **Routing:** map path, Host or header to an upstream (`/users/123` to User Service, `/orders/456` to Order Service). The table is static config or pulled from a registry (see [Service Discovery](04-service-discovery.md)). Path rewriting (`/api/v1/users` to `/users`) is common.
+2. **AuthN/AuthZ:** validate the JWT signature with the auth server's public key, check expiry, issuer and audience, then inject trusted claims (`X-User-Id`, `X-User-Role`) and reject bad tokens with 401 before they reach a service. Backends trust those headers because only the gateway can reach them, which should be enforced with network policy or mTLS. See [OAuth and JWT](../../01-foundations/04-security/02-oauth-jwt.md).
+3. **Rate limiting:** per IP (DDoS), per API key (SLA tiers) or per user per endpoint (expensive queries). On breach return `429` with `Retry-After`. Algorithms and distributed counters are in [Rate Limiting](../02-performance/02-rate-limiting.md); the gateway is where the policy is enforced.
+4. **TLS termination:** one place for certificates; backends need no TLS config (or the mesh re-encrypts with mTLS).
+5. **Request/response transformation:** inject auth headers, strip internal headers, add CORS, rewrite paths, rename or filter response fields.
+6. **Observability:** stamp a request ID and log path, method, status, latency, upstream and identity, giving a security audit trail and one place to measure end-to-end latency.
 
-### 2. Authentication and Authorization
+### API composition
 
-Validate JWTs or API keys at the gateway before the request ever reaches a service.
+When one screen needs data from three services, the client can make three calls, or the gateway can fan out and merge. Composition cuts mobile round trips (battery and latency) and keeps services single-concern. The pitfalls are real: the response is as slow as the slowest upstream, partial failure forces a policy choice (fail all, or return partial data with explicit nulls), and complex logic turns the gateway into a bottleneck. Mitigate with per-upstream timeouts, partial responses and circuit breaking ([Circuit Breaker](../02-performance/03-circuit-breaker.md)).
 
-```
-Request arrives with: Authorization: Bearer <JWT>
-Gateway:
-  1. Validates JWT signature (using public key from auth service)
-  2. Checks expiry, issuer, audience
-  3. If valid: inject user claims as headers (X-User-Id, X-User-Role)
-  4. If invalid: return 401 immediately
+### BFF: Backend for Frontend
 
-Backend services receive: X-User-Id: 12345 (trusted, injected by gateway)
-```
+Mobile wants minimal pre-aggregated payloads, web wants rich fields, partners want a stable versioned schema. A single gateway ends up returning too much to mobile or too little to web. A BFF gives each client type its own gateway with its own team, composition logic and routes, while internal services stay generic. Use it when needs genuinely differ or clients have separate owners. Avoid it when clients need essentially the same data, since a single gateway with query parameters avoids duplicating routing, auth and rate-limit logic.
 
-Backend services don't need to validate JWTs themselves — they trust the gateway's injected headers (since only requests through the gateway reach them; no external access).
-
-### 3. Rate Limiting
-
-Prevent abuse and protect backend services from traffic spikes.
-
-```
-Per-IP: 100 req/min  (protects against DDoS)
-Per-API-key: 1000 req/min  (enforces SLA tiers)
-Per-user: 10 req/s for /search endpoint  (prevents expensive query abuse)
-```
-
-Counters are stored in Redis for distributed rate limiting across multiple gateway instances. On limit breach, return `429 Too Many Requests` with `Retry-After` header.
-
-### 4. SSL Termination
-
-Decrypt TLS at the gateway. Traffic between the gateway and backends travels over plain HTTP (or re-encrypted via mTLS handled by the service mesh).
-
-- Centralizes certificate management: renew one cert (or use Let's Encrypt automation) rather than per-service.
-- Backends don't need TLS configuration.
-
-### 5. Request/Response Transformation
-
-Reshape requests or responses between what the client sends and what the backend expects.
-
-**Common patterns:**
-- Inject authentication headers (`X-User-Id` from JWT claims)
-- Strip internal headers before forwarding to upstream
-- Add CORS headers to all responses
-- Rewrite URL paths (`/api/v1/users` → `/users`)
-- Transform response payloads (rename fields, filter fields the client doesn't need)
-
-### 6. Observability
-
-Every request through the gateway gets a unique request ID. Log all requests with: path, method, status code, latency, upstream service, user identity. This provides an audit trail for security and a central place to measure latency across all services.
-
----
-
-## API Composition
-
-When a client needs data from multiple services, it can either make N calls or the gateway can aggregate them.
-
-**Without composition:** Mobile app makes 3 requests:
-```
-GET /users/123        → User Service
-GET /orders?user=123  → Order Service
-GET /recommendations?user=123 → Recommendation Service
-```
-
-**With API composition (gateway aggregates):**
-```
-GET /dashboard/123
-
-Gateway:
-  1. Call User Service → get user profile
-  2. Call Order Service → get recent orders
-  3. Call Recommendation Service → get recommendations
-  4. Merge responses into one JSON
-  5. Return single response to client
-```
-
-**Benefits:** Fewer round trips for the client (critical on mobile where each round trip costs battery + latency). Backend services remain simple (single-concern APIs).
-
-**Pitfalls:**
-- Gateway becomes bottleneck if composition logic grows complex.
-- Error handling: if one upstream fails, do you return partial data or fail the whole request?
-- Timeouts: the composed response is as slow as the slowest upstream.
-
-Mitigation: set per-upstream timeouts; return partial responses with explicit nulls for failed upstreams; circuit-break failing upstreams.
-
----
-
-## BFF: Backend for Frontend
-
-Different clients have different data needs:
-- Mobile: low bandwidth, small screen, battery-sensitive. Wants minimal data, pre-aggregated.
-- Web: large screen, fast connection. Wants rich data, multiple fields.
-- 3rd party API: specific schema expectations, versioning requirements.
-
-**Single gateway problem:** The gateway either returns the maximum data set (mobile wastes bandwidth) or the minimum (web makes extra calls).
-
-**BFF pattern:** Each client gets its own gateway tailored to its needs.
-
-```
-Mobile App  → Mobile BFF  ──┐
-Web App     → Web BFF    ──┤─→ Internal Services
-Partner API → Partner BFF──┘
-```
-
-Each BFF has its own team ownership, its own composition logic, and its own routing rules. The internal services remain generic and stable.
-
-**When to use BFF:** When different client types have genuinely different data shape requirements, or when clients are built by separate teams.
-
-**When not to:** Avoid BFF proliferation — if the clients need essentially the same data, a single gateway with query parameters is simpler.
-
----
-
-## API Gateway vs Load Balancer vs Service Mesh
-
-These are often confused. Each operates at a different boundary.
+### Gateway vs load balancer vs service mesh
 
 | | API Gateway | Load Balancer | Service Mesh |
 |---|---|---|---|
-| Traffic | External → internal | External → internal | Internal → internal |
-| Layer | L7 (HTTP application layer) | L4 or L7 | L7 (sidecar) |
+| Traffic | External to internal (north-south) | External to internal | Internal to internal (east-west) |
+| Layer | L7 | L4 or L7 | L7 sidecar |
 | Concerns | Auth, rate limit, routing, composition | Distribute load | mTLS, retries, circuit break, tracing |
-| Auth enforcement | Yes | No | Workload identity (mTLS) |
 | Where it runs | Dedicated gateway fleet | Before any backend | Sidecar per pod |
 | Example | Kong, AWS API GW, Nginx | AWS NLB, HAProxy | Istio + Envoy |
 
-**In a production Kubernetes setup:**
-```
-Internet
-  ↓
-Load Balancer (AWS NLB) — TCP distribution across gateway pods
-  ↓
-API Gateway (Kong / Nginx Ingress) — AuthN, rate limit, routing
-  ↓
-Service Mesh (Istio/Envoy sidecar) — mTLS, retries, tracing
-  ↓
-Backend Service
-```
+Typical Kubernetes path: Internet, then NLB (TCP spread across gateway pods), then gateway/ingress (authN, limits, routing), then mesh sidecars (mTLS, retries, tracing), then the service. They are complementary. At fewer than about 10 services a gateway alone often suffices.
 
----
+### Discovery integration
 
-## Service Discovery Integration
+Static routing (paths mapped to fixed upstream URLs) is simple but needs a deploy to change. Dynamic routing queries Consul or Kubernetes DNS, for example `http://order-service.default.svc.cluster.local:8080`, so instances can come and go without a config push.
 
-Gateway must know where to route. In a dynamic fleet, service instances change constantly. Two patterns:
+## 3. Worked Numerical / Trace Example
 
-**Static routing (small/simple):** Gateway config file maps paths to fixed upstream URLs. Simple; requires deploy to update.
+**Composition latency.** A dashboard needs User (40 ms), Orders (80 ms) and Recommendations (120 ms).
 
-**Dynamic routing via service registry:** Gateway queries Consul or Kubernetes DNS to get healthy endpoints for each service. Auto-updates when instances start/stop.
-
-```
-# Kubernetes: Gateway routes to service DNS name
-GET /orders → http://order-service.default.svc.cluster.local:8080/orders
+```text
+Client-side, sequential, mobile RTT 100 ms:  3 * 100 + (40+80+120) = 540 ms
+Client-side, parallel:                       100 + 120 (slowest)    = 220 ms + 3 TLS/conn overheads
+Gateway composition (parallel fan-out):
+   1 client RTT 100 ms + max(40, 80, 120) + ~5 ms merge = ~225 ms, one request
+With a 150 ms per-upstream timeout and Recommendations at 400 ms:
+   returns at ~100 + 150 = 250 ms with recommendations: null (partial)
 ```
 
-Kubernetes Service objects act as the service registry — `kube-proxy` ensures the DNS name always resolves to healthy pods.
+**Gateway capacity.** At 100,000 RPS and a gateway node handling 10,000 RPS with auth and limiting, you need 10 nodes at 100% load, so plan 15 (about 67% utilization). JWT validation is local crypto (no network hop), so it scales linearly. The rate-limit counter check against Redis is the one shared hot path: 100,000 counter ops per second is well inside one Redis node (see [Numbers to Know](../../08-reference/numbers-to-know.md)).
 
----
+**JWT trace:**
 
-## Rate Limiting Architecture
-
-For a distributed gateway fleet, rate limit state must be shared:
-
+```text
+Request: Authorization: Bearer <JWT>
+1. verify signature (cached JWKS public key)   -> invalid: 401
+2. check exp / iss / aud                       -> bad: 401
+3. rate-limit check (Redis)                    -> over: 429 + Retry-After
+4. inject X-User-Id: 12345, X-User-Role: buyer; strip inbound X-User-* from client
+5. route by path to upstream; propagate X-Request-Id
 ```
-Gateway Instance A ──→ Redis (shared counter) ←── Gateway Instance B
-                           ↑
-                    Rate limit logic: INCR + EXPIRE
+
+Step 4's "strip inbound" matters: otherwise a client could forge `X-User-Id`.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+**Declarative gateway routes (Kong-style):**
+
+```yaml
+_format_version: "3.0"
+services:
+- name: orders
+  url: http://order-service.default.svc.cluster.local:8080
+  routes:
+  - name: orders-route
+    paths: ["/orders"]
+    strip_path: false
+  plugins:
+  - name: jwt
+  - name: rate-limiting
+    config: { minute: 1000, policy: redis, redis_host: redis }
+  - name: correlation-id
+    config: { header_name: X-Request-Id }
+- name: users
+  url: http://user-service.default.svc.cluster.local:8080
+  routes:
+  - name: users-route
+    paths: ["/users"]
 ```
 
-**Token bucket algorithm (common choice):**
+**Kubernetes Ingress (NGINX) with path routing:**
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api
+  annotations:
+    nginx.ingress.kubernetes.io/limit-rps: "50"
+spec:
+  rules:
+  - host: api.example.com
+    http:
+      paths:
+      - path: /orders
+        pathType: Prefix
+        backend: { service: { name: order-service, port: { number: 8080 } } }
+      - path: /users
+        pathType: Prefix
+        backend: { service: { name: user-service, port: { number: 8080 } } }
+```
+
+**Composition with per-upstream timeout and partial results (asyncio):**
+
 ```python
-def is_allowed(client_id, limit_per_minute):
-    key = f"rate:{client_id}"
-    with redis.pipeline() as pipe:
-        pipe.incr(key)
-        pipe.expire(key, 60)  # TTL = 1 minute window
-        count, _ = pipe.execute()
-    return count <= limit_per_minute
+import asyncio
+
+
+async def fetch(name, coro_fn, timeout):
+    try:
+        return name, await asyncio.wait_for(coro_fn(), timeout)
+    except Exception:
+        return name, None  # explicit null for failed upstream
+
+
+async def dashboard(user_id, get_user, get_orders, get_recs):
+    results = await asyncio.gather(
+        fetch("user", lambda: get_user(user_id), 0.15),
+        fetch("orders", lambda: get_orders(user_id), 0.15),
+        fetch("recommendations", lambda: get_recs(user_id), 0.15),
+    )
+    return dict(results)
 ```
 
-**Sliding window** is more accurate but requires more Redis operations (sorted set with timestamps). Token bucket is the common production choice.
+## 5. Failure Modes, Tradeoffs & Reality
 
----
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Gateway SPOF | Everything down at once | Single instance or shared bad config | Stateless fleet behind an L4 LB, staged config rollout |
+| Header forgery | Privilege escalation | Client-sent `X-User-Id` trusted | Strip inbound identity headers, enforce mTLS or network policy |
+| Slowest-upstream latency | Dashboard p99 tracks worst service | Composition with no timeouts | Per-upstream timeouts, partial results, circuit breakers |
+| Gateway as a monolith | Business logic accumulates, slow deploys | Too much composition in one place | Push logic to services or BFFs, keep gateway thin |
+| Redis limiter outage | Either all blocked or all allowed | Shared counter dependency | Fail-open or local fallback with a deliberate choice |
+| Added hop latency | +1 to 5 ms per request | Extra proxy layer | Keep-alive, co-locate, skip for internal calls |
 
-## Interview Questions to Practice
+**What breaks first in practice:** the gateway turns into the organization's bottleneck, since every team needs a change there, and its config push is a global blast radius. Keep it thin and push dependency-specific logic outward.
 
-1. **"What is the difference between an API gateway and a service mesh? Do you need both?"**
-   *The API gateway handles north-south traffic (external clients to internal services): authentication, rate limiting, SSL termination, URL routing. The service mesh handles east-west traffic (service to service): mTLS, retries, circuit breaking, distributed tracing. They're complementary. In a mature microservices deployment you need both: the gateway at the edge, the mesh for internal resilience. At small scale (< 10 services), just the API gateway is often enough.*
+## 6. Interview Angles
 
-2. **"How does the API gateway handle authentication without making services implement it themselves?"**
-   *The gateway validates the JWT signature using the auth server's public key. If valid, it extracts claims (user_id, roles) and injects them as trusted headers (X-User-Id, X-User-Role). Backend services receive these headers and trust them — they know only requests that passed through the gateway arrive on the internal network. No service implements JWT validation; they just read headers. mTLS (via service mesh) enforces that only the gateway can be the source of internal calls.*
+**[Easy] What does an API gateway do that a plain load balancer does not?**
+It adds application-level concerns: authentication, per-client rate limiting, request/response transformation, path routing and composition, centralized in one entry point. A load balancer only distributes traffic.
 
-3. **"What is API composition and when would you use it?"**
-   *API composition is when the gateway aggregates multiple upstream calls into a single response for the client. Use it when a screen or feature needs data from several services and the client making N sequential calls would be slow (high latency, mobile battery cost). Common in BFF pattern. Risk: the composed response is as slow as the slowest upstream — set per-upstream timeouts and decide whether to return partial data on failure.*
+**Cross-questions to expect:** Can one product do both? (Nginx, Envoy.) Where does TLS terminate?
 
-4. **"A gateway is receiving 100K requests/second. How would you rate-limit by user?"**
-   *Run multiple gateway instances behind a load balancer. Use Redis for shared rate-limit state: token bucket per user_id. Each gateway instance increments the Redis counter on each request. INCR + EXPIRE in a pipeline gives atomic increment with TTL. This scales horizontally — add gateway instances without changing rate-limit logic. Redis can handle ~1M ops/sec on a single node; for larger scale, use Redis Cluster or shard counters by user_id range across Redis shards.*
+**Trap:** Treating the gateway as the place for business logic.
 
-5. **"What is the BFF pattern and when would you avoid it?"**
-   *BFF (Backend for Frontend) creates a dedicated API gateway per client type (mobile, web, partner). Each BFF has its own team, its own composition logic, and its own data shaping. Use it when clients have genuinely different data needs or are owned by different teams. Avoid it when clients need essentially the same data — a single gateway with optional query params is simpler and avoids duplicating routing, auth, and rate-limiting logic across multiple BFF instances.*
+**[Medium] What is the difference between an API gateway and a service mesh, and do you need both?**
+The gateway handles north-south traffic (clients to services): auth, limits, routing. The mesh handles east-west traffic (service to service): mTLS, retries, circuit breaking, tracing. They are complementary and a mature microservice platform uses both. At small scale the gateway alone is enough.
 
----
+**Cross-questions to expect:** How do services know only the gateway can call them? How does the mesh get discovery data?
 
-## Applied In
+**Trap:** Saying the mesh replaces the gateway. It does not authenticate external clients or enforce SLA tiers.
 
-**High-Level Design** — where the gateway (auth, composition, rate-limit fan-in) is a design decision:
+**[Hard] The gateway composes three upstreams for a dashboard and one is slow. Design the failure behavior.**
+Fan out in parallel with a per-upstream timeout below the overall SLA. Return partial data with explicit nulls for failed or timed-out upstreams, and mark which fields are degraded. Add circuit breakers so a failing upstream is skipped fast, and cache last-known-good values where staleness is acceptable. Do not let the composed latency equal the sum of upstreams.
 
-- [Design an E-Commerce Platform](../../05-hld-problems/02-medium/e-commerce-platform.md) — gateway composes product/inventory/pricing services per page
-- [Design a Payment System](../../05-hld-problems/03-hard/payment-system.md) — centralized auth + idempotency-key enforcement at the edge
-- [Design a Notification Service](../../05-hld-problems/02-medium/notification-service.md) — per-client rate limiting and request shaping at the gateway
+**Cross-questions to expect:** What if the failed upstream is the critical one (payments)? How do you size timeouts from p99s? How do retries interact with the SLA?
+
+**Trap:** Retrying inside the gateway without a budget, which multiplies load during an incident.
+
+**[Medium] When do you use BFF and when do you avoid it?**
+Use it when mobile, web and partner clients need genuinely different shapes or are owned by different teams. Avoid it when they need the same data, because one gateway with query parameters avoids tripling routing, auth and limiting code.
+
+**Cross-questions to expect:** Who owns each BFF? How do you share auth logic? GraphQL as an alternative?
+
+**Trap:** Creating a BFF per screen.
+
+## 7. Takeaways & Connections
+
+- The gateway is the north-south boundary and the mesh is east-west. They coexist.
+- Centralize auth, limits, TLS and observability, but keep business logic out.
+- Compose with parallel fan-out, per-upstream timeouts and explicit partial results.
+- Strip then re-inject identity headers, and restrict who can reach services.
+
+Related: [Reverse Proxy](02-reverse-proxy.md), [Load Balancers](01-load-balancers.md), [Service Discovery](04-service-discovery.md), [Rate Limiting](../02-performance/02-rate-limiting.md), [Circuit Breaker](../02-performance/03-circuit-breaker.md), [API Design Template](../../07-interview-templates/01-frameworks/03-api-design-template.md).
+
+Applied in: [E-Commerce Platform](../../05-hld-problems/02-medium/e-commerce-platform.md), [Payment System](../../05-hld-problems/03-hard/payment-system.md), [Notification Service](../../05-hld-problems/02-medium/notification-service.md).

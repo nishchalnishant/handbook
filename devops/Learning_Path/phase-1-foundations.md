@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "DevOps Learning Path"
+subtopic: "phase-1-foundations"
+status: unread
+---
 # Phase 1 - Foundations
 
 ```
@@ -59,12 +65,12 @@ By the end of this phase, you should be able to explain how code moves from a de
 
 ## Study Order
 
-1. `../08_General_Guides_and_Roadmaps/roadmap_README.md`
-2. `../01_Linux_and_Scripting/README.md`
-3. `../01_Linux_and_Scripting/README.md`
-4. `../02_Networking/README.md`
-5. `../03_Git_and_Version_Control/notes/Notes_Git_GitHub.md`
-6. `../07_Interview_Preparation/interview-questions-easy.md`
+1. [DevOps Roadmap](../roadmap.md)
+2. [Linux and Shell Scripting](../01_Linux_and_Scripting/README.md)
+3. [Linux Fundamentals Notes](../01_Linux_and_Scripting/notes/fundamentals.md)
+4. [Networking Fundamentals](../02_Networking/README.md)
+5. [Git & Version Control Notes](../03_Git_and_Version_Control/notes/Notes_Git_GitHub.md)
+6. [Linux & Networking Interview Prep](../01_Linux_and_Scripting/interview.md)
 
 ## What To Master
 
@@ -131,11 +137,11 @@ Move to Phase 2 only when you can:
 
 ## Related Resources
 
-- [DevOps Terms and Concepts](../08_General_Guides_and_Roadmaps/roadmap_README.md)
+- [DevOps Roadmap & Concepts](../roadmap.md)
 - [Linux Fundamentals](../01_Linux_and_Scripting/README.md)
-- [Scripting Basics](../01_Linux_and_Scripting/README.md)
+- [Linux Scripting Notes](../01_Linux_and_Scripting/notes/shell-scripting.md)
 - [Networking Fundamentals](../02_Networking/README.md)
-- [Easy Interview Questions](../07_Interview_Preparation/interview-questions-easy.md)
+- [Networking Interview Q&A](../02_Networking/interview.md)
 - [Advanced Linux Performance](../01_Linux_and_Scripting/notes/advanced-linux.md) (for senior depth)
 
 ***

@@ -1,154 +1,167 @@
-> [!NOTE]
-> ** 5-Minute Summary**
->
-> **What this covers:** The tiny, ultra-reliable database that coordinates all the other massive databases.
->
-> **Key topics:**
-> - **The Problem:** If you have 50 Kafka servers, they all need to agree on exactly who is the Leader, what IP address they should use, and what the configuration settings are. If they disagree, the cluster explodes.
-> - **The Source of Truth:** ZooKeeper is a tiny, incredibly strict, CP (Consistent and Partition Tolerant) database. It uses a Consensus Protocol (ZAB, similar to Raft) to guarantee that the data it holds is mathematically perfect.
-> - **Znodes (The Folder Structure):** ZooKeeper stores data like a Mac/Windows file system. It has folders and files.
-> - **Ephemeral Nodes (The Dead Man's Switch):** A file that magically deletes itself if the server that created it stops responding. Perfect for detecting if a server crashed!
->
-> **Key takeaway:** ZooKeeper is rarely used by developers directly. It is used *internally* by massive tools (Kafka, Hadoop) as a "Source of Truth" to coordinate their clusters and manage leader elections.
-
 ---
-module: 04-advanced-topics
-status: unread
-tags: [04-advanced-topics, system-design, internals, consensus, coordination]
----
-# Apache ZooKeeper Internals - System Design Guide
-
-> This guide explains the internal magic of ZooKeeper using simple analogies.
-
+module: "System Design / Advanced Topics"
+topic: "Apache ZooKeeper Internals"
+subtopic: "Znodes, sessions, ephemeral nodes, watches, ZAB quorum writes, leader election and fencing"
+prerequisites: ["../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md"]
+difficulty: "advanced"
+tags: ["zookeeper", "zab", "coordination", "leader-election", "ephemeral-nodes", "fencing"]
+status: "unread"
 ---
 
-## Why Should I Care?
+# Apache ZooKeeper Internals
 
-Imagine a construction site with 1,000 workers building a skyscraper.
-If Worker A thinks the blueprint says "Use Steel", and Worker B thinks the blueprint says "Use Wood", the skyscraper will collapse.
-
-To prevent this, you build a tiny, heavily guarded safe in the middle of the site. You put the *One True Blueprint* inside. Before any worker does anything, they must walk to the safe and check the blueprint.
-
-In System Design, this safe is **Apache ZooKeeper**.
-When you spin up a massive cluster of Apache Kafka or Hadoop, those servers need a central place to store critical metadata (e.g., "Which server is currently the Leader?", "What are the security settings?").
-ZooKeeper is a tiny, highly-available database specifically designed to hold this exact, mathematically perfect truth.
-
-*(Note: Newer versions of Kafka have actually removed ZooKeeper and built this feature directly into Kafka itself using Raft, but ZooKeeper remains a critical concept in System Design).*
-
----
-
-## Znodes (The File System)
-
-Unlike a SQL database (which has Tables and Rows), ZooKeeper stores data exactly like the File Explorer on your laptop.
-
-It uses a tree structure. Each "folder" or "file" is called a **Znode**.
-```text
-/
-├── /kafka
-│   ├── /brokers
-│   │   ├── /broker_1 (Data: IP Address 10.0.0.1)
-│   │   └── /broker_2 (Data: IP Address 10.0.0.2)
-│   └── /controller (Data: "Broker 2 is the Leader")
+```mermaid
+sequenceDiagram
+    participant S as "Server 5"
+    participant Z as "ZooKeeper Ensemble"
+    participant W as "Watcher (Server 6)"
+    S->>Z: "create ephemeral /election/n_ (session s1)"
+    Z-->>S: "n_0000000001 (zxid 0x100000a)"
+    W->>Z: "exists /election/n_0000000001 (watch)"
+    Note over S,Z: "Heartbeats stop (GC pause or crash)"
+    Z->>Z: "session s1 expires, delete ephemeral"
+    Z-->>W: "NodeDeleted event"
 ```
 
-If Kafka wants to know who the Leader is, it just reads the data sitting inside the `/controller` Znode.
+## 1. The Problem & Intuition
 
----
+In a cluster of 50 brokers or workers, someone must be the leader, everyone must agree on the current configuration, and the death of a member must be noticed. If nodes decide independently, two of them can believe they are leader and the cluster corrupts itself. Building that agreement into every application is error-prone, so systems like Kafka (historically), Hadoop, and HBase delegate it to a small, strict coordination service.
 
-## ⏱ Ephemeral Nodes (The Dead Man's Switch)
+ZooKeeper is that service: a tiny replicated tree of small files that offers ordered, atomic updates, liveness-bound nodes, and change notifications. It is not a datastore. Its value is the guarantee that a handful of coordination facts, "who is leader" and "what is the config", are consistent across the cluster.
 
-This is ZooKeeper's superpower.
+## 2. First-Principles Mechanics
 
-When you create a normal file on your computer, it stays there forever until you delete it.
-In ZooKeeper, a server can create an **Ephemeral Znode**.
-> ** Analogy:** A Dead Man's Switch on a train. The train engineer must keep their hand on a button. If they have a heart attack and their hand falls off the button, the train automatically hits the brakes.
+### Data model
 
-**How it's used for Failure Detection:**
-1. Server 5 boots up. It connects to ZooKeeper and creates an Ephemeral Znode called `/servers/server_5`.
-2. Server 5 must send a "Heartbeat" ping to ZooKeeper every 2 seconds.
-3. Suddenly, Server 5's power cable is unplugged. The Heartbeats stop.
-4. ZooKeeper notices the silence, and *automatically deletes* `/servers/server_5`.
-5. The other servers see the file vanish, and instantly know that Server 5 is dead!
+State is a tree of **znodes**, each holding up to about 1MB of data, though in practice a few bytes to KBs. Types:
 
----
+- **Persistent**: lives until explicitly deleted.
+- **Ephemeral**: tied to the creator's *session*; removed when the session ends. Cannot have children.
+- **Sequential**: ZooKeeper appends a monotonically increasing counter to the name.
 
-## Leader Election (The Race)
+A client holds a **session** with a timeout. Heartbeats keep it alive; if none arrive within the timeout, the ensemble expires the session and deletes its ephemeral nodes. That is the failure detector.
 
-How do 5 equal servers use ZooKeeper to elect a Leader without arguing?
+### Replication: ZAB
 
-> ** Analogy:** 5 people walk into a room. There is exactly 1 gold crown sitting on a table. The first person to grab it is the King.
+The ensemble (typically 3 or 5 servers) runs ZAB (ZooKeeper Atomic Broadcast), a leader-based consensus protocol in the same family as Raft; see [consensus algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md). All writes go to the leader, which assigns each a monotonically increasing **zxid** and broadcasts it; a write commits when a majority acks. With `2f+1` servers the ensemble tolerates `f` failures.
 
-1. Servers 1 through 5 all boot up at the exact same time.
-2. They all rush to ZooKeeper and attempt to create an Ephemeral Znode called `/leader`.
-3. ZooKeeper guarantees absolute strictness (Consistency). It will only allow exactly *one* server to succeed.
-4. Server 3 happens to win the race. ZooKeeper creates the file.
-5. Servers 1, 2, 4, and 5 get an error message. They say, "Okay, we lost. Server 3 is the King."
-6. If Server 3 crashes, ZooKeeper deletes the `/leader` file (because it's Ephemeral). The other servers see it vanish, and the race instantly starts again!
+Reads are served by whichever server the client is connected to, possibly a lagging follower. So writes are linearizable, while reads give sequential consistency (a client sees its own writes and ordered history) but not necessarily the latest global write. Call `sync` before a read when freshness matters. This is how a "CP" system still scales reads. Writes do not scale horizontally, since all pass through the leader and a quorum.
 
----
+### Watches
 
-## Interview Questions to Practice
+A client can set a **watch** on a znode or its children. It fires once, as an edge-triggered notification, then must be re-registered. State may change again between notification and re-read, so always re-read after a watch fires.
 
-1. **"What is Apache ZooKeeper primarily used for in a distributed system?"**
-   *Answer:* It is used as a highly reliable coordination service. It manages configuration data, naming services, distributed synchronization, and group services (like Leader Election and Failure Detection) for massive distributed frameworks like Kafka or Hadoop.
-2. **"What is the difference between a Persistent Znode and an Ephemeral Znode?"**
-   *Answer:* A Persistent Znode remains in ZooKeeper indefinitely until it is explicitly deleted by a client. An Ephemeral Znode is tied to the active session of the client that created it. If the client disconnects or crashes (fails to send a heartbeat), ZooKeeper automatically deletes the Ephemeral Znode.
-3. **"How does ZooKeeper facilitate Leader Election among a group of servers?"**
-   *Answer:* All candidate servers attempt to create the exact same Ephemeral Znode (e.g., `/leader`). Because ZooKeeper enforces strict consistency, only one server will succeed and become the Leader. The other servers place a "Watch" on the `/leader` node. If the Leader crashes, the Ephemeral node is deleted, the Watch triggers, and the remaining servers immediately race to create the node and become the new Leader.
+### Election and locks without a herd
 
----
+Naive election has all candidates race to create `/leader` and all watch it, so when the leader dies, N-1 clients stampede (the herd effect). The recipe uses sequential ephemerals: each candidate creates `/election/n_`, the lowest sequence is leader, and each other candidate watches only its immediate predecessor. A death wakes exactly one node. The same pattern builds fair distributed locks; see [distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md).
 
-# 🎯 SDE-3 Deep Dive
+### Sessions and the false-failure trap
 
-Znodes + ephemeral nodes + "race for `/leader`" is the intro. Seniors get probed on **the ZAB protocol and its consistency guarantees, the herd-effect bug in naive leader election, watches vs polling, and when ZooKeeper is the wrong tool.**
+Ephemeral nodes vanish on *session* expiry, not on TCP disconnect. A GC pause or partition longer than the timeout expires the session while the client still believes it leads. The cluster elects a new leader, producing two. The protected resource must therefore check a **fencing token**; the zxid of the election node, or the sequence number, works as a monotonic token.
 
-## ZAB — and what "consistency" actually means here
+## 3. Worked Numerical / Trace Example
 
-ZooKeeper runs **ZAB (ZooKeeper Atomic Broadcast)**, a consensus protocol in the same family as Raft (see [`02-consensus-protocols.md`](02-consensus-protocols.md)). Key guarantees to state precisely:
+### Quorum arithmetic
 
-- **Writes are linearizable** — every write goes through the leader, is assigned a monotonically increasing **zxid**, and is committed once a **quorum** (majority) of the ensemble acks it. Same `2f+1` fault tolerance: a 5-node ensemble survives 2 failures.
-- **Reads are NOT linearizable by default** — a client reads from whatever server it's connected to, which may lag the leader. You get **sequential consistency** (a client sees its own writes in order) but *not* the latest global write unless you issue a **`sync`** before the read. This is the #1 senior gotcha: "ZooKeeper is CP" but its *reads* are stale-tolerant for throughput.
-- Writes don't scale horizontally (all go through the leader + quorum) — ZooKeeper is for **low-volume, high-value coordination metadata**, never bulk data. Znodes cap at ~1MB for this reason.
+```text
+ensemble 3: quorum 2, tolerates 1 failure
+ensemble 5: quorum 3, tolerates 2 failures
+ensemble 4: quorum 3, tolerates 1 failure  (no better than 3, so use odd sizes)
+5 servers, 2 down: 3 remain = quorum, writes continue
+5 servers, 3 down: 2 remain < 3, ensemble unavailable for writes
+```
 
-## The herd effect — why the naive "everyone races for `/leader`" is wrong
+### Session and election trace
 
-The intro's "all servers watch `/leader`" has a real bug: when the leader dies, **all N-1 followers wake up simultaneously and stampede** to recreate the node — the **thundering herd**. The correct pattern is **sequential ephemeral nodes**:
+Session timeout 6s (clients heartbeat at about one third of it, every 2s). Three candidates:
 
-- Each candidate creates `/election/n_0000000x` (ZooKeeper assigns a monotonic suffix). The **lowest sequence number is the leader.**
-- Each node watches **only the node immediately before it**, not `/leader`. When a node dies, only its *one* successor wakes up. No herd.
-- This same sequential-ephemeral pattern is how you build a **distributed lock / fair queue** on ZooKeeper — the canonical recipe.
+```text
+t=0.0  A creates /election/n_ -> n_0000000001 (zxid 0x100000a)   leader
+t=0.1  B creates              -> n_0000000002 (zxid 0x100000b)   watches ...01
+t=0.2  C creates              -> n_0000000003 (zxid 0x100000c)   watches ...02
+t=2,4  A heartbeats ok
+t=5    A hits a 10s GC pause; last heartbeat was t=4
+t=10   session timeout (4 + 6) elapses; ensemble deletes n_0000000001 (zxid 0x100000d)
+t=10   B receives NodeDeleted, re-reads children, sees it is lowest -> B is leader
+       C is not notified: it watches B, so no herd
+t=15   A wakes, believes it leads, sends write with token zxid 0x100000a
+       resource has seen B's token 0x100000b -> rejects A (fencing)
+```
 
-## Watches are one-shot and edge-triggered
+Without the fencing check, A's write at t=15 would corrupt state.
 
-A **watch** fires **exactly once** then must be re-registered — miss that and you stop getting notifications. Watches are *edge-triggered* (notify "something changed"), not level-triggered, so between the notification and your re-read the state may have changed again — always re-read after a watch fires. Missing this causes "why did my client stop seeing updates" bugs.
+## 4. Minimal Code / Config / Execution Pattern
 
-## Sessions, ephemerals, and the false-failure trap
+```python
+from kazoo.client import KazooClient
 
-Ephemeral nodes vanish when the **session** (not the connection) expires. A **GC pause or network blip longer than the session timeout** expires the session → ZooKeeper deletes your ephemeral → **the cluster thinks you're dead and elects a new leader, while you think you're still leader.** This is split-brain by session timeout — the reason ZooKeeper-based leadership still needs **fencing tokens** (use the zxid) on the protected resource. Ties directly to [`../../02-building-blocks/04-coordination/02-distributed-locks.md`](../../02-building-blocks/04-coordination/02-distributed-locks.md).
+zk = KazooClient(hosts="zk1:2181,zk2:2181,zk3:2181", timeout=6.0)
+zk.start()
 
-## When ZooKeeper is the wrong tool
+zk.ensure_path("/election")
+me = zk.create("/election/n_", b"server-5", ephemeral=True, sequence=True)
 
-- **etcd** (Raft, gRPC, used by Kubernetes) is the modern alternative — simpler API, MVCC key-value with revisions and leases.
-- **Kafka removed ZooKeeper (KRaft)** — folding metadata consensus into the brokers themselves — precisely because running a separate ZK ensemble is operational overhead and a scaling bottleneck.
-- Don't use ZooKeeper as a config *database*, message queue, or for high write throughput. It's a coordination kernel, not a datastore.
+def my_turn() -> bool:
+    children = sorted(zk.get_children("/election"))
+    mine = me.rsplit("/", 1)[1]
+    if children[0] == mine:
+        return True
+    pred = children[children.index(mine) - 1]
+    event = zk.handler.event_object()
+    if zk.exists(f"/election/{pred}", watch=lambda _e: event.set()):
+        event.wait()
+    return my_turn()
 
-## Interview probes you should survive
+if my_turn():
+    print("leader, zxid fencing token:", zk.get(me)[1].czxid)
+```
 
-- *"Is a ZooKeeper read guaranteed to be the latest value?"* → No — reads can be served by a lagging follower (sequential consistency). Issue `sync` before the read for linearizability, or read through the leader.
-- *"How do you do leader election without a thundering herd?"* → Sequential ephemeral nodes; each candidate watches only its immediate predecessor, so one node wakes on failure, not all.
-- *"A GC pause caused two leaders — how?"* → The paused node's session expired, ZK deleted its ephemeral and elected a new leader, but the old node resumed still believing it leads. Fence the resource with the zxid.
-- *"Why did Kafka drop ZooKeeper?"* → To eliminate a separate consensus system; KRaft embeds Raft-based metadata consensus in the brokers, reducing ops burden and the metadata-scaling ceiling.
-- *"Why can't you store lots of data in ZooKeeper?"* → All writes serialize through the leader+quorum and znodes are ~1MB-capped; it's built for small, high-value coordination state, not bulk storage.
+```text
+# zoo.cfg
+tickTime=2000
+initLimit=10
+syncLimit=5
+dataDir=/var/lib/zookeeper
+server.1=zk1:2888:3888
+server.2=zk2:2888:3888
+server.3=zk3:2888:3888
+```
 
----
+## 5. Failure Modes, Tradeoffs & Reality
 
-## Applied In
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Stale read | Client sees old config | Read served by lagging follower | `sync` before read, or read via leader |
+| Thundering herd | Spike on ZK when leader dies | All candidates watch one node | Sequential ephemerals, watch predecessor |
+| Dual leaders | Two nodes act as leader | GC pause or partition expired session | Fencing tokens (zxid), tuned timeouts |
+| Lost notifications | Client stops seeing updates | Watches are one-shot | Re-register and re-read in the handler |
+| Write bottleneck | High write latency | Single leader plus quorum | Keep data small and low-volume |
+| Ensemble unavailable | No writes | Lost majority | Odd sizes, spread across failure domains |
+| Operational burden | Separate cluster to run | Standalone coordination dependency | Use etcd, or KRaft in Kafka |
 
-This concept is used by **3 problems** in this repo:
+What breaks first in practice is not ZooKeeper itself but client-side timing: long GC pauses and session timeouts that create false failures and double leaders, followed by herd storms from sloppy recipes.
 
-**High-Level Design**
+## 6. Interview Angles
 
-- [Design a Unique ID Generator](../../05-hld-problems/01-easy/unique-id-generator.md)
-- [Design a Chat System (Slack)](../../05-hld-problems/03-hard/chat-system.md)
-- [Design a Distributed Job Scheduler](../../05-hld-problems/03-hard/distributed-job-scheduler.md)
+**[Easy]** Persistent vs ephemeral znode?
+Persistent nodes live until deleted. Ephemeral nodes are bound to the creating session and vanish when it expires, which makes them a liveness signal.
+**Cross-questions to expect:** What is a session? What are sequential nodes?
+**Trap:** Saying the node disappears at the instant of TCP disconnect; it waits for session expiry.
 
+**[Medium]** Is a ZooKeeper read guaranteed to be the latest value?
+No. Writes are linearizable via the leader and quorum, but a follower may serve a stale read. Reads are sequentially consistent. Use `sync` or read via the leader for freshness.
+**Cross-questions to expect:** How does zxid order writes? What is the quorum for 5 servers?
+**Trap:** Calling ZooKeeper strictly linearizable for reads.
+
+**[Hard]** A GC pause produced two leaders. Explain and fix.
+The paused node's session expired, the ensemble deleted its ephemeral node, and a new leader was elected, but the old node resumed believing it still led. Fix with fencing: pass the election zxid or sequence as a token and have the protected resource reject lower tokens; also tune session timeouts and GC.
+**Cross-questions to expect:** How do you avoid the herd? Why did Kafka move to KRaft? ZooKeeper vs etcd?
+**Trap:** Believing leader election alone gives mutual exclusion.
+
+## 7. Takeaways & Connections
+
+- ZooKeeper is a coordination kernel: small data, ordered writes via ZAB, liveness through sessions and ephemeral nodes.
+- Reads are fast but sequentially consistent; use `sync` when you need the latest.
+- Use sequential ephemerals with predecessor watches; always add fencing.
+- Alternatives are etcd (Raft, leases) and Kafka KRaft, which folds metadata consensus into the brokers.
+- Related: [consensus algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md), [distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [Kafka internals](03-kafka-internals.md), [unique ID generator](../../05-hld-problems/01-easy/unique-id-generator.md), [chat system](../../05-hld-problems/03-hard/chat-system.md), [distributed job scheduler](../../05-hld-problems/03-hard/distributed-job-scheduler.md).

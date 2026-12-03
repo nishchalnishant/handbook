@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design a Pub-Sub Messaging System"
+subtopic: "lld/problems/p23_pub_sub_messaging_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design a Pub-Sub Messaging System
 
 > **Difficulty**: Hard  |  **Asked at**: Amazon, Google, Meta
@@ -20,7 +29,7 @@ Design a publish-subscribe messaging system where publishers send messages to na
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/03-domain-specific/23-design-pub-sub.md`
+   `../../../../system-design/06-lld/06-problems/03-domain-specific/23-design-pub-sub.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

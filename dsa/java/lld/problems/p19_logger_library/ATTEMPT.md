@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design a Logger Library — my attempt"
+subtopic: "lld/problems/p19_logger_library"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design a Logger Library — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

@@ -1,96 +1,127 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Core Concurrency Patterns and Utilities — the essential thread synchronization tools beyond basic `synchronized` blocks.
->
-> **Key concepts:**
-> - `ReadWriteLock`: allows multiple threads to read simultaneously, but only one thread to write (and blocks reads while writing). Crucial for cache implementations.
-> - `Semaphore`: restricts the number of concurrent threads accessing a resource (e.g., max 10 DB connections). It's a bouncer with $N$ permits. Essential for Rate Limiters.
-> - `CountDownLatch`: makes one or more threads wait until a set of operations being performed in other threads completes. Useful for scatter-gather (e.g., query 3 APIs in parallel, wait for all 3 to finish).
-> - `ConcurrentHashMap`: thread-safe map that uses bucket-level locking (lock stripping) instead of locking the whole map. Much faster than `Collections.synchronizedMap()`.
-> - Thread Pools (`ExecutorService`): never create threads manually (`new Thread()`). Use pools to reuse threads, bound resource usage, and handle task queuing.
-> - `AtomicInteger` / `AtomicLong`: lock-free, thread-safe primitives using CAS (Compare-And-Swap) hardware instructions. Perfect for counters.
->
-> **Key takeaway:** Learn to map LLD problems to the right concurrency tool: Cache = `ReadWriteLock` + `ConcurrentHashMap`. Rate Limiter = `Semaphore`. Scatter-Gather = `CountDownLatch`. Counter = `AtomicInteger`.
+---
+module: "System Design / Low-Level Design"
+topic: "Concurrency Patterns"
+subtopic: "Happens-before, locks, semaphores, latches, atomics/CAS, thread pools, concurrent collections"
+prerequisites: ["README.md"]
+difficulty: "intermediate"
+tags: ["06-lld", "system-design", "concurrency", "java", "cas", "thread-pool"]
+status: "unread"
+---
 
----
-module: 06-lld
-topic: Concurrency
-status: unread
-tags: [06-lld, system-design, concurrency]
----
 # Concurrency Patterns
 
-## Question
-
-Before reading any pattern below, reason through each scenario:
-
-1. **ReadWriteLock**: A cache is read 10,000 times/sec and written once every 5 minutes. You use `synchronized` on every read. What is the throughput cost? What constraint does the correct fix satisfy?
-
-2. **Semaphore**: A service can handle 10 concurrent DB connections. Thread 11 arrives. What happens without a semaphore? What is the concrete failure?
-
-3. **CountDownLatch**: You fan out work to 5 threads. The main thread calls `result.aggregate()` before all workers finish. What does it read?
-
-4. **volatile**: A `boolean running` flag is written by Thread A and read by Thread B in a loop. Without `volatile`, Thread B's CPU caches the value. What is the failure mode? What does `volatile` fix, and what does it NOT fix?
-
-Try each before reading the corresponding section below.
-
----
-
-## Topic Mindmap
-
-```
-[Concurrency Patterns — Java]
-├── Core Concept
-│   ├── What → Patterns that coordinate multiple threads accessing shared resources safely
-│   └── Why → Race conditions, deadlocks, and visibility bugs are invisible until production load
-├── Key Patterns
-│   ├── synchronized / ReentrantLock → mutual exclusion; only one thread executes the block at a time
-│   ├── CountDownLatch / volatile flag → thread-safe signal; visibility across threads
-│   ├── ReentrantReadWriteLock → N concurrent readers OR 1 exclusive writer; boosts read-heavy caches
-│   ├── Semaphore → counting gate; limits concurrent access to K resources (DB connection pool)
-│   ├── CyclicBarrier → fan-out sync; all threads wait for each other at a checkpoint
-│   └── Condition (from ReentrantLock) → rendezvous; await()/signal()/signalAll() for producer-consumer
-├── When to Use
-│   ├── ✓ ReadWriteLock: high read/low write ratio (config cache, in-memory store)
-│   ├── ✓ Semaphore: bounded resource (DB pool, API rate limit across threads)
-│   └── ✓ CyclicBarrier/CountDownLatch: parallel init tasks before serving requests
-├── When NOT to Use
-│   ├── ✗ synchronized on read-heavy paths — blocks all readers; use ReentrantReadWriteLock
-│   └── ✗ plain boolean flag for compound check-then-act — use a Lock + counter
-├── Trade-offs
-│   ├── Pro: Correctness over unsafe concurrent mutations
-│   └── Con: Deadlock risk if lock ordering inconsistent; performance overhead vs lock-free
-├── Real-World Examples
-│   ├── Connection pool → Semaphore gates thread access to connection queue
-│   └── App startup → CyclicBarrier/CountDownLatch waits for all init tasks to complete
-└── Interview Angles
-    ├── Deadlock → four conditions: mutual exclusion, hold-and-wait, no preemption, circular wait
-    ├── CountDownLatch vs Lock+counter → latch for one-shot signaling; Lock+counter for atomic increment
-    └── Code challenge: implement a thread-safe bounded cache with a ReadWriteLock pattern
+```mermaid
+flowchart LR
+    A["Shared mutable state"] --> B["Race / lost update"]
+    A --> C["Stale visibility"]
+    A --> D["Unbounded concurrency"]
+    B --> E["Lock or CAS (atomicity)"]
+    C --> F["volatile / happens-before (visibility)"]
+    D --> G["Semaphore / bounded pool (backpressure)"]
 ```
 
----
+## 1. The Problem & Intuition
 
-**Race condition derivations per pattern:**
+Concurrency bugs are invisible at low load and catastrophic at high load. Four concrete pains motivate every primitive in this lesson:
 
-- **ReadWriteLock**: `synchronized` on reads means Thread 2–1000 queue behind Thread 1 even though reads don't mutate state. The constraint: concurrent reads are safe; only writes need exclusive access. Fix: allow N concurrent readers, one exclusive writer.
+1. **Lost updates.** Two threads run `count++`. Each reads 5, each writes 6. One increment vanishes. The cause is that `count++` is three steps (read, add, write), not one.
+2. **Stale visibility.** Thread A sets `running = false`; Thread B loops on `while (running)` forever. The JIT hoisted the read out of the loop, or B's core keeps a cached copy. Without a synchronization edge, nothing obliges B to ever see A's write.
+3. **Coarse locking.** A cache is read 10,000 times/s and written once every 5 minutes. Putting `synchronized` on every read serializes thousands of harmless readers behind one another. The invariant is only "writers need exclusivity", so locking readers wastes the entire read path.
+4. **Unbounded concurrency.** A service can handle 10 DB connections; thread 11 opens an 11th. Under load it becomes 100 connections and the database falls over. Likewise, a thread per request exhausts memory (about 1 MB stack each).
 
-- **Semaphore**: Without a gate, Thread 11 opens an 11th DB connection. Under load, this becomes 100 connections, exhausting the pool and crashing the DB. The constraint: at most K threads may hold the resource simultaneously. Fix: a counting semaphore initialized to K.
+Each primitive below removes exactly one of these pains: locks and atomics for atomicity, `volatile` and happens-before for visibility, read-write locks for read-heavy state, semaphores and bounded pools for resource limits, and latches/barriers for "wait until N things have happened".
 
-- **CountDownLatch**: Without awaiting completion, the main thread reads partial results — some workers haven't written yet. The constraint: proceed only after all N events have fired. Fix: `latch.await()` blocks until `countDown()` has been called N times.
+## 2. First-Principles Mechanics
 
-- **volatile**: Without `volatile`, the JIT hoists the read of `running` out of the loop (it looks like a constant to the optimizer). Thread B loops forever even after Thread A sets `running = false`. `volatile` guarantees visibility (no cache, no reorder) but NOT atomicity — `running++` is still a race.
+### Atomicity vs visibility vs ordering
 
----
+The CPU reorders instructions, the compiler caches values in registers, and each core has private L1/L2 caches. The Java Memory Model (JSR-133, Java 5+) defines a **happens-before** relation: if A happens-before B, A's effects are visible to B. Without such an edge, Thread B may see `flag == true` yet a stale `data`.
 
-> Core Java concurrency primitives and patterns for LLD interviews. Know these before tackling Tier 2 problems.
+| Happens-before rule | Meaning |
+|---|---|
+| Program order | Each action in a thread happens-before every later action in that thread |
+| Monitor lock | `unlock()` happens-before every later `lock()` on the same monitor |
+| Volatile write | A write to a `volatile` field happens-before every later read of it |
+| Thread start | `thread.start()` happens-before any action in the started thread |
+| Thread join | All actions in a thread happen-before `join()` returns |
+| Transitivity | A hb B and B hb C implies A hb C |
 
----
+`volatile` guarantees visibility and no reordering around the access, but not atomicity: `count++` on a volatile is still a race.
 
-## 1. Read-Write Lock (ReentrantReadWriteLock)
+### CAS and ABA
 
-**Problem**: Multiple readers can proceed concurrently, but writers need exclusive access.
+Compare-And-Swap (x86 `CMPXCHG`) atomically reads, compares to an expected value, and writes only on match. All lock-free algorithms (`AtomicInteger.incrementAndGet`, Treiber stacks) retry a CAS in a loop. Java has no GIL, so unlike CPython these atomics deliver real parallelism.
+
+**ABA problem:** Thread 1 reads head = NodeA. Thread 2 pops A, pushes B, pushes A back. Thread 1's `CAS(A, new)` succeeds although the list changed underneath, and B is lost. Fix: `AtomicStampedReference`, which pairs the reference with a version stamp.
+
+### Thread pool admission order
+
+`ThreadPoolExecutor` behaves in this order: (1) threads < core: start a new thread; (2) else if the queue is not full: enqueue; (3) else if threads < max: start a thread; (4) else apply the rejection policy. A common surprise follows: with an unbounded queue, step 3 never runs, so `maximumPoolSize` is dead configuration.
+
+Sizing: CPU-bound pool = number of cores. I/O-bound pool = cores x (1 + wait/compute).
+
+### ForkJoinPool
+
+Designed for recursive divide-and-conquer. Each worker owns a deque; the owner pops from one end, idle workers steal from the other end, which reduces idle time. Use it for fine-grained recursive CPU work; use `ThreadPoolExecutor` for independent or I/O-bound tasks and explicit queue control.
+
+### Decision matrix
+
+| Need | Use | Why |
+|---|---|---|
+| Many readers, rare writer | `ReentrantReadWriteLock` | Concurrent reads, exclusive writes |
+| Limit concurrent access to K resources | `Semaphore(K)` | Counting gate; binary semaphore has no ownership |
+| Wait for N tasks once | `CountDownLatch` | One-shot, cannot reset |
+| N threads meet at a checkpoint repeatedly | `CyclicBarrier` | Resets after each trip |
+| Bound threads, apply backpressure | `ThreadPoolExecutor` + bounded queue | Explicit rejection policy |
+| Single-field counter/flag | `AtomicInteger` / `AtomicBoolean` | CAS, no lock |
+| Multi-field invariant | `ReentrantLock` / `synchronized` | CAS cannot cover two fields |
+| Thread-safe map | `ConcurrentHashMap` | CAS on bucket heads, lock on bucket bins (Java 8+) |
+| Simple stop flag | `volatile` | Visibility only |
+| Decoupled producer-consumer | `LinkedBlockingQueue` | Blocking put/take; see [producer-consumer](producer-consumer.md) |
+
+Concurrent collections worth knowing: `CopyOnWriteArrayList` (read-heavy, each write copies the array), `LinkedBlockingQueue` (separate head and tail locks), `PriorityBlockingQueue` (unbounded, blocks on take), `ConcurrentLinkedQueue` (CAS, never blocks; `offer` never fails).
+
+## 3. Worked Numerical / Trace Example
+
+### Lost update, two threads, `count = 5`
+
+| Step | Thread 1 | Thread 2 | `count` in memory |
+|---|---|---|---|
+| 1 | read count -> 5 | | 5 |
+| 2 | | read count -> 5 | 5 |
+| 3 | compute 6 | compute 6 | 5 |
+| 4 | write 6 | | 6 |
+| 5 | | write 6 | 6 (expected 7) |
+
+With `AtomicInteger.incrementAndGet()`: T1 does CAS(5,6) and succeeds. T2's CAS(5,6) fails because the value is now 6, so T2 re-reads 6 and does CAS(6,7). Final value 7.
+
+### Read-write lock payoff
+
+Assume a read takes 50 microseconds under the lock. With `synchronized`, reads serialize: maximum throughput is 1 / 50 us = 20,000 reads/s on a single lock regardless of cores, and the 10,000 reads/s workload already uses 50% of that lock, so queueing delay grows sharply. With a read lock and 8 cores, 8 reads proceed in parallel, giving about 160,000 reads/s of capacity, and the one write per 5 minutes briefly blocks everyone for roughly 50 us.
+
+### Pool sizing
+
+8 cores, each task computes 10 ms and waits 90 ms on I/O: threads = 8 x (1 + 90/10) = 80. A CPU-bound pool of 80 on 8 cores would only add context switches.
+
+### Double-checked locking without `volatile`
+
+`instance = new Singleton()` is allocate, construct, assign. A permitted reordering is allocate, assign, construct.
+
+| Step | Thread A | Thread B |
+|---|---|---|
+| 1 | enters lock, allocates memory | |
+| 2 | assigns `instance` (constructor not yet run) | |
+| 3 | | first check: `instance != null`, skips lock |
+| 4 | | calls a method on a partially built object |
+| 5 | runs constructor | |
+
+Marking the field `volatile` forbids that reordering and makes B's read happen-after A's write. See [thread-safe-singleton](thread-safe-singleton.md).
+
+## 4. Minimal Code / Config / Execution Pattern
+
+### Java
+
+Read-write lock cache. Writer starvation is possible; the `fair` flag mitigates it at some throughput cost.
 
 ```java
 import java.util.HashMap;
@@ -122,14 +153,7 @@ public class Cache<K, V> {
 }
 ```
 
-**When to use**: Read-heavy shared state (caches, config stores, leaderboards).  
-**Trade-off**: Writer starvation is possible if readers never release. Use the `fair` constructor parameter to avoid it.
-
----
-
-## 2. Semaphore (Counting)
-
-**Problem**: Limit concurrent access to a resource pool (DB connections, API rate limiting).
+Semaphore-guarded connection pool. A binary semaphore (permits=1) is like a mutex without ownership: one thread may acquire, another release.
 
 ```java
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -166,13 +190,7 @@ public class ConnectionPool {
 }
 ```
 
-**Binary semaphore** (permits=1) is equivalent to a mutex but doesn't have ownership — useful when one thread acquires and another releases.
-
----
-
-## 3. CountDownLatch
-
-**Problem**: Wait for N events to complete before proceeding (fan-out then join).
+CountDownLatch fan-out/join (one-shot; use `CyclicBarrier` for reuse):
 
 ```java
 import java.util.concurrent.CountDownLatch;
@@ -196,13 +214,7 @@ System.out.println("All workers done");
 executor.shutdown();
 ```
 
-**One-shot**: cannot be reset. Use `CyclicBarrier` if you need reusable barriers.
-
----
-
-## 4. CyclicBarrier
-
-**Problem**: N threads must all reach a checkpoint before any proceeds (batch processing, parallel search).
+CyclicBarrier (resets automatically after each trip):
 
 ```java
 import java.util.concurrent.CyclicBarrier;
@@ -221,13 +233,7 @@ Runnable task = () -> {
 };
 ```
 
-**vs CountDownLatch**: CyclicBarrier resets and can be reused; CountDownLatch is one-shot.
-
----
-
-## 5. Thread Pool (ExecutorService)
-
-**Problem**: Unbounded thread creation kills performance. Pools reuse threads.
+Thread pools. Rejection policies: `AbortPolicy` (default, throws `RejectedExecutionException`), `CallerRunsPolicy` (caller runs the task, natural backpressure), `DiscardPolicy` (silent drop), `DiscardOldestPolicy` (drop queue head, enqueue new).
 
 ```java
 import java.util.concurrent.*;
@@ -249,13 +255,19 @@ ThreadPoolExecutor custom = new ThreadPoolExecutor(
 );
 ```
 
-**Rejection policies**: `AbortPolicy` (throw), `CallerRunsPolicy` (backpressure), `DiscardPolicy` (drop silently).
+```java
+import java.util.concurrent.*;
 
----
+ThreadPoolExecutor executor = new ThreadPoolExecutor(
+        8,                                       // corePoolSize
+        16,                                       // maximumPoolSize
+        60L, TimeUnit.SECONDS,                    // keepAliveTime for idle threads above core
+        new ArrayBlockingQueue<>(100),            // bounded work queue
+        new ThreadPoolExecutor.CallerRunsPolicy() // rejection policy: caller runs the task itself
+);
+```
 
-## 6. Atomic Operations (Lock-Free)
-
-**Problem**: Increment a counter from multiple threads without synchronized blocks.
+Atomics and lock-free push (CAS retry loop):
 
 ```java
 import java.util.concurrent.atomic.AtomicInteger;
@@ -278,28 +290,23 @@ void push(int value) {
 }
 ```
 
-**When to use**: Simple counters, flags, node references in lock-free data structures.  
-**Not for**: Complex multi-field invariants — use locks there.
+ABA protection with a stamp:
 
----
+```java
+import java.util.concurrent.atomic.AtomicStampedReference;
 
-## 7. Concurrent Data Structures
+// Pairs a reference with a monotonically increasing stamp to prevent ABA
+AtomicStampedReference<Node> head = new AtomicStampedReference<>(sentinel, 0);
 
-Prefer these over synchronized wrappers (`Collections.synchronizedMap`):
+int[] stampHolder = new int[1];
+Node current = head.get(stampHolder);
+int stamp = stampHolder[0];
 
-| Structure | Use Case | Notes |
-|-----------|----------|-------|
-| `ConcurrentHashMap` | Thread-safe map | Segment locking (Java 8+: CAS on individual buckets) |
-| `CopyOnWriteArrayList` | Read-heavy list with rare writes | Each write copies the array; reads are lock-free |
-| `LinkedBlockingQueue` | Producer-consumer bounded queue | Separate locks for head (take) and tail (put) |
-| `PriorityBlockingQueue` | Priority-ordered producer-consumer | Unbounded; blocks on take when empty |
-| `ConcurrentLinkedQueue` | Non-blocking FIFO | Uses CAS; never blocks but offers() never fails |
+// Only succeeds if both reference AND stamp match — ABA impossible
+head.compareAndSet(current, newNode, stamp, stamp + 1);
+```
 
----
-
-## 8. volatile keyword
-
-**Problem**: Ensure visibility of a flag across threads without locking.
+`volatile` stop flag (visibility only):
 
 ```java
 public class Worker extends Thread {
@@ -318,55 +325,21 @@ public class Worker extends Thread {
 }
 ```
 
-**volatile guarantees**: visibility (no CPU cache stale reads), ordering (no reordering around the write/read).  
-**volatile does NOT guarantee**: atomicity of compound operations (check-then-act, increment). Use Atomic* for those.
-
----
-
-## Java Memory Model (JMM) and Happens-Before
-
-**Question**: Thread A sets `flag = true` and writes `data = 42`. Thread B reads `flag == true` and then reads `data`. Is it guaranteed to see `data == 42`?
-
-Without explicit synchronization: **no guarantee**. The CPU can reorder instructions. The compiler can cache values in registers. Each core has its own L1/L2 cache. Thread B may see a stale value of `data` even after observing `flag == true`.
-
-The Java Memory Model (JMM, JSR-133, Java 5+) defines a **happens-before** relation. If action A happens-before action B, A's effects are visible to B.
-
-### Happens-Before Rules
-
-| Rule | Explanation |
-|------|-------------|
-| **Program order** | Each action in a thread happens-before every subsequent action in the same thread |
-| **Monitor lock** | `unlock()` on a monitor happens-before any subsequent `lock()` on the same monitor |
-| **Volatile write** | A write to a `volatile` field happens-before every subsequent read of that field |
-| **Thread start** | `thread.start()` happens-before any action in the started thread |
-| **Thread join** | All actions in a thread happen-before `thread.join()` returns |
-| **Transitivity** | If A hb B and B hb C, then A hb C |
-
-### Why Double-Checked Locking Requires volatile
+Double-checked locking, broken version (no lock on the first check, no `volatile`), then the fix:
 
 ```java
 // BROKEN — no memory barrier; JIT/CPU may reorder writes
 public class Singleton {
-    private static Singleton instance = null;   // not volatile; not protected by any lock on first check
+    private static Singleton instance = null;
 
     public static Singleton getInstance() {
-        if (instance == null) {                          // check 1 — no lock
-            // another thread may also see null here before assignment completes
-            instance = new Singleton();                  // PROBLEM: not atomic (alloc, init, assign)
+        if (instance == null) {
+            instance = new Singleton();   // not atomic: alloc, init, assign
         }
         return instance;
     }
 }
-```
 
-**Why it breaks**: `instance = new Singleton()` compiles to three steps:
-1. Allocate memory
-2. Initialize object (run constructor)
-3. Assign reference to `instance`
-
-The JVM/CPU can reorder steps 2 and 3: assign the reference **before** the constructor runs. Thread B checks `instance != null` (step 3 happened), reads `instance`, and calls a method on a **partially constructed object** (step 2 not done yet). Crash or silent corruption.
-
-```java
 // CORRECT: double-checked locking with volatile
 public class Singleton {
     private static volatile Singleton instance = null;
@@ -375,9 +348,7 @@ public class Singleton {
         if (instance == null) {                       // first check (no lock) — fast path
             synchronized (Singleton.class) {           // lock only during initialization
                 if (instance == null) {                // second check (with lock)
-                    instance = new Singleton();
-                    // volatile write creates happens-before edge;
-                    // subsequent readers see the fully constructed object
+                    instance = new Singleton();        // volatile write creates happens-before edge
                 }
             }
         }
@@ -386,86 +357,7 @@ public class Singleton {
 }
 ```
 
-**What `volatile` gives you**:
-- Visibility: every write is immediately visible to all threads (no CPU cache stale reads)
-- Ordering: no reordering of instructions around the volatile write/read
-- Does NOT give atomicity: `count++` is still not atomic with volatile
-
-### CAS and ABA Problem
-
-**CAS (Compare-And-Swap)**: atomic instruction `CMPXCHG` on x86. Reads current value, compares to expected, writes new value only if match — all atomically. Basis of all lock-free algorithms.
-
-```java
-import java.util.concurrent.atomic.AtomicInteger;
-
-AtomicInteger counter = new AtomicInteger(0);
-// CAS: only sets to 6 if current value is 5 — backed by CMPXCHG, no lock needed
-boolean swapped = counter.compareAndSet(5, 6);
-
-// Under the hood: the JVM emits a CPU-level CAS instruction (CMPXCHG on x86).
-// No JVM-wide lock analogous to Python's GIL exists — true parallel execution,
-// which is exactly why CAS-based atomics matter more in Java than in CPython.
-```
-
-**ABA Problem**: Thread 1 reads value A. Thread 2 changes A→B→A. Thread 1's CAS(A, C) succeeds but operates on a different "A" than it read.
-
-```
-Thread 1: reads head = NodeA (value=1)
-Thread 2: pops NodeA, pushes NodeB, pushes NodeA back (reuses same object)
-Thread 1: CAS(head, NodeA, newNode) succeeds — but NodeB is now lost!
-```
-
-**Fix**: `AtomicStampedReference<T>` — pairs the reference with a monotonically increasing stamp (version).
-
-```java
-import java.util.concurrent.atomic.AtomicStampedReference;
-
-// Pairs a reference with a monotonically increasing stamp to prevent ABA
-AtomicStampedReference<Node> head = new AtomicStampedReference<>(sentinel, 0);
-
-int[] stampHolder = new int[1];
-Node current = head.get(stampHolder);
-int stamp = stampHolder[0];
-
-// Only succeeds if both reference AND stamp match — ABA impossible
-head.compareAndSet(current, newNode, stamp, stamp + 1);
-```
-
-### ThreadPoolExecutor Parameters
-
-```java
-import java.util.concurrent.*;
-
-ThreadPoolExecutor executor = new ThreadPoolExecutor(
-        8,                                       // corePoolSize
-        16,                                       // maximumPoolSize
-        60L, TimeUnit.SECONDS,                    // keepAliveTime for idle threads above core
-        new ArrayBlockingQueue<>(100),            // bounded work queue
-        new ThreadPoolExecutor.CallerRunsPolicy() // rejection policy: caller runs the task itself
-);
-```
-
-**Parameter semantics**:
-1. If threads < `corePoolSize`: create new thread (even if idle threads exist)
-2. If threads ≥ `corePoolSize` and queue not full: enqueue task
-3. If queue full and threads < `maxPoolSize`: create new thread
-4. If queue full and threads = `maxPoolSize`: apply **rejection policy**
-
-**Rejection policies**:
-- `AbortPolicy` (default): throw `RejectedExecutionException` — caller must handle
-- `CallerRunsPolicy`: caller thread runs the task — natural backpressure (caller slows down)
-- `DiscardPolicy`: silently drop task — use only when task loss is acceptable
-- `DiscardOldestPolicy`: drop head of queue (oldest task), enqueue new one
-
-**Sizing rule of thumb**:
-- CPU-bound tasks: `corePoolSize` = number of CPU cores
-- I/O-bound tasks: `corePoolSize` = cores × (1 + wait_time / compute_time) — more threads since most are blocked on I/O
-
-### ForkJoinPool and Work Stealing
-
-`ForkJoinPool` is designed for recursive divide-and-conquer tasks (e.g. merge sort, parallel streams).
-
-**Work stealing**: each worker thread has a deque (double-ended queue) of tasks. Idle threads steal from the tail of other threads' deques. Stealers take from the tail (LIFO order avoids stealing freshly forked tasks), owners take from the head (FIFO for fairness to large tasks).
+ForkJoin recursive sum:
 
 ```java
 import java.util.concurrent.RecursiveTask;
@@ -482,16 +374,15 @@ public class SumTask extends RecursiveTask<Long> {
     @Override
     protected Long compute() {
         if (hi - lo <= 1000) {
-            // base case: compute sequentially
             long sum = 0;
             for (int i = lo; i < hi; i++) sum += arr[i];
             return sum;
         }
         int mid = (lo + hi) / 2;
         SumTask leftTask = new SumTask(arr, lo, mid);
-        leftTask.fork();                                  // fork left — runs on another worker
+        leftTask.fork();                                         // runs on another worker
         long rightResult = new SumTask(arr, mid, hi).compute();  // compute right in this thread
-        long leftResult = leftTask.join();                // join left
+        long leftResult = leftTask.join();
         return leftResult + rightResult;
     }
 }
@@ -501,53 +392,93 @@ ForkJoinPool pool = new ForkJoinPool(8);
 long total = pool.invoke(new SumTask(arr, 0, arr.length));
 ```
 
-**When to use ForkJoinPool vs ThreadPoolExecutor**:
-- ForkJoinPool: recursive tasks with fine-grained parallelism, work stealing reduces idle time
-- ThreadPoolExecutor: independent tasks, I/O-bound work, explicit queue management needed
+### Python
 
----
+The same ideas with `threading`: a lock fixes the lost update, a `Semaphore` bounds concurrency, and a `Barrier`/`Event` coordinates phases.
 
-## Pattern Decision Matrix
+```python
+import threading
 
-| Need | Use |
-|------|-----|
-| Readers can be concurrent, writers exclusive | ReentrantReadWriteLock |
-| Limit concurrent access to a pool | Semaphore |
-| Wait for N tasks to finish (one-shot) | CountDownLatch |
-| N threads synchronize at a checkpoint (repeatable) | CyclicBarrier |
-| Bound thread creation, handle backpressure | ThreadPoolExecutor with bounded queue |
-| Atomic counter/flag without locking | AtomicInteger / AtomicBoolean |
-| Thread-safe map | ConcurrentHashMap |
-| Visibility of a simple flag | volatile |
-| Decoupled producer-consumer with blocking | LinkedBlockingQueue |
+class Counter:
+    def __init__(self):
+        self._n = 0
+        self._lock = threading.Lock()
 
----
+    def incr(self):
+        with self._lock:          # read-modify-write is now atomic
+            self._n += 1
 
-## Quick Revision
+    @property
+    def value(self):
+        with self._lock:
+            return self._n
 
-- **ReentrantReadWriteLock**: many concurrent readers, one exclusive writer — use for read-heavy shared state
-- **Semaphore**: gate on a resource count — connection pools, rate limiting
-- **CountDownLatch**: fan-out/join — one-shot; CyclicBarrier if you need repeats
-- **ExecutorService**: always use a bounded pool with a bounded queue and a rejection policy
-- **AtomicInteger/CAS**: lock-free for simple single-field updates; not for multi-field invariants
-- **volatile**: visibility only; not atomicity — never use for increment
-- **ConcurrentHashMap over HashMap + synchronized**: finer-grained locking, better throughput
+db_slots = threading.Semaphore(10)   # at most 10 concurrent DB users
 
----
+def query():
+    with db_slots:
+        pass  # use connection
 
-## Applied In
+stop = threading.Event()             # visibility-safe stop flag
 
-This concept is used by **18 problems** in this repo — a representative selection:
+def worker():
+    while not stop.is_set():
+        pass  # do work
 
-**Low-Level Design**
+barrier = threading.Barrier(3)       # reusable, like CyclicBarrier
+c = Counter()
+threads = [threading.Thread(target=lambda: [c.incr() for _ in range(1000)]) for _ in range(4)]
+for t in threads: t.start()
+for t in threads: t.join()
+assert c.value == 4000
+```
 
-- [Design a Parking Lot](../06-problems/01-core-problems/01-design-parking-lot.md)
-- [Design a Rate Limiter](../06-problems/01-core-problems/02-design-rate-limiter.md)
-- [Design BookMyShow](../06-problems/02-frequent-problems/06-design-bookmyshow.md)
-- [Design Elevator System](../06-problems/02-frequent-problems/09-design-elevator-system.md)
-- [Design an LRU Cache](../06-problems/02-frequent-problems/13-design-lru-cache.md)
-- [Design a Food Delivery System](../06-problems/02-frequent-problems/14-design-food-delivery.md)
-- [Design Locker Service](../06-problems/02-frequent-problems/15-design-locker-service.md)
-- [Design a Logger Library](../06-problems/03-domain-specific/19-design-logger-library.md)
-- …and 10 more
+## 5. Failure Modes, Tradeoffs & Reality
 
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Lost update | Counter lower than expected | Non-atomic read-modify-write | `AtomicInteger` or lock |
+| Stale flag | Loop never exits | No happens-before edge; JIT hoists read | `volatile` / `Event` |
+| Partially constructed singleton | NPE or garbage field in rare cases | DCL without `volatile` | `volatile` field or holder idiom |
+| Deadlock | Threads frozen, CPU idle | Circular wait with inconsistent lock order | Global lock ordering, `tryLock` with timeout |
+| Writer starvation | Writes never complete | Readers continuously hold read lock | Fair `ReentrantReadWriteLock` |
+| ABA corruption | Lost nodes in lock-free stack | CAS compares value, not history | `AtomicStampedReference` |
+| Unbounded queue OOM | Heap grows, latency explodes, max threads never used | `newFixedThreadPool` uses unbounded `LinkedBlockingQueue` | Bounded `ArrayBlockingQueue` + rejection policy |
+| Latch reuse | Second round returns immediately | `CountDownLatch` is one-shot | `CyclicBarrier` or new latch |
+| Pool starvation | Tasks wait on tasks in same pool | Nested blocking submit | Separate pools, avoid blocking on futures in-pool |
+
+Deadlock needs all four Coffman conditions: mutual exclusion, hold-and-wait, no preemption, circular wait. Break any one (usually circular wait via lock ordering) to eliminate it.
+
+**What breaks first in practice:** unbounded queues and thread counts. A correct-looking executor with an unbounded queue turns an overload into minutes of queued latency and then an OOM, and `volatile` misused for compound operations produces rare, irreproducible counts. Bound everything and prefer higher-level constructs (`ConcurrentHashMap`, blocking queues) over hand-built lock protocols.
+
+## 6. Interview Angles
+
+**[Easy] Why is `volatile int count; count++` not thread-safe?**
+`volatile` gives visibility and ordering but `++` is read, add, write. Two threads can both read the same value. Use `AtomicInteger` or a lock.
+
+**Cross-questions to expect:** What does `incrementAndGet` do internally? (CAS retry loop.) When is `volatile` enough? (Single writer publishing a flag or immutable reference.)
+
+**Trap:** Saying `volatile` makes the variable "thread-safe" in general.
+
+**[Medium] Design a thread pool for 8 cores serving I/O-bound tasks that wait 90 ms and compute 10 ms.**
+Threads = cores x (1 + wait/compute) = 80, with a bounded queue (for example 1000) and `CallerRunsPolicy` so overload slows producers instead of exhausting memory. Add metrics on queue depth and rejections.
+
+**Cross-questions to expect:** Why does `maximumPoolSize` not grow with an unbounded queue? What changes for CPU-bound work? (Pool = cores.)
+
+**Trap:** Using `Executors.newFixedThreadPool` and assuming it has backpressure.
+
+**[Hard] Explain why double-checked locking needs `volatile`, and how CAS can still fail (ABA).**
+Construction can be reordered after publication, so another thread sees a non-null but unconstructed object; the volatile write establishes happens-before with later reads. For CAS, a value can return to A after A to B to A, so the compare passes while the structure changed; stamp the reference with a version.
+
+**Cross-questions to expect:** Initialization-on-demand holder alternative? Why does a Treiber stack suffer ABA only with node reuse? How does `ConcurrentHashMap` avoid a global lock?
+
+**Trap:** Claiming `synchronized` on the whole method is "too slow" without measuring; for a singleton, the holder idiom or an enum is simpler.
+
+## 7. Takeaways & Connections
+
+- Name the pain first: lost update (atomicity), stale read (visibility), reader starvation of throughput, or unbounded resource use. Then pick the primitive.
+- Happens-before is the only visibility guarantee: locks, volatile, `start`, `join`.
+- CAS is for single-field updates; multi-field invariants need a lock.
+- Always bound pools, queues, and connection counts, and choose a deliberate rejection policy.
+
+Related: [thread-safe singleton](thread-safe-singleton.md), [producer-consumer](producer-consumer.md), [futures and async](futures-async-patterns.md), [concurrent LRU cache problem](../06-problems/04-advanced-niche/35-design-concurrent-lru-cache.md), [lock-free queue problem](../06-problems/04-advanced-niche/34-design-lock-free-queue.md), [high-contention counter problem](../06-problems/04-advanced-niche/36-design-high-contention-counter.md), [rate limiter problem](../06-problems/01-core-problems/02-design-rate-limiter.md), [LRU cache problem](../06-problems/02-frequent-problems/13-design-lru-cache.md), [parking lot problem](../06-problems/01-core-problems/01-design-parking-lot.md).

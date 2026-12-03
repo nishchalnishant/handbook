@@ -1,4 +1,7 @@
 ---
+module: "GitHub Actions"
+topic: "OIDC Federation & Supply Chain Hardening"
+status: "unread"
 description: GitHub Actions security hardening — OIDC federation, least-privilege tokens, secret scanning, and supply chain protection.
 ---
 

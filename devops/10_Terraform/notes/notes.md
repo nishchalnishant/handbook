@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Terraform"
+subtopic: "Notes"
+status: unread
+---
 # Terraform — Deep Dive Notes
 
 ```
@@ -507,7 +513,7 @@ Graph node types:
 
 Sentinel evaluates the Terraform plan JSON before apply. Three enforcement levels:
 
-```python
+```hcl
 # sentinel/require-tags.sentinel
 import "tfplan/v2" as tfplan
 

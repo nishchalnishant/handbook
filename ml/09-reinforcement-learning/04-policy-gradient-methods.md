@@ -5,12 +5,16 @@ subtopic: ""
 status: unread
 tags: [rl, reinforce, actor-critic, ppo, trpo, sac, rlhf]
 prerequisites: [rl-foundations, value-based-methods, gradient-descent]
+difficulty: "intermediate"
 ---
+
 # Policy Gradient Methods — REINFORCE, Actor-Critic, and PPO
 
+## 1. The Problem & Intuition
+
 ---
 
-## The Problem It Solves
+### The Problem It Solves
 
 Value-based methods derive a policy indirectly: learn $Q$, then act greedily. That breaks down in three places.
 
@@ -26,7 +30,7 @@ This is also the family that matters most for LLMs: **RLHF is PPO applied to a l
 
 ---
 
-## Intuition
+### Intuition
 
 You're coaching without knowing the rules of the game. You watch a full match, see the score, and adjust: whatever the player did in a winning match, tell them to do more of that; in a losing match, less. Repeat over many matches, and the noise averages out — moves that genuinely help are reinforced, coincidences wash away.
 
@@ -34,7 +38,8 @@ That's REINFORCE. The refinement everyone actually uses: don't compare against z
 
 ---
 
-## The Mechanics
+## 2. First-Principles Mechanics
+
 
 ### The policy gradient theorem
 
@@ -48,11 +53,9 @@ Read the update as: push up the log-probability of actions, weighted by how good
 
 ### REINFORCE and the variance problem
 
-```python
-def reinforce_loss(log_probs, returns):
-    # returns: discounted return from each timestep onward
-    return -(log_probs * returns).sum()      # negative: ascend by descending
-```
+
+The runnable pattern is in section 4.
+
 
 REINFORCE is unbiased and nearly unusable on its own. $G_t$ is the sum of many random rewards along a whole trajectory, so its variance is enormous — and it scales with episode length. Worse, if all returns are positive, *every* action's probability is pushed up; learning depends entirely on relative magnitudes surviving the noise.
 
@@ -123,7 +126,9 @@ The tradeoff: GRPO needs multiple samples per prompt to form a meaningful group 
 
 ---
 
-## Worked Example
+## 3. Worked Numerical / Trace Example
+
+### Worked Example
 
 Three actions from one state. Current policy $\pi = [0.5, 0.3, 0.2]$. One episode samples $a_2$ and receives return $G = 10$.
 
@@ -139,7 +144,17 @@ This is also why "all rewards positive" breaks naive REINFORCE. Without a baseli
 
 ---
 
-## When It Breaks
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+def reinforce_loss(log_probs, returns):
+    # returns: discounted return from each timestep onward
+    return -(log_probs * returns).sum()      # negative: ascend by descending
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+### When It Breaks
 
 | Symptom | Cause | Fix |
 | :--- | :--- | :--- |
@@ -157,7 +172,7 @@ This is also why "all rewards positive" breaks naive REINFORCE. Without a baseli
 
 ---
 
-## Production Notes
+### Production Notes
 
 - **Normalize advantages per batch** ($\hat{A} \leftarrow (\hat{A} - \mu)/\sigma$). Small change, large stability gain, essentially free.
 - **Monitor KL divergence, not just reward.** KL between old and new policy is the leading indicator of collapse; reward tells you only after the damage. Early-stop the epoch loop when KL exceeds a threshold (~0.01–0.02).
@@ -167,7 +182,8 @@ This is also why "all rewards positive" breaks naive REINFORCE. Without a baseli
 
 ---
 
-## Interview Angles
+## 6. Interview Angles
+
 
 ### Q: Why use policy gradients instead of Q-learning? [Easy]
 
@@ -235,10 +251,12 @@ Classic **reward over-optimization** — Goodhart's law with a learned proxy. Th
 
 ---
 
-## Connections
+## 7. Takeaways & Connections
+
+### Connections
 
 - **Foundations:** [01-rl-foundations.md](01-rl-foundations.md) — advantage function, why $A = Q - V$
 - **Value methods:** [03-value-based-methods.md](03-value-based-methods.md) — the critic is TD learning
 - **Exploration:** [02-bandits-and-exploration.md](02-bandits-and-exploration.md)
-- **RLHF in context:** [../16-interview-prep/llm-interview-notes/17-advanced-alignment-and-reasoning.md](../16-interview-prep/llm-interview-notes/17-advanced-alignment-and-reasoning.md)
-- **RLHF in the training pipeline:** [../10-llms/01-training-process.md](../10-llms/01-training-process.md)
+- **RLHF in context:** [../16-interview-prep/llm-interview-notes/17-advanced-alignment-and-reasoning.md](../16-interview-prep/llm-interview-notes/README.md)
+- **RLHF in the training pipeline:** [../10-llms/01-training-process.md](../10-llms/README.md)

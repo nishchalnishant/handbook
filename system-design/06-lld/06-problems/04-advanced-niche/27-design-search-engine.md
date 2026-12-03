@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "search-engine", "inverted-index", "tfidf", "tokenization"]
+status: "unread"
+---
+
+# Design Search Engine (Inverted Index)
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** The heart of this problem is the Inverted Index data structure and the Set Intersection algorithm for multi-word queries.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, search-engine, inverted-index, tfidf, tokenization]
----
-# Design Search Engine (Inverted Index)
 
 > **Difficulty**: Hard
 > **Asked at**: Amazon, Google, LinkedIn

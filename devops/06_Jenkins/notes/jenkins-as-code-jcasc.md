@@ -1,4 +1,7 @@
 ---
+module: "Jenkins CI/CD"
+topic: "Jenkins Configuration as Code (JCasC)"
+status: "unread"
 description: Jenkins Configuration as Code (JCasC), Declarative Pipeline patterns, shared libraries, and enterprise CI/CD architecture for senior engineers.
 ---
 

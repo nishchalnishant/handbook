@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "LLD Glossary"
+tags: ["06-lld", "glossary", "reference", "design-patterns", "oop", "solid"]
+status: "unread"
+---
+
+# LLD Glossary
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,12 +21,6 @@
 >
 > **Key takeaway:** In an LLD interview, naming the pattern by its correct name *and* its trigger condition ("this is the Strategy pattern because the algorithm varies independently of the client") signals seniority the same way precise distributed-systems vocabulary does in HLD. Use this file to refine that vocabulary, not to learn the patterns for the first time — see [03-design-patterns/](03-design-patterns/) for full treatments.
 
----
-module: 06-lld
-status: unread
-tags: [06-lld, glossary, reference, design-patterns, oop, solid]
----
-# LLD Glossary
 
 > **Essential vocabulary for SDE-3 level LLD interviews — OOP, SOLID, all 23 GoF patterns, concurrency, and UML.**
 

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design a Ride Sharing System — my attempt"
+subtopic: "lld/problems/p22_ride_sharing_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design a Ride Sharing System — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

@@ -1,3 +1,12 @@
+---
+module: "dp-patterns"
+topic: "Fibonacci / Simple Recurrence DP"
+subtopic: "Fibonacci_Simple_Recurrence_DP"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 # Fibonacci / Simple Recurrence DP
 
 ## Introduction

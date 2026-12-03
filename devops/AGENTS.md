@@ -1,10 +1,12 @@
 # AGENTS.md
 
-This file provides guidance to Codex (Codex.ai/code) when working with code in this repository.
+This file provides DevOps-specific context for agents inside `devops/`.
+
+> **Root Inheritance & Rewrite Standard:** Always inherit [`../AGENTS.md`](../AGENTS.md) and [`../CLAUDE.md`](../CLAUDE.md). When auditing, restructuring, or rewriting DevOps notes into the `../ai-engineering/` standard, follow `.claude/skills/{handbook-audit,handbook-rewrite,handbook-restructure}/` and run `python3 ../scripts/audit_handbook.py devops --strict` after edits. Merge legacy `"Improved Notes"` seams cleanly into cohesive 7-section lessons.
 
 ## Repository Purpose
 
-Pure documentation knowledge-base — no build system, no tests, no runnable code. All content is Markdown. Tasks are authoring, editing, cross-referencing, and restructuring documentation.
+Documentation-first DevOps & SRE knowledge-base (with verified YAML/HCL/Bash/Python config snippets). Tasks are auditing, consolidating, rewriting, cross-referencing, and restructuring documentation.
 
 ## Content Architecture
 

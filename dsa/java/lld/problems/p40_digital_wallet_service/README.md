@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design a Digital Wallet Service"
+subtopic: "lld/problems/p40_digital_wallet_service"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design a Digital Wallet Service
 
 > **Difficulty**: Hard  |  **Asked at**: PayPal, Stripe, Square, PhonePe, Google Pay
@@ -22,7 +31,7 @@ Design a digital wallet service (like PayPal/Venmo/PayTM) that lets a user hold 
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/06-additional-problems/40-design-digital-wallet.md`
+   `../../../../system-design/06-lld/06-problems/05-additional-problems/40-design-digital-wallet.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

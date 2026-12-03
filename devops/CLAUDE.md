@@ -1,10 +1,12 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides DevOps-specific context for Claude Code (`claude.ai/code`) inside `devops/`.
+
+> **Root Inheritance & Rewrite Standard:** Always inherit [`../CLAUDE.md`](../CLAUDE.md) and use [`.claude/skills/handbook-audit`](../.claude/skills/handbook-audit/SKILL.md), [`handbook-rewrite`](../.claude/skills/handbook-rewrite/SKILL.md), and [`handbook-restructure`](../.claude/skills/handbook-restructure/SKILL.md) when upgrading content here to match `../ai-engineering/`. In particular: merge legacy `"Improved Notes"` seams into unified 7-section lessons (with Line-1 YAML frontmatter, YAML/HCL/Bash snippets, worked sizing/rollout traces, and quoted Mermaid diagrams), convert runnable Python snippets safely (`ast.parse`-clean), and run `python3 ../scripts/audit_handbook.py devops --strict` after edits.
 
 ## Repository Purpose
 
-Pure documentation knowledge-base — no build system, no tests, no runnable code. All content is Markdown. Tasks are authoring, editing, cross-referencing, and restructuring documentation.
+Documentation-first DevOps & SRE knowledge-base (with verified YAML/HCL/Bash/Python config snippets). Tasks are auditing, consolidating, rewriting, cross-referencing, and restructuring documentation.
 
 ## Content Architecture
 

@@ -1,80 +1,173 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** A playbook for handling the inevitable interviewer question: *"What happens when this breaks?"*
->
-> **Key concepts:**
-> - **The Circuit Breaker:** If a server is crashing, stop sending it traffic so it has time to recover.
-> - **Thundering Herd:** When a cache expires, 10,000 users will try to hit the database at the exact same millisecond. (You must prevent this).
-> - **Graceful Degradation:** If the "Recommendation Engine" breaks on Amazon, don't crash the whole website. Just hide the recommendations and let people buy things.
->
-> **Key takeaway:** Never say "it just crashes." Senior engineers walk the interviewer through exactly how the system detects the failure, protects itself, and recovers without losing data.
+---
+module: "System Design / Interview Templates"
+topic: "Failure Recovery Playbook"
+subtopic: "Circuit breaker, graceful degradation, thundering herd, DB failover, and idempotent payments"
+prerequisites: ["01-interview-anti-patterns.md"]
+difficulty: "intermediate"
+tags: ["failure-modes", "circuit-breaker", "thundering-herd", "failover", "idempotency"]
+status: "unread"
+---
 
----
-module: 07-interview-templates
-status: unread
-tags: [07-interview-templates, system-design, interview-templates, cheat-sheets]
----
 # Failure Recovery Playbook
 
-> **"Everything fails, all the time." — Werner Vogels (CTO of Amazon)**
+```mermaid
+stateDiagram-v2
+    [*] --> Closed
+    Closed --> Open: "5 consecutive failures"
+    Open --> HalfOpen: "after 30 s"
+    HalfOpen --> Closed: "probe succeeds"
+    HalfOpen --> Open: "probe fails"
+```
 
----
+## 1. The Problem & Intuition
 
-## 🛑 1. The Circuit Breaker (Protecting broken servers)
+"Everything fails, all the time" (Werner Vogels). The interviewer's favourite interruption is "what happens when this breaks?", and "it crashes" is a failing answer. The senior answer walks through detection, protection, and recovery, and says what happens to user data in the meantime.
 
-**The Problem:** Your "Email Service" is broken. It is taking 60 seconds to respond. But your main app keeps trying to send it emails, meaning your main app's threads are all getting stuck waiting for 60 seconds. Soon, your whole app crashes.
+Five failure scenarios cover most questions: a slow dependency, a non-critical feature failing, a cache expiry stampede, a dead primary database, and a payment whose response was lost. Each has a standard mechanism.
 
-**The Solution:** A Circuit Breaker.
-- **Closed (Normal):** Traffic flows normally.
-- **Open (Broken):** After 5 failed attempts, the Circuit Breaker trips. It instantly rejects all new email requests (*"Sorry, email is down!"*) so your main app doesn't freeze waiting. 
-- **Half-Open (Testing):** After 30 seconds, it lets *one* request through. If it succeeds, the breaker closes. If it fails, it opens again.
+## 2. First-Principles Mechanics
 
----
+| Scenario | Why naive fails | Mechanism | Guarantee |
+|---|---|---|---|
+| Email service takes 60 s per call | Caller threads all block; app dies | Circuit breaker | Fast failure, bounded thread use |
+| Reviews database down | Whole site down for a side feature | Graceful degradation | Core flow (buy) keeps working |
+| Hot key expires | N concurrent misses hit the DB | Mutex / single-flight on miss | One DB read per key per refill |
+| Primary DB dies | Writes fail until a human acts | Health check, promote replica | Writes resume in tens of seconds |
+| Charge succeeds, response lost, user retries | Double charge | Idempotency key | At most one charge per key |
 
-## 📉 2. Graceful Degradation (Don't throw the baby out with the bathwater)
+### Circuit breaker
 
-**The Problem:** The "Product Reviews" database on an e-commerce site crashes. 
+Three states. **Closed**: traffic flows. **Open**: after 5 failed attempts the breaker trips and instantly rejects calls ("email is down") so callers do not hang. **Half-open**: after 30 seconds, one probe request goes through; success closes the breaker, failure reopens it. The point is to protect the caller's threads and give the broken service time to recover. Canonical treatment: [bulkhead pattern](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md).
 
-**The Bad Answer:** "The website goes down until we fix the database."
-**The Senior Answer:** "We gracefully degrade. We hide the Reviews section entirely, but we keep the 'Buy Now' button working. The company still makes money, and most users won't even notice the reviews are missing."
+### Graceful degradation
 
----
+If the Product Reviews database crashes, hide the reviews section and keep "Buy Now" working. Revenue continues and most users never notice. Decide in advance which features are critical and which are decorative.
 
-## 🐘 3. The Thundering Herd (Dog-Piling)
+### Thundering herd (cache stampede)
 
-**The Problem:** You have a massive viral Tweet. Millions of people are viewing it. You cache it in Redis for 5 minutes. After exactly 5 minutes, the cache expires. In that exact millisecond, 10,000 users ask for the Tweet. Since it's not in the cache, ALL 10,000 users query the SQL database at the exact same time. The database instantly bursts into flames.
+A viral tweet is cached for 5 minutes. At expiry, 10,000 concurrent readers all miss and all query SQL. Fix with a mutex: the first reader takes the lock and refills the cache; the other 9,999 wait about 50 ms and then read the refreshed cache. Add TTL jitter so many keys do not expire together.
 
-**The Solution:** Mutex Locks (Mutex = Mutually Exclusive).
-When the cache expires, the very first user who asks for the Tweet gets a "Lock". They are the *only* one allowed to go ask the Database. The other 9,999 users are told to wait 50 milliseconds. Once the first user gets the Tweet from the database, they put it back in the cache, and the other 9,999 users read it safely from the cache.
+### Database failure
 
----
+1. Detection: the primary fails health checks for 5 seconds.
+2. Mitigation: stop accepting new writes (or buffer them durably).
+3. Failover: promote a replica to primary.
+4. Recovery: writes resume within about 60 seconds. With asynchronous replication, writes acknowledged by the old primary but not yet replicated can be lost; "no data lost" requires synchronous or semi-synchronous replication or a durable write buffer. State which you choose.
 
-## 💾 4. Database Failures (The Nightmare Scenario)
+### Payment failures
 
-**The Problem:** The Primary SQL Database unplugs and dies. 
+A user clicks "Pay $50". The processor charges the card, but the success response is lost when your server's network drops. You retry and charge $100. The fix is an idempotency key: generate `UUID-1234` once per intent and send it with every attempt. The processor sees the key was already used and returns the original receipt. Canonical home: [retry and idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).
 
-**The Solution:**
-1. **Detection:** The system realizes the Primary DB hasn't responded to a health check in 5 seconds.
-2. **Mitigation:** The system instantly stops accepting new Writes (users cannot post new data). 
-3. **Failover:** A Backup Database (Read Replica) is automatically "promoted" to become the new Primary. 
-4. **Recovery:** Within 60 seconds, the new Primary starts accepting Writes again. No data is lost.
+## 3. Worked Numerical / Trace Example
 
----
+**Stampede.** Viral tweet, 5-minute TTL, 10,000 requests in the first 100 ms after expiry.
 
-## 💳 5. Payment Failures (The Worst Case Scenario)
+- No protection: 10,000 database reads for one row. If one read costs 2 ms of DB CPU, that is 20 s of work arriving in 0.1 s, a 200x overload.
+- With single-flight: 1 read (2 ms) + 9,999 waiters sleeping 50 ms then hitting the cache. DB load drops by a factor of 10,000.
 
-**The Problem:** A user clicks "Pay $50". Your server asks Stripe to charge the card. Stripe charges the card successfully. But right before Stripe can reply "Success!", your server's wifi drops. Your server thinks the payment failed. The user clicks "Pay $50" again. You just charged them $100.
+**Breaker timeline.** Email timeout = 60 s, 100 worker threads.
 
-**The Solution:** Idempotency Keys.
-When the user clicks "Pay", you generate a random code: `UUID-1234`. You send Stripe: *"Charge $50 with code UUID-1234"*. 
-If your wifi drops, and the user clicks Pay again, you send Stripe the exact same code: *"Charge $50 with code UUID-1234"*. 
-Stripe looks at the code and says: *"Wait, I already charged UUID-1234! I'm not doing it again. Here is your Success receipt."* 
+- Without breaker: each thread blocks 60 s. After 100 emails attempted, all threads are stuck; the app serves nothing. At 10 emails/s, that is exhausted in 10 s.
+- With breaker (trip at 5 failures): the first 5 callers wait; calls 6 onward fail in microseconds; 95 threads stay free. After 30 s one probe is sent.
 
-No double charges, ever.
+**Failover.** t=0 primary dies; t=5 s health check declares failure; t=5 to ~30 s replica promoted and traffic repointed; writes resume by t=60 s worst case. Writes during the gap are buffered (for example in Kafka) and drained after promotion.
 
----
+## 4. Minimal Code / Config / Execution Pattern
 
-## 🎤 Phrase to use in an interview:
+```python
+import time, threading
 
-> "To handle database failures, I'd implement an Active-Passive failover strategy. If the Primary database goes down, we will temporarily buffer all write requests in a Kafka queue while we promote a Read Replica to be the new Primary. Once the new Primary is online (usually within 30-60 seconds), we will drain the Kafka queue into the database so no user data is lost during the outage."
+class CircuitBreaker:
+    def __init__(self, max_failures=5, reset_after=30.0):
+        self.max_failures = max_failures
+        self.reset_after = reset_after
+        self.failures = 0
+        self.opened_at = None
+        self.lock = threading.Lock()
+
+    def call(self, fn, *args, **kwargs):
+        with self.lock:
+            if self.opened_at is not None:
+                if time.time() - self.opened_at < self.reset_after:
+                    raise RuntimeError("circuit open")
+                # half-open: allow this one probe through
+        try:
+            result = fn(*args, **kwargs)
+        except Exception:
+            with self.lock:
+                self.failures += 1
+                if self.failures >= self.max_failures or self.opened_at is not None:
+                    self.opened_at = time.time()
+            raise
+        with self.lock:
+            self.failures = 0
+            self.opened_at = None
+        return result
+
+
+def get_with_single_flight(cache, db, key, ttl=300, lock_ttl=5):
+    value = cache.get(key)
+    if value is not None:
+        return value
+    if cache.set(f"lock:{key}", "1", nx=True, ex=lock_ttl):
+        value = db.read(key)
+        cache.set(key, value, ex=ttl)
+        cache.delete(f"lock:{key}")
+        return value
+    time.sleep(0.05)
+    return cache.get(key) or db.read(key)
+```
+
+Idempotent charge request shape:
+
+```text
+POST /v1/charges
+Idempotency-Key: 7c0f2e0a-0d5b-4b7e-9d6a-1234abcd5678
+{"amount": 5000, "currency": "usd", "source": "tok_visa"}
+-> same key within 24 h returns the original response; no second charge.
+```
+
+Interview phrase for DB failure:
+
+```text
+"I'd use Active-Passive failover. If the primary goes down, we buffer write requests
+in a Kafka queue while a replica is promoted. Once it is online (typically 30-60
+seconds) we drain the queue into the new primary so no user data is lost."
+```
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Thread pool exhaustion | All requests hang, CPU idle | No timeout or breaker on slow dependency | Timeouts, circuit breaker, bulkheads |
+| Breaker flapping | Alternating open/closed | Probe too eager or threshold too low | Longer reset window, require several probe successes |
+| Cache stampede | DB CPU spikes on expiry | Synchronized TTL, no single-flight | Mutex or single-flight, TTL jitter, serve stale while revalidating |
+| Failover data loss | Recent writes missing after promotion | Async replication lag | Semi-sync replication, or buffer writes durably |
+| Split brain | Two primaries accept writes | No fencing during failover | Quorum-based election, fencing tokens; see [consensus](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md) |
+| Double charge | Duplicate debits | Retry without idempotency key | Key per intent, dedup table at the processor or your side |
+
+What breaks first in practice: the stampede and the slow dependency, because they need no outage, only a popular key or a latency spike. Failover logic usually fails at the edges (untested promotion, split brain), so say that you test it.
+
+## 6. Interview Angles
+
+**[Easy] What are the three states of a circuit breaker?**
+Closed (normal), open (reject immediately after N failures), half-open (let a probe through after a timeout; success closes, failure reopens).
+**Cross-questions to expect:** What do you return while open? How do you pick N and the timeout?
+**Trap:** Describing it as a retry mechanism; it does the opposite.
+
+**[Medium] A viral key expires and the database melts. Fix it.**
+Single-flight or mutex on miss, TTL jitter, and optionally serve stale while one request refreshes. Prefer refreshing before expiry for known-hot keys.
+**Cross-questions to expect:** What if the lock holder crashes? What about a hot key on one Redis node?
+**Trap:** Forgetting a lock TTL, which deadlocks refills when the holder dies.
+
+**[Hard] The primary dies. Walk through detection to recovery and say what data is at risk.**
+Health-check detection (about 5 s), stop or buffer writes, promote the most caught-up replica with a fencing mechanism so the old primary cannot return as a second writer, repoint clients, replay buffered writes. Data at risk is the replication lag window under async replication; semi-sync shrinks it to zero at the cost of write latency.
+**Cross-questions to expect:** How do you avoid split brain? How do you choose which replica? What is your RPO and RTO?
+**Trap:** Claiming "no data lost" without naming the replication mode.
+
+## 7. Takeaways & Connections
+
+- Answer every failure question as detect, contain, recover, and state data impact.
+- Breaker protects callers; degradation protects the business; single-flight protects the database; idempotency protects money.
+- "No data lost" is a claim about replication mode, not about failover.
+- Related: [Interview Anti-Patterns](./01-interview-anti-patterns.md), [Saga](../../09-patterns/01-data-consistency/03-saga-pattern.md), [Outbox](../../09-patterns/01-data-consistency/01-outbox-pattern.md), [payment system HLD](../../05-hld-problems/03-hard/payment-system.md), [SDE-3 rapid-recall bank](../04-practice-and-prep/05-sde3-rapid-recall-bank.md).

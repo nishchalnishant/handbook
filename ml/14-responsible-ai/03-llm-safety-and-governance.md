@@ -5,8 +5,12 @@ subtopic: Jailbreaks, Red-Teaming, and Frontier Governance
 status: unread
 tags: [llm-safety, jailbreak, prompt-injection, reward-hacking, red-teaming, governance, eu-ai-act, responsible-ai]
 prerequisites: [rlhf, transformers, model-evaluation]
+difficulty: "intermediate"
 ---
+
 # LLM Safety and Governance
+
+## 1. The Problem & Intuition
 
 **The problem**: a classifier fails in ways you can enumerate — wrong class, calibration drift on
 a subgroup. An LLM product fails in ways an adversary *designs*, using the same channel a
@@ -17,7 +21,7 @@ that fact.
 > **Scope note.** This is the *responsible-ai lens* on LLM safety — how to reason about it,
 > evaluate it, and govern it. The attack taxonomy, prompt-injection code patterns, sycophancy
 > benchmarks, and reward-hacking mechanics have a code-level treatment in
-> [`../16-interview-prep/llm-interview-notes/18-production-alignment-failures.md`](../16-interview-prep/llm-interview-notes/18-production-alignment-failures.md);
+> [`../16-interview-prep/llm-interview-notes/18-production-alignment-failures.md`](../16-interview-prep/llm-interview-notes/README.md);
 > the RLHF/PPO math is in
 > [`../09-reinforcement-learning/04-policy-gradient-methods.md`](../09-reinforcement-learning/04-policy-gradient-methods.md).
 > This file doesn't repeat either — it adds the production-hardness argument, eval methodology,
@@ -25,7 +29,8 @@ that fact.
 
 ---
 
-## 1. Direct vs. indirect prompt injection
+## 2. First-Principles Mechanics
+
 
 ### What the interviewer is actually testing
 
@@ -79,7 +84,6 @@ regress against phrasing the red team didn't try. Say this explicitly when asked
 
 ---
 
-## 2. Reward hacking and specification gaming — the responsible-ai framing
 
 ### What the interviewer is actually testing
 
@@ -115,7 +119,6 @@ non-evidential pushback specifically — methodology is in the linked file.
 
 ---
 
-## 3. Refusal calibration: over-refusal vs. under-refusal
 
 ### What the interviewer is actually testing
 
@@ -161,7 +164,6 @@ learns "this topic," not "this topic when actually harmful."
 
 ---
 
-## 4. Red-teaming methodology
 
 ### What the interviewer is actually testing
 
@@ -212,7 +214,6 @@ material changes, not a launch gate cleared once.
 
 ---
 
-## 5. Governance: documentation, scaling policies, and regulation
 
 ### What the interviewer is actually testing
 
@@ -262,7 +263,33 @@ scoping-phase question.
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+A score threshold of $0.5$ on a group with base rate $0.2$ and a group with base rate $0.5$ yields different false-positive rates even when the score distributions match within each class. Equalized odds asks both groups for the same FPR and FNR. One threshold cannot hit both rates when base rates differ.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import math
+
+def log_loss(y: int, p: float) -> float:
+    p = min(max(p, 1e-8), 1 - 1e-8)
+    return -(y * math.log(p) + (1 - y) * math.log(1 - p))
+
+print(round(log_loss(1, 0.8), 4))
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
 
 ### Q: Design a defense against prompt injection for an agent that reads and can send email. [Hard]
 
@@ -329,10 +356,12 @@ launch-date conflict of interest) is the substantive point; trust is a downstrea
 
 ---
 
-## Connections
+## 7. Takeaways & Connections
+
+### Connections
 
 - [`../09-reinforcement-learning/04-policy-gradient-methods.md`](../09-reinforcement-learning/04-policy-gradient-methods.md) — RLHF/PPO mechanics, the KL guard rail, and the reward-overoptimization inverted-U that §2 builds on
-- [`../16-interview-prep/llm-interview-notes/18-production-alignment-failures.md`](../16-interview-prep/llm-interview-notes/18-production-alignment-failures.md) — jailbreak taxonomy, prompt-injection code patterns, sycophancy eval harness, specification-gaming case studies §1–2 reference rather than repeat
+- [`../16-interview-prep/llm-interview-notes/18-production-alignment-failures.md`](../16-interview-prep/llm-interview-notes/README.md) — jailbreak taxonomy, prompt-injection code patterns, sycophancy eval harness, specification-gaming case studies §1–2 reference rather than repeat
 - [`01-privacy-and-fairness.md`](01-privacy-and-fairness.md) §7 — the precision/recall-shaped reasoning behind reporting refusal calibration as a paired metric
 - [`02-adversarial-robustness.md`](02-adversarial-robustness.md) — evasion attacks against a deployed model in general; this file is the LLM-specific, natural-language-channel case
-- [`../16-interview-prep/llm-interview-notes/10-ai-safety-ethics-and-responsible-ai-what.md`](../16-interview-prep/llm-interview-notes/10-ai-safety-ethics-and-responsible-ai-what.md) — hallucination and broader AI-safety Q&A coverage
+- [`../16-interview-prep/llm-interview-notes/10-ai-safety-ethics-and-responsible-ai-what.md`](../16-interview-prep/llm-interview-notes/README.md) — hallucination and broader AI-safety Q&A coverage

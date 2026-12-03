@@ -4,12 +4,19 @@ topic: Components
 subtopic: Optimisers
 status: unread
 tags: [deeplearning, ml, components-optimisers]
+difficulty: "intermediate"
 ---
+
 # Optimisers
 
+## 1. The Problem & Intuition
+The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
+
 ---
 
-## Gradient Descent
+## 2. First-Principles Mechanics
+
+### Gradient Descent
 
 **The problem**: you have a loss $L(\theta)$ and you want to find weights $\theta$ that minimize it. The loss surface is a high-dimensional landscape and you cannot enumerate all possible weight settings. You need a systematic way to move downhill.
 
@@ -30,7 +37,7 @@ $\eta$ is the learning rate — how far to step in the gradient direction each u
 
 ---
 
-## SGD with Momentum
+### SGD with Momentum
 
 **The problem**: plain SGD oscillates in directions where the loss surface has high curvature (e.g., ravines) and moves slowly in consistent directions. The gradient at each step is dominated by local noise.
 
@@ -52,7 +59,7 @@ $$v_t = \beta v_{t-1} + \eta \nabla_\theta L(\theta - \beta v_{t-1})$$
 
 ---
 
-## Adam
+### Adam
 
 **The problem**: SGD with momentum uses one global learning rate $\eta$ for all parameters. Some parameters have sparse gradients (they rarely receive non-zero gradient — e.g., word embeddings for rare words). A global learning rate is simultaneously too large for frequently updated parameters and too small for rarely updated ones.
 
@@ -80,7 +87,7 @@ Default hyperparameters: $\beta_1 = 0.9$, $\beta_2 = 0.999$, $\epsilon = 10^{-8}
 
 ---
 
-## AdamW
+### AdamW
 
 **The problem**: Adam's weight decay is implemented by adding $\lambda w$ to the gradient before the adaptive scaling. This means the regularization is not applied uniformly — parameters with large gradients get less effective regularization because their denominator $\sqrt{\hat{v}}$ is large. The coupling between weight decay and gradient scaling is unintended.
 
@@ -98,7 +105,7 @@ Always use AdamW over Adam for modern deep learning. The decoupled weight decay 
 
 ---
 
-## RMSprop
+### RMSprop
 
 **The problem**: Adam requires storing two moment vectors. For some applications (RL, online learning), you want the adaptive learning rate behavior with simpler mechanics and faster updates.
 
@@ -116,7 +123,7 @@ Typical $\rho = 0.99$.
 
 ---
 
-## Lion
+### Lion
 
 **The problem**: Adam stores two moment vectors (first and second moment). For very large models, this doubles or triples the optimizer memory footprint relative to the model parameters themselves. A 70B parameter model at BF16 is ~140GB; Adam optimizer states add another ~280GB. Training requires hundreds of GB of GPU memory just for the optimizer.
 
@@ -134,7 +141,7 @@ The update direction is a sign — either $+\eta$ or $-\eta$ per parameter. Weig
 
 ---
 
-## When SGD Still Wins
+### When SGD Still Wins
 
 **The problem**: Adam converges faster and requires less learning rate tuning. Why use anything else?
 
@@ -146,7 +153,7 @@ Rule: AdamW for Transformers and NLP — always. For CNNs on vision, benchmark A
 
 ---
 
-## Learning Rate Scheduling
+### Learning Rate Scheduling
 
 **The problem**: the right learning rate at the start of training is different from the right learning rate at the end. Early in training, large steps help escape bad initializations. Late in training, large steps cause oscillation around the minimum.
 
@@ -166,22 +173,15 @@ Avoids the sharp transitions of step decay while achieving low final learning ra
 
 ### Warmup + Cosine Decay (LLM standard)
 
-```python
-def get_lr(step, warmup_steps, max_steps, max_lr, min_lr):
-    if step < warmup_steps:
-        return max_lr * step / warmup_steps       # linear ramp-up
-    if step > max_steps:
-        return min_lr
-    decay_ratio = (step - warmup_steps) / (max_steps - warmup_steps)
-    coeff = 0.5 * (1.0 + math.cos(math.pi * decay_ratio))
-    return min_lr + coeff * (max_lr - min_lr)     # cosine decay
-```
+
+The runnable pattern is in section 4.
+
 
 **What breaks**: the warmup duration matters. Too short and the early noise problem persists. Too long and training is slow to get started. Typical warmup: 1–5% of total training steps for LLMs.
 
 ---
 
-## Gradient Clipping
+### Gradient Clipping
 
 **The problem**: in deep networks or recurrent networks, gradients can grow exponentially large due to the chain rule — multiplying many Jacobians can produce values that overflow numerical precision or cause catastrophically large weight updates.
 
@@ -201,7 +201,6 @@ torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
 
 ---
 
-## Additional Learning Rate Schedules
 
 ### Step Decay
 
@@ -276,7 +275,7 @@ scheduler.step(val_loss)
 
 ---
 
-## Gradient Accumulation
+### Gradient Accumulation
 
 **The problem**: training large models with large effective batch sizes requires large GPU memory. An LLM training run might need a global batch size of 2048 or more for stable optimization, but fitting 2048 sequences at once in GPU memory is impossible.
 
@@ -314,7 +313,7 @@ for step, (inputs, labels) in enumerate(dataloader):
 
 ---
 
-## Mixed Precision Training (AMP)
+### Mixed Precision Training (AMP)
 
 **The problem**: full float32 training is memory-inefficient and slow. A 7B model at fp32 requires 28GB just for weights, plus 84GB for Adam optimizer states — 112GB total before accounting for activations or gradients. Modern GPU hardware (Ampere, Hopper) has specialized tensor cores that run fp16/bf16 matrix multiplications 2–4× faster than fp32.
 
@@ -381,7 +380,7 @@ bf16 has the same exponent range as fp32, so gradient overflow is not a concern 
 
 ---
 
-## Optimiser Comparison
+### Optimiser Comparison
 
 | Optimiser | Adaptive LR | Momentum | Memory | Best for |
 | :--- | :--- | :--- | :--- | :--- |
@@ -393,7 +392,34 @@ bf16 has the same exponent range as fp32, so gradient overflow is not a concern 
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+Take the smallest numeric case named in the mechanics and evaluate one step by hand before trusting a library call. The formulas above are the ones to plug in. If a symbol is a probability, keep it inside $(0, 1)$ and clip only at $10^{-8}$ when a log is required.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+def get_lr(step, warmup_steps, max_steps, max_lr, min_lr):
+    if step < warmup_steps:
+        return max_lr * step / warmup_steps       # linear ramp-up
+    if step > max_steps:
+        return min_lr
+    decay_ratio = (step - warmup_steps) / (max_steps - warmup_steps)
+    coeff = 0.5 * (1.0 + math.cos(math.pi * decay_ratio))
+    return min_lr + coeff * (max_lr - min_lr)     # cosine decay
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
 
 ### Q: Derive the Adam update rule from first principles and explain why it outperforms SGD with momentum. [Medium]
 
@@ -431,3 +457,12 @@ A: SGD with momentum can generalize better than Adam on some tasks — this is t
 - *"When would you actually reach for SGD today?"* → Fine-tuning a convolutional vision model where the reference recipe uses it, or memory-bound training where losing the second-moment state buys you a larger batch. Not as a default for anything transformer-shaped.
 
 **Trap:** Framing this as "SGD generalizes better, Adam converges faster" and leaving it there. That summary is true on ResNet-style benchmarks and misleading everywhere else — the interviewer is usually probing whether you know the regime boundary.
+
+## 7. Takeaways & Connections
+
+- Optimisers is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `05-deep-learning-core/06-optimisers.md`.

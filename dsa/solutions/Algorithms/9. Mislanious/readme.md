@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Miscellaneous Algorithms Overview"
+subtopic: "Algorithms/9. Mislanious"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Miscellaneous Algorithms Overview
 
 A collection of algorithms that don't fit perfectly into other categories or combine multiple concepts.

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Jobs And Cronjobs"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 15 — Jobs and CronJobs
 
 ## 1. Learning Objectives

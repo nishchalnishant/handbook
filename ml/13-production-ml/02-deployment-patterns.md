@@ -4,26 +4,19 @@ topic: Deployment Patterns
 subtopic: ""
 status: unread
 tags: [productionml, ml, deployment-patterns]
+difficulty: "intermediate"
 ---
+
 # Deployment Patterns
 
----
-
-## Table of Contents
-
-1. [Deployment Strategies](#deployment-strategies)
-2. [Latency Optimization](#latency-optimization)
-3. [Feature Store Design](#feature-store-design)
-4. [Model Serving Infrastructure](#model-serving-infrastructure)
-5. [Online vs Offline Learning](#online-vs-offline-learning)
-6. [Training-Serving Skew](#training-serving-skew)
-7. [Rollback and Versioning](#rollback-and-versioning)
-8. [Multi-Model and Ensemble Serving](#multi-model-and-ensemble-serving)
-9. [Key Interview Points](#key-interview-points)
+## 1. The Problem & Intuition
+The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
 
 ---
 
-## Deployment Strategies
+## 2. First-Principles Mechanics
+
+### Deployment Strategies
 
 **The problem**: you trained a model that beats the benchmark offline. Now you need to put it in production without taking the service down, without gambling on a broken model serving all your users at once, and without losing the ability to recover if something goes wrong. These three constraints — availability, risk, recovery — are always in tension.
 
@@ -39,12 +32,9 @@ tags: [productionml, ml, deployment-patterns]
 
 **The mechanics**: Blue serves 100% of traffic. Deploy to Green. Run smoke tests against Green with zero user impact. When confident, flip the load balancer to Green in a single atomic operation. Blue stays idle for immediate rollback.
 
-```python
-def route_request(environment: str) -> str:
-    """Load balancer reads this; change 'active' to flip environments."""
-    config = load_routing_config()
-    return config["active_environment"]  # "blue" or "green"
-```
+
+The runnable pattern is in section 4.
+
 
 **What breaks**: cost doubles — two full environments run simultaneously. State synchronization is hard: feature stores, model registries, and caches must be consistent across both environments. Works poorly for stateful streaming pipelines where session state is tied to a specific instance.
 
@@ -130,7 +120,7 @@ def ab_test_significance(
 
 ---
 
-## Latency Optimization
+### Latency Optimization
 
 **The problem**: your model achieves the accuracy you need in development, but in production the p99 latency is 800ms and users are abandoning requests. Serving cost is also unsustainable at scale.
 
@@ -263,7 +253,7 @@ torch.onnx.export(model, dummy_input, "model.onnx", opset_version=13)
 
 ---
 
-## Feature Store Design
+### Feature Store Design
 
 **The problem**: you have 15 features for your recommendation model. Three teams compute overlapping versions of the same features using slightly different logic. Feature computation at inference time takes 150ms because it joins three tables live. In your training pipeline, you accidentally used features computed with future data — the model looked great offline but failed in production because those features are not available at prediction time.
 
@@ -322,7 +312,7 @@ features = store.get_online_features(
 
 ---
 
-## Model Serving Infrastructure
+### Model Serving Infrastructure
 
 **The problem**: you have a model artifact. You need it to handle 10,000 requests per second with < 50ms p99 latency, roll out new versions without downtime, serve multiple models efficiently on shared GPU hardware, and give you visibility when something degrades.
 
@@ -393,7 +383,7 @@ spec:
 
 ---
 
-## Online vs Offline Learning
+### Online vs Offline Learning
 
 **The problem**: your fraud detection model was trained on last quarter's transaction data. Fraudsters adapt — within three months, new fraud patterns that were not in the training data account for 40% of losses. Retraining from scratch monthly is expensive and slow.
 
@@ -468,7 +458,7 @@ Detection methods:
 
 ---
 
-## Training-Serving Skew
+### Training-Serving Skew
 
 **The problem**: your model achieves 94% accuracy in offline evaluation. In production it is 82%. Nobody changed the model. The degradation is real, silent, and grows over time.
 
@@ -550,7 +540,7 @@ prediction = loaded_pipeline.predict(raw_features)
 
 ---
 
-## Rollback and Versioning
+### Rollback and Versioning
 
 **The problem**: you deployed a new model. Three hours later the business conversion rate dropped 8%. You need to roll back to the previous version immediately, without losing the ability to investigate what went wrong.
 
@@ -605,7 +595,7 @@ def should_rollback(
 
 ---
 
-## Multi-Model and Ensemble Serving
+### Multi-Model and Ensemble Serving
 
 **The problem**: a single model cannot serve all use cases optimally. High-value users need a sophisticated (slow) model; the majority of requests can be handled by a fast cheap model. Or you want to combine multiple models for better accuracy, but you need this to be manageable in production.
 
@@ -687,7 +677,30 @@ def serve_prediction(user_id: str, features: dict) -> dict:
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+Take the smallest numeric case named in the mechanics and evaluate one step by hand before trusting a library call. The formulas above are the ones to plug in. If a symbol is a probability, keep it inside $(0, 1)$ and clip only at $10^{-8}$ when a log is required.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+def route_request(environment: str) -> str:
+    """Load balancer reads this; change 'active' to flip environments."""
+    config = load_routing_config()
+    return config["active_environment"]  # "blue" or "green"
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
 
 ### Q1: When would you use Shadow Mode vs Canary vs Blue/Green deployment? [Medium]
 
@@ -733,7 +746,7 @@ First, **rollback immediately** to the previous stable version. Do not debug whi
 
 **Trap:** Leaving the broken model in production while you run SQL queries to figure out what's wrong. Roll back first, ask questions later.
 
-## Flashcards
+### Flashcards
 
 **Which serving framework gives dynamic batching + concurrent multi-model execution on GPU?** #flashcard
 Triton Inference Server
@@ -749,3 +762,12 @@ Tracks error rate and standard deviation; alerts when error exceeds baseline + t
 
 **Page-Hinkley test?** #flashcard
 Sequential test that triggers when cumulative deviation exceeds a threshold.
+
+## 7. Takeaways & Connections
+
+- Deployment Patterns is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `13-production-ml/02-deployment-patterns.md`.

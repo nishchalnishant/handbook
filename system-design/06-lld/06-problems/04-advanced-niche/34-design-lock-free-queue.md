@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "lock-free-queue", "cas", "aba-problem", "michael-scott-queue"]
+status: "unread"
+---
+
+# Design Lock-Free Queue
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -15,13 +24,6 @@
 >
 > **Key takeaway:** You are not expected to invent this algorithm in an interview. You are expected to know *how* CAS works, what the ABA problem is, and how `AtomicStampedReference` solves it.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, lock-free-queue, cas, aba-problem, michael-scott-queue]
----
-# Design Lock-Free Queue
 
 > **Difficulty**: Hard
 > **Asked at**: Amazon, Jane Street, Two Sigma

@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "readme"
+subtopic: "Algorithms"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 Algorithms Section
 
 Welcome to the Algorithms section of the DSA Problems Collection! This part of the repository focuses on fundamental and advanced algorithms with clear explanations, code implementations, and a diverse set of problems to sharpen your algorithmic thinking.

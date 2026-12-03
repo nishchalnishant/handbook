@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Git and Version Control"
+subtopic: "Interview"
+status: unread
+---
 # Git and Version Control — Interview Prep
 
 ---

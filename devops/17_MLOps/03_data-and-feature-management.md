@@ -1,88 +1,126 @@
-# 03 — Data aur Feature Management 📦
+---
+module: "17 — MLOps"
+topic: "Data and Feature Management"
+subtopic: "DVC/Iceberg data versioning, offline vs online feature stores, training-serving skew, point-in-time joins, label leakage"
+prerequisites: ["02_ml-lifecycle-and-artifacts.md"]
+difficulty: "intermediate"
+tags: ["mlops", "dvc", "feature-store", "feast", "training-serving-skew", "label-leakage"]
+status: "unread"
+---
 
-Files 01–02 assume hain. Is file ka goal: data versioning, feature stores, aur woh do bugs samajhna jo sabse zyada silent ML production failures cause karte hain — training-serving skew aur label leakage.
+# 03 — Data and Feature Management
 
-## DVC se data versioning
+Nearly every mysterious production ML failure — models that hit `99%` AUC in validation and collapse to random guessing in production — traces back to one layer: how datasets are versioned and how features are computed between training and serving.
 
-**Problem pehle samjho:** Git chhoti text files ke liye bana hai. Training dataset gigabytes ya terabytes ka ho sakta hai. Woh Git mein commit nahi kar sakta.
+```mermaid
+flowchart LR
+    RAW["Raw Event Stream / Warehouse"] --> PREP["Single Feature Definition (Feast / Spark / SQL)"]
+    PREP -->|"batch backfill"| OFF["Offline Store (S3 Parquet / BigQuery)"]
+    PREP -->|"streaming / scheduled sync"| ON["Online Store (Redis / DynamoDB, <10 ms)"]
+    OFF -->|"point-in-time join"| TRAIN["Training Job"]
+    ON -->|"low-latency entity lookup"| SERVE["Online Inference API"]
+```
 
-**Solution: DVC (Data Version Control).** Yeh Git jaisa kaam karta hai, bas data ke liye:
+## 1. The Problem & Intuition
+
+Two real production catastrophes explain why specialized data and feature infrastructure exists:
+
+1. **You cannot put a 400 GB Parquet dataset in Git**, yet without immutable data pointers you cannot know what trained yesterday's model.
+2. **Duplicate feature code drifts silently:** A data scientist computes `avg_order_30d` in pandas (`inclusive` window, UTC midnight truncation, NaNs filled with median) while a backend Java service reimplements it in SQL/Java (`sliding 720h`, local timezone, NaNs dropped). Neither service throws an error, yet the model receives systematically skewed numbers in production.
+
+## 2. First-Principles Mechanics
+
+### Data Versioning: DVC vs. Lakehouse Table Snapshots
+
+- **DVC (Data Version Control):** Stores lightweight `.dvc` hash pointers inside Git while pushing multi-GB blobs to S3/GCS/Azure Blob. `git checkout <sha> && dvc pull` reconstructs the exact workspace dataset. Ideal for file/image datasets and mid-sized tabular files.
+- **Delta Lake / Apache Iceberg:** Cloud-native transaction logs directly on object storage supporting ACID commits and **time-travel queries** (`VERSION AS OF 42`), eliminating pointer files when data already lives in analytical warehouses/lakehouses.
+
+### Feature Store Dual-Storage Architecture
+
+A feature store (e.g., **Feast**, **Tecton**) separates **definition** (written once) from **storage engines** optimized for radically different I/O patterns:
+
+| Store Tier | Storage Engine Examples | Access Pattern | Latency Target | Primary Consumer |
+|---|---|---|---|---|
+| **Offline Store** | S3 Parquet, BigQuery, Snowflake | Full column scans over millions of historical rows | Minutes | Model training & batch scoring |
+| **Online Store** | Redis, DynamoDB, Cloud Bigtable | Single-entity key lookup (`customer_id=8412`) | `<10 ms` p99 | Real-time inference microservices |
+
+### Training-Serving Skew, Point-in-Time Joins, and Label Leakage
+
+- **Training-Serving Skew:** Any divergence between feature distributions/transformations seen at training time versus live inference. Causes include reimplementing feature math in two languages, stale online-store materialization jobs, or timezone/null-handling mismatches.
+- **Label Leakage:** When a training feature carries future knowledge unavailable when the real prediction occurs (e.g., training loan approval with `loan_disbursement_date`, which is `NULL` on every unapproved live application).
+- **Point-in-Time Join (Time-Travel Correctness):** When assembling training rows for an event at timestamp $t_i$, the join must strictly look up feature values as of $t \le t_i$ — never today's cumulative aggregates. Feast executes point-in-time joins natively to block future leakage.
+
+## 3. Worked Numerical / Trace Example
+
+Trace a subtle **point-in-time leakage bug** for customer `C-902`:
+- `2026-01-10`: Customer places transaction `T1` (`amount = $120`). Prior chargeback count as of `2026-01-10` = **`0`**. Label later recorded on `2026-01-25`: `fraud = 1`.
+- `2026-03-01`: Offline pipeline builds a training table via naive `SELECT t.*, c.total_chargebacks FROM transactions t JOIN customers c ON t.cust_id = c.cust_id`. Because `customers.total_chargebacks` is now **`1`** (from `T1` itself!), the training row for `T1` carries `total_chargebacks = 1`.
+- **Result:** The model learns `"total_chargebacks >= 1 => fraud"`, scoring `0.99` offline validation accuracy. When a new fraudster submits `T_new` live on `2026-03-02`, their `total_chargebacks` in Redis is **`0`** — so the model passes the fraudster with probability `0.02`. Replacing that naive join with `ASOF / point-in-time join (c.updated_at <= t.created_at)` immediately exposes the mistake before training even finishes.
+
+## 4. Minimal Code / Config Pattern
+
+Defining a reproducible FeatureView in Feast so one SQL/Parquet source feeds both offline training retrieval and low-latency online inference (`ast.parse`-clean conceptually; check Feast config structure):
+
+```python
+from datetime import timedelta
+from feast import Entity, FeatureView, Field, FileSource
+from feast.types import Float32, Int64
+
+customer = Entity(name="customer", join_keys=["customer_id"])
+
+# Historical batch source; shared schema materialized into online Redis
+tx_stats_source = FileSource(
+    name="customer_tx_stats",
+    path="s3://ml-features/customer_tx_stats.parquet",
+    timestamp_field="event_timestamp",
+)
+
+customer_stats_fv = FeatureView(
+    name="customer_30d_stats",
+    entities=[customer],
+    ttl=timedelta(days=30),
+    schema=[
+        Field(name="tickets_30d", dtype=Int64),
+        Field(name="avg_spend_30d", dtype=Float32),
+    ],
+    online=True,
+    source=tx_stats_source,
+)
+```
+
+DVC workflow CLI:
 
 ```bash
-dvc add data/training_set.csv     # ek chhoti .dvc pointer file banata hai (symlink jaisi)
-git add data/training_set.csv.dvc  # tu POINTER commit karta hai Git mein, data nahi
-dvc push                           # actual data S3/GCS/Azure Blob pe upload hota hai
+dvc add data/training_set.parquet
+git add data/training_set.parquet.dvc .gitignore
+git commit -m "Pin immutable snapshot of Q1 training dataset"
+dvc push
 ```
 
-Baad mein, koi bhi kar sakta hai:
+## 5. Failure Modes, Edge Cases & Reality
 
-```bash
-git checkout <commit>   # us commit ka code AUR pointer file milta hai
-dvc pull                 # jo data woh pointer refer karta hai, wo download hota hai
-```
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Materialization lag** | Model reacts hours late to fresh user activity | Scheduled batch sync into Redis lags behind live events | Move hot features to streaming ingestion or alert on materialization freshness SLO |
+| **NaN vs zero coercion skew** | Systematic bias toward one prediction class in prod | Pandas `fillna(-1)` during training vs protobuf `0` default at serving | Enforce shared transformer / Feast spec + schema contract tests |
+| **Broken `.dvc` remote sync** | CI fails with `missing cache files` on checkout | Engineer committed `.dvc` pointer without running `dvc push` | Gate PR merge in CI on `dvc status -r origin` verification |
+| **Lookahead aggregate join** | Suspiciously high offline AUC (`>0.98`) followed by prod flop | Non-temporal SQL join pulls future entity state | Mandatory `event_timestamp` column + point-in-time `get_historical_features()` |
 
-DevOps analogy: yeh bilkul waisa hai jaise bade binaries ko artifact repository (Artifactory, S3) mein rakhna aur sirf manifest/checksum Git mein commit karna — same pattern jo tu bade Docker layers ya build caches ke liye use karta hai, bas ab datasets ke liye.
+*What breaks first in practice:* Freshness lag between the offline feature backfill and online store materialization — an online pipeline stops syncing silently over a weekend, feeding 72-hour-old counters to fraud or recommendation endpoints.
 
-Bade scale pe DVC ka alternative: **Delta Lake** ya **Apache Iceberg** — S3/GCS ke upar table formats jo *time travel* support karte hain (table ko query karo jaise woh kisi specific past timestamp pe dikhti thi). Isse separate pointer-file system ke bina hi dataset versioning mil jaati hai.
+## 6. Interview Angles
 
-## Feature store hai kya, aur exist kyun karta hai?
+- **[Easy]** Why do teams use DVC instead of Git LFS or committing datasets straight into Git?
+  - *Answer:* Git hashes full blobs into `.git/objects/`, bloating clones forever even after deletion. DVC decouples lightweight content-addressed `.dvc` pointers in Git from bulk storage in existing cloud buckets (S3/GCS/Azure) and integrates cleanly with pipeline DAG caching.
+- **[Medium]** Why does a Feature Store maintain both an offline store and an online store instead of one database?
+  - *Answer:* Training reads billions of historical rows sequentially across entities (columnar Parquet/BigQuery throughput), whereas real-time serving looks up one entity's latest feature vector in `<10 ms` (key-value Redis/DynamoDB). Trying to do analytical backfills on Redis or 5 ms point queries on BigQuery breaks cost or latency budgets.
+- **[Hard]** A churn model's validation ROC-AUC jumped from `0.81` to `0.97` after adding one new column `account_status_updated_at`. Walk through what happened and how to prevent it platform-wide.
+  - *Answer:* Classic **label leakage**: `account_status_updated_at` only updates when an account closes/churns, leaking future target information into historical training rows. Fix by inspecting permutation importance + temporal correlations, enforcing point-in-time joins (`feature_ts < prediction_ts`), and blocking PRs that join un-timestamped mutable dimension tables.
+- **Cross-questions to expect:** How do you detect online feature freshness SLO violations? How would you handle a feature (`rolling 5-minute click count`) that must update faster than hourly Spark batches?
+- **Trap:** Assuming a Feature Store automatically eliminates training-serving skew when raw events are still transformed differently in a serving microservice before calling `get_online_features()`.
 
-File 01 se yaad karo: **feature** ek input column hai jo model use karta hai (e.g., `num_support_tickets`). Ab first principles se socho: **agar 5 alag teams ko ek hi feature chahiye ("last 30 days ka average order value"), aur har team apna khud ka code likh le, toh kya hoga?** Do problems: duplicate compute waste hoga, aur zyada bura — **dono implementations ke values thode alag-alag aa sakte hain** subtle bugs ki wajah se.
+## 7. Takeaways & Connections
 
-Ek **feature store** ek centralized system hai jo feature ko ek baar compute karta hai aur har model ko serve karta hai jise woh chahiye. Iske do halves hain:
-
-- **Offline store** — bada, sasta, slow-to-query storage (S3, BigQuery, Parquet files) jisme poora historical feature data hota hai. **Training** ke time use hota hai, jahan lakhon rows ek saath chahiye aur millisecond latency ki fikar nahi.
-- **Online store** — chhota, fast, low-latency key-value storage (Redis, DynamoDB) jisme sirf *current* feature value hota hai har entity ke liye (e.g., har customer). **Inference** ke time use hota hai, jahan ek customer ka feature <10ms mein chahiye.
-
-```
-                     ┌─────────────────────┐
-   raw data  ──────▶ │  feature pipeline    │  (feature ko EK BAAR compute karta hai)
-                     └──────────┬──────────┘
-                                │
-              ┌─────────────────┴─────────────────┐
-              ▼                                     ▼
-     OFFLINE STORE (S3/BigQuery)           ONLINE STORE (Redis/DynamoDB)
-     use karta hai: TRAINING                use karta hai: INFERENCE (real-time)
-     lakhon rows, batch reads               ek entity, <10ms reads
-```
-
-Popular tools: **Feast** (open source), **Tecton** (managed).
-
-DevOps analogy: feature store bilkul caching layer (DB ke aage Redis) plus shared library jaisa hai — exist isliye karta hai taaki har consumer *same, correct* value padhe, na ki paanch teams same computation ko subtle bugs ke saath reimplement karein.
-
-## Training-serving skew (ML ka #1 silent bug)
-
-**Training-serving skew** tab hota hai jab training time pe compute hua feature value, inference time pe compute hue feature value se match nahi karta — jabki dono "same feature" maane jaate hain. Model ek distribution pe train hua tha, ab use dusra distribution feed ho raha hai — woh bina kisi error, crash, ya alert ke bas galat predictions dega. Yehi sabse dangerous hai — **kuch bhi crash nahi hota, sab kuch "healthy" dikhta hai.**
-
-Common causes:
-
-- Do alag code paths same feature compute karte hain — ek Python training script mein, ek Java serving service mein — aur time ke saath drift ho jaate hain.
-- Feature ek aggregate use karta hai (e.g., "last 30 days ka average") jo batch job mein easy hai lekin real-time mein correctly compute karna mushkil — toh online version ek rough approximation ban jaata hai.
-- Online store mein stale data hai kyunki use refresh karne wala pipeline (materialization) delayed ya broken hai.
-
-**Fix:** har feature ko ek hi feature store code path se compute karo, jo training aur serving dono use karein. Yehi poora reason hai feature stores exist karne ka — "central storage" ke liye nahi, is bug class ko root se khatam karne ke liye.
-
-DevOps analogy: yeh "works on my machine" ka ML version hai, jo dev aur prod ke alag config ki wajah se hota hai — bas yahan silent hai, kyunki koi error nahi aata, sirf gradually predictions kharab hoti jaati hain.
-
-## Point-in-time joins
-
-Training dataset banate waqt, sirf woh feature values use karni chahiye **jo historical prediction ke moment pe exist karti thi**, feature ki current value nahi. Warna future ka information training mein leak ho jaata hai (label leakage, neeche dekho).
-
-Example: tu 6 mahine purane transactions pe fraud model train kar raha hai. Agar tu customer ka *current* "total lifetime fraud flags" count join karta hai (jisme us transaction ke *baad* discover hua fraud bhi included hai), model cheat kar raha hai — woh answer dekh raha hai. Point-in-time join yeh ensure karta hai ki feature value *us historical timestamp* pe jaisi thi waisi join ho, aaj wali nahi. Feast jaise feature stores yeh automatically handle karte hain — haath se karna bahut easy hai galat karna.
-
-## Label leakage
-
-**Label leakage** tab hoti hai jab koi feature accidentally aisi information contain kare jo label se derive hui ho (ya highly correlated ho) — information jo real world mein prediction time pe actually available hi nahi hoti.
-
-Example: insurance claim approve hoga ya nahi predict kar rahe ho, aur ek feature `claim_approval_timestamp` hai (sirf tab populate hota hai jab claim *approve* ho chuka ho). Model ek "perfect" shortcut seekh leta hai jo real world mein exist hi nahi karta, validation mein zabardast accuracy deta hai, phir production mein completely fail ho jaata hai kyunki naye, unapproved claims ke liye woh field empty hai.
-
-**Prevention:** strict temporal ordering enforce karo — feature sirf us data se banna chahiye jo genuinely prediction se *pehle* exist karta tha. Yeh bilkul waisi discipline hai jaise unit test mein aisa data assert nahi karte jo tere code ko abhi mila hi nahi.
-
-## Quick self-check ✅
-
-1. DVC konsa problem solve karta hai jo sirf Git nahi kar sakta?
-2. Feature store ke offline store aur online store mein kya farak hai, aur kaunsa training serve karta hai aur kaunsa inference?
-3. Training-serving skew apne shabdon mein define karo aur ek example do.
-4. Point-in-time join kya hai, aur usko skip karne se label leakage kaise hoti hai?
-
-**Next:** [`04_experiment-tracking-and-registry.md`](04_experiment-tracking-and-registry.md) — training runs kaise track hote hain, aur trained models "abhi-abhi trained" se "production ke liye approved" tak kaise pahunchte hain.
+- Pin data like code: use DVC pointers or Iceberg/Delta snapshots so any model build can be replayed identically.
+- Share one canonical feature computation path across **Offline Store** (batch training) and **Online Store** (sub-10 ms inference).
+- **Next:** Move to [04 — Experiment Tracking & Model Registry](04_experiment-tracking-and-registry.md) to track runs and promote artifacts safely.

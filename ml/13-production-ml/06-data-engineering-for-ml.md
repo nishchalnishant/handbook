@@ -4,14 +4,19 @@ topic: System Design
 subtopic: Data Engineering For Ml
 status: unread
 tags: [productionml, ml, system-design-data-engineering]
+difficulty: "intermediate"
 ---
+
 # Data Engineering for ML
+
+## 1. The Problem & Intuition
 
 > **TL;DR**: ML models are only as good as the data pipelines that feed them. Most ML failures in production are data failures — stale features, silent schema changes, train-serve skew from format mismatches, and runaway compute costs from unpartitioned scans. This doc covers the infrastructure layer between raw data and model inputs.
 
 ---
 
-## Data Pipeline Architecture
+## 2. First-Principles Mechanics
+
 
 ### Batch vs Streaming
 
@@ -29,37 +34,15 @@ Streaming     | <1 second     | Medium     | High       | Fraud velocity, live p
 
 **Batch pipeline design**:
 
-```python
-# Typical batch ML pipeline: source → transform → sink
-# Scheduled daily via Airflow / Prefect / Dagster
 
-from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, to_date, count, avg
+The runnable pattern is in section 4.
 
-spark = SparkSession.builder.appName("batch_feature_pipeline").getOrCreate()
-
-# Read partitioned raw data — partition pruning avoids full scans
-raw = spark.read.parquet("s3://data-lake/events/") \
-    .filter(col("event_date") >= "2024-01-01")
-
-# Transform
-features = raw.groupBy("user_id", "event_date").agg(
-    count("*").alias("event_count"),
-    avg("session_duration").alias("avg_session_s"),
-)
-
-# Write partitioned by date for efficient downstream reads
-features.write \
-    .partitionBy("event_date") \
-    .mode("overwrite") \
-    .parquet("s3://feature-store/user_daily_features/")
-```
 
 **Streaming pipeline design**:
 
-```python
-# Flink SQL: continuous feature computation from Kafka
-# Suitable for features with freshness SLA < 1 minute
+```sql
+-- Flink SQL: continuous feature computation from Kafka.
+-- Suitable for features with a freshness SLA under one minute.
 
 CREATE TABLE user_events (
     user_id STRING,
@@ -108,7 +91,6 @@ Kappa        | No          | Yes         | Lower            | When stream proces
 
 ---
 
-## Distributed Data Processing
 
 ### Apache Spark Internals
 
@@ -160,8 +142,10 @@ result = large_df.join(broadcast(small_lookup_df), on="product_id")
 # Use when small_lookup_df < spark.sql.autoBroadcastJoinThreshold (default 10MB)
 
 # Salting: fix skewed partitions (one user has 10M events, others have 100)
-from pyspark.sql.functions import concat, lit, (col("user_id") % 10).alias("salt")
-df_salted = df.withColumn("user_id_salted", concat(col("user_id"), lit("_"), (col("user_id") % 10).cast("string")))
+from pyspark.sql.functions import col, concat, lit
+
+salt = (col("user_id") % 10).cast("string")
+df_salted = df.withColumn("user_id_salted", concat(col("user_id"), lit("_"), salt))
 ```
 
 **What breaks**: the most common Spark performance issue is data skew — one partition has orders of magnitude more data than others, causing one executor to run for hours while the rest finish in minutes. Symptoms: Spark UI shows one "stragglers" task. Fix: salt the skewed key or use Spark's built-in skew join hint (`SKEW_JOIN`).
@@ -197,11 +181,12 @@ class CountAndSum(AggregateFunction):
 
 env = StreamExecutionEnvironment.get_execution_environment()
 
-stream = env \
-    .add_source(kafka_source) \
-    .key_by(lambda x: x[0])  # key by user_id \
-    .window(TumblingEventTimeWindows.of(Time.minutes(5))) \
+stream = (
+    env.add_source(kafka_source)
+    .key_by(lambda event: event[0])
+    .window(TumblingEventTimeWindows.of(Time.minutes(5)))
     .aggregate(CountAndSum())
+)
 ```
 
 **Watermarks and late data**: Flink uses watermarks to determine when a window is complete. A watermark of `event_time - 10s` means Flink assumes all events with `event_time < watermark` have arrived; it closes and emits the window result. Late events beyond the allowed lateness are either dropped or routed to a side output for batch correction.
@@ -232,7 +217,6 @@ WHERE u.signup_date >= DATE '2024-01-01'
 
 ---
 
-## Storage Formats
 
 ### Columnar vs Row-Oriented
 
@@ -277,9 +261,11 @@ Brotli    | Highest| Slowest     | Parquet on cold storage, rarely read
 # The Parquet reader skips row groups where min(event_date) > '2024-01-15'
 # or max(event_date) < '2024-01-15' — no data read for skipped groups
 
-df = spark.read.parquet("s3://data-lake/events/") \
-    .filter(col("event_date") == "2024-01-15") \   # pushed to Parquet reader
-    .filter(col("amount") > 1000)                   # pushed to Parquet reader
+df = (
+    spark.read.parquet("s3://data-lake/events/")
+    .filter(col("event_date") == "2024-01-15")
+    .filter(col("amount") > 1000)
+)
 
 # Verify: check Spark UI → SQL tab → physical plan for "PushedFilters"
 # Look for: PushedFilters: [IsNotNull(event_date), EqualTo(event_date,2024-01-15)]
@@ -291,7 +277,6 @@ df = spark.read.parquet("s3://data-lake/events/") \
 
 ---
 
-## Data Quality Frameworks
 
 ### Schema Validation
 
@@ -410,7 +395,6 @@ def check_row_count_anomaly(current_count: int, historical_counts: list, z_thres
 
 ---
 
-## Data Versioning and Reproducibility
 
 ### DVC Mechanics
 
@@ -546,7 +530,6 @@ Cloud-agnostic        | Yes                      | Yes
 
 ---
 
-## ETL vs ELT
 
 ### Transform Upstream vs In the Warehouse
 
@@ -641,7 +624,6 @@ Gold   | Aggregated | Business-level aggregates,     | Delta/Iceberg   | ML mode
 
 ---
 
-## Data Warehousing for ML
 
 ### OLAP vs OLTP
 
@@ -762,7 +744,6 @@ while current_date <= end_date:
 
 ---
 
-## Cost Optimization
 
 ### Compression Ratios
 
@@ -788,10 +769,11 @@ CSV (uncompressed)    | 1×            | Slow        | Never use in production a
 # EXPENSIVE: full table scan (3 years × 10GB/day = 10TB read)
 spark.read.parquet("s3://data-lake/events/").filter(col("user_id") == "u123")
 
-# CHEAP: partition pruning (reads 1 day = 10GB)
-spark.read.parquet("s3://data-lake/events/") \
-    .filter(col("event_date") == "2024-01-15") \  # partition column → pruning
-    .filter(col("user_id") == "u123")              # predicate pushdown within partition
+# CHEAP: partition pruning (reads 1 day = 10GB).
+# The date filter prunes partitions. The user filter is pushed into the remaining files.
+spark.read.parquet("s3://data-lake/events/").filter(
+    col("event_date") == "2024-01-15"
+).filter(col("user_id") == "u123")
 ```
 
 **Caching strategies**:
@@ -844,7 +826,50 @@ rdd.count()       # trigger checkpoint write to S3
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+Take the smallest numeric case named in the mechanics and evaluate one step by hand before trusting a library call. The formulas above are the ones to plug in. If a symbol is a probability, keep it inside $(0, 1)$ and clip only at $10^{-8}$ when a log is required.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+# Typical batch ML pipeline: source → transform → sink
+# Scheduled daily via Airflow / Prefect / Dagster
+
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import col, to_date, count, avg
+
+spark = SparkSession.builder.appName("batch_feature_pipeline").getOrCreate()
+
+# Read partitioned raw data — partition pruning avoids full scans
+raw = spark.read.parquet("s3://data-lake/events/") \
+    .filter(col("event_date") >= "2024-01-01")
+
+# Transform
+features = raw.groupBy("user_id", "event_date").agg(
+    count("*").alias("event_count"),
+    avg("session_duration").alias("avg_session_s"),
+)
+
+# Write partitioned by date for efficient downstream reads
+features.write \
+    .partitionBy("event_date") \
+    .mode("overwrite") \
+    .parquet("s3://feature-store/user_daily_features/")
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### Interview Angles
 
 **Q1: Your training pipeline takes 6 hours and costs $500 per run. How would you reduce both?**
 
@@ -952,7 +977,7 @@ After backfilling, validate a sample: take 10 random (user_id, date) pairs, manu
 
 ---
 
-## Flashcards
+### Flashcards
 
 **Why is Lambda architecture operationally expensive compared to Kappa?** #flashcard
 Lambda requires two codebases (batch + speed layer) that must produce identical results for the same feature; schema changes require coordinated updates in both paths. Kappa uses one streaming codebase and replays the event log for historical reprocessing.
@@ -983,3 +1008,12 @@ When features are simple, batch-only, and used by a single model — a warehouse
 
 **Why does a blind `APPEND` break idempotency in a retried Airflow task, and what's the fix?** #flashcard
 A retry re-runs the append, duplicating the partition's rows. Fix: partition-scoped overwrite — delete-then-insert (or `MERGE`) for the target partition — so a retry overwrites the partial write instead of stacking a duplicate on top.
+
+## 7. Takeaways & Connections
+
+- Data Engineering for ML is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `13-production-ml/06-data-engineering-for-ml.md`.

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Notification System — my attempt"
+subtopic: "lld/problems/p16_notification_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Notification System — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

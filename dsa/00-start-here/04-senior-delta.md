@@ -1,109 +1,103 @@
 ---
-tags: [sde3, senior, roadmap, delta]
-topic: SDE-3 / Senior Delta — what changes on top of the L4 base
+module: "00 — Start Here & Track Strategy"
+topic: "SDE-3 & Senior FAANG Delta"
+subtopic: "Self-driven follow-up chains, composed data structures, streaming/lazy deletion, concurrency discussion, and 100x scale reflexes"
+prerequisites: ["01-roadmap.md", "03-l4-sde2-delta.md"]
+difficulty: "advanced"
+tags: ["sde3", "senior", "follow-ups", "scale", "concurrency", "design-ds"]
+status: "unread"
 ---
-# SDE-3 / Senior FAANG Delta — Upgrade Layer
+# SDE-3 / Senior FAANG Delta — Follow-Up Chains & Scale Judgment
 
-## What this covers
+Moving from Google L4 / Amazon SDE-2 to **Senior (SDE-3 / L5)** barely changes the underlying algorithm syllabus. What changes is **who drives the room and how deep the escalation chain goes**. At mid-level, the interviewer asks one constraint change after your base solve. At Senior level, you are expected to surface trade-offs unprompted, anticipate the next scaling bottleneck before being asked, catch your own bugs during a self-directed dry run, and reason cleanly about memory bounds, streaming, and concurrency without derailing into a full System Design lecture.
 
-> [!abstract] In this file
-> **Covers:** What changes at SDE-3/senior: grading dimensions, bare-`T3` senior promotions, senior-only variants, behavioral delta.
-> **You'll be able to:** Know which follow-ups a senior loop expects on top of the L4 bar.
-> **Prereqs:** L4 delta · **Pair with:** [L4 delta](03-l4-sde2-delta.md) · [Senior follow-ups](../05-review/03-interview-judgment.md#part-e--senior-follow-up-chains) · **Time:** 20 min
-> **Tiers:** ⚡ T1 must master · 🎯 T2 build fluency · 💤 T3 skip at L3 ([details](01-roadmap.md#tier-legend))
+```mermaid
+flowchart LR
+    B["Base Solve (20 Min Clean)"] --> F1["Follow-Up 1: Streaming / Online (Bounded State)"]
+    F1 --> F2["Follow-Up 2: Updates / Deletions (Lazy Deletion / Versioning)"]
+    F2 --> F3["Follow-Up 3: 100x Scale & Concurrency (Locking / Sketching Discussion)"]
+```
 
-**Sections:** [1. What actually changes at senior level](#1-what-actually-changes-at-senior-level) · [2. Tier promotions (L4 → Senior)](#2-tier-promotions-l4--senior) · [3. Senior-only problems / variants (not in L3 or L4 tracks)](#3-senior-only-problems--variants-not-in-l3-or-l4-tracks) · [4. Senior-relevant behavioral delta](#4-senior-relevant-behavioral-delta) · [5. How this plugs into the existing tracks](#5-how-this-plugs-into-the-existing-tracks)
-
----
-
-> **How to use this file:** Everything in the L3 base ([Roadmap](01-roadmap.md)) and the L4 delta ([L4 delta](03-l4-sde2-delta.md)) is still the foundation — senior loops draw from the *same* topic pool. This file lists only what **changes again**: the senior bar, `T3` tier promotions, and the problems/variants neither prior track covers. Study L3 → L4 first; layer this on top last.
-
----
-
-## 1. What actually changes at senior level
-
-The topic list barely changes again. What changes is **what you're graded on**:
-
-| Dimension | L4 bar | Senior (SDE-3) bar |
-| :--- | :--- | :--- |
-| Follow-up depth | One escalation (constraint or scale change) | **Full chain, self-driven** — you propose the next follow-up before being asked ("this also needs to handle X") |
-| Ambiguity | Clarification is graded | You should **surface trade-offs the interviewer didn't ask about** (e.g. "if writes are rare I'd batch here instead") |
-| Correctness under pressure | Optimal + clean code | Optimal **and** you catch your own bugs during dry run, unprompted |
-| System-adjacent reasoning | Not expected | Expected in a bounded way: concurrency/consistency/memory trade-offs **discussed**, never full system design |
-| Code structure | Helper functions, good names | + testable seams — you narrate what you'd unit test and why, without writing a test harness live |
-| Communication | Explain your approach | **Drive the room** — narrate reasoning as a senior would review someone else's approach, including naming why alternatives are worse |
-| Recovery | Fix bugs when pointed at | Catch your own bugs via **self-directed dry run**, and explain the class of bug (off-by-one vs. state-definition vs. invariant violation) |
-
-**Still out of scope** (unchanged from L3/L4): full system design, LLD, formal concurrency primitives implementation, segment trees/BIT implementation, Tarjan SCC, bitmask/digit DP, Manacher, suffix automata. Senior *coding* rounds stay DSA + follow-up chains + bounded systems discussion — not a design round. If the target company runs hard rounds, use the promotion list in the [L4 delta](03-l4-sde2-delta.md) — the material exists in the repo as `💤 T3`.
+Study the [Google L3 Roadmap](01-roadmap.md) and [Google L4 & Amazon SDE-2 Delta](03-l4-sde2-delta.md) first; layer this `T3` senior escalation layer on top last.
 
 ---
 
-## 2. Tier promotions (L4 → Senior)
+## 1. What Actually Changes at Senior Level
 
-Introduces `T3` — **senior follow-up tier**: not asked as a base problem, but expected as the *second or third* link in a chain.
+| Dimension | L4 / SDE-2 Bar | Senior (SDE-3 / L5) Bar |
+|---|---|---|
+| **Follow-up depth** | Handle one constraint or scale escalation prompted by the interviewer | **Full chain, self-driven**—propose the next constraint (*"this also breaks if values update..."*) unprompted |
+| **Ambiguity & Trade-offs** | Clarify underspecified requirements and pick an optimal path | Surface hidden trade-offs unasked (*"if writes are rare, I'd batch invalidations here rather than..."*) |
+| **Self-Recovery** | Optimal code; fix bugs cleanly when pointed out | **Self-directed dry run** catches bugs unprompted and names the bug class (invariant vs transcription) |
+| **Bounded Systems Reasoning** | Not expected in coding rounds | Discuss memory budgets, lock granularity, and sharding/approximate trade-offs concisely inside DS design rounds |
+| **Code Structure** | Clean helpers and naming | Testable seams—narrate edge-case unit tests you would write without building a test harness live |
+| **Communication** | Explain your reasoning clearly | **Drive the room** like a senior code reviewer explaining why alternatives fail |
 
-| Topic | L4 tier | Senior tier | Why |
-| :--- | :--- | :--- | :--- |
-| Follow-up chains (any T1 base) | bonus | `T3` mandatory | The chain itself is graded, not just the base solve — see [Interview judgment Part E](../05-review/03-interview-judgment.md#part-e--senior-follow-up-chains) |
-| Design-a-data-structure | `⚡ T1` (single structure) | `T3` add: **composed / layered** designs (e.g. LFU + TTL eviction, rate limiter + sliding window) | Senior loops chain two design patterns together, not one |
-| Concurrency discussion (no implementation) | not present | `T3` | Expected for any shared-state design problem (cache, rate limiter, counter) — narrate lock granularity, not code it |
-| Streaming / online variants | occasional follow-up | `T3` systematic | Any T1 offline problem should have a ready streaming answer — see follow-up file §2 |
-| Scale-change reasoning (100x constraints) | rare | `T3` | "What if n is 10^9?" should trigger an immediate approach swap, not a stall |
-| Bounded system reasoning (sharding, partial failure) | absent | `T3`, narrow scope | Only in the context of a data-structure design problem — never a standalone system design prompt |
-
----
-
-## 3. Senior-only problems / variants (not in L3 or L4 tracks)
-
-Tiers below are **senior tiers**. These are almost always reached as follow-ups to an existing T1/T2 problem, not asked cold — treat them as the second half of a chain.
-
-### 3.1 Composed / layered design `T3`
-
-Full base-structure walkthroughs: [`04-practice/data-structures/12-design.md`](../04-practice/data-structures/12-design.md). These extend that file's structures by stacking a second requirement on top.
-
-- **LFU Cache + TTL eviction** `T3` · Hard
-  - Key insight: base LFU (freq→DLL map) + a min-heap or sorted structure on expiry time; evict on read (lazy) rather than a background sweep — narrate the trade-off between the two.
-- **Rate Limiter (sliding window log → sliding window counter)** `T3` · Medium
-  - Key insight: exact sliding window log is O(requests) memory; the follow-up is always "reduce memory" → bucketed counter with weighted overlap. State the accuracy/memory trade-off explicitly.
-- **Distributed-flavored Hit Counter** `T3` · Medium (discussion, not implementation)
-  - Base: Design Hit Counter (L4 §3.1). Follow-up: "now it's sharded across machines" — narrate approximate counting (e.g. count-min sketch) vs. exact aggregation trade-off. Do not implement a sketch; name it and explain why.
-
-### 3.2 Streaming / online escalations `T3`
-
-These are the standard "now make it a stream" answer for common T1 bases — see the full chain table in [Interview judgment Part E §2](../05-review/03-interview-judgment.md#2-streaming--online).
-
-- **Kth Largest in a Stream → Sliding Window Median with corrections** `T3` · Hard
-  - Key insight: two heaps with lazy deletion (validate top against a hashmap of "pending removals" on pop) — same trick as Stock Price Fluctuation (L4 §3.1).
-- **Top K Frequent, streaming** `T3` · Hard
-  - Key insight: exact top-k over an unbounded stream needs bounded memory → discuss count-min sketch + a small heap of candidates; know this is approximate and say so.
-
-### 3.3 Concurrency discussion (narrate, don't implement) `T3`
-
-No code — this is a talking-points drill. Full framework: [Interview judgment Part E §5](../05-review/03-interview-judgment.md#5-concurrency-discussion).
-
-- **LRU/LFU Cache — thread safety** `T3`
-  - Talking points: coarse lock vs. per-bucket lock, read/write lock split, why a naive global lock kills throughput under high read/write ratio.
-- **Rate limiter — concurrent counters** `T3`
-  - Talking points: atomic increment vs. lock, race window between check-and-increment, why a distributed rate limiter needs a shared store (Redis-style) with atomic ops.
-
-### 3.4 Scale-change drills `T3`
-
-Not new problems — a mandatory reflex check on **every** T1 problem: "what if n is 100x larger?" Full drill table: [Interview judgment Part E §7](../05-review/03-interview-judgment.md#7-scale-change-100x).
-
-- If your approach is O(n log n) and n grows 100x: still fine, say so and move on — don't over-engineer.
-- If your approach is O(n²) and n grows 100x: this must trigger an immediate redesign proposal, unprompted. This reflex — not the redesign itself — is what's being graded.
+**Still out of scope in Senior coding rounds:** Full High-Level System Design (covered in dedicated HLD rounds), writing mutex/lock implementations from scratch, Segment Trees with lazy propagation, Tarjan SCC, Bitmask/Digit DP, and Suffix Automata. (For HFT or competitive-style hard loops, promote `💤 T3` topics per the [L4 Delta](03-l4-sde2-delta.md).)
 
 ---
 
-## 4. Senior-relevant behavioral delta
+## 2. Senior Follow-Up Tier (`T3` Promotions)
 
-Same STAR bank ([`06-behavioral/BEHAVIORAL_GOOGLINESS.md`](../06-behavioral/BEHAVIORAL_GOOGLINESS.md)), same 3 focus areas as the L4 delta (drove a decision, owned a failure end-to-end, influenced without authority) — at senior level, the bar is **scope**: stories should span teams or systems, not just a single project, and show judgment calls made under ambiguity, not just execution.
+Here `T3` marks **Senior Follow-Up Fluency**: patterns rarely asked cold as a standalone base problem, yet routinely required as the second or third escalation link. Full chain drills live in [Interview Judgment Part E](../05-review/03-interview-judgment.md#part-e--senior-follow-up-chains-t3).
+
+| Capability | L4 Tier | Senior (`T3`) Requirement | Why It Matters |
+|---|---|---|---|
+| **Follow-up chains on any T1 base** | Bonus | Mandatory | The chain itself—not the initial Medium solve—determines the Senior hire signal |
+| **Layered / Composed Design-a-DS** | Single composition | Stack a second constraint (e.g., LFU + TTL, Sliding Window Rate Limiter) | Tests multi-invariant consistency |
+| **Concurrency Discussion (Talk Only)** | Absent | Mandatory for shared-state designs | Must identify race windows and lock granularity without writing lock code |
+| **Streaming / Online Variants** | Occasional | Systematic | Every offline `⚡ T1` problem needs an immediate streaming counterpart |
+| **100x Scale Reflex** | Rare | Mandatory | Jumping from $n = 10^4$ to $n = 10^9$ must trigger an instant complexity redesign |
 
 ---
 
-## 5. How this plugs into the existing tracks
+## 3. Senior-Only Escalation Families (`T3`)
 
-1. Finish the L3 base ([Roadmap](01-roadmap.md)) and L4 delta ([L4 delta](03-l4-sde2-delta.md)) first — this file assumes T1 fluency across both.
-2. Run the L4 mock rounds ([Interview judgment Part D §"L4 Mock Rounds"](../05-review/03-interview-judgment.md#l4-sde-2-mock-rounds--follow-up-chains)) until base + follow-up 1 + follow-up 2 are clean.
-3. Then drill this file's `T3` items as **follow-up 3** on top of those same rounds, plus the senior follow-up chains in [Interview judgment Part E](../05-review/03-interview-judgment.md#part-e--senior-follow-up-chains).
-4. Log which chain link you failed on and revisit those bases on a 2/7/21-day schedule.
+### 3.1 Layered Design-a-Data-Structure `T3`
+
+These extend the base compositions in [Design a Data Structure](../02-data-structures/12-design-a-data-structure.md) and [Design Practice](../04-practice/data-structures/12-design.md) by adding a second operational constraint:
+
+- **LFU Cache + TTL Eviction (`T3` · Hard):** Combine base LFU (`key -> node`, `freq -> DLL`, `min_freq`) with a min-heap or sorted bucket keyed by `expires_at`. Prefer **lazy eviction on read/write** over background sweep threads in single-process interviews, and explicitly narrate the stale-memory vs background-lock contention trade-off.
+- **Rate Limiter: Sliding Window Log $\to$ Sliding Window Counter (`T3` · Medium):** A naive timestamp deque uses $O(\text{requests})$ memory. When asked to bound memory under spike traffic, pivot to fixed sub-window buckets with weighted overlap across the previous bucket and state the accuracy-vs-memory trade-off.
+- **Sharded Hit Counter (`T3` · Medium, discussion):** When *Design Hit Counter* scales across hosts, discuss exact per-host aggregation vs approximate streaming structures (Count-Min Sketch) rather than trying to implement a sketch live.
+
+### 3.2 Streaming & Online Escalations `T3`
+
+See the full mapping in [Interview Judgment — Streaming / Online](../05-review/03-interview-judgment.md#2-streaming--online):
+
+- **Kth Largest in a Stream $\to$ Sliding Window Median with Corrections (`T3` · Hard):** Two heaps + **lazy deletion** (validate heap tops against a `pending_delete` map or source-of-truth table on peek/pop).
+- **Top K Frequent in an Unbounded Stream (`T3` · Hard):** Exact counts require $O(U)$ memory for $U$ unique keys; under bounded RAM, pivot conceptually to a **Count-Min Sketch + bounded min-heap** of heavy hitters and explicitly note the approximate guarantee.
+
+### 3.3 Concurrency Discussion (Narrate, Never Implement) `T3`
+
+When an interviewer asks *"How would you make this LRU Cache or Rate Limiter thread-safe?"* follow the 3-step script from [Interview Judgment — Concurrency](../05-review/03-interview-judgment.md#5-concurrency-discussion-talk-only--never-implement):
+
+1. **Name the shared mutable state:** e.g., hashmap + doubly linked list pointers, or request counter.
+2. **Name the exact race condition:** e.g., two threads simultaneously evicting and promoting corrupt DLL pointers; check-then-increment lets two concurrent requests exceed the rate limit.
+3. **Compare locking primitives:** Coarse mutex vs read-write lock (note that even `get()` mutates DLL recency in LRU, whereas read-heavy caches without recency updates benefit from RW locks!) vs striped/sharded locks vs atomic compare-and-swap / single-threaded actor ownership.
+
+### 3.4 100x Scale-Change Reflex Drills `T3`
+
+Whenever you finish any `⚡ T1` problem, mentally multiply $N$ by $100\times$ (full table in [Interview Judgment — Scale-Change](../05-review/03-interview-judgment.md#7-scale-change-100times-reflex)):
+
+- **$O(N \log N)$ sort-based solution at $10^7$:** Still viable in memory or via external merge sort—state that explicitly and avoid over-engineering.
+- **$O(N^2)$ DP or pair scan at $10^6$:** Immediately propose the structural swap (e.g., LIS $O(N^2) \to O(N \log N)$ patience sorting, or $O(N)$ streaming/hashing) unprompted.
+- **Recursive DFS at $10^5$ depth:** Flag call-stack overflow risk immediately and note the iterative explicit-stack conversion.
+
+---
+
+## 4. Senior Behavioral Delta
+
+Use the same story bank in [Behavioral, Googliness & Amazon LPs](../06-behavioral/BEHAVIORAL_GOOGLINESS.md), ensuring your stories operate at **multi-team or system-wide scope** rather than single-feature execution:
+
+- **Judgment under high ambiguity:** Designing the right abstraction or cut-line when product/infra requirements conflicted.
+- **Systemic failure ownership:** Cross-service outage diagnosis, blameless postmortem, and permanent architectural prevention.
+- **Technical leadership without authority:** Aligning multiple teams around a shared RFC, migration, or deprecation without managerial authority.
+
+---
+
+## 5. Integrating Senior Prep into Your Study Loop
+
+1. Lock in `⚡ T1` mastery across the [Google L3 Roadmap](01-roadmap.md) and the [Google L4 & Amazon SDE-2 Delta](03-l4-sde2-delta.md).
+2. Run timed L4 chain mocks in [Interview Judgment](../05-review/03-interview-judgment.md#l4-sde-2-mock-rounds--follow-up-chains) until `Base + Follow-Up 1 + Follow-Up 2` finish cleanly inside 45 minutes.
+3. Add this guide's `T3` escalations as **Follow-Up 3** (streaming, lazy deletion, concurrency narration, or 100x scale redesign) and log every failed chain link on a 2/7/21-day spaced repetition cycle.

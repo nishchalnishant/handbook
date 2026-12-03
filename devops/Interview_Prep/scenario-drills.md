@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "DevOps Interview Prep"
+subtopic: "scenario-drills"
+status: unread
+---
 # Scenario-Based DevOps Interview Drills
 
 ```

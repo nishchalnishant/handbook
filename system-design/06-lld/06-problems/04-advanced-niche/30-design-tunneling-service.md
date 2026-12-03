@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "tunneling", "ngrok", "proxy", "observer", "strategy"]
+status: "unread"
+---
+
+# Design HTTP Tunneling Service
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -11,13 +20,6 @@
 >
 > **Key takeaway:** The core trick to NAT traversal is that the connection must be initiated from the *inside* (localhost) to the *outside* (public server). The public server then multiplexes incoming web traffic down that established connection.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, tunneling, ngrok, proxy, observer, strategy]
----
-# Design HTTP Tunneling Service
 
 > **Difficulty**: Hard
 > **Asked at**: Amazon, Cloudflare

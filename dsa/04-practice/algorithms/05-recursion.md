@@ -1,13 +1,18 @@
 ---
-tags: [coding, algorithms, recursion]
-topic: Recursion & Backtracking
-difficulty: mixed
+module: "04 — Practice Walkthroughs (Algorithms)"
+topic: "Recursion & Backtracking"
+subtopic: "Recursion Practice Walkthroughs"
+prerequisites: ["03-algorithms/05-recursion.md"]
+difficulty: "mixed"
+tags: ["coding", "algorithms", "recursion"]
+status: "unread"
 ---
 # Recursion & Backtracking — Problem Reference by Pattern
 
 ## What this covers
 
-> [!abstract] In this file
+> [!NOTE]
+> **In this file**
 > **Covers:** Worked recursion problems by pattern: include/exclude, divide & conquer, pruning, graph recursion, memoized recursion, recursive parsing.
 > **You'll be able to:** Write recursive solutions from the contract, not by tracing.
 > **Prereqs:** Recursion lecture · **Pair with:** [Recursion lecture](../../03-algorithms/05-recursion.md) · **Time:** 3 h
@@ -15,7 +20,8 @@ difficulty: mixed
 
 **Sections:** [Foundation — Include/Exclude](#foundation--includeexclude) · [Divide and Conquer (via Recursion)](#divide-and-conquer-via-recursion) · [Pruning & Constraints](#pruning--constraints) · [Foundation — Recursion Fundamentals](#foundation--recursion-fundamentals) · [Recursive Parsing / Evaluation](#recursive-parsing--evaluation) · [Graph — Recursive Traversal](#graph--recursive-traversal) · [Dynamic Programming Foundations (Recursive + Memo)](#dynamic-programming-foundations-recursive--memo)
 
-> [!tip] If you only have 20 minutes
+> [!TIP]
+> **If you only have 20 minutes**
 > **Do these first:** [Merge Sort](#merge-sort--t2) · [Pow(x, n) — Fast Exponentiation](#divide-and-conquer-via-recursion) · [Construct Binary Tree from Preorder and Inorder Traversal](#construct-binary-tree-from-preorder-and-inorder-traversal-lc-105--t2) · [Serialize and Deserialize Binary Tree](#serialize-and-deserialize-binary-tree-lc-297--t2) · [Subsets II](#subsets-ii-lc-90--t2) · [Permutations II](#permutations-ii-lc-47--t2) · [Word Search (Grid Backtracking)](#word-search-grid-backtracking--t1) · [Number of Islands](#number-of-islands-lc-200--t1) · [Decode String (Recursive)](#recursive-parsing--evaluation)
 > **Template:** Trust the call: define `f(x)` in one sentence, handle the base case, assume `f(smaller)` works, combine.
 > **Template:** Fast power: `half = pow(x, n // 2); return half * half * (x if n % 2 else 1)`; negative `n` → `1 / pow(x, -n)`.
@@ -23,8 +29,7 @@ difficulty: mixed
 
 ---
 
-> [!info] First Principles
-> Recursion reduces a problem to a smaller identical subproblem; the call stack manages state across levels. Backtracking = DFS over a decision tree — "make choice → recurse → undo choice". The invariant at every recursive call: the partial solution satisfies all constraints imposed so far. Complexity: subsets O(2^n · n), permutations O(n! · n), combinations O(C(n,k) · k).
+**First Principles:** Recursion reduces a problem to a smaller identical subproblem; the call stack manages state across levels. Backtracking = DFS over a decision tree — "make choice → recurse → undo choice". The invariant at every recursive call: the partial solution satisfies all constraints imposed so far. Complexity: subsets O(2^n · n), permutations O(n! · n), combinations O(C(n,k) · k).
 
 ---
 
@@ -42,42 +47,44 @@ difficulty: mixed
 
 ### Merge Sort `🎯 T2`
 
-> [!example] Problem
-> Sort an array in O(n log n) using divide and conquer.
+**Problem**
 
-> [!info] Approach
-> Sorting n items can be decomposed into sorting two halves independently (no overlap between halves) and merging in O(n). Recursion handles the split; the merge step is the key. Split array at midpoint, sort each half recursively, merge the two sorted halves. Base case = length ≤ 1. Split, conquer left, conquer right, merge in O(n) with two-pointer technique.
+Sort an array in O(n log n) using divide and conquer.
 
-> [!note]- Python Solution
-> ```python
-> def merge_sort(nums):
->     if len(nums) <= 1:
->         return nums
->     mid = len(nums) // 2
->     left = mergeSort(nums[:mid])
->     right = mergeSort(nums[mid:])
->     return merge(left, right)
-> 
-> def merge(left, right):
->     result = []
->     i = j = 0
->     while i < len(left) and j < len(right):
->         if left[i] <= right[j]:
->             result.append(left[i])
->             i += 1
->         else:
->             result.append(right[j])
->             j += 1
->     result.extend(left[i:])
->     result.extend(right[j:])
->     return result
-> ```
+**Approach:** Sorting n items can be decomposed into sorting two halves independently (no overlap between halves) and merging in O(n). Recursion handles the split; the merge step is the key. Split array at midpoint, sort each half recursively, merge the two sorted halves. Base case = length ≤ 1. Split, conquer left, conquer right, merge in O(n) with two-pointer technique.
 
-> [!success] Complexity
-> Time O(n log n) — Master Theorem T(n) = 2T(n/2) + O(n), Case 2. Space O(n) merge buffer + O(log n) stack.
+<details>
+<summary>Python Solution</summary>
 
-> [!tip] Alternatives
-> Bottom-up iterative merge sort avoids O(log n) stack. TimSort (Python's sort) adds galloping for real-world speedups.
+```python
+def merge_sort(nums):
+    if len(nums) <= 1:
+        return nums
+    mid = len(nums) // 2
+    left = mergeSort(nums[:mid])
+    right = mergeSort(nums[mid:])
+    return merge(left, right)
+
+def merge(left, right):
+    result = []
+    i = j = 0
+    while i < len(left) and j < len(right):
+        if left[i] <= right[j]:
+            result.append(left[i])
+            i += 1
+        else:
+            result.append(right[j])
+            j += 1
+    result.extend(left[i:])
+    result.extend(right[j:])
+    return result
+```
+
+</details>
+
+**Complexity:** Time O(n log n) — Master Theorem T(n) = 2T(n/2) + O(n), Case 2. Space O(n) merge buffer + O(log n) stack.
+
+**Alternatives:** Bottom-up iterative merge sort avoids O(log n) stack. TimSort (Python's sort) adds galloping for real-world speedups.
 
 ---
 
@@ -95,39 +102,41 @@ difficulty: mixed
 
 ### Maximum Subarray — D&C (O(n log n)) `🎯 T2`
 
-> [!example] Problem
-> Same problem as [Maximum Subarray](../data-structures/01-array.md#maximum-subarray--t2) — this section covers the alternative approach only.
+**Problem**
 
-> [!info] Approach
-> Illustrates D&C: split at mid; max subarray is entirely in left half, entirely in right half, or crosses the midpoint. Crossing case is O(n) per level; depth is O(log n). Recurse on left and right halves; compute max crossing sum by linear scan outward from `mid`. `max_cross` = max suffix of left + max prefix of right. Return `max(max_left, max_right, max_cross)`.
+Same problem as [Maximum Subarray](../data-structures/01-array.md#maximum-subarray--t2) — this section covers the alternative approach only.
 
-> [!note]- Python Solution
-> ```python
-> def max_sub_array(nums):
->     def helper(l, r):
->         if l == r:
->             return nums[l]
->         mid = (l + r) // 2
->         left_max = helper(l, mid)
->         right_max = helper(mid + 1, r)
->         # crossing sum
->         left_cross = cur = 0
->         for i in range(mid, l - 1, -1):
->             cur += nums[i]
->             left_cross = max(left_cross, cur)
->         right_cross = cur = 0
->         for i in range(mid + 1, r + 1):
->             cur += nums[i]
->             right_cross = max(right_cross, cur)
->         return max(left_max, right_max, left_cross + right_cross)
->     return helper(0, len(nums) - 1)
-> ```
+**Approach:** Illustrates D&C: split at mid; max subarray is entirely in left half, entirely in right half, or crosses the midpoint. Crossing case is O(n) per level; depth is O(log n). Recurse on left and right halves; compute max crossing sum by linear scan outward from `mid`. `max_cross` = max suffix of left + max prefix of right. Return `max(max_left, max_right, max_cross)`.
 
-> [!success] Complexity
-> Time O(n log n), Space O(log n) call stack.
+<details>
+<summary>Python Solution</summary>
 
-> [!tip] Alternatives
-> Kadane's algorithm is O(n) O(1) and preferred in production. D&C version is only asked to demonstrate the paradigm.
+```python
+def max_sub_array(nums):
+    def helper(l, r):
+        if l == r:
+            return nums[l]
+        mid = (l + r) // 2
+        left_max = helper(l, mid)
+        right_max = helper(mid + 1, r)
+        # crossing sum
+        left_cross = cur = 0
+        for i in range(mid, l - 1, -1):
+            cur += nums[i]
+            left_cross = max(left_cross, cur)
+        right_cross = cur = 0
+        for i in range(mid + 1, r + 1):
+            cur += nums[i]
+            right_cross = max(right_cross, cur)
+        return max(left_max, right_max, left_cross + right_cross)
+    return helper(0, len(nums) - 1)
+```
+
+</details>
+
+**Complexity:** Time O(n log n), Space O(log n) call stack.
+
+**Alternatives:** Kadane's algorithm is O(n) O(1) and preferred in production. D&C version is only asked to demonstrate the paradigm.
 
 **Also try:**
 
@@ -231,49 +240,51 @@ difficulty: mixed
 
 ### Climbing Stairs (Memoized Recursion) `🎯 T2`
 
-> [!example] Problem
-> Same problem as [Climbing Stairs](08-dynamic-programming.md#climbing-stairs--t2) — this section covers the alternative approach only.
+**Problem**
 
-> [!info] Approach
-> Memoize `ways(n)` in a dict — same recurrence as Fibonacci. For k step sizes, sum over `ways(n - s)` for each valid step `s`.
+Same problem as [Climbing Stairs](08-dynamic-programming.md#climbing-stairs--t2) — this section covers the alternative approach only.
 
-> [!note]- Python Solution
-> ```python
-> def climb_stairs(n):
->     memo = {}
->
->     def ways(n):
->         if n in memo:
->             return memo[n]
->         if n <= 1:
->             return 1
->         memo[n] = ways(n - 1) + ways(n - 2)
->         return memo[n]
->
->     return ways(n)
->
-> # Generalised: k distinct step sizes
-> def climb_stairs_k(n, steps):
->     memo = {}
->
->     def dp(remaining):
->         if remaining in memo:
->             return memo[remaining]
->         if remaining == 0:
->             return 1
->         if remaining < 0:
->             return 0
->         memo[remaining] = sum(dp(remaining - s) for s in steps)
->         return memo[remaining]
->
->     return dp(n)
-> ```
+**Approach:** Memoize `ways(n)` in a dict — same recurrence as Fibonacci. For k step sizes, sum over `ways(n - s)` for each valid step `s`.
 
-> [!success] Complexity
-> Time O(n) with memoization (O(2^n) without). Space O(n) cache + O(n) call depth. Iterative reduces space to O(1).
+<details>
+<summary>Python Solution</summary>
 
-> [!tip] Alternatives
-> Iterative DP with two variables is O(1) space. Matrix exponentiation achieves O(log n) for Fibonacci-variant recurrences.
+```python
+def climb_stairs(n):
+    memo = {}
+
+    def ways(n):
+        if n in memo:
+            return memo[n]
+        if n <= 1:
+            return 1
+        memo[n] = ways(n - 1) + ways(n - 2)
+        return memo[n]
+
+    return ways(n)
+
+# Generalised: k distinct step sizes
+def climb_stairs_k(n, steps):
+    memo = {}
+
+    def dp(remaining):
+        if remaining in memo:
+            return memo[remaining]
+        if remaining == 0:
+            return 1
+        if remaining < 0:
+            return 0
+        memo[remaining] = sum(dp(remaining - s) for s in steps)
+        return memo[remaining]
+
+    return dp(n)
+```
+
+</details>
+
+**Complexity:** Time O(n) with memoization (O(2^n) without). Space O(n) cache + O(n) call depth. Iterative reduces space to O(1).
+
+**Alternatives:** Iterative DP with two variables is O(1) space. Matrix exponentiation achieves O(log n) for Fibonacci-variant recurrences.
 
 **Also try:**
 
@@ -283,4 +294,4 @@ difficulty: mixed
 
 ## See Also
 
-[[dynamic-programming]] | [[backtracking]] | [[tree]] | [[stack]]
+[Dynamic Programming](08-dynamic-programming.md) · [Backtracking](06-backtracking.md) · [Tree](../data-structures/08-tree.md) · [Stack](../data-structures/05-stack.md)

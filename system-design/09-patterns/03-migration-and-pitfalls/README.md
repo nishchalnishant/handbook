@@ -1,3 +1,10 @@
+---
+module: "System Design / Patterns"
+topic: "Migration and Pitfalls"
+tags: ["system-design", "09-patterns"]
+status: "unread"
+---
+
 # Migration and Pitfalls
 
 Changing a system that is already running, and the traps to avoid.

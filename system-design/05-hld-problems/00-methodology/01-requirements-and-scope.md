@@ -1,92 +1,136 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Step 1 — turning a one-line prompt ("design Twitter") into a bounded, numbered requirements list across 4 fixed categories, before any architecture discussion starts.
->
-> **Key ideas:**
-> - Ask across 4 categories every time: Functional, Scale/Non-functional numbers, Constraints & explicit non-goals, Consistency expectations. Don't free-associate questions — a fixed checklist prevents the panic-freeze on an unfamiliar prompt.
-> - Explicit non-goals are as valuable as functional requirements — "we will NOT support X" is what lets you justify a smaller architecture later without it reading as a gap.
-> - Stop asking once you have enough to start the math (Step 2) — 5-8 functional requirements is normal; interviewers penalize both under-asking and over-asking (using all your time on questions).
->
-> **Key takeaway:** Everything you design later must trace back to a line in this list. If you can't point to which requirement justified a component, you're about to over-engineer or under-justify it.
-
 ---
-module: 05-hld-problems
-topic: Methodology
-status: unread
-tags: [05-hld-problems, methodology, requirements, scoping]
----
-# Step 1 — Requirements & Scope
-
-The prompt you get ("design Twitter," "design a ride-sharing app") is deliberately underspecified — that's not the interviewer being lazy, it's the first thing being tested. Real systems don't ship with a spec; someone has to produce one. This step is that production.
-
+module: "System Design / HLD Problems"
+topic: "Step 1: Requirements and Scope"
+subtopic: "Four-category requirement extraction, explicit non-goals, numbered requirement list"
+prerequisites: ["../../07-interview-templates/01-frameworks/01-hld-template.md"]
+difficulty: "intermediate"
+tags: ["hld", "methodology", "requirements", "scoping"]
+status: "unread"
 ---
 
-## The 4 fixed categories
+# Step 1: Requirements and Scope
 
-```
-[Requirements Extraction — ask across all 4, every time]
-├── 1. Functional — "what must a user be able to DO"
-│   └── List actions as verbs: post a tweet, follow a user, view a feed.
-│       Stop at 5-8 core actions — more than that means you haven't
-│       found the actual scope boundary yet.
-├── 2. Scale & Non-Functional Numbers — "what are the actual numbers"
-│   └── DAU/MAU, read:write ratio, average payload size, growth rate.
-│       These numbers feed Step 2 directly — don't skip to
-│       "it should be fast and scalable," get digits.
-├── 3. Constraints & Explicit Non-Goals — "what are we NOT building"
-│   └── Single region or multi-region? Real-time or eventual-consistency
-│       OK? Explicitly excluded features (e.g., "no video, just text
-│       and images" for a Twitter clone). This is what lets you defend
-│       a smaller design later.
-└── 4. Consistency & Availability Expectations
-    └── Can a user see their own post immediately (read-your-writes)?
-        Is it OK if a follower sees it 2 seconds late? Is downtime
-        ever acceptable (batch/analytics systems) or never (payments)?
-        This single answer often decides SQL vs NoSQL before you've
-        drawn anything.
+```mermaid
+flowchart LR
+    P["One-line prompt"] --> F["Functional (verbs)"]
+    P --> S["Scale numbers"]
+    P --> C["Constraints and non-goals"]
+    P --> K["Consistency and availability"]
+    F --> L["Numbered requirement list"]
+    S --> L
+    C --> L
+    K --> L
+    L --> N["Step 2: capacity math"]
 ```
 
-Ask these as questions to the interviewer, or answer them yourself if practicing solo — but always touch all 4 categories. Skipping category 3 or 4 is the most common miss; candidates default to functional-only questions and end up guessing at consistency requirements mid-design.
+## 1. The Problem & Intuition
 
----
+The prompt ("design Twitter", "design a ride-sharing app") is underspecified on purpose. Real systems do not ship with a spec, so someone has to produce one, and producing it is the first thing an interviewer evaluates. The failure this step prevents is the panic-freeze, or its opposite, the premature leap: a candidate who hears "bookmarking service" and immediately says "Kafka and Cassandra" has pattern-matched a memorized shape without knowing the scale, the consistency need, or what is out of scope. Every later step in this methodology (capacity, API, architecture, deep dive) must trace back to a line written here. If you cannot point to the requirement that justified a component, you are about to over-engineer it or fail to defend it.
 
-## Worked mini-example: designing a "read-it-later" bookmarking service
+The mental model is a fixed checklist, not free association. Four categories, asked every time, give you a script that works even on a prompt you have never seen. The running example for Steps 1 to 6 is a **read-it-later service** (Pocket/Instapaper-like): users save article URLs and read them later, offline.
 
-**Prompt:** "Design a Pocket/Instapaper-like service — users save article URLs to read later, offline."
+## 2. First-Principles Mechanics
 
-- Q (Functional): "What are the core actions?" → A: "Save a URL, list saved articles, mark as read, view the article content even if the original site goes down."
-- Q (Functional): "Does 'view offline' mean we store a full copy of the page content?" → A: "Yes — fetch and store a cleaned/readable version at save time."
-- Q (Scale): "How many users, how many saves per user per day?" → A: "10M users, ~5 saves/user/day."
-- Q (Scale): "Average article size after cleaning?" → A: "~50 KB text + images, assume 200 KB average with images."
-- Q (Constraints): "Multi-device sync required?" → A: "Yes, read state must sync across devices."
-- Q (Constraints): "Out of scope?" → A: "No social features (sharing, comments), no full-text search across saved articles for v1."
-- Q (Consistency): "If I mark an article read on my phone, does it need to show read on my laptop instantly, or is a few seconds of lag OK?" → A: "A few seconds is fine — eventual consistency OK for read-state sync."
+### The four categories
 
-**Requirements list (the actual deliverable):**
-1. User saves a URL; system fetches and stores a cleaned, readable copy of the content.
-2. User lists their saved articles (paginated, most-recent-first).
-3. User marks an article as read/unread; state syncs across the user's devices within a few seconds (eventual consistency acceptable).
-4. User can view article content offline-first (from the stored copy, not a live fetch of the original site).
-5. Scale: 10M users, ~50M saves/day, ~200 KB average stored size per article.
-6. Out of scope: sharing, comments, full-text search across articles (v1).
-7. Multi-region: not specified — ask, or state the assumption ("assuming single-region for v1, note the multi-region extension in the deep dive").
+| Category | Question it answers | Typical outputs | Feeds |
+|---|---|---|---|
+| Functional | What must a user be able to do? | 5-8 verbs: save, list, mark read, view | Step 3 API |
+| Scale / non-functional numbers | How big is it really? | DAU/MAU, read:write ratio, payload size, growth | Step 2 math |
+| Constraints and non-goals | What are we NOT building? | Single vs multi-region, excluded features | Step 4 (justifies a smaller design) |
+| Consistency and availability | What can be stale or down? | Read-your-writes? Seconds of lag OK? Downtime ever OK? | SQL vs NoSQL, replication choices |
 
----
+Stop at 5-8 functional actions; more means you have not found the scope boundary yet. Get digits, not adjectives: "fast and scalable" is not a requirement, "10M users, 5 saves/user/day" is. Explicit non-goals are as valuable as features because "we scoped that out in requirements" is a defensible answer to "what about search?", whereas discovering the gap mid-diagram is not. Consistency is the category candidates skip most; leaving it unstated means you silently guessed CP or AP, and that single answer often decides SQL versus NoSQL before anything is drawn.
 
-## Common mistakes
+If the interviewer has no number in mind, state an assumption out loud ("I will assume 10M users unless you say otherwise") and move on. Indecision burns more time than a slightly wrong assumption you can revise. Budget roughly 5-8 minutes for an easy or medium problem.
 
-- **Jumping to architecture during requirements-gathering.** If you catch yourself saying "so we'd probably use Kafka for—" while still in this step, stop — that belongs in Step 4, and saying it early signals pattern-matching, not derivation.
-- **Only asking functional questions.** A design with no consistency requirement stated is a design where you silently guessed CP or AP — and guessed wrong half the time.
-- **Not writing anything down.** A verbal-only Q&A that never becomes a numbered list is hard for both you and the interviewer to hold — write the list visibly.
-- **Over-asking.** Spending 15 of your 45 minutes on requirements when the prompt was reasonably clear is its own failure mode — 5-8 minutes is normal for an easy/medium problem.
+## 3. Worked Numerical / Trace Example
 
----
+**Prompt:** "Design a Pocket/Instapaper-like service: users save article URLs to read later, offline."
 
-## Interview Angles
+| Category | Question | Answer |
+|---|---|---|
+| Functional | Core actions? | Save a URL, list saved articles, mark read, view the article even if the origin site goes down |
+| Functional | Does offline mean storing a copy? | Yes, a cleaned readable version fetched at save time |
+| Scale | Users and saves? | 10M users, about 5 saves/user/day |
+| Scale | Article size? | About 50 KB of cleaned text; assume 200 KB average with images |
+| Constraints | Multi-device sync? | Yes, read state must sync |
+| Constraints | Out of scope? | Sharing, comments, full-text search (v1) |
+| Consistency | Mark read on phone, laptop sees it when? | A few seconds is fine; eventual consistency OK |
 
-- Narrate the category you're in: "Let me ask a few scale questions before we get into architecture" signals structure, the same way it does in the [LLD problem decomposition step](../../06-lld/00-methodology/01-problem-decomposition.md).
-- If the interviewer doesn't answer a question precisely (common — they may not have a number in mind), state a reasonable assumption out loud and move on: "I'll assume 10M DAU unless you say otherwise" — indecision here burns more time than a slightly-wrong assumption you can revise later.
-- Explicit non-goals are a defensive tool: when asked later "what about search," you want to be able to say "we scoped that out in requirements" rather than realizing mid-diagram that you're missing something.
+The scale answers already imply one derived number: 10M users x 5 saves/day = 50M saves/day. Step 2 consumes that directly.
 
-**Next:** [02-capacity-estimation.md](02-capacity-estimation.md) — turn the numbers from category 2 into QPS, storage, and bandwidth figures that decide your architecture tier.
+**The deliverable, a numbered list the interviewer can see:**
+
+1. User saves a URL; the system fetches and stores a cleaned, readable copy.
+2. User lists saved articles (paginated, most-recent-first).
+3. User marks an article read/unread; state syncs across devices within a few seconds (eventual consistency acceptable).
+4. User views article content offline-first, from the stored copy, never a live fetch of the origin.
+5. Scale: 10M users, about 50M saves/day, about 200 KB average stored size.
+6. Out of scope (v1): sharing, comments, full-text search.
+7. Multi-region not specified; assume single-region for v1 and note the extension in the deep dive.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Writing the list down in a structured form keeps it honest. A requirements record you can sketch on the whiteboard (or in a doc) looks like this:
+
+```yaml
+service: read-it-later
+functional:
+  - id: F1
+    action: "save url; fetch and store cleaned copy"
+  - id: F2
+    action: "list saved articles, cursor-paginated, newest first"
+  - id: F3
+    action: "mark read/unread; sync across devices"
+  - id: F4
+    action: "view stored copy offline-first"
+scale:
+  users: 10000000
+  saves_per_user_per_day: 5
+  avg_article_kb: 200
+non_goals: ["sharing", "comments", "full-text search"]
+consistency:
+  read_state_sync: "eventual (seconds)"
+  availability: "high; brief downtime tolerable (not payments)"
+assumptions: ["single region for v1"]
+```
+
+Reading it back to the interviewer ("these are the seven things I will design against") is the checkpoint that locks scope.
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Architecture too early | "We would use Kafka for..." while still gathering requirements | Pattern-matching instead of deriving | Park it; components belong in Step 4 |
+| Functional-only questions | No consistency stated; CP/AP guessed mid-design | Skipping categories 3 and 4 | Touch all four categories every time |
+| Nothing written down | Interviewer and you lose the thread | Verbal Q&A never became a list | Write a visible numbered list |
+| Over-asking | 15 of 45 minutes gone before any math | Treating questions as the goal | Cap at 5-8 minutes; state assumptions |
+| Missing non-goals | "What about search?" catches you out | Scope never bounded | Record explicit "will NOT support" lines |
+
+What breaks first in practice is the consistency question. Candidates ask about features and scale, then reach the database choice with no basis for it. A close second is time: requirements feels comfortable (you are only asking), so it silently overruns.
+
+## 6. Interview Angles
+
+**[Easy] Why ask questions at all if the prompt seems clear?**
+Model answer: the prompt is a seed, not a spec; the questions produce the numbered list that every later component must trace to. Narrate the category you are in ("a few scale questions before architecture") to show structure.
+**Cross-questions to expect:** How many questions is enough? (Enough to start the math: 5-8 functional items.) What if the interviewer will not answer?
+**Trap:** Asking only functional questions and never getting numbers.
+
+**[Medium] The interviewer shrugs when you ask for DAU. What do you do?**
+Model answer: state an assumption aloud ("10M users, 5 saves/day, revise me if off"), write it in the list, and proceed. A revisable assumption is cheaper than stalling.
+**Cross-questions to expect:** How would a wrong assumption propagate? (Through QPS and storage; so keep the derivation visible.) Which assumption is riskiest?
+**Trap:** Refusing to proceed without an exact figure.
+
+**[Hard] Which single requirement answer most changes the architecture, and why?**
+Model answer: the consistency expectation. "Own writes visible immediately" forces read-your-writes routing; "a few seconds is fine" permits async replication and avoids consensus machinery. It often decides SQL versus NoSQL before a box is drawn. Non-goals are the second lever: "no search" removes an entire index tier.
+**Cross-questions to expect:** How does multi-region change this? What if the requirement is "never lose a write"?
+**Trap:** Adding strong consistency "to be safe" when the requirement tolerated lag; over-building is graded like under-building.
+
+## 7. Takeaways & Connections
+
+- Four categories, every time: functional, scale numbers, constraints/non-goals, consistency/availability.
+- The numbered list is the deliverable; every component later must cite a line in it.
+- Non-goals are a defensive tool; assumptions stated aloud beat stalling.
+- Next: [02-capacity-estimation.md](02-capacity-estimation.md) turns the scale numbers into QPS, storage, and bandwidth.
+- Framework and timeline: [01-hld-template.md](../../07-interview-templates/01-frameworks/01-hld-template.md). LLD analog: [problem decomposition](../../06-lld/00-methodology/01-problem-decomposition.md).

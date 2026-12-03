@@ -1,178 +1,183 @@
-# MLOps — Interview Prep 🎯
+---
+module: "17 — MLOps"
+topic: "MLOps Interview Prep"
+subtopic: "35 graded Easy, Medium, and Hard MLOps & LLMOps interview questions"
+prerequisites: ["00_start-here.md", "README.md"]
+difficulty: "intermediate"
+tags: ["mlops", "interview", "llmops", "feature-store", "drift", "gpu", "rag"]
+status: "unread"
+---
 
-ML mein naya hai? Pehle [`00_start-here.md`](00_start-here.md) se [`09_llmops-and-genai.md`](09_llmops-and-genai.md) tak padh — yeh har concept ko scratch se build karte hain, sirf DevOps knowledge assume karke. Yeh file uska condensed Q&A companion hai.
+# MLOps — Interview Prep
 
+New to ML infrastructure? Read [`00_start-here.md`](00_start-here.md) through [`09_llmops-and-genai.md`](09_llmops-and-genai.md) first — every concept builds incrementally from DevOps fundamentals. This file consolidates all nine lessons into **35 graded Easy / Medium / Hard interview questions**.
+
+```mermaid
+flowchart LR
+    B["01–02: Model Artifacts & Provenance"] --> F["03–04: DVC, Feast & MLflow Registry"]
+    F --> P["05–06: CI/CT/CD Pipelines & Safe Rollouts"]
+    P --> O["07–08: Drift Monitoring, GPU Taints & Spot"]
+    O --> L["09: LLMOps, RAGAS, vLLM & Routing"]
 ```
-MLOps — Topic Map (gradual order)
-├── 01 ML Basics             — model, training vs inference, features/labels
-├── 02 Lifecycle & Artifacts — code+data+model, reproducibility, maturity levels
-├── 03 Data & Features        — DVC, feature stores, training-serving skew, leakage
-├── 04 Tracking & Registry    — experiment tracking, hyperparameters, model registry
-├── 05 Pipelines              — CI/CT/CD/CM, orchestration, evaluation gates
-├── 06 Deployment & Serving   — batch/online/async, shadow/canary/A-B/blue-green
-├── 07 Monitoring & Drift     — data drift vs concept drift, detection, alerting
-├── 08 Platform/GPU/Cost      — k8s GPU scheduling, Spot training, distributed training
-└── 09 LLMOps & GenAI         — prompts, RAG, vector DBs, vLLM, cost per token
-```
 
-### First Principles
+### Core First Principles
 
-- ML systems mein teen artifacts hote hain (code, data, model) software ke ek (code) ke against — teeno version hone chahiye, warna system reproducible hi nahi hai.
-- Ek model `200 OK` return kar sakta hai 20ms mein aur phir bhi galat ho sakta hai — infra health aur model quality do alag monitoring problems hain.
-- Models apne aap degrade hote hain, bina kisi code change ke, kyunki duniya jisse data represent karta hai woh khud badalti rehti hai (drift) — isi wajah se Continuous Training exist karta hai.
-- Feature stores, evaluation gates, aur staged rollouts — yeh sab ek hi root problem solve karte hain: "model ne kya seekha" aur "production mein woh kya dekh raha hai" ke beech ka gap chupke se badhne se roko.
-- LLMOps, MLOps hi hai ek aise system pe applied jahan tu usually training khud nahi karta — operational focus training pipelines se hatke prompts, retrieval, aur cost-per-token pe shift ho jaata hai.
+- ML systems maintain **three coupled versioned artifacts** (`Code`, `Data`, `Model weights`) instead of one (`Code`); losing any of the three breaks auditability and reproducibility.
+- An inference pod returning `HTTP 200` in 15 ms can simultaneously cause a revenue outage if upstream data schemas shift or real-world distributions drift.
+- Feature stores, schema gates, and staged rollouts (`Shadow -> Canary -> A/B`) exist to prevent silent divergence between what the model learned offline and what arrives live.
+- LLMOps applies identical release discipline to prompts, vector indexes, evaluation rubrics (`RAGAS`), and GPU memory efficiency (`PagedAttention` + continuous batching).
 
 ## Easy
 
-**1. MLOps kya hai?**
+**1. What is MLOps?**
 
-MLOps DevOps principles — automation, versioning, testing, monitoring — ko machine learning systems pe apply karta hai. Yeh poora lifecycle cover karta hai: data preparation, training, evaluation, deployment, aur monitoring. Goal hai reliable, reproducible, continuously deliverable ML — na ki one-off notebooks.
+MLOps extends DevOps engineering principles — version control, automated pipelines, reproducibility gates, staged deployment, and continuous monitoring — across the machine learning lifecycle (`data ingestion -> feature prep -> training -> evaluation -> serving -> drift feedback`). The goal is dependable, repeatable ML delivery rather than brittle manual notebook handoffs.
 
-**2. Plain terms mein, model kya hai?**
+**2. In plain engineering terms, what is a trained ML model?**
 
-Ek file jisme parameters (numbers) hote hain jo historical data pe ek algorithm chalake seekhe gaye hain, kisi developer ne haath se nahi likhe. Yeh ek build artifact hai, jaise ek compiled binary — bas iska "source" data hai, code nahi. Dekh [`01`](01_ml-basics-for-devops.md).
+It is a serialized binary artifact (weights plus preprocessing logic) produced by fitting an optimizer over historical examples instead of coding hand-written `if/else` rules. Like a compiled JAR or container image, it behaves as a deployable artifact whose "source" includes data alongside code. See [01 — ML Basics](01_ml-basics-for-devops.md).
 
-**3. Training aur inference mein kya farak hai?**
+**3. How do training workloads differ from inference workloads operationally?**
 
-Training model banati hai: ek slow, batch, usually GPU-heavy process jo historical data se parameters seekhta hai (`docker build` jaisa). Inference trained model use karke naye data pe predict karta hai: fast, constant, latency-sensitive (built container chalake request handle karne jaisa).
+Training is an offline, throughput-oriented batch job (often multi-hour on GPUs with periodic checkpoints, analogous to `docker build`). Inference runs live against fresh inputs behind latency SLAs (`<100 ms` online REST/gRPC, batch scoring, or async queues), analogous to running stateless serving containers.
 
-**4. Feature kya hai, aur label kya hai?**
+**4. Explain the difference between a Feature and a Label.**
 
-Feature ek input column hai jo prediction banane ke liye use hota hai (e.g., `customer_age`). Label ek past example ka sahi jawaab hai, training ke dauraan use hota hai (e.g., `churned: yes/no`) — inference time pe tere paas label kabhi nahi hota; wahi toh tu predict karne ki koshish kar raha hai.
+A **feature** is an input column fed into a model (`tickets_30d`, `avg_order_value`), available at both training and inference time. A **label** is the known historical outcome (`churned = 1`) present during training only; at live inference time the label does not exist — it is what the model predicts.
 
-**5. ML systems ko ek ki jagah teen versioned artifacts kyun chahiye?**
+**5. Why must ML systems version three artifacts instead of just Git code?**
 
-Code, data, aur model — teeno outcome affect karte hain. Same Git commit checkout karna normal software mein behavior reproduce kar deta hai; ML mein tujhe exact same training data aur hyperparameters bhi chahiye same model wapas paane ke liye — warna tu na ek bekaar model debug kar sakta hai na ek prediction audit kar sakta hai.
+Because model weights depend equally on **code**, the exact **training dataset snapshot**, and the resulting **model binary/metadata**. Checking out the same Git commit without pinning the data snapshot and seed yields a different model, making incidents unreproducible and audits impossible. See [02 — ML Lifecycle](02_ml-lifecycle-and-artifacts.md).
 
-**6. DVC kya hai aur yeh kaunsi problem solve karta hai?**
+**6. What problem does DVC solve that Git alone cannot?**
 
-Data Version Control, Git-style versioning ko bade datasets tak extend karta hai. Ek chhota pointer file Git mein store hoti hai jabki actual data S3/GCS/Azure Blob mein rehta hai — `git checkout` + `dvc pull` exact wahi dataset reproduce kar deta hai jo ek diye gaye commit ke liye use hua tha, same pattern jo bade binaries ke liye ek artifact repository mein use hota hai.
+Git stores full file contents inside `.git/objects/`, which breaks down on multi-GB or TB datasets. **DVC (Data Version Control)** commits tiny `.dvc` hash pointers to Git while storing heavy datasets in S3/GCS/Azure Blob, letting `git checkout <sha> && dvc pull` restore exact historic datasets without repo bloat.
 
-**7. Feature store kya hai?**
+**7. What is a Feature Store, and why does it have both Offline and Online tiers?**
 
-Ek centralized system jo ek feature ko ek baar compute karta hai aur har us model ko serve karta hai jisko uski zaroorat hai, do parts mein split: **offline store** (S3/BigQuery, training ke liye — high volume, latency matter nahi karti) aur **online store** (Redis/DynamoDB, inference ke liye — ek entity, sub-10ms). Yeh exist karta hai duplicated, inconsistent feature computation ko teams ke across rokne ke liye.
+A Feature Store (e.g., Feast, Tecton) defines each feature transformation once and materializes it into two engines: an **Offline Store** (S3 Parquet / BigQuery) optimized for high-throughput multi-million-row training scans, and an **Online Store** (Redis / DynamoDB) serving sub-10 ms key lookups at live inference. See [03 — Data & Features](03_data-and-feature-management.md).
 
-**8. Training-serving skew kya hai?**
+**8. Define training-serving skew.**
 
-Jab training time pe ek feature ki value inference time ki value se alag hoti hai — e.g., do alag code paths "same" feature ko thoda differently compute karte hain. Yeh silently bekaar predictions cause karta hai, koi error ya alert nahi aata. Fix: training aur serving dono ko ek hi feature store code path se route karo.
+Training-serving skew occurs when feature values computed during live inference differ from those seen during training — typically because two codebases reimplement transformations differently or online materialization lags. Because pipelines don't crash, skew degrades prediction accuracy silently.
 
-**9. Model registry kya hai?**
+**9. What is a Model Registry?**
 
-Trained models ka ek versioned catalog, metadata (metrics, dataset version, code commit) ke saath, aur ek staging workflow: `None → Staging → Production → Archived`. Ek container image registry jaisa environment-promotion tags ke saath, bas promotion ke liye sirf integration tests nahi, accuracy/fairness checks pass karna padta hai.
+A versioned catalog for vetted model candidates storing artifact URIs, data/code provenance, signature schemas, and lifecycle aliases/stages (`None -> Staging/@challenger -> Production/@champion -> Archived`). It plays the same governance role for models that ECR/ACR plays for tagged release images. See [04 — Registry](04_experiment-tracking-and-registry.md).
 
-**10. Experiment tracking kya hai, aur yeh kyun matter karta hai?**
+**10. What does Experiment Tracking record, and why does team scale demand it?**
 
-Yeh har training run ke inputs (hyperparameters, dataset version, code commit, seed) aur outputs (metrics, artifacts) log karta hai, taaki tu runs compare kar sake, best wala reproduce kar sake, aur audit kar sake ki kya try kiya gaya tha. Iske bina, tuning untracked trial-and-error ban jaati hai jo team scale pe nahi tikti. Tools: MLflow, Weights & Biases.
+Experiment trackers (MLflow, Weights & Biases) record every training attempt's inputs (`hyperparameters`, `dataset ID`, `Git SHA`, `seed`) and outputs (`loss curves`, `metrics`, `confusion matrices`) so engineers compare runs cleanly rather than tracking dozens of trials in ad-hoc spreadsheets.
 
-**11. Parameter aur hyperparameter mein kya farak hai?**
+**11. Distinguish Model Parameters from Hyperparameters.**
 
-Parameters (weights) training ke dauraan automatically seekhe jaate hain — tu inhe kabhi haath se set nahi karta; yehi "model" hai. Hyperparameters (learning rate, batch size, epochs) training shuru hone se pehle ek insaan set karta hai aur control karte hain ki training *kaise* hoti hai — build flags jaisa jo ek build process ko configure karte hain.
+**Parameters** (weights) are numeric values learned automatically by the training algorithm and serialized inside the artifact. **Hyperparameters** (`learning_rate`, `max_depth`, `epochs`) are build-time flags set beforehand to control how optimization runs.
 
-**12. MLOps mein CI, CT, aur CD mein kya farak hai?**
+**12. How do CI, CT, and CD differ inside an MLOps platform?**
 
-CI code test karta hai, pipelines lint karta hai, har commit pe data schemas validate karta hai. CT (Continuous Training — normal software ke against naya) drift, schedule, ya naye data volume se trigger hokar model ko automatically retrain karta hai. CD naya model version deploy karta hai agar woh evaluation gates pass kare.
+- **CI** tests transformation code and validates incoming data schemas.
+- **CT (Continuous Training)** — unique to ML — automatically triggers full retraining pipelines when drift, schedules, or new label volumes cross thresholds.
+- **CD** promotes and deploys validated challenger models to production behind evaluation gates and canary traffic. See [05 — Pipelines](05_pipelines-ci-ct-cd-cm.md).
 
-**13. Batch, online, aur async inference mein kya farak hai?**
+**13. Compare Batch, Online, and Async model serving.**
 
-Batch: ek bade dataset ko schedule pe score karo, throughput matter karta hai, latency nahi (nightly churn scoring). Online: synchronous HTTP/gRPC API, latency-critical, usually <100ms (checkout pe fraud check). Async: client ek job submit karta hai, poll karta hai ya baad mein callback milta hai, use hota hai jab inference synchronous response ke liye bahut slow ho (video analysis, bade LLM generations).
+**Batch:** Scheduled offline scoring over large partitions (`high throughput, latency irrelevant`). **Online:** Synchronous HTTP/gRPC endpoints under strict `<100 ms` p99 budgets. **Async:** Queue-backed workers returning job IDs for slower jobs (`video analysis`, `long document generation`). See [06 — Deployment & Serving](06_deployment-and-serving.md).
 
-**14. Ek ML model ke liye shadow deployment kya hai?**
+**14. What is a Shadow Deployment?**
 
-Challenger model champion ke saath parallel mein wahi live requests score karta hai, lekin uske predictions log hote hain, users ko kabhi nahi dikhaye jaate. Yeh real-world behavior aur latency validate karta hai zero user-facing risk ke saath, isse pehle ki koi actual traffic usko route ho.
+A **Shadow (Dark Launch)** routes a copy of live production requests to the challenger asynchronously while returning only the champion's prediction to users. It verifies throughput, tail latency, memory headroom, and real-world input parsing with zero user-facing blast radius.
 
-**15. Data drift kya hai?**
+**15. Define Data Drift.**
 
-Input features ki distribution training aur serving time ke beech badal jaati hai, jabki input-output relationship khud same rehta hai — e.g., inflation ke baad income distributions shift hote hain, lekin "higher income → lower default risk" abhi bhi hold karta hai. Feature distributions compare karke detect hota hai (PSI, KS test) ek reference window aur current traffic ke beech.
+Data drift (covariate shift) occurs when live input feature distributions $P(X)$ move away from the training baseline while the underlying rule $P(Y \mid X)$ stays unchanged — detected before labels arrive via PSI or JS divergence. See [07 — Monitoring & Drift](07_monitoring-and-drift.md).
 
 ## Medium
 
-**16. Concept drift kya hai, aur yeh data drift se kaise alag hai?**
+**16. How does Concept Drift differ from Data Drift, and how does remediation change?**
 
-Data drift = inputs badal gaye (sawaal badal gaye). Concept drift = inputs aur outputs ke beech ka relationship badal gaya (jawaab badal gaye) — e.g., ek fraud pattern jiska matlab pehle "safe" tha ab "fraud" hai kyunki tactics evolve hue. Concept drift ko zyada same-kism ke data se fix nahi kiya ja sakta; ground-truth mapping khud ab alag hai.
+Data drift shifts *input distributions* ("the questions changed"); Concept drift alters the true *input-to-output mapping* ("the answers changed" — e.g., fraudsters invent a new exploit pattern on identical looking accounts). Concept drift cannot be solved merely by collecting more pre-shift data; you must retrain against newly labeled post-shift ground truth.
 
-**17. Point-in-time join kya hai, aur ise skip karne se kya problem hoti hai?**
+**17. What is a Point-in-Time Join, and what fails when engineers omit it?**
 
-Training dataset banate waqt, feature values ko unke *historical prediction ke exact moment* ki value ke hisaab se join karna zaroori hai, unki current value ke hisaab se nahi — warna tu future ki information training mein leak kar deta hai. Example: customer ka current total fraud-flag count join karna (jisme woh fraud bhi shamil hai jo transaction ke baad discover hua) model ko ek shortcut sikha deta hai jo real world mein exist hi nahi karta.
+When joining historical features onto past training labels, a point-in-time (`ASOF`) join fetches feature values strictly as of $t \le t_{\text{event}}$. Using current mutable database state instead leaks future outcomes backward into training rows, creating unrealistically high offline metrics that fail live.
 
-**18. Label leakage kya hai? Ek example de.**
+**18. Define Label Leakage with a concrete production example.**
 
-Ek feature accidentally aisi information contain karta hai jo label se derived ya correlated hai, jo prediction time pe genuinely available nahi hoti. Example: insurance claim approval predict karna `claim_approval_timestamp` use karke, jo sirf approve hone ke baad populate hota hai — model validation mein zabardast dikhta hai, phir production mein completely fail hota hai jahan naye claims ke liye woh field empty hoti hai.
+Label leakage happens when a training column encodes information unavailable at prediction time because it derives from the future label itself — e.g., training claim-approval models with `approval_officer_id` or `disbursement_timestamp`, both `NULL` for unapproved live submissions.
 
-**19. Ek typical CT (Continuous Training) pipeline walk through kar.**
+**19. Walk through an automated Continuous Training (CT) pipeline end to end.**
 
-Trigger (schedule, drift detected, data volume, KPI drop) → incoming data validate karo (schema, nulls, ranges — Great Expectations/TFDV) → features build karo → challenger train karo → champion ke recorded metrics ke against evaluate karo (gate: accuracy regression threshold, fairness checks, latency/size checks) → agar pass ho jaaye, `Staging` mein register karo, seedha `Production` mein nahi. Kubeflow Pipelines, SageMaker Pipelines, ya Airflow se ek containerized steps ke DAG ki tarah orchestrate hota hai.
+Trigger (`drift threshold`, `schedule`, or `+N labels`) $\to$ **Data Linting Gate** (`Great Expectations / TFDV`) $\to$ **Feature Materialization** (`Feast offline`) $\to$ **Containerized Training** (`MLflow run logging`) $\to$ **Champion vs Challenger Evaluation Gate** $\to$ Register `@challenger` (`Staging`) $\to$ Progressive CD rollout (`Shadow -> Canary -> A/B`). Orchestrated as a cached DAG via Kubeflow, Vertex, SageMaker, or Airflow.
 
-**20. Evaluation gate kya hai aur typically promotion kya block karta hai?**
+**20. What belongs in an automated Model Evaluation Gate before promotion?**
 
-Ek test suite ka ML equivalent jo ek bekaar build ko merge hone se rokta hai. Typical gates: accuracy/precision/recall current production ("champion") model ke against ek threshold se zyada regress nahi honi chahiye; fairness/bias checks; latency ya model-size checks (ek zyada accurate lekin bahut slow model fail hota hai); training set pe hi data quality checks.
+Compare the challenger against the currently live champion (evaluated on the **same frozen fresh holdout set**) across: headline quality metric (e.g., `PR-AUC`), minority/regional **subgroup slice floors**, calibration checks, model artifact size, and p95/p99 serving latency budgets.
 
-**21. Naye model ke liye shadow → canary → A/B → blue/green rollout sequence explain kar.**
+**21. Explain the Shadow $\to$ Canary $\to$ A/B $\to$ Blue/Green progression for new models.**
 
-Shadow (0% user-visible, kya yeh sahi se chalta hai aur expected latency match karta hai) → canary (~5% live traffic, kya yeh real traffic survive karta hai) → A/B test (50/50 split, statistically significant business-metric comparison — kya yeh *provably* behtar hai) → blue/green swap se full rollout, instant rollback ready ke saath. Har stage zyada user exposure cost karta hai lekin zyada confidence bhi prove karta hai; stages skip karna hi "wrong predictions with 200 OK" incidents ki wajah banta hai.
+**Shadow** validates runtime stability/latency (`0%` user impact) $\to$ **Canary** verifies real predictions and live distribution (`~5%` traffic) $\to$ **A/B** measures statistically significant business KPI lift with sticky user hashing $\to$ **Blue/Green** cuts over `100%` while keeping the prior champion warm for instant rollback.
 
-**22. Zyadatar production models ke liye tu model accuracy ko directly near-real-time mein monitor kyun nahi kar sakta?**
+**22. Why can't teams monitor real model accuracy in real time for many domains?**
 
-Ground truth labels aksar delayed hote hain — tujhe shayad ek saal tak pata na chale ki loan actually default hua ya nahi. Teams proxy signals pe rely karti hain: confidence/probability distribution shifts, output entropy jumps, input drift (ek leading indicator), aur proxy business metrics (e.g., CTR, turant available, chahe "true satisfaction" na pata ho).
+Because ground-truth outcomes arrive with heavy delay (weeks for subscription churn, months for credit default). Engineers track **leading proxy signals**: input PSI drift, prediction confidence entropy shifts, upstream schema null spikes, and immediate behavioral proxies like CTR.
 
-**23. PSI (Population Stability Index) kis liye use hota hai, aur ise kaise padhte hain?**
+**23. How do you compute and interpret PSI (Population Stability Index)?**
 
-Ek single number jo summarize karta hai ki ek feature ki distribution ek reference window aur current window ke beech kitni shift hui. Rough thresholds: `<0.1` koi significant shift nahi, `0.1–0.25` moderate (watch karo), `>0.25` significant (investigate/retrain). KS tests (continuous features) aur chi-squared tests (categorical features) ke saath use hota hai.
+PSI compares binned reference vs live feature proportions via $\sum (C_i - R_i)\ln(C_i / R_i)$. Standard heuristics: `<0.10` negligible shift, `0.10–0.25` moderate shift requiring monitoring, `>0.25` significant distribution shift justifying investigation or retraining.
 
-**24. Kubernetes mein GPU scheduling ke liye taints aur tolerations kaise use hote hain, aur kyun?**
+**24. How and why do Kubernetes GPU pools use taints and tolerations?**
 
-GPU nodes taint kiye jaate hain (e.g., `nvidia.com/gpu=true:NoSchedule`) taaki sirf woh pods jo explicitly taint ko tolerate karte hain aur `nvidia.com/gpu` resource request karte hain wahan land karein — isse regular CPU workloads accidentally expensive, scarce GPU nodes consume nahi kar paate. NVIDIA device plugin hi hai jo `nvidia.com/gpu` ko ek schedulable resource banata hai.
+GPU nodes carry `nvidia.com/gpu=true:NoSchedule` so ordinary CPU services cannot schedule onto costly GPU instances. Only pods declaring matching tolerations and explicit integer `nvidia.com/gpu` resource limits (exposed via the NVIDIA Device Plugin DaemonSet) land there. See [08 — Platform, GPU & Cost](08_platform-gpu-and-cost.md).
 
-**25. Spot/preemptible instances training ke liye commonly use hote hain lekin serving ke liye nahi, kyun?**
+**25. Why are Spot/Preemptible VMs ideal for training yet risky as the sole serving tier?**
 
-Training jobs fault-tolerant hote hain agar checkpointed ho — model state ko S3 mein har N steps pe save karo, aur ek interrupted job bas last checkpoint se resume ho jaata hai, isse 60-90% Spot discount basically free savings ban jaata hai. Serving, iske ulta, stable capacity maangta hai kyunki ek interrupted inference pod ka matlab hai dropped user-facing requests — same risk calculus jo kisi bhi latency-sensitive production service ke liye ek interruptible batch job ke against hota hai.
+Frequent checkpointing (`every 500 steps` to S3/GCS) makes training fault-tolerant, capturing 60–90% Spot discounts safely. Online serving requires strict low-latency availability and incurs slow cold starts when pulling multi-GB weights, making abrupt Spot evictions hazardous for live users.
 
-**26. RAG pipeline kya hai? Uske stages order mein bata.**
+**26. Walk through all stages of a production RAG pipeline.**
 
-Retrieval-Augmented Generation ek LLM ke jawaab ko tere apne data mein request time pe ground karta hai, sirf training-time knowledge pe rely karne ke bajaye. Stages: ingestion & chunking (documents ko pieces mein todo) → embedding (chunks aur query ko vectors mein convert karo) → vector DB similarity search (sabse relevant chunks retrieve karo) → reranking (optional, top candidates ka zyada precise re-scoring) → prompt assembly (sawaal + retrieved context) → generation (LLM grounded jawaab produce karta hai).
+Ingestion & chunking $\to$ embedding vectors $\to$ vector database approximate nearest neighbor (`ANN`) search (`pgvector`, `Qdrant`, `Pinecone`, `Weaviate`) $\to$ optional cross-encoder **reranker** $\to$ prompt assembly (`query + retrieved context + citation constraints`) $\to$ LLM generation. See [09 — LLMOps & GenAI](09_llmops-and-genai.md) and [RAG Systems](../../ai-engineering/07-rag-systems/01-rag-architecture-and-when-to-use-it.md).
 
-**27. RAGAS metrics kya hain, aur inki zaroorat normal accuracy ke bajaye kyun hai?**
+**27. What are RAGAS metrics, and why do traditional accuracy metrics fail for LLMs?**
 
-Traditional accuracy "kya yeh ek achha LLM answer tha" pe apply nahi hoti. RAGAS metrics mein shamil hain faithfulness (kya jawaab sirf retrieved context mein present facts use karta hai — matlab, no hallucination), answer relevancy (kya yeh sawaal ko address karta hai), context precision (kya retrieved chunks actually relevant the), aur context recall (kya retrieval ne important chunks miss kiye). Yeh ek RAG pipeline ke evaluation gates ki tarah serve karte hain, wahi role jo file 05 ke gates normal model ke liye play karte hain.
+Generative outputs are open-ended text without single string ground truth. RAGAS breaks evaluation cleanly into **Context Precision**, **Context Recall** (isolating retrieval quality), **Faithfulness** (ensuring answers rely strictly on retrieved facts without hallucination), and **Answer Relevancy**.
 
 ## Hard
 
-**28. Ek mid-size organization ke liye ek ML platform architecture design kar. Har layer walk through kar.**
+**28. Architect an end-to-end ML platform for a mid-size organization layer by layer.**
 
-- **Data layer:** Delta Lake ya Iceberg S3/GCS pe versioned training data ke liye; ingestion pe validation ke liye Great Expectations.
-- **Feature layer:** Feast ya Tecton; offline store S3/BigQuery pe, online store Redis/DynamoDB pe; ek scheduled materialization job online store ko fresh rakhta hai.
-- **Training layer:** orchestration ke liye Kubeflow Pipelines ya SageMaker Pipelines; experiment tracking aur model registry ke liye MLflow; ek GPU node pool (Karpenter-managed) jo idle hone pe zero tak scale ho.
-- **Serving layer:** standard models ke liye KServe; LLMs ke liye vLLM; GPU-accelerated batch inference ke liye Triton.
-- **Monitoring layer:** drift detection ke liye Evidently AI; latency/throughput ke liye Prometheus; model-quality metrics ke custom dashboards jo CT triggers mein feed back hote hain.
+- **Data Layer:** Object storage (`S3`/`GCS`) + Apache Iceberg or Delta Lake snapshots + Great Expectations data linting.
+- **Feature Layer:** Feast with offline warehouse retrieval and Redis online store refreshed via streaming + scheduled jobs.
+- **Training & Governance:** Kubeflow/Airflow orchestrated jobs, MLflow backed by managed Postgres + object storage, Spot GPU pools via Karpenter (`ttlAfterEmpty`).
+- **Serving & Mesh:** KServe / Triton for classical & CV workloads, **vLLM** for open-weight LLMs, Argo Rollouts / Gateway API for shadow and canary traffic.
+- **Observability:** Prometheus for latency/GPU utilization, Evidently AI / Arize for PSI drift feeding back into CT triggers.
 
-**29. Ek model ki accuracy raatों-raat 10% gir gayi, bina kisi code deploy ke. Apni diagnosis walk through kar.**
+**29. Production model precision drops 12% overnight with zero code deployments. Walk through your diagnosis.**
 
-Pehle infra ko model quality se separate kar: latency/error-rate dashboards check kar — agar woh clean hain, toh yeh infra incident nahi hai. Current input feature distributions ko training reference window ke against compare kar (PSI/KS test) data drift check karne ke liye — e.g., ek feature jo pehle 0-1 range mein tha ab 0.5 pe cluster ho raha hai, ya ek categorical feature mein ek naya unseen value aa gaya hai. Agar input distributions stable lagte hain, toh concept drift ya ek upstream data pipeline bug suspect kar (ek source table ka schema badal gaya, ek join silently rows drop karne laga). Yeh bhi check kar ki kya kisi recent, unrelated deploy ne *serving* code path (model nahi) mein training-serving skew introduce kiya hai jisne feature compute hone ka tareeka badal diya.
+(1) Check infra metrics and live model digest first to rule out silent crash loops or unexpected updates; (2) inspect raw incoming payload schemas and null counts for broken upstream ETL changes; (3) compute feature-level PSI against the training window (`data drift`) sorted by feature importance; (4) check online feature store sync lag (`stale materialization`); (5) inspect recent delayed labels or behavioral KPIs for external `concept drift`.
 
-**30. GPU pods `Pending` mein stuck hain. Tu kya check karega, aur kis order mein?**
+**30. GPU training pods remain stuck in `Pending` on Kubernetes. Trace your exact triage order.**
 
-1. `kubectl describe pod` — pehle scheduling failure reason check kar.
-2. Node capacity: kya `nvidia.com/gpu` resource wala koi available node free hai, aur kya pod isko correctly request/limit kar raha hai?
-3. Taints/tolerations: kya pod GPU node ke taint ko tolerate karta hai?
-4. Cluster autoscaler/Karpenter: kya yeh naye GPU nodes provision karne ke liye configured hai, aur kya yeh cloud provider quota limit hit kar raha hai (GPU quotas commonly actual blocker hote hain)?
-5. NVIDIA device plugin: kya yeh GPU nodes pe running aur healthy hai — iske bina, `nvidia.com/gpu` ek schedulable resource hi nahi hai, chahe physical GPU present ho.
+1. Run `kubectl describe pod` to read scheduler events (`Insufficient nvidia.com/gpu`, taint mismatch, PVC zone binding).
+2. Confirm nodes expose `nvidia.com/gpu` capacity (`kubectl describe node`) and the **NVIDIA Device Plugin** DaemonSet is healthy.
+3. Inspect Karpenter / Cluster Autoscaler logs for **regional cloud GPU quota limits** or Spot capacity stockouts across availability zones.
+4. Check pod spec for integer `nvidia.com/gpu` limits and valid tolerations matching the GPU NodePool.
 
-**31. Ek fraud-detection model, jo automatically retrain hota hai (Level 2 / full CT), uske liye ek safe rollout process kaise design karega?**
+**31. Design a safe Level 2 Continuous Training rollout for a high-stakes fraud model.**
 
-CT trigger (drift threshold ya schedule) aur pipeline ko evaluation gates tak automate kar, lekin ek high-stakes model class ke liye final promotion step pe human-in-the-loop (ya ek stricter automated gate) rakh — full auto-promotion fraud ke liye zyada risky hai, kisi recommendation model ke against, kyunki false negatives ka direct financial cost hota hai. Concretely: CT pipeline challenger train karta hai → evaluation gate champion ke against precision/recall compare karta hai ek tight regression threshold ke saath, plus ek fairness check → sirf `Staging` tak auto-promote → live traffic ke against mandatory shadow period → chhote percentage pe canary, automated rollback ke saath agar fraud-catch-rate ya false-positive-rate threshold se zyada regress kare → tabhi full promotion ke eligible. Model registry pichle "champion" ko poore time instant-rollback target ki tarah retain karta hai.
+Keep data linting, training, and champion-vs-challenger evaluation (`precision`, `recall@1%FPR`, `regional fairness slices`) fully automated, producing a `@challenger` candidate in Staging. For revenue-critical fraud, hold final Production cutover behind a tight automated shadow/canary check plus optional human sign-off (`PR approval in GitOps repo`), maintaining cooldowns against self-reinforcing feedback loops and keeping the `@champion` replica warm for instant revert.
 
-**32. PagedAttention aur continuous batching explain kar, aur yeh LLM serving cost ke liye kyun matter karte hain.**
+**32. Explain PagedAttention and Continuous Batching, and how they reduce LLM cost per token.**
 
-Ek LLM generation ke dauraan per-token intermediate computation (KV cache) cache karta hai taaki har naye token ke liye kaam dobara na kare; is cache ka size per-request vary karta hai aur conversation badhne ke saath grow karta hai. Naive serving har request ke liye is cache ke liye ek bada contiguous memory block allocate karta hai, jo GPU memory ko fragment karta hai aur capacity waste karta hai. PagedAttention KV cache ko chhote, non-contiguous pages mein manage karta hai — OS virtual-memory paging ka idea borrow karke — fragmentation khatam karta hai aur ek hi GPU pe kahin zyada concurrent requests fit karne deta hai. Continuous batching naye requests ko running batch mein turant add kar deta hai jaise hi ek GPU slot free hota hai, ek fixed batch window ka wait karne ke bajaye, bursty traffic ke under GPU utilization high rakhta hai. Dono milke wahi main wajah hain ki vLLM naive serving setup se dramatically zyada throughput per GPU achieve karta hai — directly cost-per-token kam karta hai.
+Autoregressive generation caches prior token keys/values (**KV cache**). Naive engines reserve contiguous `max_seq_len` VRAM per request, wasting >60% on padding and internal fragmentation. **vLLM PagedAttention** divides KV cache into fixed non-contiguous memory pages (like OS virtual memory) plus prefix copy-on-write, boosting concurrent batch sizes dramatically. **Continuous batching** slots new requests in at every token iteration rather than blocking on the longest output in a static batch, maximizing GPU HBM utilization.
 
-**33. LLM cost control karne ke liye model routing kab use karega vs semantic caching, aur kya dono use kar sakta hai?**
+**33. Compare Model Routing and Semantic Caching for GenAI cost optimization, and show how they compose.**
 
-Model routing per-request cost address karta hai — query complexity ko model size se match karke — ek classifier simple queries ko chhote/sasta model pe bhejta hai aur complex queries ko sirf bade/mehenge model pe route karta hai, average cost per request kam karta hai. Semantic caching *redundant* requests address karta hai — agar ek naya query embedding-similar hai kisi pehle answer hue query se, cached response serve karo kisi bhi LLM ko call kiye bina, us request ke liye cost completely eliminate ho jaata hai. Yeh dono achhe se compose hote hain: pehle semantic cache check karo (sabse sasta path), aur model routing ko sirf cache misses ke liye invoke karo.
+**Semantic Caching** checks vector similarity against recent queries to eliminate redundant LLM calls completely (`0 token cost` on hit, **strictly scoped per tenant/ACL**). **Model Routing / Cascades** classify remaining novel queries by complexity, routing straightforward prompts to small low-cost models (`Haiku/8B`) while escalating complex synthesis to frontier models (`Opus/70B+`). Composed in sequence (`Cache -> Router`), both Latency and Token Cost plummet simultaneously.
 
-**34. Tera RAG system confidently galat jawaab de raha hai (hallucinating) jabki retrieval sahi lag raha hai. Failure ko kaise isolate karega?**
+**34. Your RAG assistant hallucinates answers even when source retrieval looks strong. How do you isolate and remediate it?**
 
-Pipeline ko stages mein todo aur har ek ko independently evaluate karo RAGAS-style metrics use karke, final answers ko eyeball karne ke bajaye. Pehle context precision/recall check kar — agar retrieval irrelevant ya incomplete chunks fetch kar raha hai, toh yeh ek retrieval-tuning problem hai (embedding model quality, chunk size, reranker), generation problem nahi. Agar retrieved context verified achha hai (high precision/recall) lekin faithfulness abhi bhi low hai, toh issue generation mein hai — LLM provided context ko ignore ya contradict kar raha hai, jo usually ek prompt-engineering fix maangta hai (context sirf use karne ki zyada explicit instruction, kam temperature), retrieval fix nahi. Ise ek opaque "RAG system bekaar hai" problem ki tarah treat karna, retrieval vs generation isolate karne ke bajaye, sabse common mistake hai yahan.
+Measure RAGAS components separately instead of guessing: confirm high `context_recall` and `context_precision` first, verifying the right chunks actually entered the prompt. When retrieval is high and `faithfulness` is low, the issue sits in **generation** — remediate via stricter grounding instructions (`cite snippet IDs or respond "not in context"`), lower sampling temperature, structured citations, or smaller concise reranked chunks rather than tuning chunking endlessly.
 
-**35. Ek naye LLM prompt version ko production mein promote karne ke liye evaluation gate design kar. Kya promotion ko block karega?**
+**35. Design a CI/CD evaluation gate before promoting a new LLM system prompt to production.**
 
-Representative queries ka ek benchmark set maintain kar, known-good expected answers ya graded rubrics ke saath. Har prompt change pe, benchmark ke against RAGAS metrics (faithfulness, answer relevancy, context precision/recall) chalao aur current production prompt ke baseline scores se compare karo — kisi bhi regression pe promotion block karo jo ek chhoti tolerance se zyada ho, wahi regression-threshold pattern jo traditional model accuracy gates ke liye use hota hai. Cost aur latency pe bhi gate laga (ek prompt change jo bahut saare extra context tokens add karta hai woh cost-per-token aur response time regress kar sakta hai chahe quality improve ho), aur safety/policy checks pe bhi agar applicable ho. Ise ek model change ki tarah shadow → canary → A/B sequence se rollout kar, kyunki prompt behavior real traffic pe aise degrade ho sakta hai jo ek static benchmark catch nahi karega.
+Evaluate every prompt PR against a curated golden dataset (plus adversarial prompt-injection cases) computing baseline-vs-candidate deltas on `faithfulness`, `answer relevancy`, `structured JSON validity`, `p95 latency`, and `mean output tokens` (`cost regression guard`). Block merge automatically if quality or cost violates thresholds, then promote via progressive traffic splitting (`Shadow -> 5% Canary`) watching live user thumbs-down and guardrail triggers. See [AI Eval-Driven Development](../../ai-engineering/13-evaluation-and-error-analysis/01-eval-driven-development.md).

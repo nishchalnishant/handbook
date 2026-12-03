@@ -1,3 +1,12 @@
+---
+module: "dp-patterns"
+topic: "Easy Recursion Problems - Detailed Guide"
+subtopic: "recursion/easy"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 # Easy Recursion Problems - Detailed Guide
 
 This folder contains 10 fundamental recursion problems. Understanding these is crucial for building the intuition required for complex backtracking and Dynamic Programming.

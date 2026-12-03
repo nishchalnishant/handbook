@@ -1,127 +1,185 @@
-> [!NOTE]
-> ** 5-Minute Summary**
->
-> **What this covers:** Why Netflix pays programmers to intentionally break their own website.
->
-> **Key topics:**
-> - **The Problem:** You write a backup plan for when a server catches on fire. But you never actually test the backup plan, because you are terrified of breaking the website. When a real fire happens, the backup plan fails.
-> - **The Solution (Chaos Engineering):** Intentionally setting your servers on fire during the middle of the day, while all your engineers are awake and drinking coffee, to prove that your backup plans actually work.
-> - **Chaos Monkey:** A famous program invented by Netflix. It randomly unplugs servers in production.
-> - **The Blast Radius:** Start small. Break 1 server in a test environment. Then break 1 server in Production. Don't break 50 servers in Production on your first day.
->
-> **Key takeaway:** Distributed systems are so complex that the only way to know if they are reliable is to constantly, aggressively break them on purpose.
-
 ---
-module: 04-advanced-topics
-status: unread
-tags: [04-advanced-topics, system-design, reliability, chaos-engineering]
----
-# Chaos Engineering - System Design Guide
-
-> This guide explains the art of breaking things on purpose using simple analogies.
-
+module: "System Design / Advanced Topics"
+topic: "Chaos Engineering"
+subtopic: "Steady-state hypotheses, failure taxonomy, blast-radius control, auto-abort, GameDays, continuous verification"
+prerequisites: ["01-observability.md"]
+difficulty: "intermediate"
+tags: ["chaos-engineering", "fault-injection", "gameday", "resilience", "reliability"]
+status: "unread"
 ---
 
-## Why Should I Care?
+# Chaos Engineering
 
-Imagine a school that installs a brand new, high-tech fire alarm system. They write a 50-page manual on how the students should evacuate. They pat themselves on the back and go home.
-5 years later, a real fire happens. The alarm is broken. The students don't know where the exits are. Chaos ensues.
+```mermaid
+flowchart LR
+    S["Define steady state (SLI)"] --> H["Hypothesis: system stays within SLO"]
+    H --> I["Inject fault (small blast radius)"]
+    I --> O{"Steady state held?"}
+    O -->|"Yes"| X["Expand blast radius"]
+    O -->|"No: breach"| A["Auto-abort and fix the bug"]
+    X --> I
+    A --> S
+```
 
-How could the school have prevented this? By running a **Fire Drill**.
-Once a month, you pull the alarm on purpose. You watch the students. If they go the wrong way, you fix the signs. You do it over and over until they are perfect at it.
+## 1. The Problem & Intuition
 
-In System Design, this is **Chaos Engineering**.
-You spent 3 weeks building a Multi-Region, Active-Active, Auto-Scaling architecture. You wrote code that says: *"If Server A dies, Server B will take over instantly."*
-But how do you *know* it works?
-You have to run a Fire Drill. You have to intentionally unplug Server A while real users are using your website.
+A school installs a fire alarm and writes a 50-page evacuation manual. Five years later there is a real fire: the alarm is dead and nobody knows where the exits are. The remedy is the fire drill, run on purpose, while everyone is awake, until the response is boring.
 
----
+Distributed systems have the same gap. You spent weeks building multi-region, auto-scaling, failover-capable infrastructure, and the code says "if server A dies, server B takes over". But untested failover is a belief, not a property. Failure handling is the least-exercised code in the system, so it is where bugs hide: a missing timeout, a retry storm, a fallback that was never wired up. When the real failure arrives at 3 AM, you discover the backup plan was fiction.
 
-## Chaos Monkey (The Netflix Story)
+Netflix felt this in 2010 after moving to AWS, where instances crash routinely. Rather than wait for 3 AM Sunday pages, they built **Chaos Monkey**, which randomly terminates instances during business hours. Engineers are awake and watching, resilience is forced into the code because any instance can vanish tomorrow afternoon, and customers stop noticing instance loss at all. Chaos engineering is the discipline of experimenting on a system in production to build confidence that it withstands turbulent conditions.
 
-In 2010, Netflix moved their entire business to the AWS Cloud.
-They realized a terrifying truth: *AWS servers crash all the time.*
+## 2. First-Principles Mechanics
 
-If a server crashed at 3:00 AM on a Sunday, the Netflix engineers would get paged, wake up, panic, and try to fix it while millions of users couldn't watch movies.
+### The scientific method
 
-So, Netflix invented a piece of software called **Chaos Monkey**.
-Chaos Monkey's only job is to randomly turn off Netflix servers during normal business hours (Monday at 2:00 PM).
+1. **Define steady state** as a measurable SLI (error rate, p99 latency, orders per minute), not "it feels fine". See [Observability](01-observability.md).
+2. **Hypothesize**: "If the payment service dies, the circuit breaker trips and users see 'try again later' while the success-rate SLI stays above 99.9%."
+3. **Run with a minimal blast radius**: 10 users or one pod, not 10 million users.
+4. **Observe.** Held: expand to 100 users, 1%, one AZ. Violated: stop immediately; you found a real bug. Fix and rerun.
 
-**Why is this brilliant?**
-1. **Engineers are awake:** If something breaks, the team is fully caffeinated and sitting at their desks, ready to fix it.
-2. **It forces resilience:** If you know that a monkey is going to randomly unplug your server tomorrow afternoon, you are going to write incredibly good code to ensure the backup server takes over instantly.
-3. **The User never notices:** Because the fallback code was forced to be so good, Chaos Monkey kills servers all day long and the Netflix users never even see a loading screen!
+A surprising result (the system did not degrade gracefully) is the point of the experiment, not a failure of it.
 
----
+### Failure taxonomy: what you inject
 
-## The Rules of Chaos (Blast Radius)
-
-You do not run Chaos Monkey on Day 1. There is a scientific method you must follow to avoid actually destroying your company.
-
-1. **Define the "Steady State":** What does a "normal" day look like? (e.g., "Our users get 0 errors, and the app loads in 1 second").
-2. **Form a Hypothesis:** "If I turn off the Payment Server, the Circuit Breaker will trip, and the user will get a polite 'Try again later' message instead of a blank white screen."
-3. **Run the Experiment (Minimize Blast Radius):** Do NOT turn off the Payment Server for all 10 Million users. Turn it off for just 10 users in a specific city.
-4. **Observe:** Did the 10 users get the polite message?
-   - *If Yes:* Awesome! Your system is resilient. Expand the blast radius and try it on 100 users.
-   - *If No:* Stop the experiment immediately! You just found a bug. Fix the bug, and try again tomorrow.
-
----
-
-## Interview Questions to Practice
-
-1. **"What is Chaos Engineering?"**
-   *Answer:* It is the discipline of experimenting on a distributed system in order to build confidence in the system's capability to withstand turbulent and unexpected conditions in production. It is essentially running controlled "fire drills" on your infrastructure.
-2. **"Why do we run Chaos Engineering in Production instead of just a Staging environment?"**
-   *Answer:* Because Staging environments are never a 100% perfect copy of Production. They don't have the same chaotic network traffic, the same massive database sizes, or the same weird user behaviors. If you only test failure in Staging, you will still be surprised by how the system actually fails in Production.
-3. **"What does it mean to minimize the 'Blast Radius'?"**
-   *Answer:* It means starting your chaos experiments as small as possible to limit potential damage to real users. Instead of taking down an entire data center, you start by killing a single container, or simulating latency for only 1% of the traffic. You only expand the blast radius once the system proves it can handle the smaller failure.
-
----
-
-# 🎯 SDE-3 Deep Dive
-
-Chaos Monkey + blast radius is the "why." Seniors are expected to **design a chaos program**: the failure taxonomy to inject, the automatic-abort safety machinery, how it connects to SLOs/error budgets, and where GameDays and continuous verification fit.
-
-## The failure taxonomy — what you actually inject
-
-"Kill a server" is one lever. A mature program injects across the whole failure surface:
+"Kill a server" is one lever. Most real incidents are gray failures (latency, partial degradation, brownouts) rather than clean crashes, so inject across the whole surface.
 
 | Class | Injection | Verifies |
 |---|---|---|
-| **Instance** | Kill a node/pod (Chaos Monkey) | Failover, self-healing, replica takeover |
-| **Network latency** | Add 200ms between services | Timeouts, retries, circuit breakers ([`../01-distributed-architecture/`](../01-distributed-architecture/)) |
-| **Network partition** | Blackhole traffic between AZs | Split-brain handling, quorum behavior |
-| **Dependency failure** | Return errors from a downstream | Graceful degradation, fallbacks, bulkheads |
-| **Resource** | Exhaust CPU/disk/memory | Autoscaling, backpressure, load shedding |
-| **Region (Chaos Kong)** | Kill an entire AWS region | Multi-region failover ([`../../03-scaling/04-global-distribution.md`](../../03-scaling/04-global-distribution.md)) |
-| **Clock skew** | Skew a node's clock | Time-dependent logic, cert/token expiry |
+| Instance | Kill a node or pod (Chaos Monkey) | Failover, self-healing, replica takeover |
+| Network latency | Add 200 ms between services | Timeouts, retries, circuit breakers |
+| Network partition | Blackhole traffic between AZs | Split-brain handling, quorum behavior |
+| Dependency failure | Return errors or slow responses from a downstream | Graceful degradation, fallbacks, [bulkheads](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md) |
+| Resource | Exhaust CPU, disk, memory | Autoscaling, backpressure, load shedding |
+| Region (Chaos Kong) | Fail an entire cloud region | Multi-region failover, see [Global Distribution](../../03-scaling/04-global-distribution.md) |
+| Clock skew | Skew a node's clock | Time-dependent logic, cert and token expiry |
 
-## The safety machinery — chaos without an outage
+### Safety machinery
 
-Running this in prod is only responsible with guardrails. Name them:
+Prod chaos is responsible only with guardrails:
 
-- **Automated abort / "big red button":** the experiment continuously watches the steady-state metric (error rate, latency SLI) and **auto-rolls-back the instant it breaches a threshold** — you don't wait for a human. This is non-negotiable for prod chaos.
-- **Business-hours + on-call awareness:** run when the team is caffeinated and watching (the Chaos Monkey insight), never blind at 3am.
-- **Progressive blast radius:** 1 pod → 1% traffic → 1 AZ → region, gating each expansion on a green result.
-- **Steady-state as a hypothesis test:** define the SLI, predict the outcome, and treat a *surprising* result (system didn't degrade gracefully) as the bug you were hunting.
+- **Automated abort ("big red button"):** the experiment watches the steady-state metric continuously and rolls back the instant it breaches a threshold, without waiting for a human. Non-negotiable.
+- **Progressive blast radius:** 1 pod, 1% traffic, 1 AZ, region; each step gated on a green result.
+- **Business hours and awareness:** on-call is watching, never blind at 3 AM.
+- **Observability first:** if you cannot see steady state, you cannot tell success from a real outage you caused.
 
-## Where it fits: SLOs, error budgets, and GameDays
+### Where it fits
 
-- Chaos consumes **error budget** ([`01-observability`](01-observability.md) / SRE): if you're already burning budget, you *pause* chaos — it's a discretionary spend against your reliability target.
-- **GameDays** are scheduled, human-in-the-loop disaster rehearsals (e.g., "we fail over the primary region at 2pm") — the manual, higher-stakes cousin of automated continuous chaos. They validate **runbooks and human response**, not just code.
-- **Continuous verification** is the end state: chaos experiments run automatically in CI/CD as a resilience regression suite, so a newly introduced missing timeout or retry storm is caught before it reaches customers.
+- **Error budget:** chaos is discretionary spend against your reliability target. Pause it when you are already burning budget.
+- **GameDay:** a scheduled, human-in-the-loop disaster rehearsal ("we fail over the primary region at 2 PM"). It validates runbooks and human response, not just code, and is the manual, higher-stakes cousin of automated continuous chaos.
+- **Continuous verification:** experiments run in CI/CD as a resilience regression suite so a newly introduced missing timeout or retry storm is caught before customers see it (see [Deployment Safety](04-deployment-safety.md)).
 
-## The anti-patterns seniors call out
+Why production and not only staging? Staging lacks production's traffic mix, data volume, and topology, so it cannot reproduce the failure modes that actually page you. Run staging first to catch gross errors, then production with a small blast radius.
 
-- Chaos with **no monitoring** — if you can't observe the steady state, you can't tell success from a real outage you just caused.
-- Chaos with **no automated rollback** — you've just built an outage generator.
-- Testing only **instance kill** — most real incidents are *gray failures* (latency, partial degradation, dependency brownouts), not clean crashes. Inject latency and errors, not just death.
-- Running it in **staging only** — staging lacks prod's traffic, data scale, and topology, so it won't reproduce the failure modes that actually page you.
+## 3. Worked Numerical / Trace Example
 
-## Interview probes you should survive
+**Capacity under instance loss.** A service runs 20 instances at 60% CPU. Kill one (Chaos Monkey): 19 remain, per-instance load rises by 20/19 = 1.0526, so 60% x 1.0526 = 63.2%. Healthy.
 
-- *"How do you run chaos in production without causing a real outage?"* → Small blast radius + a continuously-evaluated steady-state metric that auto-aborts on breach, run during business hours with on-call watching.
-- *"What failures beyond killing a server would you inject?"* → Latency, network partitions, dependency errors, resource exhaustion, clock skew, whole-region loss — because most incidents are gray failures, not clean crashes.
-- *"How does chaos relate to SLOs?"* → It spends error budget; you run it when budget is healthy and pause when you're already burning it. It's a controlled reliability investment.
-- *"Chaos Monkey vs a GameDay?"* → Chaos Monkey is automated, continuous, small-scope instance kills; a GameDay is a scheduled, human-led, larger-scope disaster rehearsal that also tests runbooks and human response.
-- *"Why not just test failure in staging?"* → Staging isn't a faithful copy — traffic patterns, data volume, and topology differ, so it hides the very failure modes that surface in prod.
+**Capacity under AZ loss.** Three AZs with equal instances. Losing one means the survivors carry 3/2 = 1.5x load. To stay below 90% CPU after an AZ failure, steady-state utilization must be at most 90% / 1.5 = 60%. Chaos experiment: drain one AZ at 60% and observe; at 70% the same experiment predicts 105% and fails, exposing under-provisioning before an outage does.
+
+**Progressive experiment trace.** Hypothesis: with 200 ms injected latency to the recommendations service, checkout p99 stays under 800 ms (SLO). Steady state: p99 = 420 ms, error rate 0.05%.
+
+| Step | Scope | Observed p99 | Error rate | Decision |
+|---|---|---|---|---|
+| 1 | 1 pod | 430 ms | 0.05% | Continue |
+| 2 | 1% traffic | 450 ms | 0.06% | Continue |
+| 3 | 10% traffic | 2,900 ms | 4% | Abort: breach |
+
+The 10% step revealed a missing timeout, so threads block on the slow dependency, the pool saturates and checkout stalls (the shared-pool failure that [bulkheads](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md) prevent). The abort fired within seconds; fix the timeout, add a bulkhead, rerun.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Kubernetes fault injection with Chaos Mesh, scoped to 10% of pods for 5 minutes:
+
+```yaml
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: recs-latency
+  namespace: chaos-testing
+spec:
+  action: delay
+  mode: fixed-percent
+  value: "10"
+  selector:
+    namespaces: ["prod"]
+    labelSelectors:
+      app: recommendations
+  delay:
+    latency: "200ms"
+    jitter: "20ms"
+  duration: "5m"
+```
+
+An experiment runner with automatic abort on steady-state breach:
+
+```python
+import time
+from typing import Callable
+
+def run_experiment(
+    inject: Callable[[], None],
+    rollback: Callable[[], None],
+    read_error_rate: Callable[[], float],
+    threshold: float = 0.01,
+    duration_s: int = 300,
+    poll_s: int = 5,
+) -> bool:
+    baseline = read_error_rate()
+    inject()
+    try:
+        deadline = time.time() + duration_s
+        while time.time() < deadline:
+            if read_error_rate() > max(threshold, baseline * 3):
+                return False  # steady state violated: abort
+            time.sleep(poll_s)
+        return True
+    finally:
+        rollback()  # always restore, even on abort or exception
+```
+
+Pod-kill drill: `kubectl delete pod -l app=checkout --field-selector=status.phase=Running --wait=false` against one pod, then watch the RED dashboard. For Kubernetes operations see [DevOps Kubernetes](../../../devops/05_Kubernetes/README.md) and [Observability & SRE](../../../devops/15_Observability_and_SRE/README.md).
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Chaos with no monitoring | Cannot tell injected failure from real outage | No steady-state SLI | Define and dashboard the SLI first |
+| No automated rollback | Experiment becomes an outage generator | Human in the abort loop | Auto-abort on threshold; always-run rollback |
+| Instance-kill only | Passes drills, fails in gray incidents | Narrow taxonomy | Inject latency, errors, partitions, resource exhaustion |
+| Staging only | Prod still surprises you | Staging differs in traffic, data, topology | Production with small blast radius |
+| Chaos during budget burn | Compounds an existing reliability problem | No link to error budget | Gate experiments on remaining budget |
+| Blast radius too big too early | Real customer impact | Skipped progressive steps | 1 pod, then 1%, then AZ, then region |
+| Findings not fixed | Same experiment fails repeatedly | No ownership of results | Ticket every failed hypothesis with an owner |
+
+**What breaks first in practice:** the discovery is almost always a missing or too-long timeout, an unbounded retry loop, or a fallback path never executed, and the experiment on a dependency's latency finds it before instance kills do. Organizationally, programs die from fear (no leadership buy-in to run in prod) or from toil (experiments run once, never automated).
+
+## 6. Interview Angles
+
+**[Easy] What is chaos engineering, and why run it in production?**
+It is the discipline of running controlled experiments on a system to build confidence it withstands turbulent conditions, like a fire drill for infrastructure. Production matters because staging does not reproduce prod traffic, data volume, and topology.
+**Cross-questions to expect:** Chaos Monkey vs GameDay? What is steady state? What would you run first?
+**Trap:** Describing it as randomly breaking things; it is hypothesis-driven and bounded.
+
+**[Medium] How do you run chaos in production without causing an outage?**
+Define a steady-state SLI, predict the outcome, start with a tiny blast radius (one pod, 1% traffic), watch the SLI continuously with an automatic abort on breach, run during business hours with on-call watching, and expand only after each green result.
+**Cross-questions to expect:** What is your abort threshold? What if the abort mechanism itself fails? How does this interact with the error budget?
+**Trap:** Relying on a human to notice and stop it.
+
+**[Medium] What failures beyond killing a server would you inject?**
+Latency, packet loss, network partitions, dependency errors and brownouts, CPU/disk/memory exhaustion, clock skew, and whole-region loss. Most incidents are gray failures, not clean crashes.
+**Cross-questions to expect:** How do you inject latency only for one dependency? What does a partition test verify in a quorum system?
+**Trap:** Listing only crash scenarios.
+
+**[Hard] Design a chaos program for a 50-service platform.**
+Start with observability and SLOs. Build a catalog of experiments by failure class mapped to hypotheses per service tier. Run in staging, then prod with progressive blast radius and auto-abort. Schedule quarterly GameDays for runbooks and human response, and move stable experiments into CI/CD as continuous verification. Gate all prod chaos on remaining error budget and feed failed hypotheses into the postmortem process ([Incident Response](06-incident-response.md)).
+**Cross-questions to expect:** How do you prioritize which services? How do you get buy-in? How do you test multi-region failover safely?
+**Trap:** Proposing tooling (Chaos Monkey) without hypotheses, guardrails, or ownership.
+
+## 7. Takeaways & Connections
+
+- Untested failover is a belief; chaos turns it into evidence.
+- Steady-state hypothesis, minimal blast radius, automatic abort: the three non-negotiables.
+- Inject gray failures, not only crashes; capacity headroom (N+1 AZ) is itself testable arithmetic.
+- Chaos spends error budget; GameDays test humans and runbooks, continuous chaos tests code.
+- Related: [Observability](01-observability.md), [Deployment Safety](04-deployment-safety.md), [Blast Radius Isolation](05-blast-radius-isolation.md), [Incident Response](06-incident-response.md), [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [Microservices](../01-distributed-architecture/03-microservices.md).

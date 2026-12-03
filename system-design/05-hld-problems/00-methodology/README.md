@@ -1,3 +1,12 @@
+---
+module: "System Design / HLD Problems"
+topic: "Methodology"
+tags: ["05-hld-problems", "methodology", "hld", "framework"]
+status: "unread"
+---
+
+# HLD Methodology — From Prompt to Architecture
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -17,13 +26,6 @@
 >
 > **Key takeaway:** Every box in your final diagram should trace back to a specific requirement or a specific number from capacity estimation. If you can't say which one, you added it from memory of a similar problem, not from this problem's actual constraints — and an interviewer probing "why do you need that" will expose the gap immediately.
 
----
-module: 05-hld-problems
-topic: Methodology
-status: unread
-tags: [05-hld-problems, methodology, hld, framework]
----
-# HLD Methodology — From Prompt to Architecture
 
 ## The problem this solves
 

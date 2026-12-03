@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "ArgoCD and GitOps"
+subtopic: "Cheatsheet"
+status: unread
+---
 # ArgoCD and GitOps — Cheatsheet
 
 ```

@@ -1,3 +1,12 @@
+---
+module: "amazon-sde2-revision"
+topic: "Graph — Amazon SDE-2 Reference"
+subtopic: "graph"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "amazon-sde2-revision"]
+status: "unread"
+---
 # Graph — Amazon SDE-2 Reference
 
 ---

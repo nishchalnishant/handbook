@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Azure"
+subtopic: "Interview"
+status: unread
+---
 # Azure — Interview Prep
 
 ```
@@ -2060,11 +2066,11 @@ Based on the job description, this guide prioritizes the topics you need to mast
 3. **Architecture Discussion:** Be prepared to whiteboard (verbally or literally) a highly available web application architecture on your preferred cloud platform using Terraform and CI/CD.
 
 **Core Interview Playbooks to Read:**
-- [DevOps Interview Playbook](../07_Interview_Preparation/devops-interview-playbook.md)
+- DevOps Interview Playbook (see `Interview_Prep/devops-interview-playbook.md`)
 - [Azure DevOps Interview Playbook](../12_Azure/scenarios.md)
 - [Azure Scenario Drills](../12_Azure/scenarios.md)
-- [General Interview Questions](../07_Interview_Preparation/general-interview-questions.md)
-- [Interview Questions (Easy)](../07_Interview_Preparation/interview-questions-easy.md) | [Medium](../07_Interview_Preparation/interview-questions-medium.md) | [Hard](../07_Interview_Preparation/interview-questions-hard.md)
+- General Interview Questions (see Interview Prep folder)
+- Easy Questions (see Interview_Prep/devops-interview-playbook.md) | Medium Questions (see Interview_Prep/devops-interview-playbook.md) | Hard Questions (see Interview_Prep/devops-interview-playbook.md)
 
 ***
 

@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "text-editor", "gap-buffer", "command-pattern", "undo-redo"]
+status: "unread"
+---
+
+# Design Text Editor
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -11,13 +20,6 @@
 >
 > **Key takeaway:** The Command pattern with two stacks is the standard, expected answer for any Undo/Redo mechanism. Mentioning the Gap Buffer (or a Rope data structure) for the underlying text storage shows deep domain knowledge.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, text-editor, gap-buffer, command-pattern, undo-redo]
----
-# Design Text Editor
 
 > **Difficulty**: Hard
 > **Asked at**: Amazon, Microsoft, Dropbox

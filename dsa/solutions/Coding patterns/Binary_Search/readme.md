@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Binary Search 🔢"
+subtopic: "Coding patterns/Binary_Search"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Binary Search 🔢
 
 ## Description

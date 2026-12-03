@@ -1,132 +1,201 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** How databases actually save data onto a physical hard drive, and why different databases are good at different things.
->
-> **Key topics:**
-> - **The Problem:** Saving data to a hard drive is extremely slow. If you just dump data on a drive randomly, it will take hours to find it later.
-> - **B-Trees (The Phonebook):** Used by PostgreSQL and MySQL. Data is sorted neatly as it arrives. 
->   - *Pros:* Reading data is lightning fast because everything is alphabetical. 
->   - *Cons:* Writing data is slow, because you have to carefully erase and rewrite sections to keep the alphabetical order perfect.
-> - **LSM Trees (The Logbook):** Used by Cassandra and DynamoDB. Data is just quickly scribbled at the very bottom of a list as fast as possible. 
->   - *Pros:* Writing data is insanely fast. 
->   - *Cons:* Reading data is slower, because the database has to search through a messy pile of notes.
->
-> **Key takeaway:** If your app does 90% Reads (like Twitter or Wikipedia), use a B-Tree database. If your app does 90% Writes (like tracking Uber GPS locations), use an LSM Tree database.
-
 ---
-module: 03-scaling
-status: unread
-tags: [03-scaling, system-design, databases]
----
-# Database Storage Internals - System Design Guide
-
-> This guide explains how databases store data on hard drives using simple analogies.
-
+module: "System Design / Scaling"
+topic: "Database Storage Internals"
+subtopic: "B-tree vs LSM-tree, write/read/space amplification, compaction, tombstones, WAL, MVCC"
+prerequisites: ["01-scaling-fundamentals.md", "../01-foundations/03-database-foundations/01-databases.md"]
+difficulty: "intermediate"
+tags: ["b-tree", "lsm-tree", "wal", "mvcc", "compaction", "storage-engine"]
+status: "unread"
 ---
 
-## 🤷‍♂️ Why Should I Care?
+# Database Storage Internals
 
-Imagine a doctor's office with a giant filing cabinet. 
+```mermaid
+flowchart LR
+    W["Write"] --> WAL["WAL / Commit Log (sequential, fsync)"]
+    WAL --> MEM["Memtable (sorted, in RAM)"]
+    MEM -->|"flush when full"| L0["SSTable L0 (immutable)"]
+    L0 -->|"compaction"| L1["SSTable L1..Ln (merged)"]
+    R["Read"] --> MEM
+    R -->|"Bloom filter check"| L0
+    R --> L1
+```
 
-**Option 1:** Every time a patient comes in, the receptionist carefully finds the exact right alphabetical folder, inserts the new medical record, and shifts all the other folders back. 
-- *Result:* When a doctor asks for "John Smith's" file, the receptionist finds it in 2 seconds. (Reads are fast). But checking in a new patient takes 5 minutes. (Writes are slow). 
+## 1. The Problem & Intuition
 
-**Option 2:** Every time a patient comes in, the receptionist just throws their medical record into a giant cardboard box on the floor. 
-- *Result:* Checking in a new patient takes 1 second. (Writes are fast). But when the doctor asks for "John Smith's" file, the receptionist has to dig through a messy cardboard box for 10 minutes. (Reads are slow).
+Disks are slow at random access and fast at sequential access, so every storage engine is a bet on how to arrange bytes. Picture a doctor's filing cabinet. Option one: on every check-in, find the exact alphabetical folder, slot the record in, and shift the rest. Finding "John Smith" later takes seconds, but check-in is slow. Option two: toss each record into a box. Check-in is instant, but finding a file means digging through the box.
 
-In System Design, you have to choose which filing system you want. Do you want fast Reads (B-Trees)? Or fast Writes (LSM Trees)? You cannot have both. 
+Option one is the **B-tree** (PostgreSQL, MySQL/InnoDB, Oracle): fast reads, expensive in-place writes. Option two, made disciplined, is the **LSM-tree** (Cassandra, RocksDB, DynamoDB's storage layer, HBase): fast sequential writes, with the sorting and cleanup deferred to background compaction. You cannot minimize read cost, write cost and space at once; choosing an engine is choosing which to pay. This lesson stays at the conceptual level; engine detail is in [PostgreSQL internals](../04-advanced-topics/03-internals/06-postgresql-internals.md), [MySQL internals](../04-advanced-topics/03-internals/07-mysql-internals.md), [Cassandra internals](../04-advanced-topics/03-internals/05-cassandra-internals.md) and [index structures](../04-advanced-topics/03-internals/01-index-structures.md).
 
----
+## 2. First-Principles Mechanics
 
-## 📖 B-Trees (The Alphabetical Filing Cabinet)
+### B-tree
 
-Relational Databases (like PostgreSQL, MySQL, Oracle) use **B-Trees**. 
+Data lives in fixed-size pages (commonly 8 to 16 KB) arranged in a balanced tree. Interior pages hold keys and child pointers; leaves hold rows or row pointers. With hundreds of keys per page the fanout is large, so even a billion rows need only about 4 levels, and a lookup touches about 4 pages (the root and upper levels are usually cached). An insert must locate the right leaf and modify it in place; when the page is full it **splits**, possibly cascading up. Random in-place writes are why writes are slower, and split pages leave leaves roughly two-thirds full, which is the space cost. Fit: read-heavy workloads such as e-commerce, feeds, forums.
 
-> **💡 Analogy:** A phonebook. Everything is strictly sorted. To find "Smith," you flip to the middle (M). Smith is after M. You flip halfway to the end (S). You found it! This is called a Binary Search.
+### LSM-tree
 
-- **How it works:** Data is stored in small, fixed-size chunks called "Pages" on the hard drive. The database builds a massive tree structure to point exactly to which Page holds which data. 
-- **The Magic:** A B-Tree is perfectly balanced. Even if you have 1 Billion users, it only takes exactly 4 "jumps" down the tree to find any user. 
-- **The Pain:** When you INSERT a new user, the database has to find the exact alphabetical page, pry it open, squeeze the new data in, and sometimes split the page in half to make room. This requires spinning the physical hard drive a lot. It is slow.
+A write is appended to a **write-ahead log** (commit log) for durability and inserted into an in-memory sorted **memtable**. When the memtable fills, it is flushed as an immutable, sorted **SSTable**. Reads check the memtable and then SSTables, newest first. A background **compaction** merges SSTables, discarding overwritten and deleted data. Fit: firehose workloads such as IoT, GPS, logs, tickers.
 
-**Use Case:** Apps where users read data way more than they write data. (E-Commerce, Social Media feeds, Forums).
+An LSM read is short-circuited rather than a blind search:
 
----
+- **Per-SSTable Bloom filter** ([Bloom filter](../02-building-blocks/02-performance/04-bloom-filter.md)) skips files that definitely lack the key; a 1% false-positive rate means 1% wasted seeks.
+- **Fence pointers / sparse index** hold the first key of each block in memory, so you binary-search to one block instead of scanning.
+- **Block cache** keeps recently read blocks in RAM.
 
-## 📝 LSM Trees (The Messy Logbook)
+### The three amplifications
 
-NoSQL Databases (like Cassandra, DynamoDB, RocksDB) use **LSM Trees (Log-Structured Merge-Trees)**.
-
-> **💡 Analogy:** A bartender keeping a tab. When you order a drink, he doesn't pull out a fancy alphabetical ledger. He just scribbles "John - Beer" at the very bottom of a notepad. 
-
-- **How it works:** When you INSERT data, the database does not sort it. It just appends it to the very end of a file (called a Commit Log). Because it just writes to the end of the file, it is blazing fast. 
-- **The Magic (SSTables):** Once the messy notepad gets full, the database quickly sorts it in RAM, and saves it as a permanent, read-only file called an SSTable.
-- **The Pain:** When a user asks to READ their data, the database has to check the active notepad, and then check 5 different SSTable files to find where the data is hidden. 
-- **Compaction:** To prevent the database from drowning in files, it runs a "Compaction" process at 3 AM to merge all the small messy files into one big sorted file.
-
-**Use Case:** Apps that generate a massive, non-stop firehose of data. (IoT sensors, GPS tracking, Logging systems, Stock market tickers). 
-
----
-
-## 🎤 Interview Questions to Practice
-
-1. **"What is the difference between a B-Tree and an LSM Tree?"**
-   *Answer:* B-Trees (used by SQL DBs) maintain data in a strictly sorted, balanced tree on disk. They offer incredibly fast Reads but slower Writes due to page-splitting. LSM Trees (used by NoSQL DBs) append data sequentially to a log and periodically merge them in the background. They offer incredibly fast Writes, but slower Reads due to searching multiple files. 
-2. **"If we are building an IoT system that ingests 100,000 temperature readings per second, what storage engine should we use?"**
-   *Answer:* An LSM-Tree based database like Cassandra. A B-Tree would thrash the disk trying to sort 100,000 inserts per second, but an LSM-Tree handles heavy write-throughput effortlessly by appending to a sequential log.
-3. **"What is Compaction in an LSM Tree?"**
-   *Answer:* It is a background process that merges multiple smaller, read-only data files (SSTables) into larger, fully-sorted files, while throwing away deleted or overwritten data. This prevents the disk from filling up and speeds up future read queries.
-
----
-
-# 🎯 SDE-3 Deep Dive
-
-The B-Tree-vs-LSM story is the setup. Seniors are judged on **the three amplifications, the compaction-strategy trade, and the concrete machinery each engine uses to survive** (WAL, tombstones, fence pointers). For index-structure depth (SSTable layout, fence pointers) see [`../04-advanced-topics/03-internals/01-index-structures.md`](../04-advanced-topics/03-internals/01-index-structures.md).
-
-## The three amplifications — the language seniors use
-
-Every storage engine trades off three costs. Name them:
-
-| Amplification | Meaning | B-Tree | LSM-Tree |
+| Amplification | Meaning | B-tree | LSM-tree |
 |---|---|---|---|
-| **Write** | bytes written to disk per logical byte | Higher (page rewrites + WAL) — but *in place*, bounded | **Higher over time** — each byte rewritten on every compaction level |
-| **Read** | disk reads per logical lookup | ~1 (tree walk to one page) | Higher — may probe memtable + N SSTables (mitigated by Bloom filters) |
-| **Space** | disk used per logical byte | ~1 + fragmentation (page splits leave ~⅔-full pages) | Extra copies live until compaction reclaims them; tombstones linger |
+| Write | bytes written per logical byte | Page rewrite plus WAL, in place and bounded | Higher over time: each byte rewritten at every compaction level |
+| Read | disk reads per lookup | About 1 (tree walk to one page) | Memtable plus N SSTables, mitigated by Bloom filters |
+| Space | disk per logical byte | About 1 plus fragmentation | Extra copies until compaction; tombstones linger |
 
-The senior insight: **you can't minimize all three — you pick two and pay the third.** LSM leaf-tiered compaction minimizes write amp but pays read/space; leveled compaction minimizes read/space but pays write amp. This is the RUM conjecture (Read, Update, Memory — pick two).
+You pick two and pay the third (the RUM conjecture: Read, Update, Memory).
 
-## Compaction strategy is the real tuning knob
+### Compaction strategy is the tuning knob
 
 | Strategy | Write amp | Read/Space amp | Use when |
 |---|---|---|---|
-| **STCS (Size-Tiered)** | Low | High (data spread across many overlapping SSTables; space spikes during merge) | Write-heavy, append-mostly (time-series, logs) |
-| **LCS (Leveled)** | High | Low (each level has non-overlapping SSTables; a key lives in ~1 file per level) | Read-heavy, update-heavy (bounded read amp) |
-| **TWCS (Time-Windowed)** | Low | Low for time-series | TTL'd time-series — drop whole expired SSTables, no merge |
+| STCS (size-tiered) | Low | High; space spikes during merge | Write-heavy, append-mostly |
+| LCS (leveled) | High | Low; one file per level per key | Read-heavy, update-heavy |
+| TWCS (time-windowed) | Low | Low for time series | TTL'd time series; drop whole expired SSTables |
 
-Cassandra/RocksDB let you choose per-table. The senior move: **match compaction to the workload**, and know that STCS can *double* disk usage transiently during a major compaction (why you keep headroom).
+STCS can transiently double disk usage during a major compaction, so keep headroom.
 
-## The machinery that makes reads survivable
+### Tombstones
 
-An LSM read isn't "search 5 files blindly" — it's short-circuited:
+SSTables are immutable, so a delete writes a **tombstone** marker that hides older values. Tombstones are reclaimed only after compaction merges past all older copies and a grace period (`gc_grace_seconds` in Cassandra) that must exceed the repair interval; otherwise a deleted value can resurrect from a replica that missed the delete. Range scans across many tombstones are slow, which is why a delete-heavy work queue in Cassandra is an anti-pattern.
 
-- **Per-SSTable Bloom filter** ([`../02-building-blocks/02-performance/04-bloom-filter.md`](../02-building-blocks/02-performance/04-bloom-filter.md)) — skip files that definitely don't hold the key. A 1% FP means 1% wasted seeks.
-- **Fence pointers / sparse index** — an in-memory index of the first key per block, so within a chosen SSTable you binary-search to the right block instead of scanning.
-- **Block cache** — recently read blocks stay in RAM.
+### Durability: WAL and fsync
 
-## Tombstones and the delete problem
+Both engines write the WAL before acking, so a crash after ack is recoverable by replay. The tradeoff is fsync policy: fsync per commit is durable but slow; group commit or periodic fsync is fast but may lose the last few milliseconds of acknowledged writes. In Postgres this is `synchronous_commit` (and `fsync`).
 
-LSM can't delete in place (SSTables are immutable) — a delete writes a **tombstone** (a marker). The read path must see the tombstone to hide the old value. Consequences seniors flag:
+### MVCC
 
-- Tombstones are only reclaimed after compaction merges past all older copies **and** a grace period (`gc_grace_seconds` in Cassandra) that must exceed the repair interval — else a deleted value can **resurrect** on a replica that missed the delete.
-- **Range scans over many tombstones are slow** (the classic Cassandra queue-table anti-pattern: reading past millions of tombstoned rows). Don't model a work queue as delete-heavy rows.
+B-tree relational engines usually pair the tree with **multi-version concurrency control**: each row keeps versions tagged by transaction IDs, readers see a consistent snapshot without blocking writers, and old versions are garbage-collected later (VACUUM in Postgres, undo-log purge in InnoDB). Readers never wait on writers; the cost is version bloat and cleanup work. Version handling differs by engine; see the Postgres and MySQL internals pages.
 
-## Durability: WAL + fsync
+## 3. Worked Numerical / Trace Example
 
-Both engines write to a **write-ahead log (commit log)** before acking, so a crash after ack is recoverable by replaying the WAL. The trade is the **fsync policy**: fsync-per-commit = durable but slow; group-commit/periodic fsync = fast but a crash can lose the last few ms of acked-but-unsynced writes. This is exactly the `fsync=on` vs `synchronous_commit=off` knob in Postgres — a senior connects it to the durability/latency trade.
+**IoT ingest: 100,000 writes/s of 100 bytes.**
 
-## Interview probes you should survive
+```text
+logical rate     = 100,000 x 100 B = 10 MB/s  = 864 GB/day
+LSM foreground   : sequential WAL + memtable  ~ 10 MB/s of sequential disk writes
+memtable 64 MB   : flush every 64 / 10 = 6.4 s
+B-tree worst case: each insert dirties a random 8 KB page
+                   100,000 x 8 KB = 800 MB/s of random page writes (80x the logical rate)
+```
 
-- *"Why is LSM better for writes if it rewrites data during compaction?"* → The *foreground* write is a cheap sequential append; the rewrite cost is deferred to background compaction and amortized, keeping the write path fast. B-Tree pays random-write page-split cost synchronously.
-- *"Your LSM read latency degraded — what's the cause?"* → Read amplification: too many SSTables to probe (compaction falling behind) or a Bloom-filter miss. Check compaction backlog and switch/tune strategy (LCS for read-heavy).
-- *"You deleted rows but disk didn't shrink and a value came back — why?"* → Tombstones aren't reclaimed until compaction + gc_grace; a value resurrects if a replica missed the delete and gc_grace elapsed before repair. Run repair within gc_grace.
-- *"Disk usage doubled at 3 AM then dropped — normal?"* → Yes: size-tiered compaction transiently needs space to merge overlapping SSTables. Keep ~50% headroom or use leveled/TWCS.
+Real B-trees batch via the buffer pool and WAL, so the true cost is lower, but random page writes remain the pressure point, and the LSM gap is why Cassandra fits this workload.
+
+**LSM read with Bloom filters.** 5 SSTables, 10 bits/key (about 1% false positives).
+
+```text
+without filters: up to 5 SSTable probes per read
+with filters   : expected extra probes = 5 x 0.01 = 0.05, plus 1 real probe ~ 1.05
+```
+
+**B-tree depth.** 8 KB page, ~16 bytes per key+pointer gives fanout about 500. `500^3 = 1.25 x 10^8`, `500^4 = 6.25 x 10^10`, so 1 billion rows fit in 4 levels.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```sql
+-- PostgreSQL: B-tree index and plan check
+CREATE INDEX idx_orders_user_created ON orders (user_id, created_at);
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM orders WHERE user_id = 42 ORDER BY created_at DESC LIMIT 20;
+
+-- Durability vs latency knob
+SET synchronous_commit = off;   -- may lose last few ms on crash, much faster commits
+```
+
+```sql
+-- Cassandra (CQL): time-series table with time-window compaction and TTL
+CREATE TABLE sensor_readings (
+  device_id  text,
+  bucket     date,
+  ts         timestamp,
+  temp_c     double,
+  PRIMARY KEY ((device_id, bucket), ts)
+) WITH compaction = {'class': 'TimeWindowCompactionStrategy',
+                     'compaction_window_unit': 'DAYS',
+                     'compaction_window_size': 1}
+  AND default_time_to_live = 2592000;
+```
+
+```python
+import bisect
+
+class TinyLSM:
+    """Conceptual LSM: memtable flushes to immutable sorted runs; reads go newest first."""
+    TOMBSTONE = object()
+
+    def __init__(self, limit=4):
+        self.mem, self.runs, self.limit = {}, [], limit
+
+    def put(self, k, v):
+        self.mem[k] = v
+        if len(self.mem) >= self.limit:
+            self.runs.insert(0, sorted(self.mem.items()))
+            self.mem = {}
+
+    def delete(self, k):
+        self.put(k, self.TOMBSTONE)
+
+    def get(self, k):
+        if k in self.mem:
+            v = self.mem[k]
+            return None if v is self.TOMBSTONE else v
+        for run in self.runs:
+            keys = [x[0] for x in run]
+            i = bisect.bisect_left(keys, k)
+            if i < len(run) and run[i][0] == k:
+                v = run[i][1]
+                return None if v is self.TOMBSTONE else v
+        return None
+```
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| LSM read latency climbs | p99 reads degrade over time | Compaction behind; too many SSTables to probe | Tune or switch to LCS; add compaction throughput |
+| Disk doubles then drops | Spike at off-hours | STCS merge needs transient space | Keep about 50% headroom, or use LCS/TWCS |
+| Deleted data returns | Value resurrects after repair | `gc_grace_seconds` elapsed before repair | Repair within gc_grace |
+| Slow range scans | Timeouts on queue-like tables | Millions of tombstones | Avoid delete-heavy modeling; TTL/TWCS |
+| B-tree write stalls | Latency spikes under heavy insert | Page splits, random IO, checkpoints | Sequential keys, fill factor, batch writes |
+| Lost acked writes | Missing last ms of data after crash | fsync relaxed (`synchronous_commit=off`) | Use fsync per commit for critical data |
+| Table bloat | Disk grows, queries slow | MVCC dead versions not vacuumed | Tune autovacuum; avoid long transactions |
+
+**What breaks first in practice:** for LSM stores, compaction falling behind (read amplification and disk headroom); for B-tree stores, long-running transactions that block vacuum and bloat tables, and index write overhead on hot tables.
+
+## 6. Interview Angles
+
+**[Easy] B-tree vs LSM-tree?**
+B-trees keep sorted pages in a balanced tree: fast reads, slower in-place writes with page splits. LSM-trees append to a log and memtable, flush sorted immutable files, and merge in the background: fast writes, slower reads.
+**Cross-questions to expect:** Which databases use which? What is the read cost of an LSM? Why is a B-tree depth only about 4?
+**Trap:** Saying LSM "doesn't sort"; it sorts in memory before flushing.
+
+**[Medium] 100,000 sensor readings per second: which engine?**
+LSM-based store such as Cassandra: sequential appends absorb the rate, and TWCS plus TTL drops expired data cheaply. A B-tree would thrash on random page writes.
+**Cross-questions to expect:** How would you query recent readings? What partition key avoids hot partitions? What if you also need ad hoc analytics?
+**Trap:** Ignoring partition design; one device per partition forever grows unbounded (bucket by time).
+
+**[Hard] If LSM rewrites data in compaction, why is it better for writes?**
+The foreground write is a cheap sequential append. The rewrite cost is deferred and amortized in the background, whereas a B-tree pays random-write page splits synchronously. Total bytes written may be higher; latency of the write path is lower.
+**Cross-questions to expect:** Define write amplification. When does leveled compaction hurt? What do you monitor?
+**Trap:** Claiming LSM writes fewer bytes overall.
+
+**[Hard] You deleted rows, disk didn't shrink, and a value came back. Why?**
+Tombstones persist until compaction and gc_grace; if a replica missed the delete and gc_grace passed before repair, the old value resurrects. Run repair within gc_grace.
+**Cross-questions to expect:** What is a zombie? How does TTL relate? Why not set gc_grace to 0?
+**Trap:** Assuming deletes free space immediately.
+
+## 7. Takeaways & Connections
+
+- B-tree: balanced pages, in-place updates, MVCC; best for read-heavy relational work.
+- LSM: WAL, memtable, SSTables, compaction; best for write-heavy ingest; mitigate reads with Bloom filters and sparse indexes.
+- Amplification triad and compaction strategy are the real tuning language; WAL fsync is the durability knob.
+- Engine detail: [PostgreSQL](../04-advanced-topics/03-internals/06-postgresql-internals.md), [MySQL](../04-advanced-topics/03-internals/07-mysql-internals.md), [Cassandra](../04-advanced-topics/03-internals/05-cassandra-internals.md), [DynamoDB](../04-advanced-topics/03-internals/08-dynamodb-internals.md), [index structures](../04-advanced-topics/03-internals/01-index-structures.md).
+- Next: [database scaling](03-database-scaling.md); background: [databases](../01-foundations/03-database-foundations/01-databases.md), [storage fundamentals](../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md).

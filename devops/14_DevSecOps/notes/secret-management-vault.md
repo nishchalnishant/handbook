@@ -1,4 +1,7 @@
 ---
+module: "DevSecOps & Supply Chain Security"
+topic: "HashiCorp Vault & Secret Management"
+status: "unread"
 description: HashiCorp Vault architecture, secret engines, dynamic secrets, Kubernetes auth, and production secret management patterns.
 ---
 

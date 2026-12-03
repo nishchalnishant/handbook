@@ -1,3 +1,12 @@
+---
+module: "System Design / HLD Problems"
+topic: "Hard"
+tags: ["05-hld-problems", "system-design", "hard", "llm", "chatgpt", "streaming", "context-window", "rag"]
+status: "unread"
+---
+
+# Design an LLM Chat System (ChatGPT)
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** Token streaming via SSE (not polling) is critical for UX — users see partial responses immediately; GPU routing with KV-cache locality minimizes latency on follow-up messages.
 
----
-module: 05-hld-problems
-topic: Hard
-status: unread
-tags: [05-hld-problems, system-design, hard, llm, chatgpt, streaming, context-window, rag]
----
-# Design an LLM Chat System (ChatGPT)
 
 > **Difficulty**: Hard | **Asked at**: OpenAI, Anthropic, Google, Microsoft
 

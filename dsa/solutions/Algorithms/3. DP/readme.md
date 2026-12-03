@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Dynamic Programming Overview"
+subtopic: "Algorithms/3. DP"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Dynamic Programming Overview
 
 Break problem into overlapping subproblems and store results (Memoization/Tabulation).

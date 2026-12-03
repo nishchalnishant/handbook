@@ -1,83 +1,50 @@
 ---
-module: 05-behavioral
-topic: Behavioral Index
-tags: [behavioral, index]
+module: "06 — Behavioral & Leadership"
+topic: "Behavioral, Googliness & Amazon LPs Index"
+subtopic: "Attribute mapping, STAR+L protocol, and quick navigation for Google and Amazon behavioral loops"
+prerequisites: ["../00-start-here/01-roadmap.md"]
+difficulty: "beginner"
+tags: ["module-overview", "behavioral", "googliness", "amazon-lp", "star-l"]
+status: "unread"
 ---
-# Behavioral — Google L3
+# 06 — Behavioral, Googliness & Leadership Principles
 
-## What this covers
+Strong coding scores alone fail final hiring committees when behavioral answers sound vague, defensive, or team-diffused. Coding rounds prove *whether* you can solve a bounded algorithmic puzzle; behavioral rounds prove **how you handle ambiguity, conflict, production failures, and influence without authority** across real engineering teams.
 
-> [!abstract] In this file
-> **Covers:** Entry point for behavioral prep and the question → attribute map.
-> **You'll be able to:** Know what each behavioral question is probing.
-> **Prereqs:** None · **Pair with:** [Behavioral guide](BEHAVIORAL_GOOGLINESS.md) · **Time:** 10 min
+This module prepares you for both **Google (GCA, Leadership, RRK, Googliness)** and **Amazon (16 Leadership Principles with deep follow-up probing)** using a single flexible story bank structured around **STAR+L** (Situation, Task, Action, Result, Learning).
 
-**Sections:** [First-Principles Map](#first-principles-map) · [First-Principles Breakdown](#first-principles-breakdown)
-
----
-
-**Everything lives in [`BEHAVIORAL_GOOGLINESS.md`](BEHAVIORAL_GOOGLINESS.md)** — attributes, STAR, story bank, question types, follow-ups, red flags, interview-day checklist.
-
-This file is the index + the question→attribute decision map.
-
----
-
-## First-Principles Map
-
-```text
-WHY Google asks behavioral questions
-├── Coding alone underpredicts job performance
-│   ├── GCA (General Cognitive Ability)  — how you think, structure ambiguity
-│   ├── Googleyness                       — collaboration, ethics, comfort with uncertainty
-│   ├── Leadership                        — influence without authority, driving outcomes
-│   └── Role-Related Knowledge (RRK)      — domain depth, technical judgment
-├── Behavioral questions surface real past behavior = best predictor of future behavior
-└── Missing behavioral bar → rejected even with perfect coding score
-│
-WHAT the STAR framework is
-├── S — Situation: specific context, time, team, project (1-2 sentences, no padding)
-├── T — Task: your specific responsibility or challenge in that situation
-├── A — Action: what YOU did (first-person, specific steps, not "we decided to")
-└── R — Result: measurable outcome (%, latency, $, user count, timeline) + learning
-│
-HOW to structure stories
-├── Length         — 2-3 minutes per story; practice out loud with a timer
-├── Specificity    — name the project, system, stakeholder, metric; vague = weak signal
-├── First-person   — "I designed", "I proposed", "I pushed back" — not "the team"
-├── Measurable     — latency reduced 40%, user growth 2x, shipped 2 weeks early
-├── Failure stories— show self-awareness: what went wrong, what you changed, result
-└── Story bank     — 6-8 stories that can flex across multiple question types
-│
-WHEN to use which story (story → Google attribute)
-├── Conflict / disagreement          → Googleyness (collaboration, respectful pushback)
-├── Ambiguous / undefined problem    → GCA (structuring ambiguity, first-principles)
-├── Influence without authority      → Leadership (alignment, buy-in across teams)
-├── Technical decision under pressure → RRK (tradeoffs, depth, judgment)
-├── Failure / mistake                → Googleyness + GCA (ownership, growth mindset)
-└── Going above and beyond           → Leadership + Googleyness (initiative, impact)
-│
-WHAT CAN GO WRONG
-├── Vague results ("it went well", "team was happy")    → no signal, sounds weak
-├── "We" instead of "I"                                 → interviewer can't assess you
-├── Story too long (>4 min)                             → loses interviewer, seems unfocused
-├── No failure / conflict stories                       → signals low self-awareness
-├── Repeating same story for all questions              → thin story bank, red flag
-├── Praising the team without showing own contribution → credit-diffusion anti-pattern
-└── Mismatch: using conflict story for ambiguity question → wrong attribute signaled
-│
-DECISION — question type → story mapping
-├── "Tell me about a time you disagreed"       → Conflict story → Googleyness
-├── "Most complex technical problem"           → Technical decision story → RRK
-├── "Worked with ambiguous requirements"       → Ambiguity story → GCA
-├── "Influenced without authority"             → Leadership story → Leadership
-├── "Biggest failure / mistake"                → Failure story → Googleyness + GCA
-└── "Went beyond job scope"                    → Initiative story → Leadership + Googleyness
+```mermaid
+flowchart LR
+    Q["Behavioral Prompt"] --> MAP["Map to Google Attribute or Amazon LP"]
+    MAP --> BANK["Pick 1 of 8 Core Stories"]
+    BANK --> STARL["Deliver STAR+L (2–3 Min, First-Person, Quantified)"]
+    STARL --> PROBE["Answer 2 Layers of 'Tell Me More' Follow-Ups"]
 ```
 
-## First-Principles Breakdown
+## Module Guide
 
-- **Root problem:** Coding signals ability but not judgment, collaboration, or resilience — Google evaluates these separately because they predict success independently.
-- **Core insight:** STAR is not a format constraint but a signal-extraction protocol — Situation/Task establish stakes, Action isolates your judgment, Result proves real-world impact.
-- **Invariant:** Every answer must be first-person, specific, and measurable; anything that can't be falsified (vague outcomes, team-credited actions) provides zero signal.
-- **Why it works:** Specific past actions are hard to fabricate under probing — concrete stories self-verify through detail consistency, which is why interviewers drill into them.
-- **Where it breaks:** Story bank too small (fewer than 6), results unmeasured, or wrong attribute signaled for the question — each can fail the behavioral bar even with strong coding.
+- **[Behavioral, Googliness & Amazon LPs](BEHAVIORAL_GOOGLINESS.md)** — Complete preparation manual: Google's four attributes, Amazon's 16 Leadership Principles, the STAR+L template, the 8-story bank, weak-vs-strong depth examples, ML/AI prompts, follow-up probes, red flags, and interview-day checklists.
+
+---
+
+## First-Principles Signal Breakdown
+
+| Principle | Why It Matters |
+|---|---|
+| **Root Problem** | Coding tests algorithmic execution; behavioral interviews predict judgment, ownership, and team amplification under real-world ambiguity. |
+| **STAR+L as Signal Extraction** | *Situation/Task* establish stakes in 20 seconds; *Action* isolates **your** decisions ("I", not "we"); *Result* proves quantified impact; *Learning* proves growth velocity. |
+| **Falsifiability Invariant** | Specific metrics, named stakeholders, and concrete tradeoffs self-verify under two layers of probing; vague *"it went well"* answers provide zero signal. |
+| **Dual-Company Leverage** | A single 8-story bank flexes cleanly across Google's 4 attributes and Amazon's 16 Leadership Principles without memorizing separate scripts. |
+
+## Quick Question $\to$ Attribute & LP Map
+
+| Prompt Pattern | Google Attribute | Amazon Leadership Principle(s) |
+|---|---|---|
+| *"Tell me about a time you disagreed..."* | Googleyness + Leadership | **Have Backbone; Disagree and Commit** / **Earn Trust** |
+| *"Most complex technical problem / bug"* | RRK + GCA | **Dive Deep** / **Invent and Simplify** |
+| *"Worked with ambiguous requirements"* | GCA | **Are Right, A Lot** / **Bias for Action** |
+| *"Influenced without authority"* | Leadership | **Earn Trust** / **Ownership** |
+| *"Biggest failure or mistake"* | Googleyness + GCA | **Ownership** / **Learn and Be Curious** |
+| *"Went beyond job scope / raised bar"* | Leadership + Googliness | **Ownership** / **Insist on the Highest Standards** / **Customer Obsession** |
+
+Open **[Behavioral, Googliness & Amazon LPs](BEHAVIORAL_GOOGLINESS.md)** to draft your 8-story bank and run the 10-question self-assessment.

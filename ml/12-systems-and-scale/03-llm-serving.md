@@ -507,7 +507,7 @@ class VLLMDeployment:
 
 **Problem:** many products need to serve dozens-to-thousands of customized model variants (one fine-tune per customer, per task, or per A/B arm). Deploying a full replica per variant doesn't scale — GPU memory and cost grow linearly with the number of variants, most of which see low individual traffic.
 
-**Core insight:** if the customization is a LoRA adapter (small, low-rank weight delta — see [10-llms/06-fine-tuning-at-scale.md](../10-llms/06-fine-tuning-at-scale.md)) rather than a fully fine-tuned model, many adapters can share one base model's weights in GPU memory simultaneously. Only the small adapter matrices differ per tenant; the base model forward pass is shared and batched across requests for *different* adapters.
+**Core insight:** if the customization is a LoRA adapter (small, low-rank weight delta — see [10-llms/06-fine-tuning-at-scale.md](../10-llms/README.md)) rather than a fully fine-tuned model, many adapters can share one base model's weights in GPU memory simultaneously. Only the small adapter matrices differ per tenant; the base model forward pass is shared and batched across requests for *different* adapters.
 
 **Mechanics:**
 ```
@@ -560,8 +560,8 @@ within the same batch (segmented/batched matrix multiply per adapter).
 
 ## Where to Next
 
-- **Speculative decoding algorithm** → [11-llm-applications/07-speculative-decoding.md](../11-llm-applications/07-speculative-decoding.md)
-- **KV cache and GQA math** → [10-llms/08-kv-cache-and-mqa-gqa.md](../10-llms/08-kv-cache-and-mqa-gqa.md)
+- **Speculative decoding algorithm** → [11-llm-applications/07-speculative-decoding.md](../11-llm-applications/README.md)
+- **KV cache and GQA math** → [10-llms/08-kv-cache-and-mqa-gqa.md](../10-llms/README.md)
 - **Model quantization (GPTQ, AWQ, GGUF)** → [02-quantization-pruning.md](02-quantization-pruning.md)
 - **System design for LLM inference ops** → [04-llm-inference-ops.md](04-llm-inference-ops.md)
 - [AI Infrastructure](../20-ai-infrastructure/README.md) — running this as a multi-tenant fleet: routing, tenancy, SLOs

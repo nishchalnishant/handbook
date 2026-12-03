@@ -1,3 +1,12 @@
+---
+module: "dp-patterns"
+topic: "Matrix Chain Multiplication (MCM)"
+subtopic: "Matrix_Chain_Multiplication"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 # Matrix Chain Multiplication (MCM)
 
 ## Introduction

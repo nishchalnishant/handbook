@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Locker Service — my attempt"
+subtopic: "lld/problems/p15_locker_service"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Locker Service — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

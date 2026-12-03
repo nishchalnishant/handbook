@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Drill 01 — Compile, run, and read an error on purpose"
+subtopic: "drills/d01"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Drill 01 — Compile, run, and read an error on purpose
 
 Goal: make `javac` your friend instead of your enemy in 15 minutes.

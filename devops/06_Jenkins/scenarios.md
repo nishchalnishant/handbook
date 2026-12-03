@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Jenkins"
+subtopic: "Scenarios"
+status: unread
+---
 # Production Scenarios & Troubleshooting Drills (Senior Level)
 
 ```

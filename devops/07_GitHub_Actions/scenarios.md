@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "GitHub Actions"
+subtopic: "Scenarios"
+status: unread
+---
 # Production Scenarios & Troubleshooting Drills (Senior Level)
 
 ```

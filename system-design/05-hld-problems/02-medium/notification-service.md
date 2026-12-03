@@ -1,279 +1,231 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a notification service — delivering push/email/SMS notifications reliably at high throughput with deduplication, prioritization, and user preference management.
->
-> **Key design decisions:**
-> - Channel abstraction: unified notification model with channel plugins (APNs for iOS, FCM for Android, SendGrid for email, Twilio for SMS); each plugin handles delivery
-> - Reliability: Kafka queue per channel; at-least-once delivery; idempotency key prevents duplicates on retry; DLQ for failed notifications
-> - Priority queues: critical (OTP, alerts) → high-priority queue; marketing → low-priority queue; ensure critical delivery even under load
-> - Fan-out: event (e.g., new follower) → notification service → fan-out to all followers; large fan-outs (10M followers) batched async
-> - User preferences: preference DB (user_id → {push: on, email: on, SMS: off, quiet_hours: 22:00–08:00}); check before every send
-> - Deduplication: dedup by (user_id, notification_type, reference_id) in Redis with 1-hour TTL; prevent duplicate email for same event
-> - Rate limiting: cap per user/per type to avoid notification fatigue; e.g., max 3 marketing emails/day
->
-> **Key takeaway:** The preference check + deduplication layer is critical — a raw fan-out without it spams users and destroys engagement; always respect quiet hours and per-channel opt-outs.
+---
+module: "System Design / HLD Problems"
+topic: "Design a Notification Service"
+subtopic: "Multi-channel delivery, priority queues, at-least-once with idempotency, preferences and quiet hours"
+prerequisites: ["../../02-building-blocks/04-coordination/01-message-brokers.md", "../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md"]
+difficulty: "intermediate"
+tags: ["hld", "notifications", "push", "email", "sms", "kafka", "idempotency", "priority-queue"]
+status: "unread"
+---
 
----
-module: 05-hld-problems
-topic: Medium
-status: unread
-tags: [05-hld-problems, system-design, medium, notifications, push, email, fan-out, reliability]
----
 # Design a Notification Service
 
-> **Difficulty**: Medium | **Asked at**: Amazon, Meta, Uber, LinkedIn
+```mermaid
+flowchart LR
+    P["Producers (Order, Auth, Social, Marketing)"] -->|"POST /notifications"| API["Notification API"]
+    API --> D["Dedup (Redis SETNX)"]
+    D --> PR["Preferences + Quiet Hours"]
+    PR -->|"critical"| KH["Kafka: notifications-high"]
+    PR -->|"normal"| KN["Kafka: notifications-normal"]
+    PR -->|"bulk"| KM["Kafka: notifications-marketing"]
+    KH --> W1["Push Worker"]
+    KN --> W1
+    KN --> W2["Email Worker"]
+    KM --> W2
+    KH --> W3["SMS Worker"]
+    W1 --> FCM["FCM / APNs"]
+    W2 --> SES["SES / SendGrid"]
+    W3 --> TW["Twilio / SNS"]
+    W1 --> DB["Delivery DB (Cassandra)"]
+```
 
----
+**Asked at:** Amazon, Meta, Uber, LinkedIn. Difficulty: Medium.
 
-## Problem Statement
+## 1. The Problem & Intuition
 
-Design a notification service that delivers messages to users across multiple channels: push notifications (iOS/Android), email, and SMS. The service must handle high throughput, support prioritization, and guarantee at-least-once delivery without duplicate notifications.
+Every product team eventually needs to tell users something: an order shipped, someone followed you, here is your OTP, here is a promo. If each team calls FCM or Twilio directly, you get duplicated retry logic, no shared opt-out handling, and a marketing blast that starves password-reset messages.
 
----
+### Requirements
 
-## Functional Requirements
+**Functional**
+1. Any internal service can trigger a notification.
+2. Multi-channel: push (FCM/APNs), email (SES/SendGrid), SMS (Twilio).
+3. Per-user, per-type, per-channel preferences, including quiet hours.
+4. Priority: critical alerts (password reset, payment failure) bypass rate limits and queues.
+5. Deduplication so a retry does not produce a second message.
+6. Delivery tracking: sent, delivered, opened, failed.
 
-1. **Send notifications**: Trigger notifications from any internal service (order updates, social alerts, marketing)
-2. **Multi-channel**: Deliver via push (FCM/APNs), email (SES/SendGrid), SMS (Twilio)
-3. **User preferences**: Users opt in/out of specific notification types per channel
-4. **Prioritization**: Critical alerts (password reset, payment failure) bypass rate limits and queues
-5. **Deduplication**: Prevent duplicate notifications if a message is retried
-6. **Delivery tracking**: Track sent, delivered, opened, failed status per notification
+**Non-functional**
+- Throughput: 10M notifications/day, peak 10,000/s (flash sale, breaking news).
+- Latency: high priority under 1 s; low priority under 5 minutes.
+- Reliability: at-least-once; never drop, tolerate rare duplicates absorbed by dedup.
+- Availability: 99.99%, isolated from upstream failures.
+- Scale: 1B users with registered devices.
 
----
+### Why the naive design breaks
 
-## Non-Functional Requirements
+A synchronous "call the provider in the request thread" design fails when the provider is slow or down: the producer's request hangs or the notification is lost. A single FIFO queue lets 10K marketing emails delay an OTP by minutes. Fan-out without a preference and dedup layer spams users, who then disable notifications altogether, which destroys the channel for everyone. The design below decouples with queues, separates by priority and channel, and puts a policy layer in front of every send.
 
-- **Throughput**: 10M notifications/day → 115/sec average; peak 10,000/sec (flash sale, breaking news)
-- **Latency**: High-priority notifications delivered < 1s; low-priority < 5 minutes
-- **Reliability**: At-least-once delivery — never drop a notification; acceptable to deliver twice (deduplication at delivery layer)
-- **Availability**: 99.99% — notification delivery must not be impacted by upstream service failures
-- **Scalability**: Support 1B users with registered devices
+## 2. First-Principles Mechanics
 
----
+### At-least-once transport plus idempotent consumer
 
-## Core Entities
+Exactly-once delivery to a third party is impossible: the network can fail between "provider accepted it" and "we recorded it". So workers commit the Kafka offset only after the provider confirms (or the failure is recorded as permanent). A crash before commit causes redelivery, never loss. Duplicates are absorbed by an idempotency key `source:event_type:event_id` checked with Redis `SET key NX EX 86400`. At-least-once transport plus an idempotent consumer gives effectively-once outcomes. See [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md) and [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md).
 
-| Entity | Key Fields |
-|--------|-----------|
-| `Notification` | notification_id, user_id, type, channel, title, body, data, priority, idempotency_key |
-| `UserPreference` | user_id, notification_type, channel, enabled, quiet_hours |
-| `DeviceToken` | user_id, device_id, platform (ios/android/web), token, updated_at |
-| `DeliveryRecord` | notification_id, channel, status (sent/delivered/failed/opened), timestamp |
-| `Template` | template_id, channel, subject, body_template |
+Retries use exponential backoff: immediately, 30 s, 5 min, 30 min, then a Dead Letter Queue after 4 retries. The DLQ is monitored for patterns (bad tokens, invalid addresses) and replayed or discarded deliberately. Wrap provider calls in a [Circuit Breaker](../../02-building-blocks/02-performance/03-circuit-breaker.md) so an SES outage backs off instead of burning retries.
 
----
+### Priority and channel isolation
 
-## API Design
+Separate Kafka topics per tier: `notifications-high`, `notifications-normal`, `notifications-marketing`, each with its own consumer group; marketing is additionally rate-limited (for example 1,000/s). Separate workers per channel, because FCM, SMTP, and SMS gateways have different rate limits, retry semantics, and scaling needs; a shared pool would let 6,000 push calls/s crowd out 12 emails/s on one thread pool.
+
+### Preferences, quiet hours, digests
+
+Preferences live in Postgres, cached in Redis. Quiet hours turn delivery into a scheduling problem: do not drop or sleep. Park the notification in a Redis sorted set scored by delivery timestamp (`ZADD delayed <ts> <id>`) and a scheduler pulls due items with `ZRANGEBYSCORE`, costing O(due) per tick. Priority overrides the schedule: critical bypasses quiet hours, marketing defers. Digest mode batches low-value types per user and sends one summary (for example at 8 AM local).
+
+### Device tokens
+
+APNs tokens rotate on reinstall (`410 Gone` for dead ones); FCM returns `NOT_REGISTERED`. Treat those errors as a token-hygiene feedback loop: mark the token invalid immediately, stop sending, and sweep tokens not refreshed in 90 days. The app upserts its token on every launch. A user may have several devices; send one request per token (FCM batch allows up to 500 tokens per request).
+
+| Decision | Choice | Why | Cost |
+|---|---|---|---|
+| Queue | Kafka topic per priority | No head-of-line blocking | More topics and consumer groups |
+| Delivery semantics | At-least-once plus dedup key | Never lose, absorb dupes | Redis memory for dedup window |
+| Deferral | Redis ZSET scheduler | O(due) polling | Needs HA scheduler |
+| Workers | One pool per channel | Independent scaling and limits | More deployables |
+| Tokens | Invalidate on provider error | Real delivery rate | Must handle token races |
+
+## 3. Worked Numerical / Trace Example
+
+**Throughput**
+- Average: 10M / 86,400 = about 115/s. Peak 10,000/s.
+- Payload about 500 B, so peak into Kafka is 10,000 x 500 B = 5 MB/s, trivial.
+
+**Per channel at peak** (assumptions: 60% of traffic is push-eligible, email and SMS are smaller slices)
+- Push: 10,000 x 60% = 6,000 FCM/APNs calls/s.
+- Email: assume 1M/day average = about 11.6/s, peak about 3,000/s (newsletter send).
+- SMS: peak about 1,000/s during alerts.
+
+**Latency budget for high priority (under 1 s).** Producer to Kafka to push worker to FCM/APNs to device is about 800 ms, of which provider processing and device wake-up is about 500 ms, leaving about 200 ms for internal queue wait. That is why the high-priority topic has dedicated, over-provisioned consumers.
+
+**Preference lookups**
+- 10,000 lookups/s. From Postgres at 5-10 ms each that is 50-100 core-seconds of DB time per second; from Redis (about 0.1 ms) it is trivial.
+- Storage: 1B users x 1 KB = 1 TB in the DB; hot set for 100M DAU x 1 KB = 100 GB in Redis.
+
+**Dedup window**
+- Sustained worst case: 10,000/s x 86,400 x 50 B = about 43 GB for 24 h; at the true average of 115/s it is only about 0.5 GB. Size for the peak-heavy case (about 43 GB) and it still fits a single large Redis node.
+
+**Bulk send: 10M marketing emails in 30 min.** 10,000,000 / 1,800 s = about 5,556 emails/s. Shard across email workers and respect the provider's per-second quota with a token bucket; if the provider allows 3,000/s, the same send takes 10M / 3,000 = about 55 minutes, so negotiate a higher quota or spread across providers.
+
+**Trace: crash after send.** Worker pulls offset 100, sends push to FCM (accepted), crashes before commit. Kafka reassigns the partition; another worker reads offset 100 again, runs `SET idem:order-123-shipped NX` and finds the key already set, so it skips the send and commits. User gets one push.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+### API
 
 ```http
 POST /api/v1/notifications
-Body: {
-  "user_id": "u123",
-  "type": "order_shipped",
-  "priority": "high",
-  "channels": ["push", "email"],
-  "idempotency_key": "order-123-shipped",
-  "data": { "order_id": "ord456", "tracking": "UPS789" },
-  "template_id": "order-shipped-v2"
-}
-Response 202: { "notification_id": "n789", "status": "queued" }
+{ "user_id": "u123", "type": "order_shipped", "priority": "high",
+  "channels": ["push", "email"], "idempotency_key": "order-123-shipped",
+  "data": { "order_id": "ord456" }, "template_id": "order-shipped-v2" }
+  202 { "notification_id": "n789", "status": "queued" }
 
 POST /api/v1/notifications/bulk
-Body: { "user_ids": ["u1", "u2", ...], "type": "promo", "template_id": "..." }
-Response 202: { "batch_id": "b123", "count": 5000000 }
+{ "user_ids": ["u1", "u2"], "type": "promo", "template_id": "..." }
+  202 { "batch_id": "b123", "count": 5000000 }
 
-GET /api/v1/notifications/{notification_id}/status
-Response 200: { "status": "delivered", "channel": "push", "delivered_at": "..." }
+GET  /api/v1/notifications/{notification_id}/status
+  200 { "status": "delivered", "channel": "push", "delivered_at": "..." }
 
-PUT /api/v1/users/{user_id}/preferences
-Body: { "order_shipped": { "push": true, "email": true, "sms": false } }
+PUT  /api/v1/users/{user_id}/preferences
+{ "order_shipped": { "push": true, "email": true, "sms": false } }
 ```
 
----
+### Schema
 
-## High-Level Design
+```sql
+CREATE TABLE user_preferences (
+  user_id            BIGINT NOT NULL,
+  notification_type  TEXT   NOT NULL,
+  channel            TEXT   NOT NULL,
+  enabled            BOOLEAN NOT NULL DEFAULT TRUE,
+  quiet_start        TIME,
+  quiet_end          TIME,
+  tz                 TEXT,
+  PRIMARY KEY (user_id, notification_type, channel)
+);
 
-```
-Producer Services (Order, Auth, Social, Marketing)
-  │
-  │ POST /notifications
-  ▼
-Notification API
-  │
-  ├── Validate + enrich (fetch user prefs, device tokens)
-  ├── Deduplication check (Redis idempotency key)
-  ├── Priority routing:
-  │     high priority → Redis pub/sub (instant)
-  │     normal priority → Kafka (buffered)
-  │
-  ▼
-Channel Workers (horizontally scaled)
-  ├── Push Worker → FCM (Android) / APNs (iOS)
-  ├── Email Worker → Amazon SES / SendGrid
-  └── SMS Worker → Twilio / AWS SNS
-  │
-  ▼
-Delivery DB (Cassandra) — status tracking
-  │
-  ▼
-Analytics → ClickHouse (open rates, click rates, delivery rates)
+CREATE TABLE device_tokens (
+  user_id    BIGINT NOT NULL,
+  device_id  TEXT   NOT NULL,
+  platform   TEXT   NOT NULL,
+  token      TEXT   NOT NULL,
+  is_valid   BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, device_id)
+);
+CREATE INDEX idx_tokens_stale ON device_tokens (updated_at);
 ```
 
-**Kafka topics**: `notifications-high`, `notifications-normal`, `notifications-marketing`. High-priority topic has more consumers. Marketing topic is rate-limited to 1,000/sec.
+### Decision and dedup logic
 
----
+```python
+import time
 
-## Deep Dive 1: Reliability and At-Least-Once Delivery
+def is_quiet(prefs, now_local_hour):
+    start, end = prefs.get("quiet_start"), prefs.get("quiet_end")
+    if start is None:
+        return False
+    if start <= end:
+        return start <= now_local_hour < end
+    return now_local_hour >= start or now_local_hour < end
 
-**Problem**: Channel providers (FCM, SES, Twilio) are external services that can fail. A notification written to Kafka must not be lost even if a worker crashes mid-delivery.
-
-**Kafka consumer group semantics**: Workers are Kafka consumers. A message is only committed (offset advanced) after the notification is successfully sent to the channel provider (or recorded as permanently failed). If a worker crashes before commit, Kafka re-delivers the message to another worker in the group.
-
-**Retry with exponential backoff**:
-```
-Attempt 1: immediately
-Attempt 2: 30 seconds later
-Attempt 3: 5 minutes later
-Attempt 4: 30 minutes later
-Max 4 retries → move to Dead Letter Queue (DLQ)
-```
-
-**Dead Letter Queue**: Notifications that fail all retries go to a Kafka DLQ topic. An ops dashboard monitors the DLQ. Failed notifications are analyzed for patterns (bad device tokens, invalid email addresses) and either retried manually or discarded with logging.
-
-**Idempotent delivery**:
-```
-idempotency_key = f"{source_service}:{event_type}:{event_id}"
-```
-Before sending, check Redis: `SETNX idempotency:{key} "sent" EX 86400`. If key exists → already delivered → skip. Prevents duplicate delivery on Kafka re-delivery.
-
-> 🎯 **Staff signal:** The senior point is that exactly-once *delivery* to a third party (FCM/SES/Twilio) is impossible — the network can fail between "provider sent it" and "we recorded it" — so you engineer at-least-once and make duplicates harmless. The mechanism is deferring the Kafka offset commit until *after* the provider confirms, which guarantees no lost notification but admits re-delivery on a crash-before-commit; a Redis `SETNX` idempotency key on `{source}:{event}:{id}` then absorbs the duplicate. Name the pairing explicitly: at-least-once transport + idempotent consumer = effectively-once, and that's the only honest design when a leg of the system is an external service you can't transact with. Knowing exactly-once is a consumer-side property, not a delivery guarantee, is the E5→E6 framing.
-
----
-
-## Deep Dive 2: User Preference and Quiet Hours
-
-**Problem**: Users have different preferences per notification type and channel. Marketing emails should respect quiet hours; security alerts should always go through.
-
-**Preference storage**: `user_preferences` table in PostgreSQL. Cached in Redis per user (TTL = 5 minutes).
-
-**Decision logic** (before enqueuing):
-```
-channels_to_send = []
-for channel in requested_channels:
-    if not user_pref[notification_type][channel]:
-        skip  # user opted out
-    if channel != 'push' and is_quiet_hours(user_id):
-        if priority != 'critical':
-            delay_to_after_quiet_hours()
-            skip
-    channels_to_send.append(channel)
+def route(redis, prefs, notif, now_local_hour):
+    key = "idem:" + notif["idempotency_key"]
+    if not redis.set(key, "1", nx=True, ex=86400):
+        return "duplicate"
+    channels = []
+    for ch in notif["channels"]:
+        if not prefs.get(ch, {}).get("enabled", True):
+            continue
+        if notif["priority"] != "critical" and ch != "push" and is_quiet(prefs, now_local_hour):
+            redis.zadd("delayed", {notif["id"] + ":" + ch: time.time() + 3600})
+            continue
+        channels.append(ch)
+    return channels
 ```
 
-**Quiet hours implementation**: Store `quiet_hours_start` and `quiet_hours_end` in the user's local timezone. When a notification arrives during quiet hours, instead of dropping it, schedule it to a delayed queue. Kafka consumer reads a delayed-delivery sorted set in Redis (`ZADD delayed_notifications <delivery_timestamp> <notification_id>`). A scheduler polls this sorted set every minute and moves due notifications to the main Kafka topic.
+## 5. Failure Modes, Tradeoffs & Reality
 
-**Digest mode**: Some notification types (marketing, social) support digest mode — aggregate multiple notifications into one daily summary email. A batching worker groups notifications by user and template, waits until 8 AM in the user's timezone, and sends one digest.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Duplicate sends | User gets same push twice | Crash after send, before offset commit | Idempotency key with `SET NX EX`; commit after send |
+| Lost notifications | Event produced, never delivered | Commit before send, or no DLQ | Commit after success; DLQ with alerts |
+| Head-of-line blocking | OTP arrives minutes late | Shared queue with bulk traffic | Topic and consumer group per priority |
+| Provider outage | Retry storms, backlog | No breaker, tight retries | Circuit breaker, backoff, failover provider |
+| Stale tokens | Low real delivery rate | Tokens never invalidated | Invalidate on `410`/`NOT_REGISTERED`; 90-day sweep |
+| Notification fatigue | Opt-outs and uninstalls rise | No frequency caps or digests | Per-user, per-type caps; digest mode |
+| Preference service down | Sends blocked or unwanted sends | Hard dependency on one lookup | Cached prefs with fail-closed for marketing, fail-open for critical |
 
-> 🎯 **Staff signal:** The insight is that quiet hours turn notifications into a *scheduling* problem, and the senior move is refusing to drop or busy-wait — you park delayed notifications in a Redis sorted set scored by `delivery_timestamp` and a scheduler `ZRANGEBYSCORE`-polls only what's now due, so millions of deferred sends cost O(due) per tick, not O(all pending). The subtlety that separates senior from correct is that priority overrides the schedule: a critical security alert bypasses quiet hours while a marketing email defers — so "respect quiet hours" is a policy *parameterized by notification class*, not a global gate. Modeling deferral as a time-ordered queue with per-class override, rather than a sleep or a discard, is the E5→E6 line.
+**What breaks first in practice:** a bulk campaign. It saturates the provider quota or the shared worker pool and delays transactional messages, which is why isolation by priority and per-provider rate limiting come first. Close behind is the policy layer: stale preference caches that send to opted-out users create compliance problems (unsubscribe must propagate quickly).
 
----
+## 6. Interview Angles
 
-## Deep Dive 3: Device Token Management and Push Delivery
+**[Easy] What is a Dead Letter Queue and when does a notification land in it?**
+A DLQ holds messages that exhausted retries (here after 4 attempts with backoff). It prevents a poison message from blocking the partition and gives ops a place to inspect, fix (bad token, invalid email), and replay or discard.
+**Cross-questions to expect:** Who monitors it? When do you replay?
+**Trap:** Treating DLQ as a graveyard with no alerting.
 
-**Problem**: Mobile device tokens expire, rotate (app reinstall), or become invalid (uninstall). Sending to stale tokens wastes throughput and hides real delivery failures.
+**[Medium] How do you guarantee at-least-once delivery without duplicates?**
+Commit offsets after provider confirmation (no loss), and make the consumer idempotent with a Redis `SET NX` key derived from source, event type, and event ID (duplicates harmless). Say plainly that exactly-once to an external provider is impossible.
+**Cross-questions to expect:** What if Redis loses the key? What TTL, and why 24 h?
+**Trap:** Claiming Kafka exactly-once covers the FCM call.
 
-**Token lifecycle**:
-- iOS (APNs): Token rotates on every app reinstall. APNs returns `410 Gone` for unregistered devices.
-- Android (FCM): Token may be refreshed by Firebase. FCM returns `NOT_REGISTERED` for invalid tokens.
+**[Hard] Send 10M marketing emails in 30 minutes without overwhelming the provider.**
+Required rate is about 5,556/s. Put the batch on the marketing topic, shard across email workers, throttle with a token bucket to the provider's quota (and spread across SES plus a second provider if quota is lower), warm IPs gradually, honor opt-outs and quiet hours by local timezone, and keep it on its own queue so transactional mail is unaffected. Track bounces and complaints to protect sender reputation.
+**Cross-questions to expect:** What if the quota is 3,000/s? How do you resume after a crash (batch cursor)? Timezone-aware scheduling?
+**Trap:** Fanning out 10M enqueues synchronously from one API call.
 
-**Token storage**: `device_tokens(user_id, device_id, platform, token, updated_at)`. Index on `user_id`. One user may have multiple devices (phone + tablet + web).
+**[Hard] The preference service is down. Send or drop?**
+Policy by class: critical (OTP, security) fail-open using cached or default-allow; marketing fail-closed (defer), because an unwanted send is worse than a delayed one. Serve from the Redis copy during outages.
+**Cross-questions to expect:** How stale can the cache be for unsubscribes? Legal implications?
+**Trap:** One global fail-open or fail-closed setting.
 
-**Token refresh**: Mobile app calls `PUT /api/v1/devices/{device_id}/token` on every app launch. Token refresh is cheap — just a DB upsert.
+## 7. Takeaways & Connections
 
-**Stale token cleanup**:
-- After any push delivery attempt: if FCM/APNs returns `NOT_REGISTERED` or `410 Gone`, immediately mark `device_tokens.is_valid = false` for that token.
-- Nightly job: delete tokens not refreshed in 90 days.
+- Engineer at-least-once and make duplicates harmless; exactly-once is a consumer-side property.
+- Isolate by priority (topics) and by channel (workers) to prevent head-of-line blocking.
+- Quiet hours are a time-ordered queue with per-class override, not a sleep or a drop.
+- Provider error responses are a feedback loop for token hygiene.
+- Size from rates: 5,556/s for the bulk send decides quota and shard counts.
 
-**Fanout to multi-device**: A user with 3 registered devices receives the push notification on all active devices. Worker queries all valid device tokens for the user and sends one FCM/APNs request per token. FCM batch send API allows up to 500 tokens per request.
-
-> 🎯 **Staff signal:** The senior insight is that the delivery-failure signal is *also* your token-hygiene signal — a `410 Gone` / `NOT_REGISTERED` isn't just a failed send to retry, it's the provider telling you the token is dead, and treating it as such (immediately mark invalid, stop sending) is what keeps your throughput real. Naive systems keep hammering stale tokens, wasting quota and masking their true delivery rate behind phantom sends. Pair the reactive invalidation (on the failure response) with a proactive 90-day sweep for tokens that silently went dark. Recognizing that the error response is a feedback loop that keeps the token store clean — not just an exception to catch — is the E5→E6 framing.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**:
-- What are the different channels for sending notifications? How do mobile push notifications work?
-- What is a Dead Letter Queue and when would a notification end up there?
-- How do you store user notification preferences?
-
-**Mid-level**:
-- How do you guarantee at-least-once delivery without losing notifications?
-- How do you handle quiet hours for non-critical notifications?
-- What's the difference between FCM and APNs? How do you manage device tokens?
-
-**Senior**:
-- Design the bulk notification system for sending 10M marketing emails in 30 minutes without overwhelming SES/SendGrid.
-- How do you handle a scenario where the user preference service is down — do you send notifications or drop them?
-- How would you implement notification batching/digest mode to avoid over-notifying users?
-- Design the analytics pipeline to track delivery rate, open rate, and click-through rate for 10M notifications/day.
-
----
-
-## Back-of-Envelope Estimation
-
-**Scale inputs (given in NFRs):**
-- 1B users; 10M notifications/day average; peak 10,000/sec (flash sales); < 1s high-priority delivery
-
-**Throughput:**
-- Average: 10M/day ÷ 86,400 = **~115 notifications/sec**
-- Peak: **10,000/sec** (flash sale launch, breaking news, sports score alerts)
-- Each notification payload: `{notif_id, user_id, type, title, body, channel, priority, ts}` ≈ 500 bytes
-- Peak write to Kafka: 10,000 × 500 bytes = **5 MB/sec** — trivial
-
-**Fan-out by channel:**
-- Push notifications (mobile): 60% of users have push enabled = 600M users; 10,000 peak × 60% = **6,000 FCM/APNs calls/sec**
-- Email: 30% opt-in = 300M users; email rate: average 1M emails/day = **~11.6 emails/sec** average; peak 3,000/sec
-- SMS: 10% opt-in = 100M users; SMS peak: 1,000/sec during alerts
-
-**Push notification delivery latency:**
-- FCM/APNs processing time: ~500ms average (queue + device wakeup)
-- App server → Kafka → push worker → FCM/APNs → device = ~800ms total
-- < 1 second budget means the internal queue wait must be < 200ms
-
-**User preference lookup:**
-- Every notification must check user's channel preferences before delivery
-- 10,000 notifications/sec × 1 DB lookup/notification = 10,000 reads/sec for preferences
-- User preference record: 1KB per user × 1B users = **~1 TB** stored in DB; hot preferences in Redis (DAU × 1 KB = 100M × 1 KB = **~100 GB** Redis)
-
-**Deduplication:**
-- At-least-once delivery means a retry may duplicate
-- Redis dedup key: `notif:{notif_id}:{channel}` with 24h TTL
-- 10,000/sec × 86,400 sec × 50 bytes/key = **~43 GB** in Redis for 24h dedup window — fits in one Redis node
-
-**Architecture decisions driven by these numbers:**
-- **Kafka priority queues (separate topics per priority tier)**: High-priority notifications (flash sale starts NOW, OTP code) must be delivered in < 1 second. Low-priority (weekly digest) can wait minutes. A single Kafka topic processes FIFO — a burst of 10K low-priority emails could block 6K urgent push notifications. Separate topics `notifications-high`, `notifications-low` with dedicated consumer groups ensure high-priority consumers are never blocked by low-priority volume.
-- **Separate workers per channel (push, email, SMS)**: FCM calls, SMTP relay calls, and SMS gateway calls have different rate limits, retry semantics, and SLAs. A single multi-channel worker would have FCM's 6,000 calls/sec competing with email's 11.6 calls/sec for the same thread pool. Dedicated workers per channel can be scaled independently: scale push workers for flash sales, scale email workers for newsletter sends.
-- **Redis for user preference caching**: 10,000 preference lookups/sec at < 1ms each = Redis (0.1ms per GET). DB query for preferences: 5–10ms × 10,000/sec = 100 core-seconds/sec of DB capacity just for preference reads. Redis cache (100 GB for DAU's preferences) eliminates the DB bottleneck entirely. Preferences change rarely (user settings changes are < 1/day per user) so cache TTL of 1 hour is safe.
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md)
-- [Rate Limiting](../../02-building-blocks/02-performance/02-rate-limiting.md)
-- [Circuit Breaker](../../02-building-blocks/02-performance/03-circuit-breaker.md)
-- [Event-Driven Architecture](../../04-advanced-topics/01-distributed-architecture/04-event-driven-architecture.md)
-- [Outbox Pattern](../../09-patterns/01-data-consistency/01-outbox-pattern.md)
-
-**Practice next**
-
-- [WhatsApp](../02-medium/whatsapp.md)
-- [Rate Limiter](../01-easy/rate-limiter.md)
-
-Delivery guarantees here mirror the chat pipeline.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [Rate Limiting](../../02-building-blocks/02-performance/02-rate-limiting.md), [Circuit Breaker](../../02-building-blocks/02-performance/03-circuit-breaker.md), [Event-Driven Architecture](../../04-advanced-topics/01-distributed-architecture/04-event-driven-architecture.md), [Outbox Pattern](../../09-patterns/01-data-consistency/01-outbox-pattern.md), [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [WhatsApp](whatsapp.md), [Rate Limiter](../01-easy/rate-limiter.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

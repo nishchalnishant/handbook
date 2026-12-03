@@ -1,82 +1,112 @@
-# 04 — Experiment Tracking aur Model Registry 🧪
+---
+module: "17 — MLOps"
+topic: "Experiment Tracking and Model Registry"
+subtopic: "Run lineage, MLflow/W&B tracking, registry lifecycle stages, and model cards"
+prerequisites: ["03_data-and-feature-management.md"]
+difficulty: "intermediate"
+tags: ["mlops", "mlflow", "experiment-tracking", "model-registry", "governance"]
+status: "unread"
+---
 
-Files 01–03 assume hain. Is file ka goal: samajhna training runs kaise record aur compare hote hain, aur ek trained model "approved, deployable artifact" kaise banta hai.
+# 04 — Experiment Tracking and Model Registry
 
-## Bas `train.py` chalake result eyeball kyun nahi kar sakta?
+Running `python train.py` forty times with tweaked hyperparameters without structured tracking creates the ML equivalent of SSH-ing into servers to edit nginx configs by hand: nobody knows which combination produced the artifact running in production.
 
-First principles se socho: ek data scientist model ek baar train nahi karta — dozens ya hundreds baar karta hai, har baar hyperparameters (settings jaise learning rate, training passes ki count, model architecture) tweak karke dekhta hai kya best result deta hai. **Ab yeh sawaal poochh:** agar 40 attempts kiye aur kahin record nahi kiya, tu kaise batayega kaunsa best tha, ya production mein abhi kaunsa model hai aur woh kis hyperparameters se bana? Bina system ke, yeh sawaal answerable hi nahi hai.
+```mermaid
+flowchart LR
+    EXP["Experiment Tracker (All 40 Runs Logged)"] -->|"top candidate passes gate"| REG["Model Registry: None / Candidate"]
+    REG -->|"shadow validation"| STG["Stage: Staging"]
+    STG -->|"canary + approval"| PRD["Stage: Production"]
+    PRD -->|"superseded"| ARC["Stage: Archived"]
+```
 
-DevOps analogy: yeh CI system ke build history aur artifact provenance ka ML version hai — bas ek commit pe ek build nahi, ek commit pe dozens "builds" (training runs) ho sakte hain, har ek alag tuning knobs ke saath, aur tujhe unki *quality* compare karni hai, sirf "compile hua ya nahi" nahi.
+## 1. The Problem & Intuition
 
-## Experiment tracking
+In regular CI, one commit produces one deterministic build artifact (`app:a1b2c3`). In ML development, one Git commit can spawn 50 experiments varying `learning_rate`, `max_depth`, loss weights, and training epochs. Most of those 50 runs fail or underperform. Only one or two deserve deployment. You need two distinct systems matching two distinct concerns:
+1. An **Experiment Tracker** (CI build logs for *every* attempt — exploratory, broken, or strong).
+2. A **Model Registry** (immutable OCI container registry with environment promotion aliases like `Staging` $\to$ `Production` for blessed release candidates).
 
-Ek **experiment tracker** har training run ke liye yeh log karta hai:
+## 2. First-Principles Mechanics
 
-- **Inputs**: hyperparameters use hue, dataset version, code commit hash, random seed.
-- **Outputs**: metrics (accuracy, precision, recall, loss curves), aur resulting model artifact.
+### Experiment Tracking vs. Model Registry
+
+| Dimension | Experiment Tracker (e.g., MLflow Tracking, W&B) | Model Registry (e.g., MLflow Registry, Vertex/SageMaker) |
+|---|---|---|
+| **Scope** | Every experimental run (`100s–1,000s` per month) | Curated release candidates (`10s` of versioned artifacts) |
+| **Captured Inputs** | Git SHA, dataset hash, hyperparameters, seed | Run link, input/output signature schema, data provenance |
+| **Captured Outputs** | Loss curves, metrics, confusion matrices, raw files | Immutable artifact URI, lifecycle alias/stage, owner |
+| **Governance** | Searchable & comparable across teams | RBAC approval rules, promotion audit trail, model cards |
+
+### Lifecycle Aliases & Deployment Decoupling
+
+Notice the modern MLflow best practice: **alias-based promotion** (`@champion`, `@challenger`) complements or supersedes rigid stage strings (`None` $\to$ `Staging` $\to$ `Production` $\to$ `Archived`). Serving infrastructure pulls `models:/fraud-detector@champion` so rolling back to `version=11` simply reassigns the pointer alias without rewriting model code.
+
+### Model Cards
+
+A **Model Card** ships alongside every registered model version like an API contract + security datasheet: intended scope, out-of-scope warnings (e.g., `"not calibrated for commercial loans"`), training window, subgroup fairness slices, and latency benchmarks. Essential for compliance in finance, healthcare, and regulated hiring.
+
+## 3. Worked Numerical / Trace Example
+
+Walk through a concrete hyperparameter sweep across **12 runs** logged to MLflow:
+- Baseline champion (`v3`): `Validation PR-AUC = 0.742`, `p99 inference = 4.2 ms`, size = `18 MB`.
+- Sweep Run `#08` (`max_depth=16, n_estimators=800`): `PR-AUC = 0.748` (`+0.006`), **`p99 inference = 38.0 ms`** (breaches `15 ms` SLA!), size = `410 MB`.
+- Sweep Run `#11` (`max_depth=6, n_estimators=250`): `PR-AUC = 0.747` (`+0.005`), **`p99 inference = 3.9 ms`**, size = `22 MB`.
+
+**Registry decision trace:** Filtering tracked runs by `metrics.pr_auc > 0.745 AND metrics.p99_ms < 15` automatically rejects Run `#08` despite its highest raw AUC and promotes Run `#11` to `v4` with alias `@challenger` for shadow rollout.
+
+## 4. Minimal Code / Config Pattern
+
+Minimal MLflow tracking + signature logging + alias registration (`ast.parse`-clean):
 
 ```python
 import mlflow
+from mlflow.tracking import MlflowClient
+from sklearn.ensemble import RandomForestClassifier
 
-with mlflow.start_run():
-    mlflow.log_param("learning_rate", 0.01)
-    mlflow.log_param("num_epochs", 20)
-    mlflow.log_metric("accuracy", 0.95)
-    mlflow.log_metric("f1_score", 0.91)
-    mlflow.sklearn.log_model(model, "my_model")
+def log_and_register(X_train, y_train, X_val, y_val) -> str:
+    mlflow.set_experiment("fraud-detection")
+    with mlflow.start_run(run_name="rf-depth6") as run:
+        params = {"n_estimators": 200, "max_depth": 6, "random_state": 42}
+        mlflow.log_params(params)
+
+        clf = RandomForestClassifier(**params).fit(X_train, y_train)
+        val_acc = float(clf.score(X_val, y_val))
+        mlflow.log_metric("val_accuracy", val_acc)
+
+        sig = mlflow.models.infer_signature(X_train, clf.predict(X_train))
+        mlflow.sklearn.log_model(clf, "model", signature=sig)
+
+        model_uri = f"runs:/{run.info.run_id}/model"
+        mv = mlflow.register_model(model_uri, "fraud-detector")
+        client = MlflowClient()
+        client.set_registered_model_alias("fraud-detector", "challenger", mv.version)
+        return mv.version
 ```
 
-Har run ek UI mein dikhta hai jahan runs ko side-by-side sort/filter/compare kar sakta hai — e.g., "mujhe har wo run dikha jispe `learning_rate < 0.05` hai, `accuracy` descending sort ke saath." Popular tools: **MLflow Tracking**, **Weights & Biases (W&B)**, **Neptune**.
+## 5. Failure Modes, Edge Cases & Reality
 
-Yeh system na ho toh teams "graduate student descent" karte hain — haath se values tweak karte hain aur results spreadsheet mein (ya kahin bhi nahi) yaad rakhte hain. Company scale pe yeh tikta nahi.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **SQLite / local tracking server in prod** | Concurrent pipelines lock DB or lose artifacts | Default `mlflow.db` SQLite backend used across CI workers | Back MLflow server with PostgreSQL metadata DB + S3/GCS artifact store |
+| **Missing model signature** | Silent schema mismatch crashes KServe workers | Logged model lacks input dtype/shape specification | Always attach `infer_signature()` and fail CI registration if omitted |
+| **Unbounded artifact bucket bloat** | Object storage bill balloons silently | Deleted experiment runs still leave terabytes of checkpoints on S3 | Run periodic `mlflow gc` lifecycle sweeps on soft-deleted runs |
+| **Staging overwritten without audit** | Unclear who promoted bad model | Manual UI promotion without RBAC/CI workflow | Restrict `@champion` alias mutations exclusively to CI/CD service principals |
 
-## Hyperparameters vs. parameters — interview mein confuse mat karna
+*What breaks first in practice:* Teams run MLflow Tracking with local disk or SQLite storage, then hit database-lock errors and missing artifact paths the moment two Kubeflow pods attempt parallel hyperparameter sweeps.
 
-First principle se yaad rakh: **kaun set karta hai, aur kab?**
+## 6. Interview Angles
 
-- **Parameters** (weights) — training *ke dauraan* automatically seekhe jaate hain. Tu inhe kabhi haath se set nahi karta. Yeh "model" hai.
-- **Hyperparameters** — insaan (ya automated search) training *shuru hone se pehle* set karta hai. Yeh control karte hain *training kaise hoti hai*: learning rate, batch size, layers ki count, epochs ki count.
+- **[Easy]** What distinguishes an Experiment Tracker from a Model Registry?
+  - *Answer:* An experiment tracker records raw lineage (`parameters`, `metrics`, `loss curves`) for all exploratory runs — including failed experiments. A model registry manages only curated, promoted versions with lifecycle aliases (`@challenger` $\to$ `@champion`), model signatures, approval state, and rollback history.
+- **[Medium]** Explain parameters vs hyperparameters and why both matter in MLOps tooling.
+  - *Answer:* Hyperparameters (`learning_rate`, `max_depth`) are build-time inputs configured before training starts and logged alongside the Git SHA so engineers can understand tuning choices. Parameters (`weights`) are outputs learned by the optimizer and serialized inside the immutable model artifact pushed to the registry.
+- **[Hard]** Design a multi-environment CI/CD promotion flow connecting MLflow Model Registry with GitOps (ArgoCD).
+  - *Answer:* Keep training out of ArgoCD: CT pipelines log runs to MLflow and register a candidate (`v14`) with immutable digest + `@challenger` alias once evaluation gates pass. A CI webhook opens a PR against the GitOps inference repo updating `modelVersion: "14"` (or digest URI) in `values-staging.yaml`. After shadow/canary validation passes, another PR merges to `values-prod.yaml` and flips `@champion`, letting ArgoCD handle deterministic Kubernetes rollout and Git-revert rollback.
+- **Cross-questions to expect:** How do you prevent sensitive training data or PII from leaking into logged sample inputs in MLflow? How do you handle garbage collection of stale experiment runs?
+- **Trap:** Referencing mutable paths like `s3://models/fraud/latest/` in production manifests instead of immutable registered version IDs or SHA digests.
 
-DevOps analogy: hyperparameters build flags jaise hain (`-O2`, `--target=prod`) — yeh build process ko configure karte hain. Parameters compiled output khud hain.
+## 7. Takeaways & Connections
 
-## Model registry hai kya, aur exist kyun karta hai?
-
-Ek training run tujhe achha model de deta hai. Ab first principles se socho: **"ek run jo experiment tracker mein hai" aur "production mein deploy karne layak, approved model" — yeh ek hi cheez hai kya?** Nahi. Experiment tracker sabkuch log karta hai — including bekaar runs. Tujhe ek alag, zyada permanent aur structured jagah chahiye jahan sirf woh models hon jo actually promote hone ke liye consider ho rahe hain. Yehi **model registry** hai: trained models ka ek versioned catalog, har ek metadata ke saath (konsa run, konsi metrics, konsi dataset version) aur ek **lifecycle stage**.
-
-Standard staging workflow:
-
-```
-None ──▶ Staging ──▶ Production ──▶ Archived
-```
-
-- **None**: abhi-abhi register hua, promotion ke liye evaluate nahi hua.
-- **Staging**: candidate jo evaluate ho raha hai (e.g., shadow-tested — file 06 mein dekho).
-- **Production**: live traffic actively serve kar raha hai.
-- **Archived**: retire ho chuka, audit/rollback ke liye rakha hua.
-
-DevOps analogy: yeh bilkul container image registry jaisa hai environment promotion ke saath (`dev` tag → `staging` tag → `prod` tag) — bas yahan "image" ek model file hai, aur "promotion" ke liye integration tests nahi, accuracy/fairness checks pass karne padte hain.
-
-```python
-# MLflow Model Registry example
-mlflow.register_model("runs:/<run_id>/my_model", "churn-predictor")
-
-# ek version ko Production pe promote karo
-client.transition_model_version_stage(
-    name="churn-predictor", version=3, stage="Production"
-)
-```
-
-Popular tools: **MLflow Model Registry**, **W&B Model Registry**, **SageMaker Model Registry**, **Vertex AI Model Registry**.
-
-## Model cards
-
-Ek **model card** documentation hai jo registered model ke saath ship hoti hai: yeh kya karta hai, kis data pe train hua, known limitations, intended use cases, aur fairness/bias evaluation results. Isse model artifact ka README samajh — kisi bhi company mein zaroori hai jahan model governance ya compliance requirements hon (finance, healthcare, hiring).
-
-## Quick self-check ✅
-
-1. Parameter aur hyperparameter mein kya farak hai?
-2. Experiment tracker kya log karta hai jo model registry nahi karta (aur vice versa)?
-3. Standard model registry staging workflow describe kar.
-4. Model registry ko container registry with environment promotion jaisa kyun bola jaata hai?
-
-**Next:** [`05_pipelines-ci-ct-cd-cm.md`](05_pipelines-ci-ct-cd-cm.md) — training, evaluation, aur registration ko automated pipelines mein wire karna, aur "Continuous Training" CI/CD ke upar kya add karta hai.
+- Separate noisy **experiment tracking** (every trial) from strict **model registry governance** (promoted, schema-signed artifacts).
+- Always back tracking servers with managed Postgres + object storage and bind serving to immutable versions/aliases.
+- **Next:** Wire tracking and registry into automated loops in [05 — Pipelines: CI, CT, CD, and CM](05_pipelines-ci-ct-cd-cm.md).

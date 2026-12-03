@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "high-contention-counter", "striped-counter", "longadder", "eventual-consistency"]
+status: "unread"
+---
+
+# Design High-Contention Counter
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -13,13 +22,6 @@
 >
 > **Key takeaway:** This is a very specific systems question. Knowing the difference between `AtomicLong` (good for low contention) and `LongAdder` (Striped cells, good for high contention) is the key to passing this.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, high-contention-counter, striped-counter, longadder, eventual-consistency]
----
-# Design High-Contention Counter
 
 > **Difficulty**: Hard
 > **Asked at**: Amazon, Cloudflare, Stripe

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "ArgoCD and GitOps"
+subtopic: "Progressive Delivery And Gitops At Scale"
+status: unread
+---
 # Progressive Delivery & GitOps at Scale
 
 ```

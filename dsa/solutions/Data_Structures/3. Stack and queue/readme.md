@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Stack & Queue Overview"
+subtopic: "Data_Structures/3. Stack and queue"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Stack & Queue Overview
 
 Stacks and Queues are fundamental linear data structures. Stack follows **LIFO** (Last In First Out) and Queue follows **FIFO** (First In First Out).

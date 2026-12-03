@@ -1,3 +1,10 @@
+---
+module: "System Design / Foundations"
+topic: "Database Foundations"
+tags: ["system-design", "01-foundations"]
+status: "unread"
+---
+
 # Database Foundations
 
 How databases behave before you start scaling them.

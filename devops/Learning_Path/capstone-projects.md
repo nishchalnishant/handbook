@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "DevOps Learning Path"
+subtopic: "capstone-projects"
+status: unread
+---
 # Capstone Projects
 
 ```
@@ -187,7 +193,7 @@ This project demonstrates platform thinking, standardization, and team enablemen
 ## Related Resources
 
 - [Career and Community](../Career_and_Community.md) - Resume guidance and interview prep
-- [DevOps Interview Playbook](../07_Interview_Preparation/devops-interview-playbook.md)
+- [DevOps Interview Playbook](../Interview_Prep/devops-interview-playbook.md)
 - [Kubernetes Runbook](../05_Kubernetes/troubleshooting.md)
 - [Enterprise Scale Architecture](../system-design.md)
 - [Platform Engineering and FinOps](../16_Platform_Engineering_and_FinOps/README.md)

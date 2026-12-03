@@ -1,3 +1,12 @@
+---
+module: "dp-patterns"
+topic: "Longest Common Subsequence (LCS)"
+subtopic: "Longest_Common_Subsequence"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 # Longest Common Subsequence (LCS)
 
 ## Introduction

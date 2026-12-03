@@ -1,198 +1,150 @@
 ---
-module: 02-algorithms
-topic: Sorting
-tags: [algorithms, sorting]
+module: "03 · Algorithms"
+topic: "Sorting & QuickSelect"
+subtopic: "Comparison Sorts, $\\Omega(n \\log n)$ Lower Bound, QuickSelect, Dutch National Flag, Linear Sorts, and External K-Way Merge"
+prerequisites: ["../02-data-structures/01-array.md"]
+difficulty: "intermediate"
+tags: ["sorting", "merge-sort", "quicksort", "quickselect", "counting-sort", "radix-sort", "timsort"]
+status: "unread"
 ---
-# Sorting — L3 Gold Standard
+# Sorting & QuickSelect
 
-← [Algorithms index](README.md) · [Patterns master](../05-review/01-pattern-sheet.md)
-
-## What this covers
-
-> [!abstract] In this file
-> **Covers:** Comparison sorts (merge, quick, heap), counting/bucket sort, stability, quickselect, custom comparators, and sorting as a pre-processing step (intervals, two pointers, greedy).
-> **You'll be able to:** Know the cost and stability of each sort; write merge sort and quickselect; recognise when 'sort first' unlocks an O(N log N) solution.
-> **Prereqs:** Arrays, recursion · **Pair with:** [Sorting problems](../04-practice/algorithms/01-sorting.md) · **Time:** 1.5 h
-> **Tiers:** ⚡ T1 must master · 🎯 T2 build fluency · 💤 T3 skip at L3 ([details](../00-start-here/01-roadmap.md#tier-legend))
-
-**Sections:** [Core Idea](#core-idea) · [Theory & Mental Models](#theory--mental-models) · [1. Algorithm Overview](#1-algorithm-overview) · [2. Core Algorithms & Click Moments](#2-core-algorithms--click-moments) · [3. L3 Deep Dives](#3-l3-deep-dives) · [4. Common Interview Problems](#4-common-interview-problems) · [Interview Questions — Logic & Trickiness](#interview-questions--logic--trickiness) · [Quick Revision Triggers](#quick-revision-triggers) · [Flashcards](#flashcards)
-
----
-
-## Core Idea
-- **Root problem**: Unordered data requires O(n) scan for every query; sorting pays O(n log n) once to enable O(log n) queries forever.
-- **Core insight**: Comparison-based sorting has a provable O(n log n) lower bound (decision tree has ≥ n! leaves, height ≥ log(n!)); non-comparison sorts bypass this by exploiting key structure.
-- **Invariant**: After sorting, element at index i ≤ element at index i+1 for all i; stable sort additionally preserves original relative order of equal-key elements.
-- **Why it's fast**: Merge sort divides the problem into two halves each time — T(n) = 2T(n/2) + O(n) solves to O(n log n) by master theorem.
-- **Where it breaks**: Non-comparison sorts (counting, radix) break if keys aren't bounded integers; unstable sorts (heapsort, quicksort) break multi-key sort correctness; quicksort degrades to O(n²) on already-sorted input without pivot randomization.
-
-### One-Page Map
-
-```
-[SORTING — MINDMAP]
-├── WHY IT EXISTS
-│   ├── Problem class it solves: ordering data to enable O(log n) search, O(n) deduplication, greedy decisions, merge operations
-│   └── Intuition / real-world analogy: filing cabinet — sorted folders make retrieval O(log n) instead of O(n)
-├── WHAT IT IS (First Principles)
-│   ├── Core invariant: after sorting, ∀ i < j: a[i] ≤ a[j]; comparisons define the ordering
-│   └── Mathematical basis: comparison-based sorting lower bound Ω(n log n) by decision-tree argument; non-comparison sorts break it using key structure
-├── HOW IT WORKS
-│   ├── Merge Sort — divide array in half, sort halves, merge; stable; always O(n log n)
-│   ├── Quick Sort — partition around pivot, recurse; unstable; O(n log n) avg, O(n²) worst; in-place
-│   ├── Heap Sort — build max-heap O(n), extract-max n times O(n log n); unstable, in-place
-│   ├── Counting Sort — count frequencies, prefix-sum positions; O(n+k); only for integer keys in [0,k]
-│   ├── Radix Sort — sort digit by digit (LSD/MSD) using stable sort; O(d·(n+k))
-│   ├── Tim Sort — merge sort + insertion sort for small runs; stable; used in Python/Java
-│   └── Key condition/guard: stability required → Merge/Tim/Counting; in-place required → Quick/Heap
-├── COMPLEXITY
-│   ├── Time: Merge O(n log n) always | Quick O(n log n) avg O(n²) worst | Heap O(n log n) | Counting O(n+k) | Radix O(d(n+k))
-│   └── Space: Merge O(n) | Quick O(log n) avg stack | Heap O(1) | Counting O(k) | Radix O(n+k)
-├── WHEN TO USE (trigger patterns)
-│   ├── Trigger 1: "need guaranteed O(n log n), stability required" → Merge Sort / Tim Sort
-│   ├── Trigger 2: "in-place, average case performance acceptable" → Quick Sort with random pivot
-│   ├── Trigger 3: "integer keys in bounded range" → Counting Sort
-│   ├── Trigger 4: "sort strings / multi-key tuples digit by digit" → Radix Sort
-│   ├── Trigger 5: "external sort, data > RAM" → k-way external merge sort
-│   └── Trigger 6: "partial sort / top-k elements" → Heap (partial heap sort) or Quickselect O(n) avg
-└── COMMON MISTAKES
-    ├── Mistake 1: choosing Quick Sort for nearly-sorted input without randomization → O(n²) pivot degeneracy
-    ├── Mistake 2: assuming built-in sort is stable without verifying (language-dependent)
-    ├── Mistake 3: Counting Sort with large k (e.g., k=10⁹) → O(k) space blows up; use Radix instead
-    └── Mistake 4: forgetting that custom comparators must be transitive and antisymmetric or sort is undefined
+```mermaid
+flowchart TD
+    Q0["Ordering or Rank Problem"] --> Q1{"Keys bounded small integers?"}
+    Q1 -->|"Yes (K = O(N)) or fixed digits"| LIN["Counting Sort / Radix Sort O(N + K) or O(N*d)"]
+    Q1 -->|"No (general comparables)"| Q2{"Need only Kth rank or Top-K?"}
+    Q2 -->|"Yes, Kth element (mutable array)"| QS["QuickSelect O(N) Avg / O(1) Space"]
+    Q2 -->|"Yes, streaming Top-K"| HP["Min-Heap of Size K O(N log K)"]
+    Q2 -->|"No (full sort needed)"| Q3{"Stability, Linked List, or Data > RAM?"}
+    Q3 -->|"Yes"| MS["Merge Sort / TimSort / K-Way External Merge"]
+    Q3 -->|"No (fast in-place array)"| QKS["Randomized QuickSort (3-Way for Duplicates) / HeapSort O(1) Space"]
 ```
 
-Arranging data to optimize subsequent operations. Senior interviews focus on **algorithm selection reasoning**, stability under constraints, external sorting for data > RAM, and parallel implementations.
+## 1. The Problem & Intuition
+
+Unordered data forces an $O(N)$ linear scan for every lookup, duplicate check, or range threshold. Paying $O(N \log N)$ once to establish total order acts as a universal **algorithmic unlock**: once sorted, lookups drop to $O(\log N)$ via binary search, pair-sum searches drop from $O(N^2)$ to $O(N)$ via two pointers, and overlapping intervals collapse in a single sweep.
+
+Every comparison-based sort faces an inescapable information-theoretic floor. Sorting $N$ distinct keys requires distinguishing among $N!$ possible initial permutations. Because each binary comparison (`a < b`) yields at most 1 bit of information, any comparison decision tree must have at least $N!$ leaves and therefore height at least $\log_2(N!) = \Theta(N \log N)$. You cannot beat $\Omega(N \log N)$ by comparing elements pairwise—you only break past it when keys expose bounded integer structure (`Counting` / `Radix` / `Bucket`) or when you only need a single rank rather than total order (`QuickSelect`).
+
+Selecting the right sort under production constraints is equally important: **Merge Sort** guarantees $O(N \log N)$ stability and works seamlessly on linked lists or disk-backed streams, **Randomized QuickSort** dominates in-memory array throughput due to CPU cache locality, **HeapSort** guarantees $O(N \log N)$ worst case in strict $O(1)$ auxiliary space, and **TimSort** (Python and Java object default) harvests pre-existing sorted runs in real-world data.
 
 ---
 
-## Theory & Mental Models
+## 2. First-Principles Mechanics & Invariants
 
-**What it is.** Arrange elements in a defined order — the foundation for a vast class of algorithmic optimizations. Core invariant: once data is sorted, binary search, two-pointer, and greedy interval algorithms become applicable — many O(N²) problems drop to O(N) or O(N log N).
+### Comparison vs. Non-Comparison Trade-offs
 
-**Why it exists.** "Sorting is the unlock." Sorted data enables binary search (O(log N) lookup), greedy interval algorithms (sort by end time → O(N) scan), two-pointer techniques (sorted array → O(N) two-sum), and merge-based counting (inversions, closest pair). Algorithm selection depends on: stability requirement, memory constraint, data size vs RAM, and whether data has special structure.
-
-**The mental model.** Sorting doesn't just order data — it reveals structure. A sorted array is a prerequisite for a dozen other algorithms. Every time you sort, ask: "what does this unlock?" Comparison sorts are bounded by Ω(N log N); non-comparison sorts (counting, radix) break this with O(N) when K is small.
-
-**Complexity at a glance.**
-
-| Algorithm | Avg Time | Worst Time | Space | Stable? |
-| :--- | :--- | :--- | :--- | :--- |
-| Merge Sort | O(N log N) | O(N log N) | O(N) | Yes |
-| Quick Sort (randomized) | O(N log N) | O(N²) | O(log N) | No |
-| Heap Sort | O(N log N) | O(N log N) | O(1) | No |
-| TimSort (Python default) | O(N log N) | O(N log N) | O(N) | Yes |
-| Counting Sort | O(N + K) | O(N + K) | O(K) | Yes |
-| Radix Sort | O(N × d) | O(N × d) | O(N + B) | Yes |
-
-**When to reach for it.**
-- Pre-process before binary search, two-pointer, or greedy interval pass.
-- Count inversions — merge sort augmented.
-- Kth order statistic without full sort — QuickSelect O(N) avg.
-- External sort when data exceeds RAM — external merge sort with K-way heap merge.
-- Top-K from a stream — min-heap of size K, O(N log K).
-
-**When NOT to use it.**
-- K is large for counting sort — memory blowup (O(K) space).
-- Using naive pivot QuickSort on nearly-sorted input — degrades to O(N²); always randomize.
-- Using unstable sort when equal-element relative order matters (e.g., stable sort by secondary key).
-
-> [!warning] Common mistakes
-> - Unstable sort when equal-element order matters — Python's `sorted()` / `.sort()` are TimSort (stable); Java's `Arrays.sort` on objects is also stable, but on primitives uses dual-pivot QuickSort (unstable).
-> - Naive last-element pivot in QuickSort on sorted input — O(N²) worst case; always randomize.
-> - Applying counting sort when K >> N — the O(K) space dominates and kills performance.
-> - Interval problems: sorting by start vs end — merging intervals uses start; maximum non-overlapping uses end.
-
----
-
-## 1. Algorithm Overview
-
-| Algorithm | Avg Time | Worst Time | Space | Stable? | Best For |
+| Algorithm | Avg Time | Worst Time | Aux Space | Stable? | Core Mechanism & Best Use Case |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Merge Sort `🎯 T2`** | O(N log N) | O(N log N) | O(N) | **Yes** | Linked lists; guaranteed O(N log N); counting inversions. |
-| **Quick Sort `🎯 T2`** | O(N log N) | O(N²) | O(log N) | No | In-memory arrays — practically fastest due to cache locality. |
-| **Heap Sort** | O(N log N) | O(N log N) | **O(1)** | No | Strict O(1) auxiliary space with O(N log N) guarantee. |
-| **Tim Sort** | O(N log N) | O(N log N) | O(N) | **Yes** | Real-world data with existing runs (Python/Java default sort). |
-| **Counting Sort** | O(N + K) | O(N + K) | O(K) | **Yes** | Small integer ranges; K must fit in memory. |
-| **Radix Sort** | O(N × d) | O(N × d) | O(N + B) | **Yes** | Fixed-width integers/strings; d = digits, B = base. |
-| **Bucket Sort** | O(N + K) avg | O(N²) | O(N + K) | **Yes** | Uniform distributions; floating-point in [0, 1). |
+| **Merge Sort** `🎯 T2` | $O(N \log N)$ | $O(N \log N)$ | $O(N)$ | **Yes** | Divide & merge; linked lists, inversion counting, external merge |
+| **QuickSort (Randomized)** `🎯 T2` | $O(N \log N)$ | $O(N^2)$ | $O(\log N)$ stack | No | In-place partition; fastest in RAM via cache locality |
+| **HeapSort** | $O(N \log N)$ | $O(N \log N)$ | **$O(1)$** | No | Max-heap build + $N$ extract-max; strict memory budget |
+| **TimSort** (Python/Java objects) | $O(N \log N)$ | $O(N \log N)$ | $O(N)$ | **Yes** | Hybrid merge + insertion sort; $O(N)$ on nearly-sorted runs |
+| **Counting Sort** | $O(N + K)$ | $O(N + K)$ | $O(K)$ | **Yes** | Prefix-sum placement; small integer range $[0, K]$ |
+| **Radix Sort** | $O(N \cdot d)$ | $O(N \cdot d)$ | $O(N + B)$ | **Yes** | Digit-by-digit LSD stable sort ($d$ digits, base $B$) |
+| **Bucket Sort** | $O(N + K)$ | $O(N^2)$ | $O(N + K)$ | **Yes** | Uniform floats in $[0, 1)$; Pigeonhole gap problems |
 
-> [!TIP]
-> Python uses **TimSort** (hybrid merge + insertion sort). Java uses dual-pivot QuickSort for primitives and TimSort for objects. Knowing *why* each language made its choice is an L3 signal: TimSort exploits partially-sorted real-world data; dual-pivot QuickSort has better cache behavior for primitive arrays.
+Why do Python (`list.sort()`, `sorted()`) and Java (`Arrays.sort(Object[])`) choose **TimSort**, while Java uses **Dual-Pivot QuickSort** for primitive arrays (`int[]`)? Equal primitive ints carry no distinguishable identity—stability is meaningless for `int[]`, so Java trades stability for zero extra allocation and tighter cache lines. For objects, multi-key sorting (`sort by score, then preserve original tie order`) relies on stability, making TimSort essential.
+
+### Merge Sort & Counting Cross-Half Inversions
+
+Merge Sort splits the array recursively until subarrays reach size 1, giving the recurrence $T(N) = 2T(N/2) + O(N) \implies O(N \log N)$. Its deeper interview power lies in the `_merge` step: because `left` and `right` are both sorted and every element in `left` originally preceded every element in `right`, picking `right[j] < left[i]` proves that `right[j]` forms an **inversion** (`idx_left < idx_right` yet `val_left > val_right`) with **every remaining element** in `left[i:]` simultaneously—adding `len(left) - i` to the inversion count in $O(1)$. The exact same pre-merge two-pointer sweep solves *Reverse Pairs* (`nums[i] > 2 * nums[j]`) and *Count of Range Sum* (prefix sums in `[lower, upper]`).
+
+### QuickSort, 3-Way Partition & QuickSelect
+
+Partitioning places a chosen pivot at its final sorted index $p$ with all elements $\le \text{pivot}$ to its left and $> \text{pivot}$ to its right. Two critical mechanics govern correctness and performance:
+1. **Why pivot randomization matters:** Picking `nums[hi]` deterministically degrades to $T(N) = T(N-1) + O(N) = O(N^2)$ whenever the input is already sorted or reverse-sorted. Sampling a uniform random index swaps expected depth back to $O(\log N)$. Even with randomization, standard Lomuto partitioning degrades to $O(N^2)$ if *all elements are equal*; a **3-way Dutch National Flag partition** collapses equal keys into the middle band and avoids recursing on them.
+2. **Why QuickSelect runs in $O(N)$ average time:** Instead of recursing on both sides like QuickSort, QuickSelect inspects where $p$ lands relative to `target = N - k` (for $k$-th largest) and recurses on **only one side**. With expected balanced splits, the work forms a geometric series $N + \frac{N}{2} + \frac{N}{4} + \dots = 2N = O(N)$ (worst case remains $O(N^2)$ unless using the $O(N)$ Median-of-Medians deterministic pivot, rarely coded in interviews). Note also that QuickSelect **mutates** the input array in-place.
+
+### Dutch National Flag (3-Way Partition)
+
+Sorting `{0, 1, 2}` in a single $O(N)$ pass with $O(1)$ space uses three pointers (`lo`, `mid`, `hi`) enforcing four zones at the start of every loop iteration:
+- `nums[0 : lo]` contains only `0`s (finalized)
+- `nums[lo : mid]` contains only `1`s (finalized)
+- `nums[mid : hi + 1]` is **unknown** (actively scanned)
+- `nums[hi + 1 : ]` contains only `2`s (finalized)
+
+When `nums[mid] == 0`, swap with `lo` and advance both `lo` and `mid` (the element arriving from `lo` is guaranteed to be `1`, or `mid == lo`). When `nums[mid] == 2`, swap with `hi` and decrement `hi` **without advancing `mid`**, because the element coming back from `hi` came from the unchecked zone.
+
+### Linear-Time Sorts & Custom Comparators
+
+- **Counting Sort Stability:** Tally frequencies in `counts[0..K]`, take prefix sums so `counts[v]` holds the exclusive upper bound index for value `v`, then iterate the input **in reverse** (`reversed(nums)`), decrementing `counts[v]` before placing `v`. Traversing backward guarantees that later copies land at higher indices, preserving stability—which **Radix Sort** depends on across every digit pass from least significant (`exp = 1`) to most significant.
+- **Custom Comparators & Intervals:** Any custom comparator `compare(a, b)` must define a **strict weak ordering** (irreflexive, antisymmetric, transitive). In *Largest Number* (`a + b` vs `b + a`), transitivity holds over string concatenation, sorting `"9"` before `"34"` before `"3"`. For interval problems: sort by **`start`** when merging overlapping intervals, and sort by **`end`** when greedily maximizing non-overlapping intervals.
+- **External & Distributed Sorting (Data > RAM):** When sorting 100 GB of logs on a 4 GB RAM machine, split the input into RAM-sized sorted runs on disk, then run a **K-way merge** with a min-heap of size $K$ holding one head iterator per run ($O(N \log K)$ time, $O(K)$ heap RAM). Across distributed MapReduce clusters, workers sort local shards and range-partition during shuffle; because timestamped logs skew heavily, estimate split quantiles first via **reservoir sampling** so no reducer melts down.
 
 ---
 
-## 2. Core Algorithms & Click Moments
+## 3. Worked Step-by-Step Trace
 
-### Merge Sort — Divide & Conquer
+### Trace A: QuickSelect Partition on `nums = [3, 2, 1, 5, 6, 4]`, `k = 2` (2nd Largest)
 
-> [!IMPORTANT]
-> **The Click Moment**: "Sort a **linked list `🎯 T2`**" — OR — "need a **stable** sort" — OR — "guarantee O(N log N) **regardless** of input distribution". Merge sort is the only comparison sort that achieves all three simultaneously.
+We convert `k = 2` largest into zero-indexed target rank `target = 6 - 2 = 4`. Suppose random choice picks pivot `4` (already at `hi = 5`) on Pass 1, and pivot `5` on Pass 2:
 
-> [!TIP]
-> Merge sort is like splitting a deck of cards in half, sorting each half separately, then merging the two sorted halves by repeatedly picking the smaller top card. Quicksort is like picking one card as a pivot and shuffling everything smaller to the left and everything larger to the right — then repeating on each side. Merge sort uses extra space for the merge step but guarantees O(N log N); quicksort sorts in-place and is faster in practice due to cache locality, but degrades to O(N²) on sorted input unless you randomize the pivot.
+| Pass | Active `[lo, hi]` | Pivot Chosen | Lomuto Scan (`i`, `j`) & Swaps | Array After Partition | `pivot_idx` vs `target=4` | Next Action |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **1** | `[0, 5]` | `nums[5] = 4` | `3<=4` (`i=0`), `2<=4` (`i=1`), `1<=4` (`i=2`), `5>4`, `6>4`; swap `nums[3]` & `nums[5]` | `[3, 2, 1, 4, 6, 5]` | `3 < 4` | Discard left `[0..3]`; recurse `[4, 5]` |
+| **2** | `[4, 5]` | `nums[5] = 5` | `6>5` (no increment); swap `nums[4]` & `nums[5]` | `[3, 2, 1, 4, 5, 6]` | `4 == 4` | Match! Return **`nums[4] = 5`** |
 
-- **Idea**: Split in half, recurse each half, merge two sorted halves with two pointers.
-- **Complexity**: O(N log N) time, O(N) auxiliary space (O(log N) stack).
+Notice how Pass 1 eliminated 4 of 6 elements in one linear pass and Pass 2 never touched `[0..3]`.
+
+### Trace B: Dutch National Flag on `nums = [2, 0, 2, 1, 1, 0]`
+
+Initial state: `lo = 0, mid = 0, hi = 5`. Loop runs while `mid <= hi`:
+
+| Step | `lo` | `mid` | `hi` | `nums[mid]` | Action Taken | `nums` After Step |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **1** | `0` | `0` | `5` | `2` | Swap `mid(0) ↔ hi(5)`; `hi -= 1` (**keep `mid=0`**) | `[0, 0, 2, 1, 1, 2]` |
+| **2** | `0` | `0` | `4` | `0` | Swap `lo(0) ↔ mid(0)`; `lo += 1, mid += 1` | `[0, 0, 2, 1, 1, 2]` |
+| **3** | `1` | `1` | `4` | `0` | Swap `lo(1) ↔ mid(1)`; `lo += 1, mid += 1` | `[0, 0, 2, 1, 1, 2]` |
+| **4** | `2` | `2` | `4` | `2` | Swap `mid(2) ↔ hi(4)`; `hi -= 1` (**keep `mid=2`**) | `[0, 0, 1, 1, 2, 2]` |
+| **5** | `2` | `2` | `3` | `1` | `mid += 1` | `[0, 0, 1, 1, 2, 2]` |
+| **6** | `2` | `3` | `3` | `1` | `mid += 1` (`mid=4 > hi=3` $\to$ stop) | `[0, 0, 1, 1, 2, 2]` |
+
+### Trace C: Merge-Sort Inversion Count on `[2, 4, 1, 3, 5]`
+
+Split into `[2, 4, 1]` and `[3, 5]`. Left recursively resolves `[2, 4]` (0 inversions) merged with `[1]`: picking `1` while `left[i=0] = 2` (`[2, 4]` remaining) adds `len(left) - 0 = 2` inversions (`(2,1), (4,1)`). Right `[3, 5]` has 0 inversions. Final merge compares `left = [1, 2, 4]` and `right = [3, 5]`:
+- `1 < 3` $\to$ take `1` (+0)
+- `2 < 3` $\to$ take `2` (+0)
+- `4 > 3` $\to$ take `3` (+`len(left) - 2 = 1` inversion: `(4, 3)`)
+- `4 < 5` $\to$ take `4` (+0), append `5`. Total inversions = $2 + 1 = \mathbf{3}$.
+
+---
+
+## 4. Minimal Code Pattern
 
 ```python
-def merge_sort(nums: list[int]) -> list[int]:
-    if len(nums) <= 1:
-        return nums
-    mid = len(nums) // 2
-    left = merge_sort(nums[:mid])
-    right = merge_sort(nums[mid:])
-    return _merge(left, right)
+import heapq
+import random
+from functools import cmp_to_key
 
-def _merge(left: list[int], right: list[int]) -> list[int]:
-    result = []
+
+def merge_sort_inversions(nums: list[int]) -> tuple[list[int], int]:
+    """Stable merge sort returning (sorted_array, inversion_count) in O(N log N)."""
+    if len(nums) <= 1:
+        return nums[:], 0
+    mid = len(nums) // 2
+    left, inv_l = merge_sort_inversions(nums[:mid])
+    right, inv_r = merge_sort_inversions(nums[mid:])
+
+    merged: list[int] = []
     i = j = 0
+    inv = inv_l + inv_r
     while i < len(left) and j < len(right):
         if left[i] <= right[j]:
-            result.append(left[i])
+            merged.append(left[i])
             i += 1
         else:
-            result.append(right[j])
+            merged.append(right[j])
+            inv += len(left) - i  # every remaining left[i:] > right[j]
             j += 1
-    result.extend(left[i:])
-    result.extend(right[j:])
-    return result
-```
+    merged.extend(left[i:])
+    merged.extend(right[j:])
+    return merged, inv
 
-#### Common Variants & Twists
-1. **Count of Range Sum**:
-   - **What (The Problem & Goal):** Given an array, find the number of subarrays whose sum lies in `[lower, upper]`.
-   - **How (Intuition & Mental Model):** Calculate prefix sums. The problem becomes finding pairs `(i, j)` where `lower <= prefix[j] - prefix[i] <= upper`. Use merge sort on the prefix sums. Before merging the two sorted halves, for each element in the left half, use two pointers in the right half to find the window of elements that satisfy the range sum condition.
-2. **Reverse Pairs**:
-   - **What (The Problem & Goal):** Count pairs `(i, j)` where `i < j` and `nums[i] > 2 * nums[j]`.
-   - **How (Intuition & Mental Model):** Also a merge sort twist. Before merging, use two pointers to count how many `nums[i]` in the left half are greater than `2 * nums[j]` in the right half. Count first, then merge.
-```
-
-> [!TIP]
-> **Counting inversions**: An inversion is a pair `(i, j)` where `i < j` but `nums[i] > nums[j]`. Count them inside `_merge`: every time you pick from `right` instead of `left`, there are `len(left) - i` inversions. No extra traversal needed — O(N log N) total.
-
----
-```
-
-### Quick Sort — Partitioning
-
-> [!IMPORTANT]
-> **The Click Moment**: "In-place sort" — OR — "large dataset fitting in RAM where average speed matters" — OR — "partition around a pivot for downstream processing". QuickSort's cache locality makes it 2–3× faster than Merge Sort in practice despite the same asymptotic complexity.
-
-- **Idea**: Pick a pivot, partition so `left < pivot ≤ right`, recurse both sides.
-- **Complexity**: O(N log N) average, O(N²) worst (already-sorted input with naive pivot).
-
-```python
-import random
-
-def quick_sort(nums: list[int], lo: int, hi: int) -> None:
-    if lo >= hi:
-        return
-    pivot_idx = _partition(nums, lo, hi)
-    quick_sort(nums, lo, pivot_idx - 1)
-    quick_sort(nums, pivot_idx + 1, hi)
 
 def _partition(nums: list[int], lo: int, hi: int) -> int:
-    # Randomize pivot to avoid O(N²) on sorted input
+    """Randomized Lomuto partition: O(1) extra space."""
     rand_idx = random.randint(lo, hi)
     nums[rand_idx], nums[hi] = nums[hi], nums[rand_idx]
     pivot = nums[hi]
@@ -203,67 +155,36 @@ def _partition(nums: list[int], lo: int, hi: int) -> int:
             nums[i], nums[j] = nums[j], nums[i]
     nums[i + 1], nums[hi] = nums[hi], nums[i + 1]
     return i + 1
-```
 
-#### Common Variants & Twists
-1. **Pancake Sorting**:
-   - **What (The Problem & Goal):** Sort an array using only the "flip" operation (reverses prefix of length `k`).
-   - **How (Intuition & Mental Model):** This is selection sort with a twist. At each step, find the current largest element, flip it to the front, and then flip it to its correct sorted position at the end. Repeat for smaller and smaller prefixes.
-```
 
-> [!CAUTION]
-> Always **randomize the pivot** before partitioning. Naive last-element pivot degrades to O(N²) on already-sorted or reverse-sorted input — a frequent interview trap and a real production disaster for user-supplied data.
+def quick_sort(nums: list[int], lo: int = 0, hi: int | None = None) -> None:
+    if hi is None:
+        hi = len(nums) - 1
+    if lo >= hi:
+        return
+    p = _partition(nums, lo, hi)
+    quick_sort(nums, lo, p - 1)
+    quick_sort(nums, p + 1, hi)
 
----
-```
 
-### QuickSelect — Kth Order Statistic
-
-> [!IMPORTANT]
-> **The Click Moment**: "Find the **Kth largest / Kth smallest**" — OR — "**median** of an unsorted array" — OR — "O(N) average time is acceptable". QuickSelect is QuickSort that skips the irrelevant half. When the interviewer says "can you do better than O(N log N)?", this is almost always the answer.
-
-- **Idea**: Partition around a pivot. If pivot lands at k, done. Otherwise recurse only into the side containing k.
-- **Complexity**: O(N) average, O(N²) worst (avoidable with random pivot). O(N) guaranteed with Median-of-Medians pivot (not expected in interviews).
-
-```python
 def find_kth_largest(nums: list[int], k: int) -> int:
-    target = len(nums) - k  # kth largest = (n-k)th smallest (0-indexed)
-    return _quickselect(nums, 0, len(nums) - 1, target)
+    """QuickSelect in O(N) average time. Mutates a copy to protect caller."""
+    arr = nums[:]
+    target = len(arr) - k
+    lo, hi = 0, len(arr) - 1
+    while lo < hi:
+        p = _partition(arr, lo, hi)
+        if p == target:
+            return arr[p]
+        if p < target:
+            lo = p + 1
+        else:
+            hi = p - 1
+    return arr[lo]
 
-def _quickselect(nums: list[int], lo: int, hi: int, target: int) -> int:
-    if lo == hi:
-        return nums[lo]
-    pivot_idx = _partition(nums, lo, hi)  # reuse from above
-    if pivot_idx == target:
-        return nums[pivot_idx]
-    elif pivot_idx < target:
-        return _quickselect(nums, pivot_idx + 1, hi, target)
-    else:
-        return _quickselect(nums, lo, pivot_idx - 1, target)
-```
 
-#### Common Variants & Twists
-1. **K Closest Points to Origin**:
-   - **What (The Problem & Goal):** Given a list of points, find the `k` points closest to the origin.
-   - **How (Intuition & Mental Model):** Calculate squared distances. Use QuickSelect on these distances to find the `k`-th smallest. All points to the left of the resulting pivot are the `k` closest.
-2. **Top K Frequent Elements**:
-   - **What (The Problem & Goal):** Find the `k` most frequent elements.
-   - **How (Intuition & Mental Model):** Count frequencies. Use QuickSelect on the unique elements based on their frequencies to find the top `k` in O(N) average time.
-```
-
-> [!CAUTION]
-> QuickSelect **mutates** the input array. If the caller needs the original order preserved, make a copy first. This side-effect surprises interviewers who assume "find" operations are read-only.
-
----
-```
-
-### Dutch National Flag — 3-Way Partition
-
-> [!IMPORTANT]
-> **The Click Moment**: "Sort array of **0s, 1s, and 2s**" — OR — "group elements into three categories in one pass" — OR — "move all zeros/negatives to the front". Three-pointer invariant, single O(N) pass, O(1) space.
-
-```python
 def sort_colors(nums: list[int]) -> None:
+    """Dutch National Flag: single-pass 3-way partition in O(N) time, O(1) space."""
     lo, mid, hi = 0, 0, len(nums) - 1
     while mid <= hi:
         if nums[mid] == 0:
@@ -272,263 +193,142 @@ def sort_colors(nums: list[int]) -> None:
             mid += 1
         elif nums[mid] == 1:
             mid += 1
-        else:  # nums[mid] == 2
+        else:
             nums[mid], nums[hi] = nums[hi], nums[mid]
-            hi -= 1
-    # Loop invariant: nums[:lo]=0s, nums[lo:mid]=1s, nums[mid:]=2s
-```
+            hi -= 1  # swapped element from hi is unchecked
 
-#### Common Variants & Twists
-1. **Sort Transformed Array**:
-   - **What (The Problem & Goal):** Given a sorted array and a quadratic function `f(x) = ax^2 + bx + c`, return the sorted result of `f(x)` for each `x`.
-   - **How (Intuition & Mental Model):** If `a > 0`, the function is a parabola opening upward; extreme values are at the ends of the array. Use two pointers starting at both ends and pick the larger value. If `a < 0`, start two pointers at both ends and pick the smaller value (filling the result array from middle or reverse).
-2. **Move Zeroes**:
-   - **What (The Problem & Goal):** Move all 0s to the end of the array while maintaining the relative order of non-zero elements.
-   - **How (Intuition & Mental Model):** Use two pointers. `lo` tracks where the next non-zero should go. `mid` iterates. Every time `nums[mid] != 0`, swap `nums[lo]` and `nums[mid]` and increment `lo`. This is a 2-way Dutch National Flag variation.
-```
 
----
-```
-
-### Counting Sort & Radix Sort — O(N) Linear Sorts
-
-> [!IMPORTANT]
-> **The Click Moment**: "Sort an array where elements are guaranteed to be in a small range `[0, K]`" — OR — "sort fixed-width integers/strings". When you must break the O(N log N) comparison barrier.
-
-**Counting Sort** (O(N + K)): Count frequencies, prefix-sum the counts to find exact placement indices.
-```python
 def counting_sort(nums: list[int], max_val: int) -> list[int]:
+    """Stable linear sort for non-negative integers in [0, max_val]."""
+    if not nums:
+        return []
     counts = [0] * (max_val + 1)
     for num in nums:
         counts[num] += 1
-        
-    # Prefix sum to determine ending positions
     for i in range(1, len(counts)):
         counts[i] += counts[i - 1]
-        
     result = [0] * len(nums)
-    # Iterate backwards to maintain stability!
-    for num in reversed(nums):
+    for num in reversed(nums):  # backward pass preserves stability
         counts[num] -= 1
         result[counts[num]] = num
-        
     return result
-```
 
-**Radix Sort** (O(N × d)): Sort by least-significant digit to most-significant digit, using Counting Sort as the stable subroutine.
-```python
+
 def radix_sort(nums: list[int]) -> list[int]:
-    if not nums: return []
-    max_num = max(nums)
-    exp = 1  # 1, 10, 100, 1000...
-    
+    """LSD Radix Sort for non-negative integers: O(N * digits)."""
+    if not nums:
+        return []
+    arr = nums[:]
+    max_num = max(arr)
+    exp = 1
     while max_num // exp > 0:
         counts = [0] * 10
-        for num in nums:
+        for num in arr:
             counts[(num // exp) % 10] += 1
         for i in range(1, 10):
             counts[i] += counts[i - 1]
-            
-        result = [0] * len(nums)
-        for num in reversed(nums):
+        out = [0] * len(arr)
+        for num in reversed(arr):
             digit = (num // exp) % 10
             counts[digit] -= 1
-            result[counts[digit]] = num
-            
-        for i in range(len(nums)):
-            nums[i] = result[i]
+            out[counts[digit]] = num
+        arr = out
         exp *= 10
-    return nums
-```
+    return arr
 
-#### Common Variants & Twists
-1. **Maximum Gap**:
-   - **What (The Problem & Goal):** Find the maximum gap between successive elements in their sorted form in O(N) time.
-   - **How (Intuition & Mental Model):** Use Bucket Sort logic. Divide the range `[min, max]` into `n-1` buckets. The maximum gap cannot occur within a bucket (by Pigeonhole Principle); it must occur between buckets. Track `min` and `max` for each bucket.
-2. **Sort Characters By Frequency**:
-   - **What (The Problem & Goal):** Sort a string by decreasing character frequency.
-   - **How (Intuition & Mental Model):** Use bucket sort where the index is the frequency. Put characters with the same frequency in the same bucket. Traverse the buckets from largest frequency to smallest.
-```
 
----
-```
-
-### Custom Comparators — Sorting Objects & Intervals
-
-> [!TIP]
-> When sorting **Intervals**: sort by `start` for overlap-merging problems; sort by `end` for greedy "maximum non-overlapping" problems. Getting this backwards is the #1 interval bug.
-
-```python
-from functools import cmp_to_key
-
-# Largest Number: concatenation order comparison
 def largest_number(nums: list[int]) -> str:
-    if not nums or max(nums) == 0:
-        return "0"
-    def compare(a: str, b: str) -> int:
-        return (1 if a + b < b + a else -1)
-    strs = sorted(map(str, nums), key=cmp_to_key(compare))
-    return "".join(strs)
-```
+    """Custom comparator sorting concatenation order; guards all-zeros."""
+    strs = sorted(map(str, nums), key=cmp_to_key(lambda a, b: 1 if a + b < b + a else -1))
+    return "0" if not strs or strs[0] == "0" else "".join(strs)
 
-#### Common Variants & Twists
-1. **Custom Sort String**:
-   - **What (The Problem & Goal):** Given an order string `order` and a string `s`, sort the characters of `s` to follow the sequence of `order`.
-   - **How (Intuition & Mental Model):** Create a mapping `char -> rank` based on `order`. Sort `s` using this rank as the key. Characters not in `order` can have any rank (e.g., infinity).
-2. **Queue Reconstruction by Height**:
-   - **What (The Problem & Goal):** Reconstruct a queue where each person is represented by `(h, k)` (height, number of people in front who are ≥ height).
-   - **How (Intuition & Mental Model):** Sort people by height descending, and by `k` ascending for ties. Then, iterate and insert each person into the result list at index `k`. This works because all previously inserted people are taller, so their relative order isn't changed by inserting a shorter person at `k`.
-```
-
-> [!CAUTION]
-> For **Largest Number**, after sorting, check if the result starts with `'0'` — this handles the all-zeros edge case (e.g., `[0, 0]` should return `"0"`, not `"00"`).
-
----
-```
-
-## 3. L3 Deep Dives
-
-### Scalability: External Merge Sort (Data > RAM)
-
-> [!TIP]
-> When the dataset doesn't fit in RAM (think: sorting 100 GB of logs on a machine with 4 GB RAM):
-> 1. **Split**: Read chunks that fit in RAM, sort each chunk, write sorted runs to disk.
-> 2. **K-way merge**: Use a **min-heap** of size K (one entry per run file) to merge all runs in O(N log K) time with O(K) RAM.
->
-> This is the architecture behind `sort` in Unix, Google's MapReduce shuffle phase, and database `ORDER BY` with limited buffer pool.
-
-```python
-import heapq
 
 def k_way_merge(sorted_runs: list[list[int]]) -> list[int]:
-    heap = []
-    iterators = [iter(run) for run in sorted_runs]
-    for i, it in enumerate(iterators):
+    """External-sort merge phase using a size-K min-heap: O(N log K)."""
+    heap: list[tuple[int, int]] = []
+    iters = [iter(run) for run in sorted_runs]
+    for idx, it in enumerate(iters):
         val = next(it, None)
         if val is not None:
-            heapq.heappush(heap, (val, i))
-
-    result = []
+            heapq.heappush(heap, (val, idx))
+    result: list[int] = []
     while heap:
-        val, i = heapq.heappop(heap)
+        val, idx = heapq.heappop(heap)
         result.append(val)
-        next_val = next(iterators[i], None)
-        if next_val is not None:
-            heapq.heappush(heap, (next_val, i))
+        nxt = next(iters[idx], None)
+        if nxt is not None:
+            heapq.heappush(heap, (nxt, idx))
     return result
 ```
 
-### Scalability: Streaming Sort (Approximate / Top-K)
+Practice drills and language variations live in [Sorting Problems](../04-practice/algorithms/01-sorting.md) and the [Solved Archive](../solutions/readme.md).
 
-When you need only the **top K** elements from a stream of N items (N >> K):
-- Use a **min-heap of size K**. Push each element; if heap exceeds K, pop the minimum.
-- Result: O(N log K) time, O(K) space — no need to sort the full stream.
+---
 
-### Concurrency: Parallel Merge Sort
+## 5. Failure Modes, Edge Cases & Complexity Traps
 
-> [!TIP]
-> Merge sort is **embarrassingly parallelizable**: each half is independent. Java's `ForkJoinPool` / `Arrays.parallelSort()` splits at a configurable threshold (default: 8192 elements) and merges on the calling thread. In Python, use `concurrent.futures.ThreadPoolExecutor` for the recursive split, but note the GIL limits CPU parallelism — use `ProcessPoolExecutor` for CPU-bound sorts.
+| Failure Mode / Edge Case | Symptom | Root Cause | Fix |
+| :--- | :--- | :--- | :--- |
+| **Deterministic last-element pivot** | TLE ($O(N^2)$) on sorted or reverse-sorted inputs | Splits become $(N-1, 0)$ every level | Randomize pivot (`random.randint(lo, hi)`) or use 3-way partition on duplicate-heavy data |
+| **Lomuto QuickSelect on all-equal arrays** | Degrades to $O(N^2)$ even with random pivot | `<= pivot` pushes all equal keys to one side | Use 3-way partition (`< pivot`, `== pivot`, `> pivot`) or min-heap of size $K$ |
+| **QuickSelect mutates input array** | Caller's downstream logic sees scrambled data | In-place swaps alter original indices | Copy input (`nums[:]`) or document mutation explicitly |
+| **Counting Sort when $K \gg N$** | `MemoryError` or $O(K)$ time explosion | Range $[0, 10^9]$ allocates a billion-slot array | Switch to Radix Sort ($B=256$ or $10$), Bucket Sort, or comparison sort |
+| **Forward scan in Counting Sort** | Multi-key sort breaks tie ordering | Reverses original positions of equal keys | Iterate `reversed(nums)` during final placement |
+| **Non-transitive custom comparator** | Wrong order or runtime crash | Violating strict weak ordering (`a < b < c` inconsistent) | Use tuple keys (`key=lambda x: (...)`) or prove transitivity before `cmp_to_key` |
+| **Interval start vs. end confusion** | Fails overlapping count / scheduling | Merging uses `start`; max non-overlapping uses `end` | Trace a nested interval `([1, 10], [2, 3], [4, 5])` before sorting |
+| **Dutch Flag advances `mid` on `2`** | Leaves `0`s trapped in the `1` zone | Value swapped back from `hi` hasn't been inspected | Only increment `mid` after handling `0` or `1`, never `2` |
+| **`[0, 0]` in Largest Number** | Returns `"00"` instead of `"0"` | Leading zeros after concatenation | Check `if strs[0] == "0": return "0"` |
 
-For distributed sort (MapReduce model):
-- **Map**: Each worker sorts its local shard.
-- **Shuffle**: Range-partition keys across workers (requires knowing the key distribution or sampling).
-- **Reduce**: Each worker receives a contiguous key range, already locally sorted — final merge is trivial.
+**What breaks first in interviews:** Implementing QuickSelect cleanly on distinct elements and then freezing when the interviewer asks *"what if the array has 99% duplicate values, or the caller forbids mutating the input?"* Mentioning 3-way partitioning (which keeps duplicate blocks out of recursion) and min-heap $O(N \log K)$ for immutable/streaming inputs turns a trap into a strong-hire signal.
 
-> [!CAUTION]
-> **Load balancing** is the hard problem in distributed sort. Naive range partitioning skews badly on non-uniform data (e.g., log data with timestamps — most logs cluster in a short window). Use **reservoir sampling** to estimate quantiles before partitioning.
+---
 
-### Trade-offs: Choosing the Right Sort
+## 6. Interview Angles
 
-| Scenario | Best Choice | Why |
+### Rapid Problem-Trigger Reference
+
+| Problem | Pattern | Click Moment / Gotcha |
 | :--- | :--- | :--- |
-| General in-memory sort | QuickSort (randomized) | Cache-friendly, O(N log N) avg, O(log N) space |
-| Must be stable | Merge Sort or TimSort | Stable by design; use when order of equal elements matters |
-| Linked list | Merge Sort | No random access — QuickSort's swap step is O(N) on linked lists |
-| Data > RAM | External Merge Sort | K-way merge with disk runs |
-| Top-K from stream | Min-Heap of size K | O(N log K) time, O(K) space — never materialize the full sort |
-| Small integer range | Counting / Radix Sort | O(N + K) beats O(N log N) when K is small |
-| Nearly sorted data | TimSort / Insertion Sort | Exploits existing runs; O(N) best case |
-| O(1) auxiliary space required | Heap Sort | Only comparison sort with both O(N log N) worst and O(1) space |
+| **Sort Colors** (`LC 75`) `⚡ T1` | Dutch National Flag | `mid` stays put when swapping `2` with `hi` |
+| **Kth Largest Element** (`LC 215`) `⚡ T1` | QuickSelect / Min-Heap | QuickSelect is $O(N)$ avg; min-heap of size $K$ handles streams |
+| **Merge Intervals** (`LC 56`) `🎯 T2` | Sort by `start` + Sweep | Update `end = max(end, next_end)`, not `next_end` blindly |
+| **Meeting Rooms II** (`LC 253`) `🎯 T2` | Sort starts & ends / Min-Heap | Two-pointer sweep counts peak concurrent overlap |
+| **Largest Number** (`LC 179`) `🎯 T2` | Custom Comparator | Compare `a + b` vs `b + a`; guard `[0, 0]` $\to$ `"0"` |
+| **Maximum Gap** (`LC 164`) `🎯 T2` | Bucket Sort (Pigeonhole) | Allocate $N-1$ buckets; max gap spans an empty bucket |
+| **Russian Doll Envelopes** (`LC 354`) `🎯 T2` | Sort `(w asc, h desc)` + LIS | Descending `h` prevents stacking equal-width envelopes |
+| **Wiggle Sort II** (`LC 324`) | QuickSelect median + 3-way | Virtual index mapping `(1 + 2 * i) % (n \| 1)` |
+| **Count of Range Sum / Reverse Pairs** (`LC 327` / `493`) | Merge Sort + 2-Ptr Pre-Merge | Count cross-half pairs *before* standard merge |
+
+### Q1 (Easy): Why does Python use TimSort while Java uses Dual-Pivot QuickSort on primitives (`int[]`) and TimSort on objects?
+- **Answer:** TimSort combines Merge Sort and Insertion Sort to exploit naturally sorted runs in real-world data, giving $O(N \log N)$ worst-case time, $O(N)$ best-case on sorted runs, and **stability** (preserving relative order of equal keys). For Java's `Object[]`, stability is mandatory because callers sort by multiple attributes sequentially. For `int[]`, two equal integers are indistinguishable, so stability adds zero value—allowing Java to use in-place Dual-Pivot QuickSort with zero $O(N)$ buffer allocation and tighter CPU cache locality.
+- **Cross-questions to expect:**
+  - *How does Counting Sort preserve stability?* $\to$ After building prefix sums of frequencies, placing elements while scanning the input **from right to left** ensures equal keys land in their original left-to-right order.
+  - *Which comparison sort achieves both $O(N \log N)$ worst-case time and $O(1)$ auxiliary space?* $\to$ **HeapSort**, though its scattered heap jumps destroy spatial cache locality compared to QuickSort.
+- **Trap:** Claiming QuickSort is $O(1)$ space—recursive stack frames still consume $O(\log N)$ average and $O(N)$ worst-case stack space.
+
+### Q2 (Medium): Why is QuickSelect $O(N)$ average while QuickSort is $O(N \log N)$, and when does a Min-Heap beat QuickSelect?
+- **Answer:** QuickSort recurses into **both** halves around the pivot, processing $N$ elements at each of $\log_2 N$ levels for $O(N \log N)$ total work. QuickSelect inspects the pivot index against `target = N - k` and recurses into **only one half**, so expected work decays geometrically ($N + N/2 + N/4 + \dots = 2N = O(N)$). However, QuickSelect mutates the array, requires random access (fails on streams), and hits $O(N^2)$ worst-case on adversarial inputs without 3-way partitioning or Median-of-Medians. Maintaining a min-heap of size $K$ takes $O(N \log K)$ worst-case, uses $O(K)$ memory, leaves inputs immutable, and works seamlessly over unbounded streams.
+- **Cross-questions to expect:**
+  - *How do you eliminate QuickSelect's $O(N^2)$ behavior on arrays full of identical values?* $\to$ Replace Lomuto's 2-way partition with a 3-way Dutch National Flag partition (`< pivot`, `== pivot`, `> pivot`); if `target` falls inside the middle `== pivot` band, return immediately.
+- **Trap:** Forgetting that `find_kth_largest` needs `(len(nums) - k)` in 0-indexed ascending order, or passing the raw array to QuickSelect without copying when the caller forbids mutation.
+
+### Q3 (Medium): How do you count inversions (`i < j` and `nums[i] > nums[j]`) or Reverse Pairs (`nums[i] > 2 * nums[j]`) in $O(N \log N)$ without a Fenwick tree?
+- **Answer:** Augment Merge Sort. During `_merge(left, right)`, every element in `left` originally came strictly before every element in `right`. Whenever `right[j] < left[i]`, because `left` is sorted, all remaining elements `left[i:]` are also strictly greater than `right[j]`—so add `len(left) - i` inversions in $O(1)$. For asymmetric conditions like `nums[i] > 2 * nums[j]`, the ordering condition for counting differs from `<=` used for merging, so run a separate two-pointer sweep across sorted `left` and `right` **before** executing the standard merge.
+- **Cross-questions to expect:**
+  - *Why can't you count `nums[i] > 2 * nums[j]` inside the merge comparison itself?* $\to$ Because `left[i] > right[j]` can be true while `left[i] <= 2 * right[j]`, so placing `right[j]` would skip valid counts for later `left` elements unless you advance an independent pointer over `j`.
+- **Trap:** Trying to modify QuickSort to count inversions—non-adjacent swaps destroy the relative index invariant.
+
+### Q4 (Hard): How do you sort 100 GB of server logs on a single machine with 4 GB of RAM, and what breaks when scaling that to a distributed cluster?
+- **Answer:** Use **External K-Way Merge Sort**: stream the 100 GB file in ~3 GB chunks (leaving headroom for overhead), sort each chunk in RAM, and flush $K \approx 34$ sorted runs to disk. Then open buffered read iterators on all $K$ runs and feed one head entry per run into a size-$K$ min-heap, popping the global minimum into the output stream and replenishing from that run's buffer ($O(N \log K)$ CPU, sequential disk I/O). Across a distributed cluster (MapReduce/Spark), workers sort local partitions and shuffle keys via range partitioning into reducers; the hardest failure mode is **key skew** (e.g., bursty timestamps overloading one reducer), fixed by running **reservoir sampling** across mappers first to compute balanced quantile split points.
+- **Cross-questions to expect:**
+  - *What if $K$ is huge (e.g., 10,000 tiny runs) so random disk seeks across $K$ files bottleneck throughput?* $\to$ Perform a **multi-pass K-way merge** (fan-in $B$, e.g., 16 or 32 runs per pass with large read buffers) to keep sequential I/O throughput high.
+- **Trap:** Suggesting QuickSort on disk—random access across 100 GB of disk blocks triggers catastrophic page-fault thrashing.
 
 ---
 
-## 4. Common Interview Problems
+## 7. Takeaways & Connections
 
-### Medium
-- **[Sort Colors](../04-practice/algorithms/02-two-pointers.md#sort-colors-lc-75--t1) `⚡ T1`** — Dutch National Flag; single-pass three-pointer.
-- **[Kth Largest Element](../04-practice/algorithms/01-sorting.md#kth-largest-element-in-a-stream-lc-703--t1) `⚡ T1`** — QuickSelect O(N) avg or min-heap O(N log K).
-- **[Merge Intervals](../04-practice/algorithms/09-greedy.md#merge-intervals--t2) `🎯 T2`** — Sort by start time; sweep and merge.
-- **[Largest Number](../04-practice/algorithms/01-sorting.md#bucket-sort) `🎯 T2`** — Custom comparator: `a+b > b+a`.
-- **[Meeting Rooms II](../04-practice/algorithms/01-sorting.md#interview-classics) `🎯 T2`** — Sort starts and ends separately; two-pointer sweep for peak overlap.
-
-### Hard
-- **[Maximum Gap](../04-practice/algorithms/01-sorting.md#quicksort--quickselect) `🎯 T2`** — Bucket sort / pigeonhole: O(N) time, the gap must span at least one empty bucket.
-- **[Russian Doll Envelopes](../04-practice/algorithms/08-dynamic-programming.md#dp-on-sequences) `🎯 T2`** — Sort by width ascending, then height **descending**; LIS on heights (prevents same-width stacking).
-
----
-
-## Interview Questions — Logic & Trickiness
-
-| Question | Pattern | Click Moment | Core Logic | Trickiness / Gotchas |
-| :--- | :--- | :--- | :--- | :--- |
-| **Merge Intervals `🎯 T2`** | Sort + Greedy Merge | "Overlapping ranges" | Sort by start; `end = max(end, next.end)` | Update `end = max(end, next_end)`, not just `next_end`. |
-| **Meeting Rooms II** | "Max concurrent meetings" | Sort starts + ends; two-pointer sweep | Use a **min-heap** of end times for generality. |
-| **Largest Number** | "Lex concat order" | Custom comparator `a+b vs b+a` | Handle all-zeros: `[0,0]` → `"0"`, not `"00"`. |
-| **H-Index** | "Count vs. value crossover" | Sort desc or bucket sort | Find `i` where `citations[i] >= i+1`; off-by-one is common. |
-| **Kth Largest** | "Rank without full sort" | QuickSelect or min-heap-K | QuickSelect mutates array; min-heap is cleaner for streaming. |
-| **Russian Doll Envelopes** | "Nested 2D increasing" | Sort w asc, h **desc**; LIS on h | Height sort is **descending** to prevent same-width stacking. |
-| **Maximum Gap** | "Largest gap in sorted form" | Bucket sort; gap spans empty bucket | Gap ≥ `(max - min) / (n-1)`; allocate `n-1` buckets. |
-| **Sort Colors (Dutch National Flag) `⚡ T1`** [M] | "Sort array of 0s, 1s, 2s in one pass" | Three pointers: `lo`, `mid`, `hi`; swap 0s left, 2s right | `mid` advances on 0 (after swap) and 1 (no swap), but NOT on 2 — element from `hi` is unknown. |
-| **Sort Characters by Frequency** [M] | "Descending frequency sort of string chars" | Count frequencies; sort by `-freq`; rebuild string | Bucket sort alternative: group by frequency index for O(N) vs O(N log N). |
-| **Wiggle Sort II** [M] | "nums[0] < nums[1] > nums[2] < ..." | QuickSelect for median; 3-way partition; interleave via index mapping | Index mapping `(1 + 2*i) % (n | 1)` places larger half at odd indices without extra space. |
-| **Find K-th Smallest Pair Distance** [H] | "Kth smallest absolute difference of any pair" | Binary search on answer; count pairs with distance ≤ mid via two pointers on sorted array | Binary search over difference value [0, max-min]; counting pairs is O(N) with two pointers. |
-| **Minimum Number of Moves to Seat Everyone** [E] | "Match seats to students to minimize total moves" | Sort both arrays; pair sorted seats with sorted students; sum abs differences | Greedy: sorted pairing always minimizes total displacement (exchange argument). |
-| **Largest Perimeter Triangle** [M] | "Largest triangle perimeter from array sides" | Sort desc; check first triplet where `a[i] < a[i-1] + a[i-2]` | Valid triangle: sum of two shorter sides > longest side. Only need to check adjacent triples after sorting. |
-| **Minimum Time Difference** [M] | "Min difference between any two times in list" | Convert to minutes; sort; check adjacent and wrap-around (last - first vs 1440) | Circular: last gap = `1440 - (last - first)`. Sort enables O(N log N) instead of O(N²) pairs. |
-| **Maximum Ice Cream Bars** [M] | "Buy max bars within budget; cheapest first" | Sort by cost; buy greedily from cheapest | Greedy works: maximizing count = minimize cost per item = take cheapest first. |
-| **3Sum Closest `⚡ T1`** [M] | "Triplet sum closest to target" | Sort; fix `i`; two pointers; update closest on each candidate | Update closest only; move both pointers on exact match for efficiency. |
-| **4Sum `⚡ T1`** [M] | "All unique quadruples summing to target" | Sort; fix two outer loops; two pointers for inner | Deduplicate at all four levels: outer loop `i`, second loop `j`, and both pointer positions. |
-
----
-
-## Quick Revision Triggers
-
-- "Problem becomes easy after sorting" → sort first; two pointers / greedy / binary search then apply.
-- "Need stable sort preserving original order of equal elements" → merge sort or Python's TimSort (`sorted()`).
-- "Sort and count inversions simultaneously" → merge sort; count cross-half pairs during merge step.
-- "Interval problems: merge overlapping" → sort by start; greedy merge.
-- "Interval problems: non-overlapping / scheduling" → sort by end; greedy pick earliest ending.
-- "Values bounded by small range (0–K)" → counting sort O(N+K); or radix sort O(N·d) for integers.
-- "Custom comparator in Python" → `functools.cmp_to_key`; never use `<` override alone (doesn't sort correctly).
-
----
-
-## See also
-
-- Divide and Conquer — merge sort and quicksort derivation
-- [Heap](../02-data-structures/10-heap.md) — heap sort and top-K streaming
-- [Two Pointers](02-two-pointers.md) — Dutch National Flag, Meeting Rooms II
-- [Patterns Master](../05-review/01-pattern-sheet.md) — sorting-based pattern triggers
-
-## Flashcards
-
-**Problem becomes easy after sorting — what technique, and why?** #flashcard
-sort first; two pointers / greedy / binary search then apply.
-
-**Need stable sort preserving original order of equal elements — what technique, and why?** #flashcard
-merge sort or Python's TimSort (`sorted()`).
-
-**Sort and count inversions simultaneously — what technique, and why?** #flashcard
-merge sort; count cross-half pairs during merge step.
-
-**"Interval problems?** #flashcard
-merge overlapping" → sort by start; greedy merge.
-
-**"Interval problems?** #flashcard
-non-overlapping / scheduling" → sort by end; greedy pick earliest ending.
-
-**Values bounded by small range (0–K) — what technique, and why?** #flashcard
-counting sort O(N+K); or radix sort O(N·d) for integers.
-
-**Custom comparator in Python — what technique, and why?** #flashcard
-`functools.cmp_to_key`; never use `<` override alone (doesn't sort correctly).
+- **Comparison sorting lower bound is $\Omega(N \log N)$**; break it only via key structure (`Counting`/`Radix`, $O(N+K)$) or partial rank queries (`QuickSelect`, $O(N)$ avg).
+- **Randomize pivots (and use 3-way partitioning for heavy duplicates)** whenever implementing QuickSort/QuickSelect; **iterate backward** in Counting Sort to preserve stability.
+- **Next:** [Two Pointers](02-two-pointers.md) turns sorted arrays into $O(N)$ pair and partition scans, and [Binary Search](04-binary-search.md) turns sorted order into $O(\log N)$ lookups.
+- **Practice & Review:** [Sorting Problems](../04-practice/algorithms/01-sorting.md) · [Lab 01 — Dutch Flag & Partitioning](../labs/01_arrays_window_prefix.py) · [Heap Data Structure](../02-data-structures/10-heap.md) · [Pattern Recognition Master Sheet](../05-review/01-pattern-sheet.md)

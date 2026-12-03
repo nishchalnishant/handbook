@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Chess — THE SCRIPT, run end to end"
+subtopic: "lld/problems/p07_chess"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Chess — THE SCRIPT, run end to end
 
 > Spoiler. Attempt Phases 1–4 in `ATTEMPT.md` first.

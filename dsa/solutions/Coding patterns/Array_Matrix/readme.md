@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Array & Matrix 🔢"
+subtopic: "Coding patterns/Array_Matrix"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Array & Matrix 🔢
 
 ## Description

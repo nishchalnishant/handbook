@@ -4,12 +4,19 @@ topic: Components
 subtopic: Model Compression
 status: unread
 tags: [deeplearning, ml, components-model-compression]
+difficulty: "intermediate"
 ---
+
 # Model Compression
 
+## 1. The Problem & Intuition
+The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
+
 ---
 
-## The Deployment Gap
+## 2. First-Principles Mechanics
+
+### The Deployment Gap
 
 **The problem**: a model trained on a GPU cluster with hundreds of GB of memory must run on a phone, in a browser, or under a 20ms latency budget. A 70B model at float32 is 280GB — too big for a single server GPU, let alone a phone.
 
@@ -19,7 +26,6 @@ Model compression finds the minimum representation that preserves task-critical 
 
 ---
 
-## Quantization
 
 ### Post-Training Quantization (PTQ)
 
@@ -69,7 +75,6 @@ where scale and zero-point are computed from activation statistics on a calibrat
 
 ---
 
-## Knowledge Distillation
 
 ### The Teacher-Student Paradigm
 
@@ -119,7 +124,6 @@ Born-Again Networks: train a model, then train an identical-architecture model u
 
 ---
 
-## Pruning
 
 ### Unstructured vs Structured Pruning
 
@@ -161,7 +165,7 @@ Rule: if you cannot control the inference hardware, use structured pruning. Unst
 
 ---
 
-## Low-Rank Factorization
+### Low-Rank Factorization
 
 **The problem**: large weight matrices in Transformers and dense networks are expensive — a linear layer from 4096 to 4096 has 16 million parameters. If the actual information in this matrix is low-dimensional, most of those parameters are encoding redundancy.
 
@@ -175,7 +179,7 @@ Rule: if you cannot control the inference hardware, use structured pruning. Unst
 
 ---
 
-## Speculative Decoding
+### Speculative Decoding
 
 **The problem**: autoregressive LLM generation is inherently sequential — you cannot generate token $t+1$ until token $t$ is generated. Each token requires a full forward pass through all layers. The model is memory-bandwidth bound: the bottleneck is reading the model weights from GPU memory, not arithmetic. You cannot parallelize across tokens.
 
@@ -189,7 +193,6 @@ Typical speedup: 2–3× throughput. Draft model must share the same tokenizer a
 
 ---
 
-## Combination Strategies
 
 ### Prune → Distill → Quantize
 
@@ -215,7 +218,7 @@ Result: fine-tuning a 70B model on a single 48GB GPU. The quantized base uses ~3
 
 ---
 
-## Compression Technique Reference
+### Compression Technique Reference
 
 | Technique | What it compresses | Hardware requirement | When to use |
 | :--- | :--- | :--- | :--- |
@@ -228,3 +231,63 @@ Result: fine-tuning a 70B model on a single 48GB GPU. The quantized base uses ~3
 | **Distillation** | Knowledge transfer | Any | Smaller student architecture |
 | **Low-rank factorization** | Weight matrix rank | Any | Large linear/attention layers |
 | **Speculative decoding** | Token generation speed | Two models in memory | LLM inference throughput |
+
+## 3. Worked Numerical / Trace Example
+
+An FP16 7B model stores about $7\times 10^9 \times 2$ bytes $\approx 14$ GB of weights. INT8 halves that to about $7$ GB. A 100-step decode with batch 1 is dominated by reading those weights once per token, so halving the bytes roughly halves the memory-bandwidth time if the kernel stays bandwidth-bound.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import math
+
+def log_loss(y: int, p: float) -> float:
+    p = min(max(p, 1e-8), 1 - 1e-8)
+    return -(y * math.log(p) + (1 - y) * math.log(1 - p))
+
+print(round(log_loss(1, 0.8), 4))
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### [Easy] What problem does Model Compression exist to solve?
+
+State the failure of the naive approach in one sentence, then the invariant this method restores.
+
+**Cross-questions to expect:** What would you measure to show the failure is gone?
+
+**Trap:** Defining the method by its library name and skipping the failure it removes.
+
+### [Medium] Where does this break on data you would actually ship?
+
+Name one assumption (independence, stationarity, overlap, calibration, or capacity) and the production symptom when it fails.
+
+**Cross-questions to expect:** How would you detect that failure within a day of deploy?
+
+**Trap:** Listing algorithms with no decision rule for when you would refuse this one.
+
+### [Hard] What would you change first if the metric and the user outcome disagree?
+
+Separate ranking quality, probability quality, and the product decision. Change the decision or the data before you change the model class.
+
+**Cross-questions to expect:** Which plot or table would you bring to that argument?
+
+**Trap:** Proposing a larger model when the label or the split is the defect.
+
+## 7. Takeaways & Connections
+
+- Model Compression is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `12-systems-and-scale/01-model-compression.md`.

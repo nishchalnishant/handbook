@@ -1,3 +1,10 @@
+---
+module: "System Design / Interview Templates"
+topic: "Frameworks"
+tags: ["system-design", "07-interview-templates"]
+status: "unread"
+---
+
 # Frameworks
 
 The scripts you run during the interview itself. Learn the HLD template cold — it is the backbone of every answer.

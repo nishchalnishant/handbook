@@ -1,246 +1,222 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** How message brokers decouple services, the delivery guarantee models that separate a junior answer from a senior one, and how to reason about ordering, backpressure, and failure modes.
->
-> **Key topics:**
-> - **Async decoupling** — producers and consumers scale independently
-> - **Point-to-Point vs Pub/Sub** — task queues vs event fans
-> - **Delivery guarantees** — at-most-once, at-least-once, exactly-once
-> - **Idempotent consumers** — how to handle duplicates safely
-> - **Ordering** — when it's guaranteed and when it's not
-> - **Backpressure** — what happens when consumers can't keep up
-> - **Dead Letter Queue** — handling poison pill messages
-> - **Kafka vs RabbitMQ vs SQS** — when to use what
->
-> **Key takeaway:** Every message broker system you design must answer three questions: what delivery guarantee do you need, how do you handle duplicates, and how do you handle consumer lag? These are the senior-signal follow-ups.
+---
+module: "System Design / Building Blocks"
+topic: "Message Brokers"
+subtopic: "Async decoupling, delivery guarantees, idempotent consumers, ordering, backpressure, DLQ, Kafka vs RabbitMQ vs SQS"
+prerequisites: ["../03-data-partitioning/01-sharding.md", "../../09-patterns/01-data-consistency/01-outbox-pattern.md"]
+difficulty: "intermediate"
+tags: ["message-broker", "kafka", "delivery-guarantees", "idempotency", "backpressure"]
+status: "unread"
+---
 
----
-module: 02-building-blocks
-status: unread
-tags: [02-building-blocks, system-design, coordination]
----
 # Message Brokers
 
----
+```mermaid
+flowchart LR
+    P["Producer (Order Service)"] -->|"publish key=order_id"| T["Topic (6 partitions)"]
+    T -->|"partition 0..5"| CG1["Consumer Group A (Email)"]
+    T -->|"own offsets"| CG2["Consumer Group B (Analytics)"]
+    CG1 -->|"fails after N retries"| DLQ["Dead Letter Queue"]
+    DLQ -->|"alert + replay"| ENG["On-call Engineer"]
+```
 
-## Why Message Brokers Exist
+## 1. The Problem & Intuition
 
-When Service A calls Service B directly (synchronous RPC), the latency of A includes the latency of B. If B is slow, A is slow. If B crashes, A fails. If traffic spikes, both must scale in lockstep.
+When Service A calls Service B synchronously, A's latency includes B's latency. If B is slow, A is slow. If B crashes, A fails. If traffic spikes, both must scale in lockstep. A checkout that waits on the email service, the analytics service and the loyalty service inherits the worst availability of all four.
 
-A message broker breaks this coupling. A writes to the broker and returns immediately. B reads at its own pace. They can scale, deploy, and fail independently.
+A message broker breaks that coupling. A writes to the broker and returns immediately; B reads at its own pace. They scale, deploy and fail independently, and the broker absorbs bursts that would otherwise overload B.
 
-**When to use a broker vs a direct call:**
-
-| Use direct call | Use a broker |
+| Use a direct call | Use a broker |
 |---|---|
-| Response needed before returning to user | Response not needed immediately |
-| Sub-10ms latency required | Can tolerate seconds of delay |
-| Single downstream consumer | Multiple consumers, or fan-out |
-| Simple request/reply | Durable event record needed |
+| Response needed before returning to the user | Response not needed immediately |
+| Sub-10 ms latency required | Seconds of delay are tolerable |
+| Single downstream consumer | Multiple consumers or fan-out |
+| Simple request/reply | A durable event record is needed |
 
----
+The price of decoupling is a new set of questions that every broker-based design must answer: what delivery guarantee do you need, how do you survive duplicates, how is order preserved, and what happens when consumers fall behind. Those four questions are the senior-signal follow-ups.
 
-## Two Messaging Patterns
+## 2. First-Principles Mechanics
 
-### Point-to-Point (Task Queue)
+### Two messaging patterns
 
-One message → consumed by exactly one consumer → deleted after ack.
+**Point-to-point (task queue):** one message is consumed by exactly one consumer and deleted after ack. Competing consumers share the work. Use it for payment processing, email sending, PDF generation. Tools: RabbitMQ, AWS SQS, ActiveMQ.
 
-```
-Producer → [Queue] → Consumer A
-                   ↛ Consumer B  (only one wins)
-```
+**Publish/subscribe (event stream):** one message fans out to every subscriber group independently. Each consumer group tracks its own position, so adding a new group (say, a fraud detector) does not disturb existing ones, and the broker retains messages for the retention window so new groups can replay history. Use it for event-driven architecture, audit logs, change data capture and real-time analytics. Tools: Apache Kafka, AWS SNS+SQS fan-out, Google Pub/Sub.
 
-Use for: payment processing, email sending, PDF generation — work that must happen exactly once.
+### Delivery guarantees
 
-**Tools:** RabbitMQ, AWS SQS, ActiveMQ.
+Every broker trades performance against safety, and the guarantee is decided by *when the consumer acks relative to processing* and *whether the producer retries*.
 
-### Publish/Subscribe (Event Stream)
+| Guarantee | How | Data loss | Duplicates | Complexity | Use for |
+|---|---|---|---|---|---|
+| At-most-once | Producer fire-and-forget; consumer acks before processing | Yes | No | Low | Metrics, telemetry, logs |
+| At-least-once | Producer retries until broker acks; consumer acks after processing | No | Yes | Medium | Safe default; pair with idempotent consumers |
+| Exactly-once | Idempotent producer plus transactional output-and-offset commit | No | No | High | Payments, inventory |
 
-One message → fan-out to all subscribers independently.
+Exactly-once needs coordination at both ends. On the producer side, Kafka's `enable.idempotence=true` deduplicates retries using `(producer_id, sequence_number)`. On the consumer side, the processed output and the consumer offset must commit atomically in one transaction. The cost is added latency and coordination overhead. Be precise in an interview: exactly-once is *effectively-once processing*, achieved by at-least-once delivery plus deduplication.
 
-```
-Producer → [Topic: user.signup]
-              ├─ Email Service (Consumer Group A)
-              ├─ Analytics Service (Consumer Group B)
-              └─ Profile Service (Consumer Group C)
-```
+### Idempotent consumers
 
-Each consumer group gets its own copy of every message. Adding a new consumer group doesn't affect existing ones. The broker retains messages for the configured retention window.
+An idempotent consumer produces the same result whether it sees a message once or ten times. Three patterns:
 
-Use for: event-driven architecture, audit logs, change data capture, real-time analytics.
+1. **Natural idempotency:** a unique constraint on the event or idempotency key with `INSERT ... ON CONFLICT DO NOTHING`.
+2. **Dedup table:** keep `processed_events(event_id, processed_at)`; check before processing and insert in the same transaction as the business write.
+3. **Outbox:** solves the dual-write problem on the producer side. Write the business row and an `outbox` row in one DB transaction; a relay process publishes pending rows to the broker and marks them sent. The event is published if and only if the DB write committed. See [outbox pattern](../../09-patterns/01-data-consistency/01-outbox-pattern.md) and [CDC](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md) for log-based relays; retry semantics live in [retry and idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).
 
-**Tools:** Apache Kafka, AWS SNS+SQS (fan-out pattern), Google Pub/Sub.
+### Ordering
 
----
+- **Kafka:** ordered within a partition. Messages with the same key go to the same partition via `hash(key) % num_partitions`, so per-entity order holds; cross-partition order does not.
+- **RabbitMQ:** FIFO within a single queue; with competing consumers, order holds per consumer, not globally.
+- **SQS Standard:** best-effort, no ordering. **SQS FIFO** gives strict order, limited to 3,000 msg/s per queue with batching.
 
-## Delivery Guarantees
+The interview answer to "how do you guarantee order" is: route by the entity key (user_id, order_id) so all events for that entity land on one partition or queue and are processed sequentially by one consumer at a time.
 
-This is the section most candidates gloss over. Every broker makes a trade-off between performance and safety.
+### Backpressure and consumer lag
 
-### At-Most-Once
+Consumer lag is the number of messages in the broker not yet consumed. Rising lag means consumers cannot keep up. Responses, in order: scale consumers (up to the partition count in Kafka), make consumer logic cheaper (batch DB writes, pool connections), apply backpressure upstream (slow or reject producers, circuit-break), and alert on lag expressed in minutes of production rate. The key metric is `consumer_group_lag`, exposed through Kafka JMX and tools such as Burrow or Confluent Control Center.
 
-Message is sent once. If the consumer crashes before processing it, the message is gone.
+### Dead Letter Queue
 
-- **How:** Producer sends and forgets (no acks). Consumer auto-acks on receive, before processing.
-- **Risk:** Data loss on crash.
-- **Use for:** Metrics, telemetry, log streaming — losing a few data points is acceptable.
+If a consumer fails a message after N retries (typically 3 to 5), the broker moves it to a DLQ rather than blocking the queue. This prevents a poison pill (malformed payload, reference to deleted data, a bug trigger) from halting all processing. DLQ depth should page on-call, and messages must be inspectable and replayable once the root cause is fixed.
 
-### At-Least-Once
-
-Message is delivered one or more times. The consumer must ack after successful processing; if it crashes before acking, the broker redelivers.
-
-- **How:** Producer retries until broker acks. Consumer manually acks after processing.
-- **Risk:** Duplicates if the consumer processes successfully but crashes before acking.
-- **Use for:** The safe default for most systems. Handle duplicates with idempotent consumers.
-
-### Exactly-Once
-
-Message is processed exactly once, even across producer retries and consumer crashes.
-
-- **How:** Requires coordination at both ends:
-  - **Producer side:** Idempotent producer (Kafka: `enable.idempotence=true`) deduplicates retries using (producer_id, sequence_number).
-  - **Consumer side:** Transactional writes — atomically commit the processed output AND the consumer offset in one transaction.
-- **Cost:** Higher latency, coordination overhead.
-- **Use for:** Financial transactions, inventory updates, any write where duplicates cause real harm.
-
-| Guarantee | Data loss | Duplicates | Complexity |
-|---|---|---|---|
-| At-most-once | Yes | No | Low |
-| At-least-once | No | Yes | Medium |
-| Exactly-once | No | No | High |
-
----
-
-## Idempotent Consumers
-
-At-least-once is the most practical guarantee for most systems, but it requires consumers to handle duplicates. An **idempotent consumer** produces the same result whether it processes a message once or ten times.
-
-**Pattern 1 — Natural idempotency:** Use `INSERT ... ON CONFLICT DO NOTHING` with a unique constraint on the message/event ID.
-
-```sql
--- payments table has UNIQUE(idempotency_key)
-INSERT INTO payments (id, amount, idempotency_key)
-VALUES ($1, $2, $3)
-ON CONFLICT (idempotency_key) DO NOTHING;
-```
-
-**Pattern 2 — Dedup table:** Maintain a `processed_events(event_id, processed_at)` table. Check before processing; skip if already seen.
-
-```python
-def process(event):
-    if db.exists("SELECT 1 FROM processed_events WHERE event_id = %s", event.id):
-        return  # already handled
-    with db.transaction():
-        apply_business_logic(event)
-        db.execute("INSERT INTO processed_events VALUES (%s, NOW())", event.id)
-```
-
-**Pattern 3 — Outbox pattern:** Write the event and the business state change atomically in one DB transaction (outbox table). A separate relay process reads the outbox and publishes to the broker. Guarantees the event is published if and only if the DB write succeeded.
-
-```
-[Service DB Transaction]
-  INSERT INTO orders (...)           ← business write
-  INSERT INTO outbox (event, ...)    ← event record
-  COMMIT
-
-[Outbox Relay Process]
-  SELECT * FROM outbox WHERE status = 'pending'
-  → publish to broker
-  → UPDATE outbox SET status = 'sent'
-```
-
----
-
-## Ordering
-
-**Kafka:** Ordering is guaranteed within a single partition. Messages with the same key always go to the same partition (via `hash(key) % num_partitions`), so per-entity ordering is maintained. Cross-partition ordering is not guaranteed.
-
-**RabbitMQ:** FIFO within a single queue. If you have competing consumers on one queue, ordering is maintained per consumer but not globally.
-
-**SQS Standard:** No ordering guarantee (best-effort). Use **SQS FIFO** for strict ordering (limited to 3,000 msg/sec per queue with batching).
-
-**Interview answer for "how do you guarantee order":** Partition/route by the entity key (user_id, order_id). All events for that entity land on the same partition/queue → processed sequentially by one consumer at a time.
-
----
-
-## Backpressure and Consumer Lag
-
-**Consumer lag** = number of messages in the broker that haven't been consumed yet. High lag means consumers can't keep up with producers.
-
-**What to do:**
-1. **Scale consumers** — add more consumer instances (up to the number of partitions in Kafka).
-2. **Optimize consumer logic** — batch DB writes, use connection pools.
-3. **Apply backpressure upstream** — slow the producer rate or reject new work (circuit breaker).
-4. **Alert on lag** — set alerts when consumer lag exceeds N minutes of production rate.
-
-**Key metric to monitor:** `consumer_group_lag` — exposed by Kafka's JMX metrics and tools like Burrow or Confluent Control Center.
-
----
-
-## Dead Letter Queue (DLQ)
-
-If a consumer fails to process a message after N retries (e.g., 3–5), the broker moves it to a **Dead Letter Queue** instead of blocking the main queue.
-
-- Prevents a "poison pill" message (malformed, depends on deleted data, triggers a bug) from halting all processing.
-- DLQ contents should alert on-call engineers.
-- DLQ messages should be inspectable and replayable once the root cause is fixed.
-
-```
-Main Queue → Consumer (fails 3x) → DLQ → Alert → Engineer inspects → Replay
-```
-
----
-
-## Kafka vs RabbitMQ vs SQS
+### Kafka vs RabbitMQ vs SQS
 
 | | Kafka | RabbitMQ | SQS |
 |---|---|---|---|
-| Model | Log-based (consumers read at own pace) | Push-based (broker pushes to consumers) | Pull-based managed queue |
-| Retention | Days/weeks (configurable) | Until acked + deleted | 4 days default, 14 days max |
-| Throughput | Millions/sec | Tens of thousands/sec | ~3,000/sec per queue standard |
-| Ordering | Per-partition | Per-queue | No (FIFO queue: yes) |
-| Replay | Yes (seek to any offset) | No (messages deleted on ack) | No |
-| Exactly-once | Yes (transactional API) | Plugin-based | No (at-least-once standard) |
-| Best for | Event streaming, audit logs, CDC, real-time pipelines | Task queues, RPC patterns, routing/fanout | Serverless, simple async tasks on AWS |
+| Model | Log-based; consumers read at own pace | Push-based to consumers | Pull-based managed queue |
+| Retention | Days to weeks, configurable | Until acked and deleted | 4 days default, 14 max |
+| Throughput | Millions/s | Tens of thousands/s | ~3,000/s per FIFO queue; Standard scales higher |
+| Ordering | Per partition | Per queue | None (FIFO queue: yes) |
+| Replay | Yes (seek to offset) | No | No |
+| Exactly-once | Transactional API | Plugin-based | No (at-least-once) |
+| Best for | Event streaming, audit, CDC, pipelines | Task queues, routing, priority | Serverless, simple async on AWS |
 
-**Rule of thumb:** If you need replay, long retention, or high throughput → Kafka. If you need flexible routing, priority queues, or simple task delegation → RabbitMQ. If you're already on AWS and want managed simplicity → SQS.
+Rule of thumb: replay, long retention or high throughput means Kafka; flexible routing or priority queues means RabbitMQ; already on AWS and wanting managed simplicity means SQS. Kafka's partitions, ISR and log segments are covered in [Kafka internals](../../04-advanced-topics/03-internals/03-kafka-internals.md).
 
----
+## 3. Worked Numerical / Trace Example
 
-## Interview Questions to Practice
+**Sizing a topic.** 10 M events/day, 1 KB each.
 
-1. **"You need to process payments. Which delivery guarantee do you choose and why?"**
-   *Exactly-once, or at-least-once with idempotent consumers. Exactly-once via Kafka's transactional API is the cleanest, but adds latency. Practically: at-least-once + unique constraint on payment_id in the DB is simpler and equally safe. The key is the consumer must be idempotent — charging a customer twice is a P0 incident.*
+```text
+avg rate      = 10,000,000 / 86,400            ~ 116 msg/s
+peak (5x)     = 116 x 5                        ~ 579 msg/s
+daily volume  = 10M x 1 KB                     = 10 GB/day
+7-day retain  = 10 GB x 7                      = 70 GB
+replication 3 = 70 GB x 3                      = 210 GB on disk
+consumer cost = 5 ms/msg => 200 msg/s/consumer
+consumers needed at peak = 579 / 200           = 2.9 -> 3
+partitions    = 6 (headroom: 2x the consumers, and partitions cap parallelism)
+```
 
-2. **"A consumer processes a message and writes to the DB, but crashes before acking. What happens?"**
-   *The broker redelivers the message (at-least-once). If the consumer is idempotent (e.g., uses `INSERT ... ON CONFLICT DO NOTHING`), the redelivery is a no-op. If it's not idempotent, you'll get a duplicate — double charge, double email, etc. This is why idempotency is mandatory when using at-least-once delivery.*
+**Lag trace.** Producers push 600 msg/s at peak; the consumer group drains 400 msg/s (two consumers).
 
-3. **"How do you guarantee ordered processing of events for a specific user?"**
-   *In Kafka: use user_id as the message key. Kafka routes all messages with the same key to the same partition. One consumer per partition processes messages sequentially. Ordering is maintained per user, across the whole topic.*
+```text
+lag growth = 600 - 400 = 200 msg/s = 12,000 msg/min
+after a 30-minute burst: 360,000 messages queued
+adding a third consumer (+200 msg/s): drain rate 600, growth 0
+to burn down 360,000 with 4 consumers (800/s): 360,000 / (800-600) = 1,800 s = 30 min
+```
 
-4. **"Your consumer lag keeps growing. What do you do?"**
-   *First, instrument: is lag growing on all partitions or one? If one, that consumer instance may be stuck on a poison pill — check DLQ. If all partitions: scale consumers (add instances up to partition count), optimize consumer processing (batch writes, reduce DB round trips), and if still insufficient, increase partition count (requires careful rebalancing).*
+**Redelivery trace.** Consumer reads `payment-7`, writes to DB, crashes before ack. Broker redelivers `payment-7` after the visibility timeout or rebalance. With `UNIQUE(idempotency_key)` the second insert hits `ON CONFLICT DO NOTHING` and is a no-op; without it the customer is charged twice.
 
-5. **"What is the outbox pattern and when do you need it?"**
-   *The outbox pattern solves the dual-write problem: you can't atomically write to a DB and publish to a broker in one transaction. Solution: write both the business event and a record in an `outbox` table in one DB transaction, then have a relay process publish the outbox records to the broker and mark them sent. Guarantees no event is lost even if the broker is temporarily unavailable.*
+## 4. Minimal Code / Config / Execution Pattern
 
----
+```sql
+-- payments: natural idempotency via unique key
+CREATE TABLE payments (
+  id              BIGSERIAL PRIMARY KEY,
+  amount_cents    BIGINT NOT NULL,
+  idempotency_key TEXT   NOT NULL UNIQUE
+);
 
-## Applied In
+INSERT INTO payments (amount_cents, idempotency_key)
+VALUES ($1, $2)
+ON CONFLICT (idempotency_key) DO NOTHING;
 
-This concept is used by **13 problems** in this repo — a representative selection:
+-- outbox: written in the same transaction as the business row
+CREATE TABLE outbox (
+  id         BIGSERIAL PRIMARY KEY,
+  aggregate  TEXT        NOT NULL,
+  payload    JSONB       NOT NULL,
+  status     TEXT        NOT NULL DEFAULT 'pending',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_outbox_pending ON outbox (id) WHERE status = 'pending';
+```
 
-**High-Level Design**
+```python
+def process(event, db, broker_ack):
+    """At-least-once consumer made idempotent with a dedup table."""
+    with db.transaction():
+        seen = db.exists("SELECT 1 FROM processed_events WHERE event_id = %s", event.id)
+        if seen:
+            broker_ack(event)      # duplicate: ack and skip
+            return
+        apply_business_logic(event)
+        db.execute("INSERT INTO processed_events (event_id, processed_at) VALUES (%s, NOW())", event.id)
+    broker_ack(event)              # ack only after the commit
+```
 
-- [Design a Web Crawler](../../05-hld-problems/01-easy/web-crawler.md)
-- [Design Instagram](../../05-hld-problems/02-medium/instagram.md)
-- [Design a Notification Service](../../05-hld-problems/02-medium/notification-service.md)
-- [Design Twitter / News Feed](../../05-hld-problems/02-medium/twitter-news-feed.md)
-- [Design WhatsApp (Real-Time Messaging)](../../05-hld-problems/02-medium/whatsapp.md)
-- [Design YouTube](../../05-hld-problems/02-medium/youtube.md)
-- [Design a Chat System (Slack)](../../05-hld-problems/03-hard/chat-system.md)
-- [Design a Distributed Job Scheduler](../../05-hld-problems/03-hard/distributed-job-scheduler.md)
-- …and 5 more
+```text
+# Kafka exactly-once producer/consumer essentials
+enable.idempotence=true
+acks=all
+transactional.id=order-service-1
+isolation.level=read_committed      # consumer side
+enable.auto.commit=false            # commit offsets inside the transaction
+```
 
+```text
+# Outbox relay loop
+SELECT * FROM outbox WHERE status = 'pending' ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED;
+publish each to broker; UPDATE outbox SET status = 'sent' WHERE id = ANY(:ids);
+```
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Duplicate side effects | Double charge, double email | At-least-once redelivery with a non-idempotent consumer | Unique key, dedup table, or transactional offset commit |
+| Lost messages | Missing events after a crash | Auto-ack before processing, or fire-and-forget producer | Manual ack after processing; `acks=all` and retries |
+| Poison pill | One partition stuck, lag grows on one instance | Malformed or unprocessable message retried forever | Bounded retries then DLQ; alert on DLQ depth |
+| Growing lag | `consumer_group_lag` climbs on all partitions | Consumers slower than producers | Scale consumers to partition count, batch writes, backpressure, add partitions |
+| Broken ordering | Events for one entity processed out of order | Random keys, or retries reordering in-flight batches | Key by entity; limit `max.in.flight` with idempotence on |
+| Dual-write inconsistency | DB updated but event never published (or reverse) | No atomicity across DB and broker | Outbox or CDC |
+| Rebalance storms | Throughput dips, duplicate processing | Slow consumers exceed poll timeout | Tune `max.poll.interval.ms`, smaller batches, cooperative rebalancing |
+
+**What breaks first in practice:** consumer lag from one slow downstream dependency or one poison message on a single partition, followed by duplicates from rebalances. Exactly-once is rarely the bottleneck; missing idempotency and missing DLQ alerting are what cause the P0 incidents. Adding partitions later also changes `hash(key) % N`, which breaks per-key ordering for in-flight data, so size partitions with headroom up front.
+
+## 6. Interview Angles
+
+**[Easy] You need to process payments. Which delivery guarantee do you choose?**
+Exactly-once in effect: at-least-once delivery with an idempotent consumer. Kafka's transactional API gives the cleanest version but adds latency; a unique constraint on `payment_id` is simpler and equally safe. Charging twice is a P0.
+**Cross-questions to expect:** Where does the idempotency key come from? How long do you keep dedup records? What if the key store is a different DB from the payment store?
+**Trap:** Claiming "exactly-once delivery" exists at the network level. It is at-least-once plus deduplication.
+
+**[Medium] A consumer writes to the DB and crashes before acking. What happens?**
+The broker redelivers (at-least-once). If the consumer is idempotent, the redelivery is a no-op; if not, you get a duplicate side effect. This is why idempotency is mandatory with at-least-once.
+**Cross-questions to expect:** Where do you put the ack relative to the commit? What if the DB commit succeeds but the ack fails? How does a Kafka offset commit change this?
+**Trap:** Acking before the DB write, which silently converts the design to at-most-once.
+
+**[Medium] How do you guarantee ordered processing for a specific user?**
+Use `user_id` as the Kafka key. Same key, same partition, one consumer per partition, so processing is sequential per user across the topic.
+**Cross-questions to expect:** What happens when you add partitions? What if one user is a hot key? How do retries affect order?
+**Trap:** Promising global ordering; Kafka only orders within a partition.
+
+**[Hard] Consumer lag keeps growing. What do you do?**
+Instrument first: if lag grows on one partition, suspect a stuck consumer or poison pill (check the DLQ); if on all partitions, scale consumers up to the partition count, batch DB writes and cut round trips, then increase partitions with a planned rebalance. Apply upstream backpressure if the burst is sustained.
+**Cross-questions to expect:** Why can't you scale beyond the partition count? How do you burn down a backlog without starving live traffic? When do you drop messages?
+**Trap:** Adding consumers beyond the partition count; the extras sit idle.
+
+**[Hard] What is the outbox pattern and when do you need it?**
+It solves the dual-write problem: a DB write and a broker publish cannot be atomic. Write the event to an `outbox` table in the same transaction as the state change, then have a relay (or CDC) publish and mark it sent. No event is lost even if the broker is down; consumers must tolerate duplicates from relay retries.
+**Cross-questions to expect:** Polling relay vs log-tailing CDC? How do you keep outbox order? How do you clean it up?
+**Trap:** Publishing inside the DB transaction and calling it atomic.
+
+## 7. Takeaways & Connections
+
+- Brokers trade synchronous coupling for four questions: guarantee, duplicates, ordering, lag.
+- Default to at-least-once plus idempotent consumers; reserve transactional exactly-once for money and inventory.
+- Order comes from keying by entity, not from the broker.
+- Bound retries and always have a DLQ with an alert.
+- Link-outs: [outbox](../../09-patterns/01-data-consistency/01-outbox-pattern.md), [saga](../../09-patterns/01-data-consistency/03-saga-pattern.md), [retry and idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [CDC](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md), [Kafka internals](../../04-advanced-topics/03-internals/03-kafka-internals.md), [sharding](../03-data-partitioning/01-sharding.md), [distributed locks](02-distributed-locks.md).
+- Used in HLD problems such as [Notification Service](../../05-hld-problems/02-medium/notification-service.md), [WhatsApp](../../05-hld-problems/02-medium/whatsapp.md), [Chat System](../../05-hld-problems/03-hard/chat-system.md), and [Distributed Job Scheduler](../../05-hld-problems/03-hard/distributed-job-scheduler.md).

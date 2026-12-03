@@ -1,3 +1,12 @@
+---
+module: "Practical"
+topic: "sklearn cheatsheet"
+subtopic: "Reference notes"
+difficulty: "intermediate"
+tags: [ml]
+status: "unread"
+---
+
 # scikit-learn Cheat Sheet
 
 ## Data Splitting & CV

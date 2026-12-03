@@ -1,3 +1,12 @@
+---
+module: "ML Overview"
+topic: "Coverage Audit"
+subtopic: "Reference notes"
+difficulty: "intermediate"
+tags: [ml]
+status: "unread"
+---
+
 # Coverage Audit — 2026 Trend Taxonomy
 
 Audit date: 2026-08-11. Method: 4 parallel content-audit passes (LLM core/RAG/agents/MCP/A2A; eval/serving; MLOps/data/governance; classical ML) plus direct verification reads of the highest-priority files (RAG, agentic workflows, MCP, A2A). Read-only — no content changed in this phase.
@@ -10,8 +19,8 @@ Legend: ✅ well-covered · 🟡 partial/outdated (specifics noted) · ❌ missi
 
 | Item | Status | Notes |
 |---|---|---|
-| Attention variants, MoE, long-context methods | ✅ | `10-llms/03-architecture-deep-dive.md`, `08-kv-cache-and-mqa-gqa.md`, `09-moe-advanced-and-routing.md`, `07-context-window-extension.md` — code + math + Interview Angles throughout. Very high depth. |
-| Prompt engineering, structured outputs/function calling/tool use | ✅ | `11-llm-applications/03-prompt-optimization-and-versioning.md` (APE, DSPy, versioning/registry) + tool-use section in `01-agentic-workflows.md`. |
+| Attention variants, MoE, long-context methods | ✅ | `10-llms/03-architecture-deep-dive.md`, `08-kv-cache-and-mqa-gqa`, `09-moe-advanced-and-routing`, `07-context-window-extension` — code + math + Interview Angles throughout. Very high depth. |
+| Prompt engineering, structured outputs/function calling/tool use | ✅ | `11-llm-applications/03-prompt-optimization-and-versioning.md` (APE, DSPy, versioning/registry) + tool-use section in `01-agentic-workflows`. |
 | Fine-tuning: full vs PEFT (LoRA/QLoRA), when to FT vs RAG vs prompt | ✅ | `10-llms/06-fine-tuning-at-scale.md` (code+math for LoRA/QLoRA/GPTQ/AWQ/GGUF/ZeRO) and RAG-vs-FT decision framework in `11-llm-applications/02-rag.md`. |
 | Model families landscape, open vs closed tradeoffs | 🟡 | Model tables across `10-llms/03-architecture-deep-dive.md` and elsewhere stop at LLaMA 4 / Claude 3.7 Sonnet / Gemini 2.0 / DeepSeek R1 / Qwen3 — frozen ~early/mid-2025. No 2026-era model generation represented. Vendor-neutral framing is fine; just needs a freshness pass on named examples/tables, not a rewrite. |
 
@@ -20,12 +29,12 @@ Legend: ✅ well-covered · 🟡 partial/outdated (specifics noted) · ❌ missi
 | Item | Status | Notes |
 |---|---|---|
 | Chunking strategies | ✅ | `11-llm-applications/02-rag.md` — fixed/sentence/recursive/semantic/structure-aware, sizing guidance. |
-| Embedding models | 🟡 | Covered (`02-rag.md`, `16-interview-prep/.../06-vector-databases-and-embeddings.md`) but named examples (bge-m3, text-embedding-3-large, ada-002 dims) are ~2024-era with nothing newer referenced. |
+| Embedding models | 🟡 | Covered (`02-rag`, `16-interview-prep/.../06-vector-databases-and-embeddings.md`) but named examples (bge-m3, text-embedding-3-large, ada-002 dims) are ~2024-era with nothing newer referenced. |
 | Vector DBs (pgvector, Qdrant, Weaviate, Milvus) | 🟡 | Milvus is present in `16-interview-prep/.../06-vector-databases-and-embeddings.md` but **absent** from the main `11-llm-applications/02-rag.md` vector-DB table (Chroma/Pinecone/Weaviate/Qdrant/pgvector/FAISS only). Inconsistent coverage across the two files. |
-| Hybrid search, reranking, query rewriting | ✅ | `02-rag.md` — RRF math, HyDE, step-back prompting, cross-encoder reranking, all with code/formulas and failure modes. |
-| GraphRAG | ✅ | Deep treatment in `16-interview-prep/.../03-retrieval-augmented-generation-rag.md` (local/global search, tool comparison); appropriately summarized with a cross-link in `02-rag.md`. |
+| Hybrid search, reranking, query rewriting | ✅ | `02-rag` — RRF math, HyDE, step-back prompting, cross-encoder reranking, all with code/formulas and failure modes. |
+| GraphRAG | ✅ | Deep treatment in `16-interview-prep/.../03-retrieval-augmented-generation-rag.md` (local/global search, tool comparison); appropriately summarized with a cross-link in `02-rag`. |
 | Agentic RAG | 🟡 | Deep, dedicated section in the interview-notes file (`16-interview-prep/.../03-retrieval-augmented-generation-rag.md`) but only a single line in the production-facing `11-llm-applications/02-rag.md` — depth mismatch between the two treatments of the same topic. |
-| RAG evaluation & failure modes | ✅ | RAGAS metrics table + production debugging playbook in `02-rag.md`; consistent with interview-notes companion. |
+| RAG evaluation & failure modes | ✅ | RAGAS metrics table + production debugging playbook in `02-rag`; consistent with interview-notes companion. |
 
 ## 3. Agents & orchestration
 
@@ -35,24 +44,24 @@ Legend: ✅ well-covered · 🟡 partial/outdated (specifics noted) · ❌ missi
 | LangGraph / stateful agents, orchestration frameworks | 🟡 | LangGraph mentioned only as one row in a frameworks comparison table — no dedicated treatment of stateful graph orchestration (nodes/edges/state persistence/checkpointing) despite being named explicitly in the taxonomy. |
 | Model Context Protocol (MCP) | ✅ | `11-llm-applications/12-mcp.md` — excellent, current depth: Host/Client/Server architecture, transports (stdio/HTTP+SSE/Streamable HTTP), tool-call lifecycle, security (prompt injection via tool results, sandboxing), multi-agent coordination. |
 | Agent2Agent (A2A) | ✅ | `11-llm-applications/13-a2a.md` — matches MCP file's rigor: Agent Cards, task lifecycle, streaming, MCP-vs-A2A comparison, security. |
-| Guardrails and agent reliability | ✅ | Dedicated section in `01-agentic-workflows.md` (max steps, timeouts, schema validation, content classifiers, human-in-the-loop, sandboxing) + observability section. |
-| **Cross-cutting gap** | 🟡 | `01-agentic-workflows.md` (the main agentic-patterns file) does not mention or cross-link MCP or A2A at all, despite both having thorough dedicated files. A 2026 reader of the agentic-patterns doc would not learn these protocols exist. |
+| Guardrails and agent reliability | ✅ | Dedicated section in `01-agentic-workflows` (max steps, timeouts, schema validation, content classifiers, human-in-the-loop, sandboxing) + observability section. |
+| **Cross-cutting gap** | 🟡 | `01-agentic-workflows` (the main agentic-patterns file) does not mention or cross-link MCP or A2A at all, despite both having thorough dedicated files. A 2026 reader of the agentic-patterns doc would not learn these protocols exist. |
 
 ## 4. Evaluation & observability
 
 | Item | Status | Notes |
 |---|---|---|
-| LLM eval (RAGAS, LLM-as-judge, offline vs online) | ✅ | RAGAS well covered in RAG files; LLM-as-judge bias mitigation in `03-prompt-optimization-and-versioning.md`. |
+| LLM eval (RAGAS, LLM-as-judge, offline vs online) | ✅ | RAGAS well covered in RAG files; LLM-as-judge bias mitigation in `03-prompt-optimization-and-versioning`. |
 | DeepEval and other eval-framework alternatives | ❌ | RAGAS is named repeatedly; DeepEval is not named anywhere in the repo. |
-| Tracing/observability (LangSmith, Langfuse, Arize Phoenix) | 🟡 | LangSmith and Arize Phoenix are named (`01-agentic-workflows.md` Observability section), but only as a one-line tooling mention, not a dedicated topic — no comparison, no instrumentation example. **Langfuse is not named anywhere.** |
-| Regression testing for prompts and pipelines | ✅ | A/B testing, rollback triggers, prompt versioning/registry covered in `03-prompt-optimization-and-versioning.md`. |
+| Tracing/observability (LangSmith, Langfuse, Arize Phoenix) | 🟡 | LangSmith and Arize Phoenix are named (`01-agentic-workflows` Observability section), but only as a one-line tooling mention, not a dedicated topic — no comparison, no instrumentation example. **Langfuse is not named anywhere.** |
+| Regression testing for prompts and pipelines | ✅ | A/B testing, rollback triggers, prompt versioning/registry covered in `03-prompt-optimization-and-versioning`. |
 
 ## 5. Inference & serving
 
 | Item | Status | Notes |
 |---|---|---|
 | vLLM, TGI, serving architectures | ✅ | Covered in `12-systems-and-scale/03-llm-serving.md` and `11-llm-applications/06-inference-optimization.md` per earlier cluster audit. |
-| Quantization (GPTQ/AWQ/GGUF), KV cache, continuous batching | ✅ | Strong — GPTQ/AWQ/GGUF in `10-llms/06-fine-tuning-at-scale.md`, KV cache deep-dive in `08-kv-cache-and-mqa-gqa.md` (incl. PagedAttention, MLA, prefix caching). |
+| Quantization (GPTQ/AWQ/GGUF), KV cache, continuous batching | ✅ | Strong — GPTQ/AWQ/GGUF in `10-llms/06-fine-tuning-at-scale.md`, KV cache deep-dive in `08-kv-cache-and-mqa-gqa` (incl. PagedAttention, MLA, prefix caching). |
 | Speculative decoding | ✅ | Per earlier cluster audit, covered in serving/inference-ops files. |
 | Prefill/decode disaggregation | ❌ | Not covered as an explicit named architecture anywhere (Dynamo, DistServe, Mooncake-style disaggregated serving) — a significant 2025-2026 production serving pattern. |
 | Multi-tenant inference, LoRA-swap serving, cost/latency tradeoffs | ❌ | Not covered as an explicit topic; general cost/latency tradeoffs exist but multi-tenant/LoRA-hot-swap serving patterns are absent. |
@@ -78,7 +87,7 @@ Legend: ✅ well-covered · 🟡 partial/outdated (specifics noted) · ❌ missi
 
 | Item | Status | Notes |
 |---|---|---|
-| Prompt injection/jailbreak defense, PII handling, output guardrails | ✅ | Strong — `14-responsible-ai/03-llm-safety-and-governance.md` plus prompt-injection coverage in `12-mcp.md` security section. |
+| Prompt injection/jailbreak defense, PII handling, output guardrails | ✅ | Strong — `14-responsible-ai/03-llm-safety-and-governance.md` plus prompt-injection coverage in `12-mcp` security section. |
 | Model cards, lineage, auditability, regulatory context | 🟡 | `14-responsible-ai/03-llm-safety-and-governance.md` has explicit EU AI Act risk tiers (the strongest regulatory-currency file in the repo), but `13-production-ml/03-model-governance.md` (credit-scoring use case — a textbook EU AI Act "high-risk" example) relies only on GDPR/US regs (ECOA/FCRA/HIPAA) with **no EU AI Act cross-reference** despite the two files covering overlapping ground. |
 | Bias/fairness metrics, explainability (SHAP) | ✅ | Per earlier cluster audit. |
 
@@ -116,7 +125,7 @@ Legend: ✅ well-covered · 🟡 partial/outdated (specifics noted) · ❌ missi
 | 4 | Observability tooling depth (Langfuse absent) | Phase 2 — dedicated file, Langfuse/LangSmith/Phoenix instrumentation |
 | 5 | Cross-link MCP/A2A from agentic-workflows | Phase 2 |
 | 6 | LangGraph dedicated treatment | Phase 2 — stateful graph orchestration section |
-| 7 | Agentic RAG depth mismatch | Phase 2 — full subsection in `02-rag.md` |
+| 7 | Agentic RAG depth mismatch | Phase 2 — full subsection in `02-rag` |
 | 8 | Milvus missing from vector-DB table | Phase 2 |
 | 9 | EU AI Act cross-ref in model-governance | Closed — `13-production-ml/03-model-governance.md` now carries the Annex III high-risk framing and a checklist item |
 | 10 | Deprecated Evidently `Dashboard`/`DataDriftTab` | Closed — `Report`-based API, verified against evidently 0.7.x |

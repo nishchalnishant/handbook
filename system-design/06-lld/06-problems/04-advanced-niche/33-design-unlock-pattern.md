@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "unlock-pattern", "dfs", "backtracking", "constraint-validation"]
+status: "unread"
+---
+
+# Design Unlock Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -11,13 +20,6 @@
 >
 > **Key takeaway:** This is a classic LeetCode algorithm problem (Number of Valid Words for Each Puzzle / Android Unlock Patterns) wrapped in an object-oriented shell. Memorize the "Jump Table" concept to handle the "intermediate dot" rule elegantly.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, unlock-pattern, dfs, backtracking, constraint-validation]
----
-# Design Unlock Pattern
 
 > **Difficulty**: Medium
 > **Asked at**: Amazon, Google, LeetCode (Android Unlock Pattern)

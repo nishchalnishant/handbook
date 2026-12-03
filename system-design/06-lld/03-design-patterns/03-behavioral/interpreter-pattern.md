@@ -1,3 +1,13 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Design Patterns"
+subtopic: "Behavioral"
+tags: ["06-lld", "system-design", "design-patterns"]
+status: "unread"
+---
+
+# Interpreter Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -11,14 +21,6 @@
 >
 > **Key takeaway:** Interpreter is niche but shows up for rules engines, query/filter DSLs, calculators, and feature-flag conditions. For anything beyond a *simple, stable* grammar, use a real parser generator (ANTLR) instead — Interpreter doesn't scale to complex languages.
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Behavioral
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
-# Interpreter Pattern
 
 > 🔵 **Java idiom:** An `Expression` interface with `interpret(Context)`, implemented by terminal expressions (literals/variables) and non-terminal expressions (`AndExpression`, `OrExpression`) that compose sub-expressions into an AST. **JDK equivalent:** `java.util.regex.Pattern` interprets a regex grammar; `java.text.Format`. **Interview gotcha:** this is the *least* used GoF pattern and only fits small, stable grammars (rule engines, simple DSLs, boolean filters) — for anything real you reach for a parser generator (ANTLR) instead, so say that. It pairs with Composite (the AST *is* a composite tree) and the Visitor pattern (to add operations over the tree without touching node classes).
 

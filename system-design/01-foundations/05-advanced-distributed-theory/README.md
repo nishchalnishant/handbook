@@ -1,3 +1,10 @@
+---
+module: "System Design / Foundations"
+topic: "Advanced Distributed Theory"
+tags: ["system-design", "01-foundations"]
+status: "unread"
+---
+
 # Advanced Distributed Theory
 
 The senior-signal layer: what interviewers probe once the boxes-and-arrows diagram is done.

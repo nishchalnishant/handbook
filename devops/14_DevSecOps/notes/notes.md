@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "DevSecOps"
+subtopic: "Notes"
+status: unread
+---
 # DevSecOps — Deep Theory Notes
 
 ```

@@ -6,7 +6,6 @@ status: unread
 tags: [llms, ml, books-handson-large-language-m]
 ---
 # Hands-On Large Language Models — Jay Alammar
-## First-Principles Notes: Problem First, Concept Second
 
 ---
 

@@ -4,12 +4,19 @@ topic: Components
 subtopic: Autoencoders
 status: unread
 tags: [deeplearning, ml, components-autoencoders]
+difficulty: "intermediate"
 ---
+
 # Autoencoders
 
+## 1. The Problem & Intuition
+The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
+
 ---
 
-## Undercomplete Autoencoder
+## 2. First-Principles Mechanics
+
+### Undercomplete Autoencoder
 
 **The problem**: you have a dataset of high-dimensional inputs (images, sensor readings, documents) and no labels. You want to learn which features are actually informative — not by hand, but by letting the model discover structure on its own. Supervised learning is off the table.
 
@@ -24,7 +31,7 @@ $$L = -\sum_i x_i \log \hat{x}_i \quad \text{(BCE for binary/probability data)}$
 
 ---
 
-## Denoising Autoencoder
+### Denoising Autoencoder
 
 **The problem**: an undercomplete autoencoder is trained to reconstruct its input exactly — but "reconstruct exactly" can be gamed by memorizing training examples rather than learning generalizable structure. It is also extremely sensitive to input noise at test time.
 
@@ -42,7 +49,7 @@ The encoder sees corrupted $\tilde{x}$ but must produce a latent $z$ from which 
 
 ---
 
-## Sparse Autoencoder
+### Sparse Autoencoder
 
 **The problem**: undercomplete autoencoders compress by reducing dimensionality. But sometimes you want a large latent space where only a small number of dimensions are active for any given input — a distributed, sparse code. This makes the learned features more interpretable (each feature fires for specific inputs) and prevents feature entanglement.
 
@@ -60,7 +67,7 @@ Sparse autoencoders are used in interpretability research (including Anthropic's
 
 ---
 
-## Variational Autoencoder (VAE)
+### Variational Autoencoder (VAE)
 
 **The problem**: a standard autoencoder maps each input to a single point in latent space. If you sample a random point $z$ from that space and decode it, you likely get garbage — the decoder has never been trained to handle points that aren't the encoded outputs of real training examples. The latent space has holes.
 
@@ -86,7 +93,7 @@ $$D_{KL} = -\frac{1}{2} \sum_{j=1}^{d} \left(1 + \log \sigma_j^2 - \mu_j^2 - \si
 
 ---
 
-## Reparameterization Trick
+### Reparameterization Trick
 
 **The problem**: to train the VAE with gradient descent, you need gradients to flow through the sampling step $z \sim q_\phi(z|x)$. But sampling is stochastic — there is no derivative with respect to $\mu$ or $\sigma$.
 
@@ -102,7 +109,7 @@ Now $z$ is a deterministic function of $\mu$, $\sigma$, and a constant-distribut
 
 ---
 
-## KL Collapse and β-VAE
+### KL Collapse and β-VAE
 
 **The problem**: during training, the model discovers it can minimize the reconstruction loss by ignoring the latent variable entirely — the encoder outputs a standard Gaussian regardless of input, the KL term is zero, and the decoder learns a fixed mean output. The latent space is not used. This is called posterior collapse or KL collapse.
 
@@ -118,7 +125,7 @@ Higher $\beta$ forces the latent space to be smoother and more disentangled — 
 
 ---
 
-## Use Cases
+### Use Cases
 
 | Application | How autoencoders are used |
 | :--- | :--- |
@@ -132,7 +139,7 @@ Higher $\beta$ forces the latent space to be smoother and more disentangled — 
 
 ---
 
-## Comparison with Other Generative Models
+### Comparison with Other Generative Models
 
 | Model | Training | Sample quality | Latent control | Speed |
 | :--- | :--- | :--- | :--- | :--- |
@@ -145,7 +152,33 @@ VAEs generate blurrier images because the MSE/BCE reconstruction loss averages o
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+A 4-d input reconstructed with MSE $(0.0, 0.1, 0.0, 0.3)$ has loss $(0 + 0.01 + 0 + 0.09)/4 = 0.025$. A VAE adds KL between $q(z\mid x) = \mathcal{N}(0, 1)$ and the unit normal, which is $0$ when the encoder already matches the prior, so the ELBO penalty does not fight the reconstruction.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import math
+
+def log_loss(y: int, p: float) -> float:
+    p = min(max(p, 1e-8), 1 - 1e-8)
+    return -(y * math.log(p) + (1 - y) * math.log(1 - p))
+
+print(round(log_loss(1, 0.8), 4))
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
 
 ### Q: Why are VAE samples blurry while GAN samples are sharp? [Easy]
 
@@ -178,7 +211,9 @@ When the manifold is non-linear. PCA finds the best *linear* subspace; an autoen
 
 ---
 
-## Connections
+## 7. Takeaways & Connections
+
+### Connections
 
 - [02-gans.md](02-gans.md) — the adversarial alternative to likelihood-based generation; sharper samples, less stable training
 - [03-diffusion.md](03-diffusion.md) — denoising-based generation that dominates current image-synthesis quality

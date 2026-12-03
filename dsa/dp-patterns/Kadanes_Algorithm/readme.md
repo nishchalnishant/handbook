@@ -1,3 +1,12 @@
+---
+module: "dp-patterns"
+topic: "Kadane's Algorithm"
+subtopic: "Kadanes_Algorithm"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 # Kadane's Algorithm
 
 ## Introduction

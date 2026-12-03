@@ -1,4 +1,7 @@
 ---
+module: "Linux & Shell Scripting"
+topic: "Advanced Linux Internals & Performance"
+status: "unread"
 description: Advanced Linux performance profiling, boot process, and kernel internals for senior engineers.
 ---
 
@@ -103,12 +106,12 @@ Understanding the boot process is critical for troubleshooting "Kernel Panic" or
 
 ```mermaid
 graph TD
-    A[BIOS/UEFI] --> B[MBR/GPT - Bootloader]
+    A["BIOS/UEFI"] --> B["MBR/GPT - Bootloader"]
     B --> C[GRUB2]
     C --> D[Kernel - vmlinuz]
-    D --> E[Initrd/Initramfs]
+    D --> E["Initrd/Initramfs"]
     E --> F[Systemd - PID 1]
-    F --> G[Target/Runlevel]
+    F --> G["Target/Runlevel"]
 ```
 
 ### Logic & Trickiness: Boot Failures

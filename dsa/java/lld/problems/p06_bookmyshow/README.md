@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design BookMyShow"
+subtopic: "lld/problems/p06_bookmyshow"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design BookMyShow
 
 > **Difficulty**: Hard  |  **Asked at**: Amazon, Flipkart, Paytm
@@ -31,7 +40,7 @@ This folder now holds a **worked solution**. That makes the order matter:
 
 4. The original source key, for a third opinion:
 
-   `../../../../SystemDesign/06-lld/06-problems/02-frequent-problems/06-design-bookmyshow.md`
+   `../../../../system-design/06-lld/06-problems/02-frequent-problems/06-design-bookmyshow.md`
 
 Reading either before you attempt turns production practice back into
 reading — which is the exact gap this repo exists to close.

@@ -4,12 +4,16 @@ topic: Components
 subtopic: Loss Functions
 status: unread
 tags: [deeplearning, ml, components-loss-functions]
+difficulty: "intermediate"
 ---
+
 # Loss Functions
 
+## 1. The Problem & Intuition
+
 ---
 
-## Why the Loss Function Choice Matters
+### Why the Loss Function Choice Matters
 
 **The problem**: gradient descent only optimizes what the loss measures. If the loss is a poor proxy for what you actually care about, the model optimizes hard for the wrong thing.
 
@@ -17,7 +21,9 @@ tags: [deeplearning, ml, components-loss-functions]
 
 ---
 
-## Binary Cross-Entropy (BCE)
+## 2. First-Principles Mechanics
+
+### Binary Cross-Entropy (BCE)
 
 **The problem**: for binary classification, the model outputs a probability $\hat{y} \in (0,1)$ and the loss must penalize confident wrong predictions harshly.
 
@@ -31,14 +37,13 @@ When the model predicts $\hat{y} \approx 0$ for a true label of 1, $\log(\hat{y}
 
 **What breaks**: if you compute `log(sigmoid(logits))` directly, numerical underflow occurs when logits are very negative. Use `BCEWithLogitsLoss`, which combines sigmoid and log in a numerically stable form:
 
-```python
-F.binary_cross_entropy_with_logits(logits, targets)  # stable
-F.binary_cross_entropy(torch.sigmoid(logits), targets)  # unstable at extremes
-```
+
+The runnable pattern is in section 4.
+
 
 ---
 
-## Multiclass Cross-Entropy
+### Multiclass Cross-Entropy
 
 **The problem**: multiple mutually exclusive classes. The model outputs one probability per class, summing to 1, and the loss must penalize low probability on the correct class.
 
@@ -61,7 +66,7 @@ loss = ce(logits, targets)  # targets are class indices, NOT one-hot, NOT softma
 
 ---
 
-## Weighted Cross-Entropy and Focal Loss
+### Weighted Cross-Entropy and Focal Loss
 
 **The problem**: class imbalance. If 95% of examples are class 0, the model minimizes loss by predicting class 0 for everything, and the minority class is ignored.
 
@@ -81,7 +86,7 @@ where $p_t = \hat{y}$ if $y=1$, else $1-\hat{y}$. The factor $(1-p_t)^\gamma$ is
 
 ---
 
-## Label Smoothing
+### Label Smoothing
 
 **The problem**: a model trained with hard one-hot labels is incentivized to push logits to $\pm\infty$, producing overconfident, badly calibrated models.
 
@@ -101,7 +106,7 @@ ce = nn.CrossEntropyLoss(label_smoothing=0.1)
 
 ---
 
-## MSE
+### MSE
 
 **The problem**: for regression, the loss should be zero at an exact prediction and grow as the prediction moves away.
 
@@ -117,7 +122,7 @@ Gradient scales linearly with error: $\partial L / \partial \hat{y}_i = -2(y_i -
 
 ---
 
-## MAE
+### MAE
 
 **The problem**: MSE is too sensitive to outliers — a few bad examples dominate training.
 
@@ -131,7 +136,7 @@ $$L = \frac{1}{m} \sum_i |y_i - \hat{y}_i|$$
 
 ---
 
-## Huber Loss
+### Huber Loss
 
 **The problem**: MSE is too sensitive to outliers; MAE oscillates near convergence. You want both.
 
@@ -153,7 +158,7 @@ Smooth at the transition point $\delta$. Default $\delta = 1$.
 
 ---
 
-## Triplet Loss
+### Triplet Loss
 
 **The problem**: for metric learning (face recognition, image retrieval, search ranking), you want embeddings where similar items are close and dissimilar items are far apart. Classification losses can't express this — they only care about discrete class membership, not embedding geometry.
 
@@ -169,7 +174,7 @@ Loss is zero once the positive is close enough relative to the negative. The mar
 
 ---
 
-## Contrastive Loss (InfoNCE / SimCLR)
+### Contrastive Loss (InfoNCE / SimCLR)
 
 **The problem**: triplet loss needs curated positive/negative pairs. In self-supervised learning you want representations without labels.
 
@@ -185,7 +190,7 @@ Temperature $\tau$ controls sharpness: low $\tau$ makes comparisons harder (peak
 
 ---
 
-## KL Divergence
+### KL Divergence
 
 **The problem**: you have two probability distributions $P$ and $Q$ and want to measure how different they are — not as a distance metric, but as a measure of "extra information" needed to represent $P$ using $Q$.
 
@@ -204,7 +209,7 @@ Used in:
 
 ---
 
-## Task-to-Loss Reference
+### Task-to-Loss Reference
 
 | Task | Output activation | Loss |
 | :--- | :--- | :--- |
@@ -220,7 +225,28 @@ Used in:
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+A positive example with predicted probability $0.8$ has binary log loss $-\log 0.8 = 0.223$. The same example under MSE is $(0.8-1)^2 = 0.04$. Push the prediction to $0.99$ and log loss falls to $0.010$ while MSE falls only to $0.0001$. Log loss keeps pressuring confident errors; a prediction of $0.01$ on that positive costs $-\log 0.01 = 4.605$.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+F.binary_cross_entropy_with_logits(logits, targets)  # stable
+F.binary_cross_entropy(torch.sigmoid(logits), targets)  # unstable at extremes
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
 
 ### Q: Derive cross-entropy loss and explain its connection to KL divergence. [Medium]
 
@@ -259,3 +285,12 @@ Used in:
 - *"Anything smarter than independent BCE for correlated labels?"* → Classifier chains, or predicting a low-rank label embedding. Both usually give modest gains over well-tuned BCE, which is why independent BCE remains the default answer.
 
 **Trap:** Applying `pos_weight` and focal loss together without measuring. They both reweight toward positives and stack multiplicatively; the usual result is an over-confident model on rare classes and worse calibration than either alone.
+
+## 7. Takeaways & Connections
+
+- Loss Functions is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `05-deep-learning-core/05-loss-functions.md`.

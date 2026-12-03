@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Search Engine (Inverted Index)"
+subtopic: "lld/problems/p27_search_engine"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Search Engine (Inverted Index)
 
 > **Difficulty**: Hard  |  **Asked at**: Amazon, Google, LinkedIn
@@ -18,7 +27,7 @@ Design a simple search engine that indexes text documents, processes queries, an
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/04-advanced-niche/27-design-search-engine.md`
+   `../../../../system-design/06-lld/06-problems/04-advanced-niche/27-design-search-engine.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

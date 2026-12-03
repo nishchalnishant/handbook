@@ -1,82 +1,42 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Factory Pattern (Simple Factory & Factory Method) — creates objects without specifying the exact class to create.
->
-> **Key concepts:**
-> - The problem: business logic filled with `if/else` statements calling `new SMSNotification()`, `new EmailNotification()`. If a new type is added, you violate OCP by modifying the business logic.
-> - Simple Factory: extract the `if/else` creation logic into a single `NotificationFactory` class. The client passes a string/enum, gets back the interface (`Notification`).
-> - Factory Method (GoF): define an interface for creating an object, but let subclasses decide which class to instantiate. E.g., `Logistics` class has abstract `createTransport()`. `RoadLogistics` returns `Truck`, `SeaLogistics` returns `Ship`.
-> - Benefit: highly decoupled. The client code only depends on the `Notification` interface, not the concrete implementations.
-> - Use cases: whenever object creation logic is complex, requires conditionals based on input, or depends on configurations.
->
-> **Key takeaway:** This is the most frequently used pattern in LLD interviews. Whenever you have different types of a thing (e.g., Vehicles in a Parking Lot, Cards in a Deck, Payment Methods), use a Factory to create them.
+---
+module: "System Design / Low-Level Design"
+topic: "Factory Pattern"
+subtopic: "Simple Factory, Factory Method, and where Abstract Factory differs"
+prerequisites: ["../../02-solid-principles/02-open-closed.md"]
+difficulty: "intermediate"
+tags: ["06-lld", "design-patterns", "creational", "factory", "open-closed"]
+status: "unread"
+---
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Creational
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
 # Factory Pattern
 
-> 🔵 **Java idiom:** In Java the product is an `interface`/abstract class and the factory is often a `static` method (`static Shape create(String type)`) or a subclass overriding an abstract `createProduct()` (true Factory *Method*). **JDK equivalent:** `Calendar.getInstance()`, `NumberFormat.getInstance()`, `Collections.unmodifiableList()`, `EnumSet.of()` — all hide `new` behind a named static method. **Interview gotcha:** prefer replacing the `switch`/`if-else` type dispatch with a `Map<String, Supplier<Shape>>` registry so adding a product doesn't modify the factory (Open/Closed). Distinguish the *Simple Factory* (a static helper, not a GoF pattern) from the *Factory Method* (subclass-overridden, polymorphic).
-
-## Question
-
-You are building a notification service. Currently it only sends emails. Write the code to send an email notification. Now a requirement comes in: also support SMS. Then push notifications. Where does the creation logic go?
-
-Try writing it before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Factory Pattern]
-├── Problem It Solves
-│   ├── NotificationService if/else: add SMS = modify existing code (OCP violation)
-│   ├── Creation logic scattered across callers
-│   └── Hard to test: can't swap concrete type without changing caller
-├── Core Structure
-│   ├── Product interface: Notification with send()
-│   ├── Concrete products: EmailNotification, SMSNotification, PushNotification
-│   ├── Factory: centralizes creation logic, returns interface type
-│   └── Client: calls factory, uses product via interface only
-├── Static Factory Method
-│   ├── NotificationFactory.create(type) returns Notification
-│   ├── if/else or switch inside the factory (isolated in one place)
-│   └── Adding new type: change only the factory
-├── Factory Method Pattern (GoF)
-│   ├── Abstract creator class with abstract createTransport()
-│   ├── Logistics.planDelivery() calls this.createTransport()
-│   ├── RoadLogistics overrides createTransport() → Truck
-│   └── SeaLogistics overrides createTransport() → Ship
-├── Abstract Factory (brief)
-│   ├── Factory of factories — creates families of related objects
-│   ├── IndiaFactory: IndianPaymentGateway + IndianTaxCalculator
-│   └── One method to get the whole suite for a region
-├── When to Use
-│   ├── Creation logic is complex or needs to vary by config/type
-│   ├── Client must not know the concrete class (depend on interface)
-│   └── You anticipate adding new product types over time
-├── When NOT to Use
-│   ├── Only one concrete type exists — over-engineering
-│   └── Simple new call is readable and unlikely to change
-├── Trade-offs
-│   ├── Factory Method requires subclassing — more classes
-│   ├── Static factory: simpler but can become a large switch
-│   └── Abstract Factory: most flexible but most indirection
-└── Interview Angles
-    ├── Difference between Static Factory, Factory Method, and Abstract Factory?
-    ├── How does Factory relate to OCP?
-    └── When would you use a factory over a DI container?
+```mermaid
+classDiagram
+    class Transport {
+        <<interface>>
+        +deliver()
+    }
+    class Truck
+    class Ship
+    class Logistics {
+        <<abstract>>
+        +planDelivery()
+        #createTransport() Transport
+    }
+    class RoadLogistics
+    class SeaLogistics
+    Transport <|.. Truck
+    Transport <|.. Ship
+    Logistics <|-- RoadLogistics
+    Logistics <|-- SeaLogistics
+    RoadLogistics ..> Truck : "creates"
+    SeaLogistics ..> Ship : "creates"
+    Logistics ..> Transport : "uses"
 ```
 
-## Problem Without the Pattern
+## 1. The Problem & Intuition
 
-The first instinct is a single method with branching:
+You are building a notification service. It starts by sending email, then SMS is requested, then push. The first instinct is one method with branching on a type string:
 
 ```java
 class NotificationService {
@@ -96,19 +56,81 @@ class NotificationService {
 }
 ```
 
-**What breaks**:
-1. **OCP violation**: Every new notification type requires editing `NotificationService`. It's never closed for modification.
-2. **SRP violation**: `NotificationService` now knows *how* to construct every notification type — that's not its job.
-3. **Untestable construction**: You cannot substitute a mock `EmailNotification` without changing the `if` block.
-4. **Scattered `new` calls**: If `EmailNotification` needs a constructor argument added, you find and fix every `EmailNotification()` site.
+Four things break as this grows:
 
----
+1. **Open/Closed violation.** Every new channel edits `NotificationService`, so it is never closed for modification.
+2. **Single Responsibility violation.** The service now knows how to construct every notification type, which is not its job.
+3. **Untestable construction.** You cannot substitute a mock `EmailNotification` without changing the `if` block.
+4. **Scattered `new`.** If `EmailNotification` gains a constructor argument, you hunt down every call site.
 
-## Derive the Minimal Fix
+The constraint that fixes all four: the caller must not instantiate the concrete type. The mental model is a car rental counter. You say "I need a car"; the counter decides sedan, SUV or van based on availability. You depend on "something that drives", not on a model. In code, the caller depends on an interface (`Notification`) and delegates the `new` to one named place.
 
-The constraint: **the caller should not instantiate the concrete type directly**.
+That one place can take two shapes, and the distinction is a favourite interview probe. A **Simple Factory** is a static helper that branches on input; it is not a GoF pattern but is the most used in practice. The **Factory Method** (GoF) is a polymorphic hook: an abstract creator declares `createX()`, and subclasses decide the concrete product. A third relative, **Abstract Factory**, builds whole families of products and has its own lesson: [abstract-factory-pattern.md](abstract-factory-pattern.md).
 
-Step 1 — extract an interface so all notification types are interchangeable:
+## 2. First-Principles Mechanics
+
+### Participants
+
+- **Product**: the interface callers use (`Notification`, `Transport`).
+- **Concrete products**: `EmailNotification`, `Truck`, `Ship`, `Drone`.
+- **Creator**: holds business logic that needs a product but defers its creation. In Simple Factory this is a static class; in Factory Method it is an abstract class with `createTransport()`.
+- **Concrete creators** (Factory Method only): `RoadLogistics` returns `Truck`, `SeaLogistics` returns `Ship`.
+
+The structural insight of Factory Method is that `Logistics.planDelivery()` calls `createTransport()` on `this`. The algorithm is written once against the `Transport` interface, and the varying step (which class to build) is pushed to a subclass. That is the Template Method idea applied to creation.
+
+### Java idiom
+
+In Java the product is an `interface` or abstract class and the simple factory is usually a `static` method. The JDK uses this everywhere, hiding `new` behind a named static method: `Calendar.getInstance()`, `NumberFormat.getInstance()`, `Collections.unmodifiableList()`, `EnumSet.of()`. To stop a Simple Factory from growing into a long `switch`, replace type dispatch with a `Map<String, Supplier<Product>>` registry so adding a product registers an entry rather than editing branches.
+
+### Choosing a variant
+
+| Variant | Creation decided by | Add a new product by | OCP | Use when |
+|---|---|---|---|---|
+| Direct `new` | Caller | Editing every caller | Violated | Exactly one concrete type, unlikely to change |
+| Simple Factory (static) | `if`/`switch` in one method | Editing the factory | Violated locally | Small closed set; most interview LLD |
+| Registry factory (`Map<String, Supplier>`) | Lookup table | Registering an entry | Satisfied | Plug-in style extension |
+| Factory Method | Subclass override | Adding a new subclass | Satisfied | Creator has real logic around the product |
+| Abstract Factory | Concrete factory object | New factory class (new family) | Satisfied for families | Products must match as a set; see [abstract-factory-pattern.md](abstract-factory-pattern.md) |
+
+Factory Method creates **one** product whose concrete type a subclass picks. Abstract Factory creates a **family** of related products (Button + Checkbox) and guarantees they are consistent. A factory also versus a DI container: a container wires long-lived collaborators at startup, whereas a factory creates short-lived or runtime-chosen objects (a notification per request, a vehicle per ticket).
+
+## 3. Worked Numerical / Trace Example
+
+### Call trace: Simple Factory
+
+`NotificationService.send("SMS", "OTP 4821")`:
+
+1. `NotificationService` calls `NotificationFactory.create("SMS")`.
+2. Factory matches the `"SMS"` branch and runs `new SMSNotification()`.
+3. Factory returns it typed as `Notification`.
+4. The service calls `n.send("OTP 4821")`; dynamic dispatch runs `SMSNotification.send`.
+
+The service never names `SMSNotification`; only step 2 does.
+
+### Classes touched when adding SLACK
+
+| Design | Files edited | Files added | Risk |
+|---|---|---|---|
+| Branching inside `NotificationService` | `NotificationService` (every site that branches) | `SlackNotification` | Regression in unrelated send paths |
+| Simple Factory | `NotificationFactory` (1 branch) | `SlackNotification` | Contained to one method |
+| Registry factory | none (one `register` call at wiring) | `SlackNotification` | Lowest |
+| Factory Method | none | `SlackNotification`, `SlackCreator` | No existing class modified |
+
+### Call trace: Factory Method
+
+`new AirLogistics().planDelivery()`:
+
+1. `planDelivery()` is inherited from `Logistics`.
+2. It calls `createTransport()`; virtual dispatch lands in `AirLogistics`.
+3. `AirLogistics` returns `new Drone()` typed as `Transport`.
+4. `planDelivery()` calls `t.deliver()` and prints "Delivering by air via drone".
+
+Adding drones touched 0 existing classes and added 2 (`Drone`, `AirLogistics`). The Simple Factory equivalent edits one existing class. That one-line difference is what "Simple Factory violates OCP, Factory Method follows it" means in numbers.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+### Simple Factory
+
 ```java
 interface Notification {
     void send(String message);
@@ -121,10 +143,7 @@ class EmailNotification implements Notification {
 class SMSNotification implements Notification {
     public void send(String message) { /* ... */ }
 }
-```
 
-Step 2 — move the instantiation into a dedicated method that returns the interface:
-```java
 class NotificationFactory {
     static Notification create(String type) {
         if (type.equals("EMAIL")) {
@@ -136,10 +155,7 @@ class NotificationFactory {
         }
     }
 }
-```
 
-Step 3 — the service only calls the factory, never instantiates directly:
-```java
 class NotificationService {
     void send(String type, String message) {
         Notification n = NotificationFactory.create(type);
@@ -148,22 +164,7 @@ class NotificationService {
 }
 ```
 
-Adding `SLACK` means adding one branch in `NotificationFactory` — `NotificationService` is untouched. That's the pattern.
-
----
-
-> **Category**: Creational Pattern
-> **Purpose**: Create objects without specifying the exact class of object that will be created.
-
-> **Analogy**: A car rental counter. You say "I need a car." They decide whether to give you a sedan, SUV, or van based on availability. You don't worry about the specific car model — you just need something that drives.
-
----
-
-## 1. Simple Factory (Static Factory)
-
-Not a formal GoF pattern, but the most commonly used in practice. A static method creates objects based on input.
-
-### Example: Vehicle Factory
+A second example in the same shape:
 
 ```java
 class VehicleFactory {
@@ -181,34 +182,13 @@ class VehicleFactory {
     }
 }
 
-// Usage — caller doesn't know or care about Car/Bike/Truck constructors
+// Caller doesn't know or care about Car/Bike/Truck constructors
 Vehicle car = VehicleFactory.createVehicle("car");
 ```
 
-**Pros:**
-- Simple to implement
-- Client decoupled from concrete classes
-
-**Cons:**
-- Violates Open/Closed Principle — to add a new vehicle type, you must modify the factory
-
----
-
-## 2. Factory Method Pattern
-
-Define an interface for creating an object, but let subclasses decide which class to instantiate. Creation logic moves into subclasses.
-
-### Structure
-
-```
-Creator (abstract) → declares factory_method() as abstract
-ConcreteCreator → implements factory_method(), decides which product to create
-```
-
-### Example: Logistics System
+### Factory Method
 
 ```java
-// Product interface
 interface Transport {
     void deliver();
 }
@@ -231,38 +211,29 @@ class Drone implements Transport {
     }
 }
 
-// Creator (abstract) — core logic uses the product, but doesn't create it directly
+// Creator: core logic uses the product but doesn't create it directly
 abstract class Logistics {
     void planDelivery() {
-        Transport t = createTransport();  // Uses the factory method
+        Transport t = createTransport();  // the factory method
         t.deliver();
     }
 
-    // Factory method — subclass decides what to create
     abstract Transport createTransport();
 }
 
-// Concrete Creators — each decides which product to instantiate
 class RoadLogistics extends Logistics {
-    Transport createTransport() {
-        return new Truck();
-    }
+    Transport createTransport() { return new Truck(); }
 }
 
 class SeaLogistics extends Logistics {
-    Transport createTransport() {
-        return new Ship();
-    }
+    Transport createTransport() { return new Ship(); }
 }
 
-// Adding drone delivery = new subclass only, no changes to Logistics or existing creators
+// Adding drone delivery = new subclass only
 class AirLogistics extends Logistics {
-    Transport createTransport() {
-        return new Drone();
-    }
+    Transport createTransport() { return new Drone(); }
 }
 
-// Usage
 Logistics logistics = new RoadLogistics();
 logistics.planDelivery();  // "Delivering by land in a box"
 
@@ -270,153 +241,95 @@ logistics = new AirLogistics();
 logistics.planDelivery();  // "Delivering by air via drone"
 ```
 
-### Class Diagram
+### Registry factory (Python)
 
-```mermaid
-classDiagram
-    class Transport {
-        <<interface>>
-        +deliver()
-    }
+```python
+from typing import Callable, Dict
 
-    class Truck {
-        +deliver()
-    }
 
-    class Ship {
-        +deliver()
-    }
+class Notification:
+    def send(self, message: str) -> None:
+        raise NotImplementedError
 
-    class Logistics {
-        <<abstract>>
-        +planDelivery()
-        #createTransport()* Transport
-    }
 
-    class RoadLogistics {
-        #createTransport() Transport
-    }
+class Email(Notification):
+    def send(self, message: str) -> None:
+        print(f"email: {message}")
 
-    class SeaLogistics {
-        #createTransport() Transport
-    }
 
-    Transport <|.. Truck
-    Transport <|.. Ship
-    Logistics <|-- RoadLogistics
-    Logistics <|-- SeaLogistics
-    RoadLogistics ..> Truck : creates
-    SeaLogistics ..> Ship : creates
-    Logistics ..> Transport : uses
+class Sms(Notification):
+    def send(self, message: str) -> None:
+        print(f"sms: {message}")
+
+
+_REGISTRY: Dict[str, Callable[[], Notification]] = {}
+
+
+def register(kind: str, ctor: Callable[[], Notification]) -> None:
+    _REGISTRY[kind] = ctor
+
+
+def create(kind: str) -> Notification:
+    try:
+        return _REGISTRY[kind]()
+    except KeyError:
+        raise ValueError(f"Unknown type: {kind}")
+
+
+register("EMAIL", Email)
+register("SMS", Sms)
+create("SMS").send("OTP 4821")
 ```
 
-**Pros:**
-- Follows Open/Closed Principle — add `AirLogistics` without changing existing code
-- Single Responsibility — creation logic lives in the creator subclass
+Adding Slack is a new class plus one `register("SLACK", Slack)`; `create` never changes.
 
----
+## 5. Failure Modes, Tradeoffs & Reality
 
-## 3. Abstract Factory Pattern (Brief)
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| `new ConcreteClass()` scattered in callers | Constructor change breaks many files | Creation not centralised | Route creation through a factory |
+| Ever-growing `if/else` factory | Every new type edits one hot method | Simple Factory used past its closed set | Registry map or Factory Method (subclass per type) |
+| Factory returns concrete type | `createTruck()` returns `Truck`, callers couple to it | Return type not the interface | Return the interface or abstract type |
+| Factory for a single type | Extra classes, no variation | Over-engineering | Keep `new` until a second type appears |
+| Stringly-typed dispatch | Typo `"Sms"` fails at runtime | Free-form type argument | Use an `enum` or a typed registry key |
+| Subclass explosion | One creator subclass per trivial product | Factory Method where a parameter would do | Fall back to Simple Factory or registry |
+| Factory hides required dependencies | Products built with hidden globals | Factory reaches into static state | Pass dependencies into the factory |
 
-Produces families of related objects. See `abstract-factory-pattern.md` for full coverage.
+**What breaks first in practice:** the simple factory's `switch`. It is fine at three types and painful at thirty, and the real damage is merge conflicts and a factory that has grown a dependency on every product's collaborators. The usual correction is a registry or an enum with a constructor reference per constant, not jumping straight to a class hierarchy of creators.
 
-```java
-// Abstract Products
-interface Button {
-    void paint();
-}
+## 6. Interview Angles
 
-interface Checkbox {
-    void paint();
-}
+**[Easy] What problem does the Factory pattern solve?**
+It removes concrete-class instantiation from client code. Callers depend on an interface and ask a factory for an instance, so adding a type does not edit the caller, and construction logic lives in one place.
 
-// Abstract Factory — produces a matched family
-interface GUIFactory {
-    Button createButton();
-    Checkbox createCheckbox();
-}
+**Cross-questions to expect:** Where does the `new` go now? How does this help testing?
+**Trap:** Saying the factory "removes" the `if/else`. A Simple Factory only relocates it; the benefit is isolation, not elimination.
 
-// Concrete Factories — produce platform-specific families
-class WinFactory implements GUIFactory {
-    public Button createButton() {
-        return new WinButton();
-    }
+**[Medium] Factory Method vs Abstract Factory?**
+Factory Method creates one product and lets a subclass choose its concrete type (`Logistics.createTransport()`). Abstract Factory creates a family of related products (`GUIFactory` yielding a matching `Button` and `Checkbox`) and guarantees they belong together. Factory Method uses inheritance; Abstract Factory is usually an object passed in by composition, and often each of its methods is itself a factory method.
 
-    public Checkbox createCheckbox() {
-        return new WinCheckbox();
-    }
-}
+**Cross-questions to expect:** When would a family be wrong to mix? Can an Abstract Factory be built from Factory Methods?
+**Trap:** Calling a static `create(type)` helper "Factory Method". That is Simple Factory; Factory Method requires subclass override.
 
-class MacFactory implements GUIFactory {
-    public Button createButton() {
-        return new MacButton();
-    }
+**[Medium] How does Factory relate to OCP?**
+Simple Factory violates it at the factory: a new type means editing it. Factory Method satisfies it: a new subclass is added, nothing existing is modified. A registry-based factory also satisfies it for callers and for the factory body. See [02-open-closed.md](../../02-solid-principles/02-open-closed.md).
 
-    public Checkbox createCheckbox() {
-        return new MacCheckbox();
-    }
-}
+**Cross-questions to expect:** Is it acceptable to violate OCP once in a Simple Factory? How would you avoid reflection in a registry?
+**Trap:** Claiming Factory Method has no cost; it adds a class per product and requires the creator to be extensible.
 
-// Client — works with any factory without knowing the platform
-class Application {
-    private final Button button;
+**[Hard] Parking-lot LLD: vehicles, spot types, and payment methods all vary. Do you add a factory for each?**
+Only where the variation is real and callers would otherwise branch. A `VehicleFactory` keyed by an enum is justified because tickets are created from runtime input; a factory for a class with one implementation is noise. I would use a registry or enum-keyed `Supplier` for closed sets, and a Factory Method only when the creator carries logic (for example a `PaymentFlow` base class whose subclass picks the processor). I would also check [05-spotting-the-pattern.md](../../00-methodology/05-spotting-the-pattern.md) to confirm the signal is "different types created from input", not "different behaviours", which is Strategy.
 
-    Application(GUIFactory factory) {
-        this.button = factory.createButton();
-    }
+**Cross-questions to expect:** Factory vs DI container? Factory vs Strategy? How do you unit test the creator?
+**Trap:** Adding factories for everything to look pattern-literate. Interviewers penalise indirection with no second implementation.
 
-    void render() {
-        button.paint();
-    }
-}
-```
+## 7. Takeaways & Connections
 
----
-
-## When to Use in Interviews
-
-- When you don't know exact types of objects until runtime: "I'd use a Factory Method so subclasses decide what to instantiate."
-- When building a framework or library: "I'd expose factory methods so users can extend without modifying core classes."
-- When decoupling object creation from business logic: "The service asks the factory for a `PaymentProcessor` — it doesn't care if it gets Stripe or PayPal."
-
----
-
-## Common Violations
-
-| Violation | Symptom | Fix |
-|---|---|---|
-| `ConcreteClass()` scattered everywhere | Client code creates objects directly | Centralize in factory |
-| Factory that never stops growing | `if/else` chain for every new type | Switch to Factory Method (subclass per type) |
-| Factory returns concrete type | `create_truck()` instead of `Transport` | Return interface/abstract type |
-
----
-
-## Interview Tips
-
-**Q: "Factory Method vs Abstract Factory?"**
-- "Factory Method creates ONE product — the subclass decides which concrete type. Abstract Factory creates a FAMILY of related products — you get a whole matched set (Button + Checkbox + Dialog) from one factory."
-
-**Q: "When to use Factory?"**
-- "When you don't know the exact types beforehand, when you want to decouple creation from usage, or when providing a framework where users extend components."
-
-**Q: "How does Factory relate to OCP?"**
-- "Simple Factory violates OCP — you modify it to add new types. Factory Method follows OCP — you add a new subclass without touching existing code."
-
----
-
-## Applied In
-
-This concept is used by **9 problems** in this repo — a representative selection:
-
-**Low-Level Design**
-
-- [Design Chess](../../06-problems/02-frequent-problems/07-design-chess.md)
-- [Design Snake and Ladder](../../06-problems/02-frequent-problems/08-design-snake-and-ladder.md)
-- [Design a Hotel Management System](../../06-problems/02-frequent-problems/11-design-hotel-management.md)
-- [Design Locker Service](../../06-problems/02-frequent-problems/15-design-locker-service.md)
-- [Design Notification System](../../06-problems/02-frequent-problems/16-design-notification-system.md)
-- [Design a Library Management System](../../06-problems/03-domain-specific/20-design-library-management.md)
-- [Design a Ride Sharing System](../../06-problems/03-domain-specific/22-design-ride-sharing.md)
-- [Design Minesweeper](../../06-problems/04-advanced-niche/25-design-minesweeper.md)
-- …and 1 more
-
+- Isolate `new` behind a named place so callers depend on an interface and new types do not edit them.
+- Simple Factory is pragmatic but violates OCP locally; Factory Method satisfies OCP via subclassing; registries give OCP without a hierarchy.
+- Factory Method = one product, subclass chooses; Abstract Factory = matched family, see [abstract-factory-pattern.md](abstract-factory-pattern.md).
+- Do not add a factory for a single implementation.
+- Sibling creational patterns: [builder-pattern.md](builder-pattern.md) (many optional fields), [prototype-pattern.md](prototype-pattern.md) (clone costly objects), [singleton.md](singleton.md) (one instance).
+- Principle backing: [02-open-closed.md](../../02-solid-principles/02-open-closed.md), [05-dependency-inversion.md](../../02-solid-principles/05-dependency-inversion.md).
+- Recognition and framing: [05-spotting-the-pattern.md](../../00-methodology/05-spotting-the-pattern.md), [02-lld-template.md](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Applied in: [Design Chess](../../06-problems/02-frequent-problems/07-design-chess.md), [Snake and Ladder](../../06-problems/02-frequent-problems/08-design-snake-and-ladder.md), [Hotel Management](../../06-problems/02-frequent-problems/11-design-hotel-management.md), [Locker Service](../../06-problems/02-frequent-problems/15-design-locker-service.md), [Notification System](../../06-problems/02-frequent-problems/16-design-notification-system.md), [Library Management](../../06-problems/03-domain-specific/20-design-library-management.md), [Ride Sharing](../../06-problems/03-domain-specific/22-design-ride-sharing.md), [Minesweeper](../../06-problems/04-advanced-niche/25-design-minesweeper.md).

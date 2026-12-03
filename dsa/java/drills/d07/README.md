@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Drill 07 — Exceptions"
+subtopic: "drills/d07"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Drill 07 — Exceptions
 
 Python: everything is unchecked. You catch what you remember to catch.

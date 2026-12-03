@@ -1,3 +1,12 @@
+---
+module: "Practical"
+topic: "03 tradeoffs cheatsheet"
+subtopic: "Reference notes"
+difficulty: "intermediate"
+tags: [ml]
+status: "unread"
+---
+
 # Tradeoff Cheatsheet — rehearse these OUT LOUD, with a recommendation
 
 The brief literally says "make and justify tradeoffs." Never answer "it depends" and

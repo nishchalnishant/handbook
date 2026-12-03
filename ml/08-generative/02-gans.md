@@ -5,11 +5,15 @@ subtopic: Adversarial Training
 status: unread
 tags: [generative, gan, wgan, adversarial-training, interview-framing]
 prerequisites: [probability, neural-networks, optimization]
+difficulty: "intermediate"
 ---
+
 # Generative Adversarial Networks
 
-### What the interviewer is actually testing
-Whether you understand adversarial training dynamics — specifically the instabilities and why they are structurally hard to fix. The competency: framing the min-max game, diagnosing each failure mode, and articulating why diffusion models overcame GAN limitations.
+## 1. The Problem & Intuition
+The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
+
+## 2. First-Principles Mechanics
 
 ### The reasoning structure
 
@@ -19,6 +23,8 @@ The minimax game:
 $$\min_G \max_D \mathbb{E}_{x \sim p_\text{data}}[\log D(x)] + \mathbb{E}_{z \sim p_z}[\log(1 - D(G(z)))]$$
 
 At Nash equilibrium: $D(x) = 0.5$ everywhere — discriminator cannot distinguish real from generated. Getting there reliably is the unsolved problem.
+
+## 3. Worked Numerical / Trace Example
 
 ### The pattern in action
 
@@ -35,6 +41,21 @@ $$\mathcal{L}_\text{WGAN} = \mathbb{E}_{x \sim p_\text{data}}[D(x)] - \mathbb{E}
 
 The critic must be 1-Lipschitz (enforced via gradient penalty: $\mathbb{E}[(\|\nabla_{\hat{x}} D(\hat{x})\|_2 - 1)^2]$). This provides meaningful gradients even when the generator and data distributions don't overlap at all — solving the vanishing gradient problem structurally.
 
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import math
+
+def generator_objective(d_fake: float) -> float:
+    """Non-saturating generator loss: maximize log D(G(z))."""
+    d = min(max(d_fake, 1e-8), 1 - 1e-8)
+    return -math.log(d)
+
+print(round(generator_objective(0.2), 4))
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
 ### Common traps
 
 **Trap: not knowing why GANs lost to diffusion models.**
@@ -42,7 +63,12 @@ The adversarial training instabilities — mode collapse, vanishing gradients, o
 
 ---
 
-## Interview Angles
+## 6. Interview Angles
+
+### What the interviewer is actually testing
+
+Whether you understand adversarial training dynamics — specifically the instabilities and why they are structurally hard to fix. The competency: framing the min-max game, diagnosing each failure mode, and articulating why diffusion models overcame GAN limitations.
+
 
 ### Q: Why does a GAN need two networks when a VAE needs one? [Easy]
 
@@ -90,7 +116,9 @@ synthesis, which is not every problem. The interviewer picked the latency constr
 
 ---
 
-## Connections
+## 7. Takeaways & Connections
+
+### Connections
 
 - [03-diffusion.md](03-diffusion.md) — what replaced GANs for most image synthesis, and why
 - [01-autoencoders.md](01-autoencoders.md) — the likelihood-based alternative to adversarial training

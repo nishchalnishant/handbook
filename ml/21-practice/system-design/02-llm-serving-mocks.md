@@ -52,7 +52,7 @@ Then:
 **Listening for:** the isolation mechanisms — separate replica pools, per-tenant KV
 budgets, admission control on estimated KV footprint, priority scheduling with
 preemption, and request-length routing. See
-[20-ai-infrastructure/06-multi-tenancy-and-isolation.md](../../20-ai-infrastructure/06-multi-tenancy-and-isolation.md).
+[20-ai-infrastructure/06-multi-tenancy-and-isolation.md](../../20-ai-infrastructure/README.md).
 
 The defense question is the real test: physical pool separation buys hard isolation and
 costs utilization. The strong answer states that tradeoff explicitly and proposes

@@ -1,4 +1,15 @@
+---
+module: "solutions"
+topic: "DSA Problems Collection"
+subtopic: "readme"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # DSA Problems Collection
+
+> **Handbook Navigation:** Return to the [DSA Handbook Home](../README.md) for structured 7-section tutorials and study tracks.
 
 Welcome to the Data Structures and Algorithms (DSA) Problems Collection! This repository is a comprehensive guide to mastering DSA concepts through well-structured problem sets and code implementations.
 

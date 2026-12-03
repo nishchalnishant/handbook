@@ -4,12 +4,16 @@ topic: Imbalanced Data
 subtopic: ""
 status: unread
 tags: [classicalml, ml, imbalanced-data]
+difficulty: "intermediate"
 ---
+
 # Imbalanced Data
 
+## 1. The Problem & Intuition
+
 ---
 
-## The Problem
+### The Problem
 
 **The problem**: You train a classifier on a fraud dataset: 99% of transactions are legitimate, 1% are fraud. The model learns to predict "not fraud" for everything. It achieves 99% accuracy. It catches zero fraud cases. The loss function was minimized, but the model is completely useless.
 
@@ -21,7 +25,9 @@ This is not just an evaluation problem — it is a training problem. The model's
 
 ---
 
-## Evaluation: Metrics That Don't Lie
+## 2. First-Principles Mechanics
+
+### Evaluation: Metrics That Don't Lie
 
 **The problem**: Accuracy is useless here. You need metrics that measure performance on the rare class, indifferent to how many majority examples you happened to classify correctly.
 
@@ -43,10 +49,9 @@ Precision and recall are in tension — you can raise recall by predicting posit
 
 $$F_\beta = (1 + \beta^2) \cdot \frac{P \cdot R}{\beta^2 \cdot P + R}$$
 
-```python
-from sklearn.metrics import fbeta_score
-score = fbeta_score(y_true, y_pred, beta=2)   # recall weighted twice as much as precision
-```
+
+The runnable pattern is in section 4.
+
 
 ### PR AUC vs ROC AUC
 
@@ -78,7 +83,7 @@ Ranges from -1 (perfect inverse) to 0 (random) to +1 (perfect). Robust to class 
 
 ---
 
-## Resampling
+### Resampling
 
 **The problem**: The loss function is dominated by majority class examples. One solution: change the training distribution so the minority class appears more often (or the majority appears less).
 
@@ -183,7 +188,7 @@ SMOTEENN is more aggressive — ENN removes any sample whose class label disagre
 
 ---
 
-## Cost-Sensitive Learning
+### Cost-Sensitive Learning
 
 **The problem**: Resampling modifies the data — it creates synthetic samples or discards real ones. This can introduce artifacts. An alternative: keep the data as-is, but tell the loss function that misclassifying a minority-class sample costs more.
 
@@ -237,7 +242,7 @@ clf = xgb.XGBClassifier(scale_pos_weight=ratio, eval_metric='aucpr')
 
 ---
 
-## Threshold Moving
+### Threshold Moving
 
 **The problem**: The default decision threshold of 0.5 was calibrated for balanced data — it reflects the prior assumption that positives and negatives are equally likely. With a 99/1 split, the model's prior for the positive class is 1%, so predicted probabilities for positive cases are naturally low. Applying a 0.5 threshold misses most of them.
 
@@ -278,7 +283,7 @@ best_threshold_cost = thresholds[np.argmin(costs)]
 
 ---
 
-## Ensemble Methods for Imbalance
+### Ensemble Methods for Imbalance
 
 **The problem**: You want to handle imbalance at the ensemble level — each base learner sees a balanced view of the data — without modifying the overall training distribution or adding synthetic samples.
 
@@ -308,7 +313,7 @@ ee.fit(X_train, y_train)
 
 ---
 
-## Focal Loss
+### Focal Loss
 
 **The problem**: In dense object detection (RetinaNet), the ratio of background to foreground is 1000:1. Standard cross-entropy is overwhelmed by easy background examples — the model converges to predicting background everywhere because that alone minimizes total loss. Class weighting helps but doesn't fully solve it: easy examples, even when weighted, still dominate the loss in aggregate.
 
@@ -348,7 +353,7 @@ criterion = FocalLoss(alpha=0.25, gamma=2.0)
 
 ---
 
-## Label Smoothing
+### Label Smoothing
 
 **The problem**: On imbalanced problems, the model learns to output very high confidence on majority class examples — not because they are genuinely certain, but because cross-entropy loss rewards pushing the majority class probability toward 1.0. This overconfidence means the model's threshold for the minority class must be set extremely low, and probability outputs are poorly calibrated.
 
@@ -374,7 +379,6 @@ class LabelSmoothingLoss(nn.Module):
 
 ---
 
-## Practical Guidelines
 
 ### Choosing an Approach
 
@@ -433,3 +437,58 @@ X_train, X_test, y_train, y_test = train_test_split(
 ```
 
 For active-recall drilling on these terms, see [classical-ml-flashcards.md](../03-classical-ml/_flashcards.md).
+
+## 3. Worked Numerical / Trace Example
+
+A set of 1,000 rows and 50 features with 5 truly useful columns. Mutual information keeps those 5. A wrapper that tries all pairs would score $\binom{50}{2} = 1225$ models. At 2 seconds per cross-validated fit that is about 40 minutes, which is why the filter runs first.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+from sklearn.metrics import fbeta_score
+score = fbeta_score(y_true, y_pred, beta=2)   # recall weighted twice as much as precision
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### [Easy] What problem does Imbalanced Data exist to solve?
+
+State the failure of the naive approach in one sentence, then the invariant this method restores.
+
+**Cross-questions to expect:** What would you measure to show the failure is gone?
+
+**Trap:** Defining the method by its library name and skipping the failure it removes.
+
+### [Medium] Where does this break on data you would actually ship?
+
+Name one assumption (independence, stationarity, overlap, calibration, or capacity) and the production symptom when it fails.
+
+**Cross-questions to expect:** How would you detect that failure within a day of deploy?
+
+**Trap:** Listing algorithms with no decision rule for when you would refuse this one.
+
+### [Hard] What would you change first if the metric and the user outcome disagree?
+
+Separate ranking quality, probability quality, and the product decision. Change the decision or the data before you change the model class.
+
+**Cross-questions to expect:** Which plot or table would you bring to that argument?
+
+**Trap:** Proposing a larger model when the label or the split is the defect.
+
+## 7. Takeaways & Connections
+
+- Imbalanced Data is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `02-data/06-imbalanced-data.md`.

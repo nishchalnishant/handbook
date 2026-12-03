@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "library", "state-pattern", "observer", "strategy"]
+status: "unread"
+---
+
+# Design a Library Management System
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** The biggest mistake candidates make is conflating `Book` and `BookItem`. A library has one `Book` record for "The Hobbit", but might own five physical `BookItem` copies. You checkout a `BookItem`, not a `Book`.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, library, state-pattern, observer, strategy]
----
-# Design a Library Management System
 
 > **Difficulty**: Medium  
 > **Asked at**: Amazon, TCS  

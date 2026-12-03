@@ -1,154 +1,195 @@
-> [!NOTE]
-> ** 5-Minute Summary**
->
-> **What this covers:** How databases search through billions of rows of data instantly.
->
-> **Key topics:**
-> - **The Problem:** If you ask a database for "User #450", and it has to check every single row one by one (A Full Table Scan), it will take 10 minutes.
-> - **B-Tree Index (The Phonebook):** The standard database index. It sorts data into a massive tree. Perfect for searching ranges ("Find all users between ages 20 and 30").
-> - **Hash Index (The Coat Check):** A math trick that jumps instantly to the exact location. Blazing fast, but completely useless for searching ranges.
-> - **Inverted Index (The Book Glossary):** How Google and Elasticsearch work. Instead of mapping "Document -> Words", it maps "Word -> Documents".
->
-> **Key takeaway:** Indexes make reading data 100x faster, but they make writing data slightly slower (because you have to update the index every time you add data). You must choose the right type of index for your specific search queries.
-
 ---
-module: 04-advanced-topics
-status: unread
-tags: [04-advanced-topics, system-design, databases, internals]
----
-# Index Structures - System Design Guide
-
-> This guide explains how database indexes work using simple analogies.
-
+module: "System Design / Advanced Topics"
+topic: "Index Structures"
+subtopic: "B-tree, hash, LSM-tree, inverted index, composite and covering indexes, planner selectivity"
+prerequisites: ["../../01-foundations/03-database-foundations/01-databases.md", "../../03-scaling/02-database-internals.md"]
+difficulty: "intermediate"
+tags: ["indexes", "b-tree", "lsm-tree", "inverted-index", "databases", "internals"]
+status: "unread"
 ---
 
-## Why Should I Care?
+# Index Structures
 
-Imagine a library with 1 million books, just thrown randomly into a giant pile in the center of the room.
-If someone asks you, "Do you have the book *Harry Potter*?", you have to pick up every single book, one by one, until you find it. If it's the very last book in the pile, it will take you 3 years to answer the question.
-In a database, this is called a **Full Table Scan**. It is the enemy of performance.
+```mermaid
+flowchart TD
+    Q["Query shape"] --> E{"Exact match only?"}
+    E -->|"yes"| H["Hash index (O(1) lookup)"]
+    E -->|"no"| R{"Range / ORDER BY?"}
+    R -->|"yes, read-heavy"| B["B-tree (in-place pages)"]
+    R -->|"yes, write-heavy"| L["LSM-tree (memtable + SSTables)"]
+    R -->|"text / arrays / JSON"| I["Inverted index (term to postings)"]
+```
 
-To fix this, you build an **Index**.
-You buy a Rolodex (A tiny box of alphabetized cards). On the 'H' card, you write: *"Harry Potter is located on Shelf 4, Row 2."*
-Now, when someone asks for the book, you look at the tiny Rolodex (takes 2 seconds), and walk directly to Shelf 4.
+## 1. The Problem & Intuition
 
-This is what a Database Index does. It trades a tiny amount of storage space (the Rolodex) for a massive increase in read speed.
+A table of one billion rows with no index answers `WHERE id = 450` by reading every row. At 100 bytes per row that is 100 GB; even at 1 GB/s of sequential disk bandwidth the **full table scan** takes about 100 seconds for a query that should take a millisecond. An index trades extra storage and slower writes for the ability to jump straight to the answer, like a library catalogue that says "Harry Potter, shelf 4, row 2" instead of making you walk every shelf.
 
----
+The catch is that no single index structure serves every query shape. Exact-match lookups, range scans, sorted output, full-text search, and write-heavy ingest each pull the design in a different direction, so the senior question is never "do we have an index?" but "which structure matches this access pattern, and what does it cost on the write path?"
 
-## 1. The B-Tree Index (The Phonebook)
+## 2. First-Principles Mechanics
 
-This is the default index used by 99% of relational databases (PostgreSQL, MySQL).
+### B-tree: sorted pages with high fan-out
 
-> ** Analogy:** A Phonebook. Everything is sorted alphabetically or numerically.
+A B-tree (strictly a B+tree in PostgreSQL and InnoDB) stores keys sorted in fixed-size pages, typically 8 KB (PostgreSQL) or 16 KB (InnoDB). Internal pages hold separator keys plus child pointers; leaf pages hold the keys and either the row (clustered, InnoDB) or a pointer to the row (heap, PostgreSQL), and are linked left-to-right. Because a page holds hundreds of entries, fan-out is huge and the tree is shallow, so one lookup is a handful of page reads. Range queries work because the leaf level is sorted: find the lower bound, then follow leaf links until the upper bound. The cost is on writes: an insert must land in the right leaf, and a full leaf splits, which can cascade upward. These are **in-place random writes**, and every secondary index on the table repeats the work.
 
-- **How it works:** The database creates a tree structure. To find the number 45, it starts at the top: "Is 45 greater or less than 50? Less. Go left. Is 45 greater or less than 25? Greater. Go right." In a database with 1 Billion rows, it only takes 4 "jumps" down the tree to find any number!
-- **The Superpower:** It is amazing at **Range Queries**. If a user asks, "Find all products priced between $10 and $20", the B-Tree just finds the $10 mark, and reads everything next to it until it hits $20.
-- **The Downside:** Writing new data is slightly slow, because the database has to physically shift data around to keep the tree perfectly balanced.
+### Hash index
 
-## 2. The Hash Index (The Coat Check)
+A hash function maps the key to a bucket, giving O(1) expected exact-match lookup. Adjacent keys land in unrelated buckets, so a hash index cannot serve range scans, prefix matches, or `ORDER BY`. Redis and in-memory hash tables are the typical home; PostgreSQL supports hash indexes but they are rarely preferred over a B-tree.
 
-This is used heavily by in-memory caches like Redis.
+### LSM-tree: turn random writes into sequential ones
 
-> ** Analogy:** A Coat Check at a fancy restaurant. You hand the clerk your coat, and they hand you ticket #42. When you come back, you hand them #42, and they turn around and instantly grab the coat sitting on hook #42. They don't have to search alphabetically.
+An LSM-tree (Cassandra, RocksDB, LevelDB) appends each write to a write-ahead log and an in-memory sorted **memtable**. When the memtable fills it is flushed as an immutable sorted **SSTable**. Background **compaction** merges SSTables, discards overwritten values and tombstones, and bounds read cost. A read checks the memtable and then candidate SSTables; **Bloom filters** let it skip files that definitely do not contain the key ([Bloom filter](../../02-building-blocks/02-performance/04-bloom-filter.md)).
 
-- **How it works:** The database runs the search key (e.g., "John") through a math formula (A Hash Function). The math formula spits out an exact memory address (e.g., `Memory Slot 105`). The database jumps instantly to Slot 105.
-- **The Superpower:** It is `O(1)` speed. It is the fastest possible way to look up a single, exact piece of data.
-- **The Downside:** It is completely useless for Range Queries. If you ask a Hash Index for "All users between ages 20 and 30", it will crash, because age 20 and age 21 are stored in completely random, unrelated memory slots!
-
-## 3. The Inverted Index (The Google Search)
-
-This is how Search Engines (Elasticsearch, Lucene) work.
-
-> ** Analogy:** The Glossary at the back of a textbook.
-
-If you want to find every page in a textbook that mentions the word "Photosynthesis", you don't read the whole book. You go to the back of the book, find the word "Photosynthesis", and it says: *"Pages 12, 45, 99"*.
-
-- **How it works:** Normal databases map a Document ID to its contents (e.g., `Doc 1: "The quick brown fox"`). An Inverted Index flips this upside down. It maps individual words to Document IDs.
-  - `The -> [Doc 1]`
-  - `quick -> [Doc 1, Doc 4]`
-  - `fox -> [Doc 1, Doc 2, Doc 9]`
-- **The Superpower:** Full-text search. If a user types "quick fox" into a search bar, Elasticsearch just looks up the two words in the index, finds the intersection (Doc 1), and returns it instantly.
-
----
-
-## Interview Questions to Practice
-
-1. **"What is the difference between a B-Tree Index and a Hash Index?"**
-   *Answer:* A B-Tree stores data in a sorted, balanced tree, which makes it perfect for range queries (e.g., `price > 10 AND price < 50`) and sorting (`ORDER BY`). A Hash index maps keys to exact locations using a hash function; it is extremely fast for exact-match lookups (`WHERE id = 5`), but cannot be used for range queries or sorting.
-2. **"Why shouldn't you just put an index on every single column in your database table?"**
-   *Answer:* Because every time you `INSERT`, `UPDATE`, or `DELETE` a row, the database must also update every single index associated with that table. Having too many indexes will severely degrade write performance and consume a massive amount of disk space and RAM.
-3. **"How does Elasticsearch perform full-text search so quickly?"**
-   *Answer:* By using an Inverted Index. Instead of scanning documents for a word, it tokenizes the text upon ingestion and creates a mapping from every unique word to a list of Document IDs that contain that word. Searching is as fast as a single index lookup and an array intersection.
-
----
-
-# 🎯 SDE-3 Deep Dive
-
-B-Tree / Hash / Inverted is the taxonomy. Seniors get asked about **composite-index ordering and the leftmost-prefix rule, covering/index-only scans, when the planner *ignores* an index (selectivity), the LSM-vs-B-tree write trade, and the specialized indexes (GIN/GiST/partial) that solve real problems.**
-
-## Composite indexes and the leftmost-prefix rule
-
-An index on `(a, b, c)` is a *single* sorted structure keyed by `a`, then `b`, then `c`. This dictates what it can serve:
-
-- It can satisfy `WHERE a=?`, `WHERE a=? AND b=?`, `WHERE a=? AND b=? AND c=?`, and range on the *last* used column.
-- It **cannot** satisfy `WHERE b=?` alone — you skipped the leftmost column, so the index is unusable (like searching a phonebook by first name). This is the **leftmost-prefix rule** and the single most common "why isn't my index used?" bug.
-- **Column order matters:** put equality predicates before range predicates. `(status, created_at)` serves `status='X' AND created_at > T`; `(created_at, status)` does not efficiently.
-
-## Covering / index-only scans
-
-If an index contains *every column the query needs* (via the key columns or an `INCLUDE` clause), the DB answers **from the index alone** — no heap/clustered-index trip. This eliminates the MySQL "double lookup" ([`07-mysql-internals.md`](07-mysql-internals.md)) and Postgres's heap visibility check (when the page is all-visible). Deliberately designing a **covering index** for a hot query is a core senior optimization.
-
-## When the planner ignores your index — selectivity & cardinality
-
-An index isn't free to use; the planner weighs it against a scan:
-
-- **Low selectivity kills it.** An index on a boolean or `gender` column (few distinct values) returns a huge fraction of rows; the planner correctly chooses a **sequential scan** because random index I/O per row is slower than a bulk sequential read. Index columns with **high cardinality**.
-- **Stale statistics** cause bad plans — the planner estimates row counts from `ANALYZE`/histogram stats; if they're stale it mis-picks. `ANALYZE` after big data changes.
-- Functions on the indexed column (`WHERE lower(email)=...`) defeat a plain index — you need an **expression/functional index** on `lower(email)`.
-
-## LSM-tree vs B-tree — the write-path trade
-
-The deepest index question is the storage-engine trade (ties to [`02-database-internals`](../../03-scaling/02-database-internals.md)):
-
-| | **B-Tree** (Postgres, InnoDB) | **LSM-Tree** (Cassandra, RocksDB, LevelDB) |
+| | B-tree (PostgreSQL, InnoDB) | LSM-tree (Cassandra, RocksDB) |
 |---|---|---|
-| Writes | In-place update → random I/O | Append to memtable → sequential flush |
-| Write amplification | Lower per write, but random | Higher (compaction rewrites) but sequential |
-| Reads | One tree traversal | May check memtable + several SSTables (Bloom filters mitigate) |
-| Best for | Read-heavy, range-heavy, OLTP | Write-heavy ingest |
+| Write path | Find leaf, modify page in place (random I/O), WAL for durability | Append to WAL and memtable, flush sequentially |
+| Write amplification | Page rewrites plus splits | Compaction rewrites data several times, but sequentially |
+| Read path | One root-to-leaf traversal | Memtable plus several SSTables, Bloom filters mitigate |
+| Space | Fragmentation after splits | Temporary space amplification during compaction |
+| Best for | Read-heavy, range-heavy OLTP | Write-heavy ingest, time-series |
 
-The one-liner: **B-trees optimize reads with in-place random writes; LSM-trees optimize writes by turning them sequential, paying it back at read/compaction time.**
+The one-liner: B-trees optimise reads with in-place random writes; LSM-trees optimise writes by making them sequential and pay the bill at read and compaction time.
 
-## Specialized indexes worth naming
+### Inverted index
 
-- **Partial index** — index only rows matching a predicate (`WHERE status='active'`); tiny index for a hot subset.
-- **GIN** — inverted index for composite values (arrays, JSONB, full-text `tsvector`) — the Postgres cousin of Elasticsearch's inverted index.
-- **GiST / SP-GiST** — geospatial / range / nearest-neighbor (R-tree-like).
-- **Bitmap index scan** — the planner combines several medium-selectivity indexes by bitmapping matching rows, then fetching once in physical order.
+A normal index maps document to contents; an inverted index maps **term to postings list**. Real postings store `(docID, term frequency, positions)`, are delta-encoded and compressed, and carry skip pointers so intersecting `quick` and `fox` does not walk every entry. Ranking uses TF-IDF or BM25 over term and document frequencies; positions enable phrase queries. Elasticsearch/Lucene are built on this ([Elasticsearch internals](09-elasticsearch-internals.md)); PostgreSQL's **GIN** index is the same idea for arrays, JSONB and `tsvector`.
 
-## Inverted index internals (beyond "word → docs")
+### Composite, covering, partial and specialised indexes
 
-Real inverted indexes carry more than a doc list: **postings lists** store `(docID, term-frequency, positions)`, are **delta-encoded + compressed** and carry **skip pointers** for fast intersection; ranking uses **TF-IDF / BM25** over term/document frequencies; positions enable **phrase queries**. See [`09-elasticsearch-internals.md`](09-elasticsearch-internals.md).
+An index on `(a, b, c)` is one structure sorted by `a`, then `b`, then `c`. It serves `a=?`, `a=? AND b=?`, and a range on the last used column, but not `b=?` alone (the **leftmost-prefix rule**). Put equality columns before the range column: `(status, created_at)` serves `status='X' AND created_at > T`; the reverse order does not. If the index holds every column the query needs (key columns or `INCLUDE`), the database answers from the index alone, a **covering / index-only scan**, avoiding the heap trip (and InnoDB's double lookup, see [MySQL internals](07-mysql-internals.md)). Other tools: **partial indexes** (`WHERE status='active'`), **expression indexes** (`lower(email)`), **GiST/SP-GiST** for geospatial and nearest-neighbour, and **bitmap scans** that combine several medium-selectivity indexes.
 
-## Interview probes you should survive
+### When the planner ignores your index
 
-- *"You have an index on `(a,b)` but the query filters only on `b` — is it used?"* → No: leftmost-prefix rule. The index is sorted by `a` first, so `b`-only lookups can't use it. Reorder or add an index leading with `b`.
-- *"You added an index but the query got no faster — why?"* → Low selectivity (planner prefers a seq scan), stale stats, a function wrapping the column, or the query needs columns not in the index (heap trips). Check `EXPLAIN`.
-- *"Why is Cassandra fast at writes but can need multiple reads per lookup?"* → LSM-tree: writes append to a memtable (sequential); a read may probe the memtable plus several SSTables, mitigated by Bloom filters and compaction.
-- *"How would you make this hot query avoid touching the table?"* → Covering index: include every selected column so it's an index-only scan.
-- *"How does full-text ranking actually order results?"* → Postings lists with term frequencies feed TF-IDF/BM25 scoring; positions enable phrase matching.
+The planner compares estimated cost, and random index I/O is more expensive per page than sequential scanning (PostgreSQL's default `random_page_cost` is 4.0 against `seq_page_cost` 1.0). A low-selectivity predicate, stale statistics (`ANALYZE` not run after a bulk change), or a function wrapping the column (`WHERE lower(email)=...` against a plain index) each lead to a sequential scan.
 
----
+## 3. Worked Numerical / Trace Example
 
-## Applied In
+### Tree height for one billion rows
 
-This concept is used by **4 problems** in this repo:
+Assume an 8 KB page and 16-byte index entries (8-byte key, 8-byte pointer), giving roughly 500 entries per page after overhead and fill factor.
 
-**High-Level Design**
+```text
+Level 1 (root)     :                1 page   ->            500 children
+Level 2            :              500 pages ->        250,000 children
+Level 3            :          250,000 pages ->    125,000,000 children
+Level 4 (leaves)   :      125,000,000 pages ->  62.5 billion entries >= 1 billion
+Height needed      : 4 levels (500^3 = 125M < 1B <= 500^4)
+```
 
-- [Design Autocomplete / Typeahead Search](../../05-hld-problems/01-easy/autocomplete.md)
-- [Design Typeahead Search (Google Search Bar)](../../05-hld-problems/02-medium/typeahead-search.md)
-- [Design a RAG System (Retrieval-Augmented Generation)](../../05-hld-problems/03-hard/rag-system.md)
-- [Design a Web Search Engine (Google)](../../05-hld-problems/03-hard/search-system.md)
+A lookup reads 4 pages. The root and level 2 (501 pages, about 4 MB) are always cached, so a real lookup is one or two disk reads, roughly 0.1 to 0.2 ms on SSD, against about 100 s for the full scan.
 
+Leaf storage: 1 billion entries at about 500 per leaf is 2 million leaf pages, about 16 GB. That is the "tiny amount of space" an index costs, and it is why you cannot index every column.
+
+### Why the planner picks a sequential scan
+
+Table of 10 million rows, 100 bytes each, about 81 rows per 8 KB page, so about 123,000 heap pages. Query matches 1% of rows (100,000 rows) scattered across the table.
+
+```text
+Index scan : up to 100,000 random heap page reads x 4.0 = 400,000 cost units
+Seq scan   : 123,000 sequential page reads x 1.0         = 123,000 cost units
+```
+
+The sequential scan wins even at 1% selectivity when matches are scattered. That is why indexing `gender` or a boolean is useless, and why a high-cardinality column or a partial index is the right tool.
+
+### Leftmost-prefix trace
+
+Index `(country, city, created_at)`:
+
+| Query predicate | Uses index? | Why |
+|---|---|---|
+| `country='IN'` | Yes | Leftmost prefix |
+| `country='IN' AND city='Pune'` | Yes | Two-column prefix |
+| `country='IN' AND created_at > T` | Partially | Seeks on `country`; `created_at` is filtered, not seeked, because `city` is skipped |
+| `city='Pune'` | No | Leftmost column skipped |
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```sql
+-- Composite index: equality column first, range column last
+CREATE INDEX idx_orders_status_created ON orders (status, created_at);
+
+-- Covering index: the query is answered without touching the heap
+CREATE INDEX idx_orders_cover ON orders (customer_id) INCLUDE (total, status);
+
+-- Partial index: tiny index over the hot subset
+CREATE INDEX idx_orders_active ON orders (created_at) WHERE status = 'active';
+
+-- Expression index so lower(email) lookups can use an index
+CREATE INDEX idx_users_email_lower ON users (lower(email));
+
+-- GIN index for JSONB containment / full-text
+CREATE INDEX idx_docs_tags ON docs USING GIN (tags_jsonb);
+
+-- Verify: look for Index Only Scan vs Seq Scan, and row estimate vs actual
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT total, status FROM orders WHERE customer_id = 42;
+```
+
+A minimal inverted index with intersection shows the term-to-postings idea:
+
+```python
+from collections import defaultdict
+
+def build(docs):
+    index = defaultdict(list)
+    for doc_id, text in docs.items():
+        for term in set(text.lower().split()):
+            index[term].append(doc_id)
+    for postings in index.values():
+        postings.sort()
+    return index
+
+def search(index, query):
+    lists = [set(index.get(t, [])) for t in query.lower().split()]
+    return sorted(set.intersection(*lists)) if lists else []
+
+docs = {1: "the quick brown fox", 2: "fox in the box", 4: "quick quick"}
+print(search(build(docs), "quick fox"))  # [1]
+```
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Index never used | Query still scans the whole table | Leftmost column skipped, function on column, or low selectivity | Reorder the index, add an expression index, check `EXPLAIN` |
+| Bad plan after bulk load | Sudden slowdown, wrong row estimates | Stale planner statistics | Run `ANALYZE` after large data changes |
+| Slow writes | INSERT/UPDATE latency grows with each added index | Every index is updated on every write | Drop unused indexes, use partial indexes |
+| Double lookup | Index hit but still heap I/O | Query needs columns not in the index | Add `INCLUDE` columns for the hot query |
+| Read latency creeping up on LSM store | More SSTables probed per read | Compaction behind or wrong strategy | Tune compaction, rely on Bloom filters, add capacity |
+| Huge index footprint | Index larger than the table, RAM no longer holds hot pages | Indexing every column | Index only for real query shapes |
+
+What breaks first in practice is write throughput: every added index multiplies the write cost and the hot index pages must fit in RAM. The second failure is a "missing" index that exists but is silently skipped by the planner, so always confirm with `EXPLAIN` rather than assuming.
+
+## 6. Interview Angles
+
+**[Easy] What is the difference between a B-tree index and a hash index?**
+A B-tree stores sorted keys in a balanced, shallow tree, so it serves equality, range queries and `ORDER BY`. A hash index maps the key to a bucket, giving O(1) exact-match lookups but no ordering, so no ranges.
+**Cross-questions to expect:** Why is B-tree height only about 4 for a billion rows? Can a hash index serve `LIKE 'abc%'`?
+**Trap:** Saying hash is "always faster", when a B-tree lookup with cached upper levels is already one or two I/Os and also covers ranges.
+
+**[Medium] You have an index on `(a, b)` and the query filters only on `b`. Is the index used? Why might a new index not speed a query up?**
+Normally no: the index is sorted by `a` first, so `b`-only lookups cannot seek (leftmost-prefix rule). Reorder the index or add one leading with `b`. A new index may not help because of low selectivity (the planner prefers a sequential scan), stale statistics, a function wrapping the column, or because the query needs columns outside the index so it still pays heap trips.
+**Cross-questions to expect:** How do you design an index for `status = ? AND created_at > ?`? What is a covering index?
+**Trap:** Putting the range column first in a composite index.
+
+**[Hard] Why is Cassandra fast at writes yet may need several reads per lookup, and how does that compare to PostgreSQL?**
+Cassandra is an LSM-tree: writes append to the commit log and memtable (sequential I/O, no read-before-write), flushed to immutable SSTables. A read may check the memtable and several SSTables, merged by timestamp; Bloom filters and compaction bound the cost. PostgreSQL's B-tree modifies pages in place (random I/O, and MVCC adds tuple and index writes) but reads are a single traversal.
+**Cross-questions to expect:** What is write amplification in each? How does compaction strategy change read/write balance? When would you choose RocksDB over InnoDB?
+**Trap:** Claiming LSM is "just faster". It moves cost to read and compaction time and adds space amplification.
+
+**[Medium] How does Elasticsearch do full-text search quickly, and how does ranking work?**
+It tokenises on ingest and builds an inverted index mapping each term to a compressed postings list of `(docID, frequency, positions)`. A multi-term query intersects postings lists, using skip pointers, then scores with BM25 or TF-IDF; positions enable phrase queries.
+**Cross-questions to expect:** Why is deleting a document costly? How does sharding affect IDF?
+**Trap:** Describing it as scanning documents for the word.
+
+## 7. Takeaways & Connections
+
+- Pick the structure from the query shape: hash for exact match, B-tree for range and read-heavy, LSM for write-heavy, inverted for text.
+- A B-tree stays about four levels deep at a billion rows because fan-out is in the hundreds; the upper levels live in cache.
+- Composite order is equality columns first, range last; skipping the leftmost column disables the index.
+- The planner is cost-based: low selectivity, stale stats and wrapped columns all lead to sequential scans, so verify with `EXPLAIN`.
+- Every index taxes every write; index for real queries only.
+
+Related lessons: [Database internals](../../03-scaling/02-database-internals.md), [Databases foundations](../../01-foundations/03-database-foundations/01-databases.md), [Bloom filters](../../02-building-blocks/02-performance/04-bloom-filter.md), [PostgreSQL internals](06-postgresql-internals.md), [MySQL internals](07-mysql-internals.md), [Cassandra internals](05-cassandra-internals.md), [Elasticsearch internals](09-elasticsearch-internals.md).
+
+Applied in: [Autocomplete](../../05-hld-problems/01-easy/autocomplete.md), [Typeahead search](../../05-hld-problems/02-medium/typeahead-search.md), [RAG system](../../05-hld-problems/03-hard/rag-system.md), [Web search engine](../../05-hld-problems/03-hard/search-system.md).

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Object-Oriented Programming & Software Design — Complete Notes"
+subtopic: "notes"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Object-Oriented Programming & Software Design — Complete Notes
 
 ## Table of Contents

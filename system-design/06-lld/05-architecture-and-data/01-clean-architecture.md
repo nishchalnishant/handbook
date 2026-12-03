@@ -1,9 +1,10 @@
 ---
-module: 06-lld
-topic: Architecture and Data
-status: unread
-tags: [06-lld, clean-architecture, ddd, hexagonal]
+module: "System Design / Low-Level Design"
+topic: "Architecture and Data"
+tags: ["06-lld", "clean-architecture", "ddd", "hexagonal"]
+status: "unread"
 ---
+
 # Clean Architecture in LLD
 
 > **Difficulty**: Hard  
@@ -20,8 +21,8 @@ In traditional layered architecture, the Web Layer depends on the Domain Layer, 
 
 ```mermaid
 graph TD
-    UI[Web / API / Controllers] --> Core[Core Domain / Use Cases]
-    DB[Database / Persistence] --> Core
+    UI["Web / API / Controllers"] --> Core["Core Domain / Use Cases"]
+    DB["Database / Persistence"] --> Core
 ```
 
 Notice that *everything* depends inward on the Core. The Core depends on *nothing*.

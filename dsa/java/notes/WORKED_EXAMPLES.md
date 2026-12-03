@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Three real interview questions, worked end to end"
+subtopic: "notes"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Three real interview questions, worked end to end
 
 Companion to `notes/TEXT_TO_CODE.md`. That file gives the procedure; this one

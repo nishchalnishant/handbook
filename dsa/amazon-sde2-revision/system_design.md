@@ -1,3 +1,12 @@
+---
+module: "amazon-sde2-revision"
+topic: "System Design — Amazon SDE-2 Reference"
+subtopic: "system_design"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "amazon-sde2-revision"]
+status: "unread"
+---
 # System Design — Amazon SDE-2 Reference
 
 > Amazon SDE-2 system design round: ~45 min, one medium-scale distributed system.

@@ -4,12 +4,19 @@ topic: Components
 subtopic: Weight Initialization
 status: unread
 tags: [deeplearning, ml, components-weight-initializati]
+difficulty: "intermediate"
 ---
+
 # Weight Initialization
 
+## 1. The Problem & Intuition
+The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
+
 ---
 
-## The Signal Propagation Problem
+## 2. First-Principles Mechanics
+
+### The Signal Propagation Problem
 
 **The problem**: before any training begins, you choose the starting values for all weights. If these values are wrong, the first forward pass produces activations that are either near zero (all neurons saturated or silent) or astronomically large (activations overflow). Either way, the gradients computed in the first backward pass are useless — near zero because activations are saturated, or NaN because values exploded. Training never recovers from a bad start.
 
@@ -17,7 +24,7 @@ tags: [deeplearning, ml, components-weight-initializati]
 
 ---
 
-## Zero Initialization
+### Zero Initialization
 
 **The problem**: the simplest initialization — set all weights to zero.
 
@@ -27,7 +34,7 @@ Biases can be initialized to zero (or small constants). Weights must not be.
 
 ---
 
-## Naive Random Initialization
+### Naive Random Initialization
 
 **The problem**: initialize weights from a small fixed normal distribution (e.g., $\mathcal{N}(0, 0.01)$) without considering layer size.
 
@@ -37,7 +44,7 @@ A fixed standard deviation without layer-size correction cannot work for arbitra
 
 ---
 
-## Xavier / Glorot Initialization
+### Xavier / Glorot Initialization
 
 **The problem**: you need initialization designed for symmetric activations (tanh, sigmoid) that are approximately linear near zero. How do you set weight variance so signal neither shrinks nor explodes through the layer?
 
@@ -47,16 +54,15 @@ A fixed standard deviation without layer-size correction cannot work for arbitra
 
 $$W \sim \mathcal{N}\left(0, \frac{2}{n_\text{in} + n_\text{out}}\right) \quad \text{or} \quad W \sim \mathcal{U}\left[-\sqrt{\frac{6}{n_\text{in} + n_\text{out}}}, \sqrt{\frac{6}{n_\text{in} + n_\text{out}}}\right]$$
 
-```python
-nn.init.xavier_uniform_(layer.weight)   # uniform variant
-nn.init.xavier_normal_(layer.weight)    # normal variant
-```
+
+The runnable pattern is in section 4.
+
 
 **What breaks**: Xavier's derivation assumes the activation is linear (or approximately linear). Tanh and sigmoid are approximately linear near zero, so Xavier works for them. ReLU is not: it zeroes half the inputs unconditionally, cutting the effective variance in half at every layer. Applying Xavier to a ReLU network causes activations to shrink by $\sqrt{2}$ per layer — in a 10-layer network, activations shrink by $(\sqrt{2})^{10} = 32\times$.
 
 ---
 
-## He / Kaiming Initialization
+### He / Kaiming Initialization
 
 **The problem**: Xavier assumes the activation is linear. ReLU zeroes all negative pre-activations — effectively, half the neurons contribute nothing. If variance is calibrated for a linear unit, a ReLU network has half as much variance at each layer. This halving compounds through layers.
 
@@ -83,7 +89,7 @@ For Leaky ReLU with slope $\alpha$: the effective variance multiplier is $(1 + \
 
 ---
 
-## Orthogonal Initialization
+### Orthogonal Initialization
 
 **The problem**: in recurrent networks (RNNs, LSTMs), the same weight matrix $W_h$ is applied repeatedly at every timestep: $h_t = f(W_h h_{t-1} + \ldots)$. The gradient of the loss with respect to $h_0$ involves $W_h^T$ raised to the power of the sequence length. If $\|W_h\| < 1$, gradients vanish. If $\|W_h\| > 1$, gradients explode. You need the gradient norm to be preserved exactly.
 
@@ -99,7 +105,7 @@ nn.init.orthogonal_(layer.weight, gain=1.0)
 
 ---
 
-## Transformer-Specific Initialization
+### Transformer-Specific Initialization
 
 **The problem**: residual connections add the sublayer output to the input directly. If each sublayer adds a vector with non-trivial variance, the variance of the residual stream grows with depth: after $L$ layers, the stream variance is $L$ times the variance of a single sublayer's output. For deep Transformers (GPT-3 has 96 layers), this causes the output logit magnitudes to grow with depth, destabilizing training.
 
@@ -120,7 +126,7 @@ Applied to the output projection of each attention block and each FFN block. All
 
 ---
 
-## LSTM Initialization
+### LSTM Initialization
 
 **The problem**: at the start of LSTM training, the forget gate determines how much of the previous cell state to retain. If the forget gate activates near zero (due to random initialization), the LSTM immediately forgets everything — it cannot learn long-range dependencies from the first batch.
 
@@ -144,7 +150,7 @@ for name, param in lstm.named_parameters():
 
 ---
 
-## Bias Initialization Reference
+### Bias Initialization Reference
 
 | Layer type | Weight init | Bias init | Reason |
 | :--- | :--- | :--- | :--- |
@@ -158,7 +164,7 @@ for name, param in lstm.named_parameters():
 
 ---
 
-## Initialization Summary
+### Initialization Summary
 
 | Method | Activation | Formula | Key idea |
 | :--- | :--- | :--- | :--- |
@@ -170,7 +176,28 @@ for name, param in lstm.named_parameters():
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+A linear layer with fan-in $n = 256$ and Xavier uniform draws weights from $[-\sqrt{6/256}, \sqrt{6/256}] = [-0.153, 0.153]$. He normal for ReLU uses standard deviation $\sqrt{2/256} = 0.088$. The He scale is larger because ReLU zeros half the units and would otherwise shrink the forward variance.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+nn.init.xavier_uniform_(layer.weight)   # uniform variant
+nn.init.xavier_normal_(layer.weight)    # normal variant
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
 
 ### Q: Derive Xavier initialization and explain why it's necessary for deep networks. [Medium]
 
@@ -209,3 +236,12 @@ for name, param in lstm.named_parameters():
 - *"What's the alternative?"* → Learned per-branch gates initialized at zero — ReZero, LayerScale in ViT/CaiT. Same idea, made a parameter instead of a constant, so the network can grow branch magnitude on its own schedule.
 
 **Trap:** Describing this as an initialization detail. It's a *depth* fix: the failure it prevents scales with the number of layers, and it's why the sub-1e-3 constants in modern LLM configs are depth-dependent rather than universal.
+
+## 7. Takeaways & Connections
+
+- Weight Initialization is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `05-deep-learning-core/03-weight-initialization.md`.

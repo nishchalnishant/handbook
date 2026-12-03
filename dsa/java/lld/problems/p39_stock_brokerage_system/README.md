@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design a Stock Brokerage System"
+subtopic: "lld/problems/p39_stock_brokerage_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design a Stock Brokerage System
 
 > **Difficulty**: Hard  |  **Asked at**: Robinhood, Bloomberg, Goldman Sachs, Morgan Stanley
@@ -21,7 +30,7 @@ Design an online stock brokerage system where users hold a cash account, place m
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/06-additional-problems/39-design-stock-brokerage.md`
+   `../../../../system-design/06-lld/06-problems/05-additional-problems/39-design-stock-brokerage.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Observability and SRE"
+subtopic: "Tips And Tricks"
+status: unread
+---
 # Observability Tips & Tricks
 
 ```

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Java Cheatsheet — the 90% you actually use"
+subtopic: "reference"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Java Cheatsheet — the 90% you actually use
 
 ## Run it

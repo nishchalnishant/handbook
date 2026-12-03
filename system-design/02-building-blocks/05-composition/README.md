@@ -1,3 +1,10 @@
+---
+module: "System Design / Building Blocks"
+topic: "Composition"
+tags: ["system-design", "02-building-blocks"]
+status: "unread"
+---
+
 # Composition
 
 How the individual components assemble into a coherent architecture.

@@ -1,4 +1,7 @@
 ---
+module: "Terraform & IaC"
+topic: "Modules, Workspaces & Composition"
+status: "unread"
 description: Terraform modules, workspaces, Terragrunt, and enterprise IaC patterns for senior engineers.
 ---
 

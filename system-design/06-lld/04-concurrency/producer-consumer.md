@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Concurrency"
+tags: ["06-lld", "system-design", "concurrency"]
+status: "unread"
+---
+
+# Producer-Consumer Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** Never implement `wait()/notify()` manually in an interview unless explicitly asked. Say "I will use an `ArrayBlockingQueue` for thread-safe producer-consumer communication."
 
----
-module: 06-lld
-topic: Concurrency
-status: unread
-tags: [06-lld, system-design, concurrency]
----
-# Producer-Consumer Pattern
 
 ## Question
 

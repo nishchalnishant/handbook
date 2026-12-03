@@ -1,4 +1,15 @@
+---
+module: "dp-patterns"
+topic: "DP Patterns & Recursion Foundation"
+subtopic: "readme"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 # DP Patterns & Recursion Foundation
+
+> **Handbook Navigation:** Pair these pattern drills with [Recursion & DP Masterclass](../03-algorithms/07-recursion-to-dp.md) and [Dynamic Programming Patterns](../03-algorithms/08-dynamic-programming.md).
 
 Welcome to the definitive guide for mastering **Dynamic Programming** and **Recursion**. This repository is designed to take you from basic recursive thinking to advanced DP optimizations through structured patterns.
 

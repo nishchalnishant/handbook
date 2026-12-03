@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Math Algorithms Overview"
+subtopic: "Algorithms/7. Math"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Math Algorithms Overview
 
 Mathematical algorithms often involve number theory, combinatorics, and geometry.

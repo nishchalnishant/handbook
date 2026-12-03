@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Concurrency"
+tags: ["06-lld", "system-design", "concurrency"]
+status: "unread"
+---
+
+# Thread-Safe Singleton Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** If asked to write a Singleton in an interview, write the Double-Checked Locking version and explicitly explain why the `volatile` keyword is absolutely necessary.
 
----
-module: 06-lld
-topic: Concurrency
-status: unread
-tags: [06-lld, system-design, concurrency]
----
-# Thread-Safe Singleton Pattern
 
 ## Question
 

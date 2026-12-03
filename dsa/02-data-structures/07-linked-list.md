@@ -1,152 +1,163 @@
 ---
-module: 01-data-structures
-topic: Linked List
-tags: [data-structures, linked-list]
+module: "02 — Data Structures"
+topic: "Linked Lists & Pointer Manipulation"
+subtopic: "Dummy Nodes, In-Place Reversal, Fast/Slow & Floyd Proof, DLL + HashMap Splice"
+prerequisites: ["01-array.md", "02-hashing.md"]
+difficulty: "intermediate"
+tags: ["linked-list", "two-pointers", "floyd-cycle", "lru-cache", "pointer-manipulation"]
+status: "unread"
 ---
-# Linked List — L3 Core
+# Linked Lists & Pointer Manipulation
 
-← [Data structures index](README.md) · [Patterns master](../05-review/01-pattern-sheet.md)
+```mermaid
+flowchart TB
+    START["Linked List Problem"] --> Q{"What breaks without pointers?"}
+    Q -->|"Need O(1) splice at known node"| SPLICE["Dummy Head + Local Rewiring"]
+    Q -->|"Reverse full / range / K-group"| REV["Three-Pointer Dance (save nxt first)"]
+    Q -->|"Middle / Cycle / Entry / Duplicate"| FLOYD["Fast (2x) + Slow (1x) + Phase 2 Reset"]
+    Q -->|"O(1) arbitrary remove + recency order"| DLL["Doubly Linked List + HashMap"]
 
-## What this covers
-
-> [!abstract] In this file
-> **Covers:** Pointer manipulation under invariants: dummy head, in-place reversal, fast/slow (middle, cycle, Floyd), merge, copy with random pointer, LRU (map + DLL).
-> **You'll be able to:** Reverse/merge/split lists without losing nodes; prove Floyd's cycle-start step; build LRU cache in O(1).
-> **Prereqs:** None · **Pair with:** [Linked list problems](../04-practice/data-structures/07-linked-list.md) · **Time:** 1.5 h
-> **Tiers:** ⚡ T1 must master · 🎯 T2 build fluency · 💤 T3 skip at L3 ([details](../00-start-here/01-roadmap.md#tier-legend))
-
-**Sections:** [Core Idea](#core-idea) · [Theory & Mental Models](#theory--mental-models) · [1. Concept Overview](#1-concept-overview) · [2. Core Algorithms & Click Moments](#2-core-algorithms--click-moments) · [3. Common Interview Problems](#3-common-interview-problems) · [Interview Questions — Logic & Trickiness](#interview-questions--logic--trickiness) · [Quick Revision Triggers](#quick-revision-triggers) · [Flashcards](#flashcards)
-
----
-
-## Core Idea
-- **Root problem**: Arrays pay O(n) to insert/delete mid-sequence because everything must shift.
-- **Core insight**: Indirection through pointers decouples element position from memory location — splice in O(1) by rewiring two pointers.
-- **Invariant**: Every node reachable from head via next; tail.next = null (singly); head.prev = null (doubly).
-- **Why it's fast**: Insert/delete at a known node is O(1) — just pointer surgery; no memory movement.
-- **Where it breaks**: Sequential access only (O(n) to reach index k); pointer overhead doubles memory vs array; poor cache locality kills performance on large lists.
-
-### One-Page Map
-
-```
-[LINKED LIST]
-├── WHY IT EXISTS
-│   ├── Problem it solves: O(1) insertion/deletion at any known pointer position without shifting elements
-│   ├── Without it: array insert/delete at middle = O(N) shift of all subsequent elements
-│   └── Real-world analogy: a chain of train cars — adding/removing a car only requires relinking two couplings
-├── WHAT IT IS (First Principles)
-│   ├── Core property: sequence of nodes in non-contiguous memory linked by pointers
-│   ├── Singly linked: node = {val, next}; traversal in one direction only
-│   ├── Doubly linked: node = {val, prev, next}; O(1) delete given node reference
-│   ├── Circular: tail.next = head; used in round-robin, Josephus
-│   └── Memory model: each node heap-allocated independently; NO cache locality (vs array)
-├── HOW IT WORKS
-│   ├── Access by index: O(N) — must traverse from head (no arithmetic shortcut)
-│   ├── Insert at head: O(1) — update head pointer
-│   ├── Insert at tail: O(1) with tail pointer, O(N) without
-│   ├── Insert at known node (given pointer): O(1) — relink prev/next
-│   ├── Delete at head: O(1)
-│   ├── Delete given node (SLL): O(N) to find predecessor; DLL: O(1)
-│   ├── Search: O(N) linear scan
-│   └── Reversal (in-place): O(N) time, O(1) space — three-pointer technique
-├── KEY TECHNIQUES (L3)
-│   ├── Fast/slow pointers (Floyd's)
-│   │   ├── Cycle detection: fast moves 2, slow moves 1 → meet if cycle exists
-│   │   ├── Cycle entry: reset one pointer to head, advance both at speed 1 → meet at entry
-│   │   └── Middle of list: fast reaches end when slow is at middle
-│   ├── Reverse in-place: prev=None, curr=head, while curr: next=curr.next; curr.next=prev; prev=curr; curr=next
-│   ├── Merge two sorted lists: O(N+M) with dummy head
-│   ├── K-group reversal: O(N) iterative with group tracking
-│   ├── LRU Cache: DLL + hash map → O(1) get/put
-│   └── Intersection of two lists: equalize lengths then walk together
-├── COMPLEXITY
-│   ├── Time — access: O(N), insert/delete at known pointer: O(1), search: O(N)
-│   ├── Time — reversal: O(N), merge sorted: O(N+M)
-│   └── Space: O(N) nodes; O(1) extra for in-place operations (no recursion stack)
-└── WHEN TO USE vs ALTERNATIVES
-    ├── Use linked list when: frequent O(1) inserts/deletes at known positions, size unpredictable
-    ├── Use array/deque when: index-based access is needed or cache performance matters
-    ├── Use DLL specifically when: need O(1) delete-given-node (e.g., LRU, undo history)
-    ├── Use deque when: O(1) insert/delete at BOTH ends (Python collections.deque)
-    └── Avoid linked list when: random access patterns dominate (O(N) access kills performance)
+    SPLICE --> INV1["Invariant: dummy.next always anchors head"]
+    REV --> INV2["Invariant: nxt = curr.next before curr.next = prev"]
+    FLOYD --> INV3["Invariant: Phase 2 F = mC - k meets at entry"]
+    DLL --> INV4["Invariant: sentinel head/tail eliminate null branches"]
 ```
 
-A linear data structure where nodes are stored in non-contiguous memory, connected via next pointers. L3 expects: clean in-place pointer manipulation, cycle detection with proof, DLL-based design problems, and trade-offs vs arrays.
+## 1. The Problem & Intuition
+
+Contiguous arrays give $O(1)$ random access because every element sits at a calculable offset `base + i * elem_size`. That same physical contiguity becomes a liability the moment you need to insert or delete in the middle of a sequence, because every element after the edit index must shift by one slot in $O(N)$ time, and dynamic array resizing occasionally copies the entire buffer.
+
+A **linked list** breaks contiguity on purpose: each node lives independently on the heap and holds a pointer to its neighbor(s). Decoupling logical order from physical memory address turns insertion or deletion at a known pointer into an $O(1)$ pointer-rewiring step with zero element shifting. The trade-off is steep and fundamental: you lose $O(1)$ index access (reaching index $k$ takes $O(k)$ sequential hops) and lose spatial cache locality, because every `node.next` dereference chases a heap pointer that may miss the CPU L1/L2 cache.
+
+In coding interviews, linked list problems rarely test abstract data-structure trivia—they test **pointer surgery under strict invariants**. Almost every bug comes from mutating a link before saving the reference behind it, failing to guard an empty or single-node head change, or confusing value equality (`==`) with node identity (`is`). Mastering four composable primitives—dummy sentinels, three-pointer reversal, fast/slow pointers, and doubly linked splicing—covers virtually the entire interview space.
 
 ---
 
-## Theory & Mental Models
+## 2. First-Principles Mechanics & Invariants
 
-**What it is:** A sequence of nodes where each node holds a value and a pointer to the next node. No random access — you must traverse from the head. Core invariant: `head` points to the first node; the last node's `next` is `None`.
+### Memory Layout & Variants
 
-**Why it exists:** Solves the problem of frequent insertions and deletions at arbitrary positions without shifting memory. Real-world analogy: a treasure hunt — each clue (node) tells you where the next clue is; you cannot skip ahead without following the chain.
+| Variant | Per-Node Links | Known-Node Insert | Known-Node Delete | Reverse Traversal | Primary Use Case |
+|---|---|---|---|---|---|
+| **Singly Linked (SLL)** | `val`, `next` | $O(1)$ after node | $O(N)$ (needs `prev`) | No | Stacks, chaining, merge/split |
+| **Doubly Linked (DLL)** | `val`, `prev`, `next` | $O(1)$ before/after | $O(1)$ (has `prev`) | Yes | LRU/LFU caches, deque, undo history |
+| **Circular LL** | `tail.next = head` | $O(1)$ | $O(1)$ (DLL) / $O(N)$ (SLL) | Optional | Round-robin schedulers, ring buffers |
 
-**Memory layout:** Nodes are scattered in heap memory, linked only via pointers. No cache locality — each pointer dereference is a potential cache miss. Doubly linked lists add a `prev` pointer for O(1) delete given a node reference.
+Every valid acyclic list maintains two baseline invariants: `head` points to the first node (or `None` when empty), and the final node's `next` is `None`. In a DLL, bidirectional symmetry (`node.prev.next is node` and `node.next.prev is node`) must hold around every live node.
 
-**Key invariants:**
-- `head` must always point to the first node (or `None` for empty list).
-- Last node's `next` is `None` (for singly linked list).
-- In a doubly linked list: `node.prev.next is node` and `node.next.prev is node` must hold everywhere.
-- Cycle: if a `next` pointer points to an earlier node, traversal loops forever — detect with Floyd's algorithm.
+### 1. The Dummy (Sentinel) Node Invariant
+Whenever the head node itself might be deleted, replaced, or reordered (merging two sorted lists, removing the $N$-th node from the end when $N = \text{length}$, reversing from `left = 1`, or deduplicating sorted runs), special-casing `head is None` or `head` updates duplicates logic and invites null-pointer bugs.
 
-**Complexity at a glance:**
+Prepending a temporary sentinel `dummy = ListNode(0, head)` guarantees that **every real node has a non-null predecessor** (`dummy` sits at index `-1`). You mutate `dummy.next` uniformly through `prev` and return `dummy.next` at the end. In a doubly linked list (such as `LRUCache`), keeping permanent sentinel `head` and `tail` nodes (`head.next = tail`, `tail.prev = head`) ensures that `_remove(node)` and `_insert_front(node)` execute in 2–4 unconditional lines with zero `if node.prev is None` branches.
 
-| Operation | Singly LL | Doubly LL | Notes |
-| :--- | :--- | :--- | :--- |
-| Access by index | O(N) | O(N) | Must traverse from head |
-| Insert at head | O(1) | O(1) | Update head pointer |
-| Insert at tail | O(N) / O(1)* | O(1)* | *O(1) only with tail pointer |
-| Insert at known pointer | O(1) | O(1) | Pointer manipulation only |
-| Delete at known pointer | O(N) singly | O(1) doubly | Singly needs prev node |
-| Search | O(N) | O(N) | Linear scan |
+### 2. Three-Pointer Reversal & Sublist Variants
+Reversing a singly linked list in-place requires $O(1)$ extra space because we only need to redirect each node's `next` pointer backward to its predecessor `prev`. Notice what breaks if you immediately write `curr.next = prev`: the sole reference to the remaining suffix vanishes. Therefore, the loop invariant is strict:
 
-**When to reach for it:**
-- Frequent insertions/deletions at arbitrary positions (given a pointer to the node).
-- Implementing stacks, queues, LRU cache (DLL + hash map).
-- Merging sorted sequences (merge sort on lists, K-way merge).
-- No random access needed — only sequential traversal.
-- Memory allocation pattern where contiguous blocks are unavailable.
+1. Save the suffix anchor: `nxt = curr.next`.
+2. Flip the pointer: `curr.next = prev`.
+3. Advance both pointers forward: `prev = curr`, `curr = nxt`.
 
-> [!warning] Common mistakes
-> - Losing the `head` reference by not using a dummy node when the head may be deleted.
-> - Forgetting to update the `tail` pointer on insert at the tail end.
-> - Null-pointer dereference on empty list — always guard `if not head` before accessing `head.next`.
-> - Off-by-one in reversal — saving `curr.next` after overwriting it instead of before.
+When `curr` reaches `None`, `prev` points to the new head. This exact mechanic drives three major follow-ups:
+- **Range Reversal (`reverse_between(head, left, right)`):** Use `dummy` to walk `pre` to position `left - 1`, then perform `right - left` head-insertion splices moving `nxt = curr.next` directly behind `pre`.
+- **Palindrome & Reorder List:** Split the list at the middle with fast/slow pointers, reverse the second half in-place, then compare (palindrome—and restore the second half afterward to avoid mutating the caller's list!) or interleave nodes alternately (reorder).
+- **Reverse in K-Groups:** Pre-scan `k` steps ahead *before* reversing. If fewer than `k` nodes remain, return `head` untouched; otherwise reverse `k` nodes and wire the group's original `head` (now its tail!) to the result of the next group.
+
+### 3. Fast/Slow Pointers & Floyd's Cycle Entry Proof
+Advancing `slow` by 1 step and `fast` by 2 steps solves three problems in $O(1)$ space:
+- **Middle of list:** `while fast and fast.next:` lands `slow` at the *second* middle node on even lengths (e.g., node index 2 in `[0, 1, 2, 3]`, ideal for splitting into palindrome halves). To stop at the *first* (left) middle—needed when cutting a list cleanly in Merge Sort—use `while fast.next and fast.next.next:`.
+- **Remove $N$-th from end:** Advance `fast` by $N$ steps from `dummy` first, then move `slow` and `fast` together until `fast.next is None`; `slow` lands directly before the victim node.
+- **Cycle detection & entry proof:** On an infinite loop, `fast` closes the distance to `slow` by $2 - 1 = 1$ node per step, so they must collide inside the cycle (always compare with `slow is fast`, never `slow == fast`, which breaks on duplicate values!).
+
+Why does resetting `slow = head` and moving both pointers by 1 step locate the **exact cycle entry** $E$? Let:
+- $F$ = number of edges from `head` to cycle entry $E$,
+- $C$ = number of edges in the cycle,
+- $k$ = number of edges from entry $E$ forward to the Phase 1 meeting node $M$ ($0 \le k < C$).
+
+When `slow` enters $E$ at step $F$, `fast` is already inside the cycle, so `slow` travels at most $C - 1$ steps before `fast` catches it (before `slow` completes even one full lap). At collision $M$:
+- `slow` traveled $d_s = F + k$ steps.
+- `fast` traveled $d_f = 2 d_s = 2(F + k)$ steps, and also lapped `slow` by $m \ge 1$ full cycles: $d_f - d_s = mC$.
+
+Equating the two gives the exact identity:
+
+$$F + k = mC \implies F = mC - k = (m - 1)C + (C - k)$$
+
+Notice what $(m - 1)C + (C - k)$ means geometrically: starting from meeting node $M$ (which is $k$ steps past $E$), walking $C - k$ steps forward lands directly at $E$, and walking $(m-1)$ additional full cycles still ends at $E$. Meanwhile, walking $F$ steps from `head` also lands at $E$. Therefore, advancing both pointers 1 step at a time from `head` and $M$ guarantees they meet at the cycle entry node $E$! (This same proof solves *Find the Duplicate Number* in $O(1)$ space by treating `nums[i]` as a `next` pointer from index `0`.)
+
+### 4. DLL + HashMap Splice & Arbitrary-Pointer Deep Copy
+When an interview requires $O(1)$ access by key *plus* $O(1)$ eviction/repositioning in usage order (**LRU Cache**), a singly linked list fails because deleting a middle node found via HashMap still needs its predecessor ($O(N)$ scan). Pairing a **HashMap (`key -> DLLNode`)** with a **sentinel-bounded DLL** gives $O(1)$ lookup and $O(1)$ unlink-and-reinsert at the MRU front. See [Design a Data Structure](12-design-a-data-structure.md) for the full composition playbook and LFU generalization.
+
+For **Copy List with Random Pointer**, a HashMap `old -> clone` in two passes handles cycles/arbitrary jumps cleanly in $O(N)$ space; to achieve $O(1)$ extra space, interleave each clone right after its original (`A -> A' -> B -> B'`), wire `A'.random = A.random.next`, then unweave the two chains. For **Intersection of Two Lists**, walking pointer `pA` over `A` then `B` and `pB` over `B` then `A` equalizes total distance ($|A| + |B|$) so both meet at the intersection node (or simultaneously hit `None`).
 
 ---
 
-## 1. Concept Overview
+## 3. Worked Step-by-Step Trace
 
-### When to Use Which Technique
+### Part A: Floyd's Cycle Detection & Entry Point (`F = C - k`)
 
-| Technique | Purpose | Pattern |
-| :--- | :--- | :--- |
-| **Dummy node** | Head may be deleted/replaced (merge, delete head) | `dummy.next = head; return dummy.next` |
-| **Fast & Slow pointers** | Find middle, detect cycle, find cycle entry | `slow += 1, fast += 2` |
-| **In-place reversal** | O(1) space reversal; palindrome check; reorder | `prev, curr, nxt` three-pointer dance |
-| **Two-pass or two-pointer offset** | Remove Nth from end without knowing length | Advance fast by N first |
+Consider a 6-node list `0 -> 1 -> 2 -> 3 -> 4 -> 5 -> (back to 2)`.
+- Non-cycle tail length: $F = 2$ (`0 -> 1 -> 2`, entry $E = 2$).
+- Cycle length: $C = 4$ (`2 -> 3 -> 4 -> 5 -> 2`).
+
+**Phase 1 (Find Meeting Point $M$):** Start `slow = 0, fast = 0`.
+
+| Step | `slow` (`+1`) | `fast` (`+2`) | Relation inside Cycle |
+|---|---|---|---|
+| `0` | `0` | `0` | Both at `head` |
+| `1` | `1` | `2` | `fast` reaches entry $E = 2$ |
+| `2` | `2` | `4` | `slow` enters $E = 2$; `fast` at $2 + 2 = 4$ |
+| `3` | `3` | `2` | `fast` steps `4 -> 5 -> 2` |
+| `4` | `4` | `4` | **Collision at $M = 4$** (`slow is fast`) |
+
+Verify the proof: meeting node $M = 4$ is $k = 2$ steps past entry $E = 2$ (`2 -> 3 -> 4`). Indeed, $C - k = 4 - 2 = 2 = F$!
+
+**Phase 2 (Locate Entry $E$):** Reset `slow = 0` (`head`), keep `fast = 4` ($M$), advance both by 1:
+
+| Step | `slow` (`+1` from `head`) | `fast` (`+1` from $M$) | Status |
+|---|---|---|---|
+| `0` | `0` | `4` | Distance to $E$: both $2$ steps |
+| `1` | `1` | `5` | One step left |
+| `2` | `2` | `2` | **Meet at $E = 2$** (`slow is fast`) $\to$ return `2` |
+
+### Part B: Three-Pointer Reversal & DLL Sentinel Splice
+
+Reversing `1 -> 2 -> 3 -> None` (`prev = None`, `curr = 1`):
+
+| Iteration | `nxt = curr.next` | `curr.next = prev` (rewired state) | `prev, curr = curr, nxt` |
+|---|---|---|---|
+| `1` | `nxt = 2` | `1 -> None` (and `2 -> 3 -> None` via `nxt`) | `prev = 1`, `curr = 2` |
+| `2` | `nxt = 3` | `2 -> 1 -> None` (and `3 -> None` via `nxt`) | `prev = 2`, `curr = 3` |
+| `3` | `nxt = None` | `3 -> 2 -> 1 -> None` | `prev = 3`, `curr = None` $\to$ return `3` |
+
+In a sentinel-bounded DLL (`H <-> A <-> B <-> T`), promoting `B` to front on `get(B)`:
+1. `_remove(B)`: `B.prev.next = B.next` (`A.next = T`) and `B.next.prev = B.prev` (`T.prev = A`) $\implies$ `H <-> A <-> T`.
+2. `_insert_front(B)`: `B.next = H.next` (`B.next = A`), `B.prev = H`, `H.next.prev = B` (`A.prev = B`), `H.next = B` $\implies$ `H <-> B <-> A <-> T`. Notice `H.next.prev = B` runs *before* overwriting `H.next = B` so we do not lose `A`!
 
 ---
 
-## 2. Core Algorithms & Click Moments
-
-### In-Place Reversal
-
-> [!IMPORTANT]
-> **The Click Moment**: "**Reverse `🎯 T2`** the list" — OR — "**palindrome `🎯 T2`** check (reverse second half)" — OR — "**reorder `🎯 T2`** list (weave first and second half)" — OR — "reverse in **K-groups**". All require the same three-pointer dance. Master this before anything else in linked lists.
+## 4. Minimal Code Pattern
 
 ```python
-def reverse_list(head):
+from __future__ import annotations
+from typing import Optional
+
+
+class ListNode:
+    def __init__(self, val: int = 0, nxt: Optional[ListNode] = None):
+        self.val = val
+        self.next = nxt
+
+
+def reverse_list(head: Optional[ListNode]) -> Optional[ListNode]:
     prev, curr = None, head
     while curr:
-        nxt = curr.next      # save next before overwriting
-        curr.next = prev     # reverse the pointer
+        nxt = curr.next  # Save remainder before cutting link
+        curr.next = prev
         prev, curr = curr, nxt
-    return prev  # prev is the new head
+    return prev
 
-def reverse_between(head, left: int, right: int):
-    dummy = ListNode(0)
-    dummy.next = head
+
+def reverse_between(head: Optional[ListNode], left: int, right: int) -> Optional[ListNode]:
+    dummy = ListNode(0, head)
     pre = dummy
     for _ in range(left - 1):
         pre = pre.next
@@ -157,180 +168,87 @@ def reverse_between(head, left: int, right: int):
         nxt.next = pre.next
         pre.next = nxt
     return dummy.next
-```
 
-**One iteration of the reversal** (`prev = A`, `curr = B`):
 
-```mermaid
-flowchart LR
-  subgraph Before
-    direction LR
-    a1[A] --> b1[B] --> c1[C] --> d1[...]
-  end
-  subgraph After["After: nxt = C · B.next = A · prev = B · curr = C"]
-    direction LR
-    b2[B] --> a2[A]
-    c2[C] --> d2[...]
-  end
-  Before --> After
-```
+def reverse_k_group(head: Optional[ListNode], k: int) -> Optional[ListNode]:
+    dummy = ListNode(0, head)
+    group_prev = dummy
+    while True:
+        kth = group_prev
+        for _ in range(k):
+            kth = kth.next
+            if not kth:
+                return dummy.next  # Fewer than k nodes left; leave intact
+        group_next = kth.next
+        prev, curr = group_next, group_prev.next
+        while curr is not group_next:
+            nxt = curr.next
+            curr.next = prev
+            prev, curr = curr, nxt
+        old_head = group_prev.next
+        group_prev.next = kth
+        group_prev = old_head
 
-The `B → C` link is cut, which is why `nxt` must be saved first. After the cut, `C` is reachable only through `nxt`.
 
-> [!CAUTION]
-> **The #1 linked list bug**: Forgetting to save `curr.next` before overwriting `curr.next = prev`. Once you do `curr.next = prev`, you've lost the reference to the rest of the list. Always `nxt = curr.next` as the **first line** inside the loop.
+def find_middle(head: Optional[ListNode], left_bias: bool = False) -> Optional[ListNode]:
+    if not head:
+        return None
+    slow = fast = head
+    if left_bias:
+        while fast.next and fast.next.next:
+            slow = slow.next
+            fast = fast.next.next
+    else:
+        while fast and fast.next:
+            slow = slow.next
+            fast = fast.next.next
+    return slow
 
-#### Common Variants & Twists
-1. **Reverse Linked List II (Range Reversal) `🎯 T2`**:
-   - **What (The Problem & Goal):** Reverse only a specific sub-portion of the linked list from position `left` to `right`.
-   - **How (Intuition & Mental Model):** Requires a dummy node to elegantly handle cases where `left=1` (the head changes). Traverse to find the `pre` node just before `left`. Then, run the standard pointer reversal loop exactly `right - left` times, carefully relinking the reversed sublist back into the main chain.
-2. **Palindrome Linked List**:
-   - **What (The Problem & Goal):** Check if a linked list reads the same forwards and backwards in O(N) time and O(1) space.
-   - **How (Intuition & Mental Model):** Find the middle using Fast & Slow pointers. Reverse the second half of the list. Compare the first half and the reversed second half node-by-node. Finally (optional but good practice), reverse the second half back to its original state.
-3. **Reorder List `🎯 T2`**:
-   - **What (The Problem & Goal):** Interleave the list nodes: `L0 -> Ln -> L1 -> Ln-1 -> L2 -> Ln-2 ...`
-   - **How (Intuition & Mental Model):** Same 3-step blueprint: Find the middle, reverse the second half, then interleave/weave the two halves by alternating pointers.
 
----
-
-### Find Middle — Fast & Slow Pointers
-
-> [!IMPORTANT]
-> **The Click Moment**: "Find the **middle** node" — OR — "split the list into two halves" — OR — "check if linked list is a **palindrome `🎯 T2`**" (find middle, reverse second half, compare). The fast pointer moves twice per step; when it reaches the end, slow is at the middle.
-
-```python
-def find_middle(head):
+def detect_cycle_entry(head: Optional[ListNode]) -> Optional[ListNode]:
     slow = fast = head
     while fast and fast.next:
         slow = slow.next
         fast = fast.next.next
-    return slow  # for even-length list: returns second-middle node
-
-def is_palindrome(head) -> bool:
-    if not head or not head.next:
-        return True
-    mid = find_middle(head)
-    second_half = reverse_list(mid)
-    p1, p2 = head, second_half
-    result = True
-    while p2:  # compare original and reversed second half
-        if p1.val != p2.val:
-            result = False
-            break
-        p1, p2 = p1.next, p2.next
-    reverse_list(second_half)  # restore original structure
-    return result
-```
-
-> [!TIP]
-> **Which middle for odd vs even lengths?** With `while fast and fast.next`, slow lands on the **left-middle** for even-length lists. If the problem requires the right-middle (e.g., for merge sort on linked lists), use `while fast.next and fast.next.next`. Clarify with the interviewer which is needed.
-
-#### Common Variants & Twists
-1. **Remove Nth Node From End `🎯 T2`**:
-   - **What (The Problem & Goal):** Delete the $N^{th}$ node from the end of the list in a single pass without knowing the length.
-   - **How (Intuition & Mental Model):** Give the `fast` pointer a head start of exactly `N` steps. Then advance both `fast` and `slow` one step at a time. When `fast.next` hits null, `slow` will be sitting exactly one node *before* the target deletion node.
-2. **Delete the Middle Node**:
-   - **What (The Problem & Goal):** Find and delete the middle node of the list.
-   - **How (Intuition & Mental Model):** Standard fast and slow pointer setup to find the middle. However, to *delete* it, you need to link the node *before* the middle to the node *after* the middle. Keep a `prev` pointer right behind `slow` to execute `prev.next = slow.next`.
-
----
-
-### Floyd's Cycle Detection
-
-> [!IMPORTANT]
-> **The Click Moment**: "**Detect a cycle**" — OR — "find the **cycle entry point**" — OR — "**intersection** of two linked lists" (same idea: two pointers meet at intersection). Floyd's algorithm proves that slow and fast must meet inside the cycle, and the meeting point is exactly L steps from the cycle entry (where L = distance from head to entry).
-
-```python
-def has_cycle(head) -> bool:
-    slow = fast = head
-    while fast and fast.next:
-        slow = slow.next
-        fast = fast.next.next
-        if slow is fast:
-            return True
-    return False
-
-def detect_cycle_entry(head):
-    slow = fast = head
-    while fast and fast.next:
-        slow = slow.next
-        fast = fast.next.next
-        if slow is fast:
+        if slow is fast:  # Identity check, never ==
             break
     else:
-        return None  # no cycle
-    # Reset slow to head; move both one step at a time
+        return None
     slow = head
     while slow is not fast:
         slow = slow.next
         fast = fast.next
-    return slow  # cycle entry node
-```
+    return slow
 
-> [!CAUTION]
-> **Identity check, not equality**: Use `slow is fast` (identity), **not** `slow == fast` (value equality). Two different nodes with the same value would falsely trigger `==`. This is a common Python bug that passes some test cases but fails on identical-value nodes.
 
-#### Common Variants & Twists
-1. **Linked List Cycle II `🎯 T2`**:
-   - **What (The Problem & Goal):** Not just detect a cycle, but return the exact node where the cycle begins.
-   - **How (Intuition & Mental Model):** Handled by the second phase of Floyd's algorithm. Once `slow` and `fast` intersect inside the cycle, reset `slow` to the `head` of the list. Advance both pointers one step at a time. The exact node where they meet again is the cycle entry point.
-2. **Find the Duplicate Number**:
-   - **What (The Problem & Goal):** Find the duplicate integer in an array of values `[1, N]` without modifying the array and using O(1) extra space.
-   - **How (Intuition & Mental Model):** The array values act as `next` pointers (`next_node = nums[current_node]`). Because all values are in `[1, N]`, index 0 is guaranteed not to be part of the cycle. Run Floyd's Cycle Detection starting from index 0; the cycle entry point is the duplicate value.
+def merge_two_lists(l1: Optional[ListNode], l2: Optional[ListNode]) -> Optional[ListNode]:
+    dummy = tail = ListNode()
+    while l1 and l2:
+        if l1.val <= l2.val:
+            tail.next, l1 = l1, l1.next
+        else:
+            tail.next, l2 = l2, l2.next
+        tail = tail.next
+    tail.next = l1 or l2
+    return dummy.next
 
----
 
-### Reverse K-Group
-
-> [!IMPORTANT]
-> **The Click Moment**: "Reverse the list in **groups of K**" — OR — "K-group reversal". The key insight: check that K nodes exist before reversing; then reverse exactly K nodes, connect the tail of the reversed group to the result of the recursive (or iterative) call for the rest.
-
-```python
-def reverse_k_group(head, k: int):
-    # Check if k nodes remain
-    count, node = 0, head
-    while node and count < k:
-        node = node.next
-        count += 1
-    if count < k:
-        return head  # fewer than k nodes remain — don't reverse
-
-    prev, curr = None, head
-    for _ in range(k):
-        nxt = curr.next
-        curr.next = prev
-        prev, curr = curr, nxt
-
-    head.next = reverse_k_group(curr, k)  # head is now the tail of reversed group
-    return prev  # prev is the new head of this group
-```
-
-#### Common Variants & Twists
-1. **Swap Nodes in Pairs**:
-   - **What (The Problem & Goal):** Swap every two adjacent nodes in the linked list.
-   - **How (Intuition & Mental Model):** A specific simplification of Reverse K-Group where `K=2`. While recursion works, an iterative approach with a dummy node is straightforward: repeatedly swap `curr.next` and `curr.next.next`, then advance your `curr` pointer by 2.
-
----
-
-### LRU Cache — Doubly Linked List + Hash Map
-
-> [!IMPORTANT]
-> **The Click Moment**: "**LRU Cache `🎯 T2`**" — OR — "O(1) get and put with eviction of **least recently used**". The DLL maintains recency order (most recent at head, LRU at tail). The hash map provides O(1) access to any node for repositioning.
-
-```python
 class DLLNode:
-    def __init__(self, key=0, val=0):
-        self.key, self.val = key, val
-        self.prev = self.next = None
+    __slots__ = ("key", "val", "prev", "next")
+
+    def __init__(self, key: int = 0, val: int = 0):
+        self.key = key
+        self.val = val
+        self.prev: Optional[DLLNode] = None
+        self.next: Optional[DLLNode] = None
+
 
 class LRUCache:
     def __init__(self, capacity: int):
         self.cap = capacity
         self.cache: dict[int, DLLNode] = {}
-        self.head = DLLNode()  # dummy head (MRU side)
-        self.tail = DLLNode()  # dummy tail (LRU side)
-        self.head.next = self.tail
-        self.tail.prev = self.head
+        self.head, self.tail = DLLNode(), DLLNode()
+        self.head.next, self.tail.prev = self.tail, self.head
 
     def _remove(self, node: DLLNode) -> None:
         node.prev.next = node.next
@@ -339,7 +257,7 @@ class LRUCache:
     def _insert_front(self, node: DLLNode) -> None:
         node.next = self.head.next
         node.prev = self.head
-        self.head.next.prev = node
+        self.head.next.prev = node  # Wire old front's prev BEFORE overwriting head.next
         self.head.next = node
 
     def get(self, key: int) -> int:
@@ -351,108 +269,83 @@ class LRUCache:
         return node.val
 
     def put(self, key: int, value: int) -> None:
+        if self.cap <= 0:
+            return
         if key in self.cache:
-            self._remove(self.cache[key])
-        node = DLLNode(key, value)
-        self.cache[key] = node
-        self._insert_front(node)
-        if len(self.cache) > self.cap:
+            node = self.cache[key]
+            node.val = value
+            self._remove(node)
+            self._insert_front(node)
+            return
+        if len(self.cache) == self.cap:
             lru = self.tail.prev
             self._remove(lru)
             del self.cache[lru.key]
+        node = DLLNode(key, value)
+        self.cache[key] = node
+        self._insert_front(node)
 ```
 
----
-
-## 3. Common Interview Problems
-
-### Easy
-- **[Linked List Cycle](../04-practice/data-structures/07-linked-list.md#linked-list-cycle--t2) `🎯 T2`** — Fast & slow; `O is O` identity check.
-- **[Merge Two Sorted Lists](../04-practice/data-structures/07-linked-list.md#merge-two-sorted-lists--t2) `🎯 T2`** — Dummy head; two-pointer merge.
-- **[Reverse Linked List](../04-practice/data-structures/07-linked-list.md#reverse-linked-list--t2) `🎯 T2`** — Three-pointer iterative; recursive is shorter but O(N) stack.
-
-### Medium
-- **[Reorder List](../04-practice/data-structures/07-linked-list.md#reorder-list--t2) `🎯 T2`** — Find middle, reverse second half, weave (merge alternating).
-- **[Remove Nth From End](../04-practice/data-structures/07-linked-list.md#remove-nth-node-from-end-of-list--t2) `🎯 T2`** — Fast advances N steps first; both advance together until fast.next is null.
-- **[Copy List with Random Pointer](../04-practice/data-structures/07-linked-list.md#copy-list-with-random-pointer--t2) `🎯 T2`** — Map `old → clone`; two passes. Or: interleave clones O(1) extra space.
-- **[Palindrome Linked List](../04-practice/data-structures/07-linked-list.md#palindrome-linked-list--t2) `🎯 T2`** — Find middle, reverse second half, compare, restore.
-- **[Add Two Numbers](../04-practice/data-structures/07-linked-list.md#other-manipulation) `🎯 T2`** — Digit-by-digit sum with carry; handle length mismatch.
-- **[Swap Nodes in Pairs](../04-practice/data-structures/07-linked-list.md#other-manipulation) `🎯 T2`** — Reverse every two nodes; dummy node simplifies head case.
-
-### Hard
-- **[Merge K Sorted Lists](../04-practice/data-structures/10-heap.md#merge-k-sorted-lists--t1) `⚡ T1`** — Min-heap of K nodes; or divide-and-conquer pairwise merge.
-- **[LRU Cache](../04-practice/data-structures/07-linked-list.md#lru-cache--t2) `🎯 T2`** — DLL + hash map; dummy head/tail to avoid edge cases.
-- **[Reverse K-Group](../04-practice/data-structures/07-linked-list.md#reverse-nodes-in-k-group--t2) `🎯 T2`** — Recursion or iterative; check K nodes exist before reversing.
-- **[Sort List](../04-practice/data-structures/07-linked-list.md#sort-list--t2) `🎯 T2`** — Merge sort; find middle, split, sort each half, merge. O(N log N) time, O(log N) stack.
+For full problem walkthroughs and runnable benchmarks, see [Linked List Practice](../04-practice/data-structures/07-linked-list.md), [Lab 02: Stacks, Deques, Linked Lists & LRU](../labs/02_stack_deque_linkedlist_lru.py), and [Linked List Solutions Archive](../solutions/Data_Structures/2.%20Linked%20list/readme.md).
 
 ---
 
-## Interview Questions — Logic & Trickiness
+## 5. Failure Modes, Edge Cases & Complexity Traps
 
-| Question | Pattern | Click Moment | Core Logic | Trickiness / Gotchas |
-| :--- | :--- | :--- | :--- | :--- |
-| **Reverse List** | Iterative Pointer Reversal | "Flip all pointers" | `nxt = curr.next; curr.next = prev; prev, curr = curr, nxt` | Save `nxt` first — overwriting `curr.next` loses the rest of the list. |
-| **Remove Nth From End** | "Nth from end without length" | Fast advances N steps; then both advance; fast.next=null → slow is before target | Use dummy head: handles removing the actual head node (N = length). |
-| **Merge K Lists** | "Smallest of K heads at all times" | Min-heap `(val, list_idx, node)` | Tie-break: include unique `list_idx` to prevent comparing `ListNode` objects. |
-| **LRU Cache `🎯 T2`** | "O(1) get and put with LRU eviction" | DLL for recency + hash map for O(1) node access | Dummy head/tail eliminate all edge cases in `_remove` and `_insert_front`. |
-| **Detect Cycle Entry** | "Where does the cycle begin?" | Two-pointer meet inside cycle; reset slow to head; advance both by 1 | The math: meeting point is exactly `L` steps from entry — derive it once, remember it. |
-| **Palindrome LL** | "Is the list a palindrome?" | Find middle, reverse second half, compare | Restore the second half after comparison — mutation side effect trap. |
-| **Reverse K-Group** | "Reverse every K nodes" | Count K nodes; reverse; connect tail to result of recursive call | Fewer than K nodes at end — don't reverse; just return `head`. |
-| **Copy List with Random Pointer `🎯 T2`** | "Deep copy with random pointers" | Map `old → clone`; two passes | Without the map: interleave clones between originals — O(1) extra space trick. |
-| **Sort List** | "Sort linked list efficiently" | Merge sort: find middle, split, sort each, merge | Unlike arrays, finding middle is O(N); overall still O(N log N) with O(log N) stack. |
-| **Add Two Numbers** | "LL represents number, add two" | Digit-by-digit sum with carry tracking | Handle different lengths; handle final carry (create extra node if carry=1 at end). |
-| **Middle of Linked List** [E] | "Find middle node" | Fast/slow pointers; fast moves 2, slow moves 1 | For even-length lists, `slow` lands on the second middle — clarify which middle is wanted. |
-| **Linked List Cycle `🎯 T2`** [E] | "Detect if cycle exists" | Fast/slow pointers — they meet iff cycle exists | No need to find entry point for detection only; O(1) space. |
-| **Merge Two Sorted Lists `🎯 T2`** [E] | "Merge without extra space" | Dummy head; compare `l1.val` vs `l2.val`; attach smaller | Always use a dummy node — avoids special-casing the empty-head edge case. |
-| **Intersection of Two Linked Lists** [M] | "Find node where two lists merge" | Two pointers; redirect each to other list's head on exhaustion; meet at intersection | They traverse `A+B` and `B+A` total — equal regardless of individual lengths. `null == null` handles no-intersection case. |
-| **Reorder List `🎯 T2`** [M] | "L0→Ln→L1→Ln-1→..." | Find middle; reverse second half; merge alternating | Three steps must be clean: find mid (slow/fast), reverse (iterative), merge. Mess up pointer order and you get infinite loops. |
-| **Swap Nodes in Pairs** [M] | "Swap every two adjacent nodes" | Dummy head; swap `curr.next` and `curr.next.next`; advance by 2 | Save `next_pair = curr.next.next.next` before relinking or you lose the rest of the list. |
-| **Rotate Linked List** [M] | "Rotate right by K places" | Find length; make circular; break at `length - k % length` | `k % length` handles k > length; break from the tail, not the head. |
-| **Remove Duplicates from Sorted List II** [M] | "Remove all nodes with any duplicate value" | Dummy head; detect duplicate run; skip entire run | Unlike version I (keep one), skip ALL nodes with that value — continue until `curr.next.val != val`. |
-| **Flatten Multilevel Doubly Linked List** [M] | "Flatten nested child pointers" | On `child`: insert child list between curr and curr.next; update prev/next | Update `prev` pointer on re-attach — doubly linked lists require both directions. |
-| **Merge K Sorted Lists `⚡ T1`** [H] | "Merge K lists efficiently" | Min-heap of `(val, list_index, node)`; pop and push next | Tie-breaking: include list index to avoid comparing ListNode objects directly. |
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Cutting link before saving `nxt`** | Rest of list silently drops after node 1 | `curr.next = prev` runs before `nxt = curr.next` | Always read `nxt = curr.next` as line 1 of loop |
+| **Value equality in Floyd's** | False cycle on duplicate node values | Checking `slow == fast` instead of identity | Use `slow is fast` in Python (`==` checks refs in C++/Java) |
+| **Head mutation without dummy** | `NoneType` error or wrong head on `left=1` / delete head | Special-casing `head` inconsistently | Anchor with `dummy = ListNode(0, head)` and return `dummy.next` |
+| **Wrong middle bias** | Infinite recursion in Merge Sort on 2-node list `[1, 2]` | `while fast and fast.next` returns node `2`, so left half stays `[1, 2]` | Use `while fast.next and fast.next.next` (`left_bias=True`) and cut `mid.next = None` |
+| **Palindrome side effect** | Caller's original list stays reversed/severed | Forgot to restore second half after comparing | Call `reverse_list(second_half)` before returning result |
+| **DLL pointer corruption** | Loop or orphaned node in `LRUCache` | Updating `head.next = node` before `head.next.prev = node` | Follow strict order: wire `node` first, then `head.next.prev`, then `head.next` |
+| **Recursive K-group overflow** | `RecursionError` when $N = 10^5, k = 2$ | Recursion depth $N/k$ exceeds Python's 1000-frame limit | Use iterative `group_prev` loop shown above ($O(1)$ space) |
+
+**What breaks first in interviews:** Candidates skip drawing a 2-node list (`[1, 2]`) and an empty/1-node list (`[]`, `[1]`). In `Merge Sort` on `[1, 2]`, right-biased `find_middle` fails to split the list and loops infinitely; in `Remove Nth From End`, removing the first node (`N = length`) crashes unless `slow` started on `dummy`.
 
 ---
 
-## Quick Revision Triggers
+## 6. Interview Angles
 
-- If the problem needs O(1) insert/delete at a known position without shifting → think Linked List because pointer relinking is O(1).
-- If the problem says "detect cycle" or "find cycle entry" → think Floyd's fast & slow pointers; use `is` not `==` for identity.
-- If the problem says "find middle" or "check palindrome" → think Fast & Slow pointers; slow lands at left-middle for even-length lists.
-- If the problem says "LRU Cache" or "O(1) eviction" → think Doubly Linked List + Hash Map; dummy head/tail eliminate edge cases.
-- If the problem says "merge K sorted lists" → think Min-Heap of K nodes with tie-breaking by list index.
-- If the problem says "reverse in K-groups" → think count K nodes first, reverse exactly K, recurse on remainder.
-- If the problem says "remove Nth from end without knowing length" → think Two-pointer with N-step head start.
+### Q1 (Easy): Why do we use a dummy head node, and how does `find_middle` differ between Palindrome Linked List and Merge Sort on a Linked List?
+**Answer:** A dummy head (`dummy.next = head`) guarantees that even the real head has a non-null predecessor, eliminating special branches when deleting the head, merging empty lists, or reversing from index 1. For `find_middle`, a 2-node list `[1, 2]` exposes the bias: `while fast and fast.next` stops at `2` (the second middle), which cleanly starts the second half for a palindrome check or Reorder List, whereas Merge Sort must stop at `1` (the first/left middle via `while fast.next and fast.next.next`) so cutting `mid.next = None` splits `[1, 2]` into `[1]` and `[2]` instead of recursing infinitely on `[1, 2]`.
 
-## See also
+**Cross-questions to expect:**
+- *Can you remove the Nth node from the end in one pass if $N$ equals the list length?* -> Yes: start both `slow` and `fast` at `dummy`, advance `fast` by $N$ steps, then walk until `fast.next is None`; `slow` stops at `dummy` right before the real head.
+- *Why use iterative reversal instead of recursive reversal in production?* -> Recursive reversal consumes $O(N)$ call-stack frames and crashes with `RecursionError` in Python around $N \approx 1000$, whereas iterative reversal runs in $O(1)$ space.
 
-- [Heap](10-heap.md) — Merge K sorted lists via min-heap
-- [Hashing](02-hashing.md) — Copy list with random pointer; LRU cache hash map component
-- [Stack](05-stack.md) — Recursion uses call stack; iterative reversal eliminates it
-- [Patterns Master](../05-review/01-pattern-sheet.md) — fast & slow pointer pattern triggers
+**Trap:** Returning `head` instead of `dummy.next` at the end—if the head was deleted or swapped, returning `head` hands back a stale or severed node.
 
-## Flashcards
+### Q2 (Medium): Prove why Floyd's Phase 2 finds the exact cycle entry node, and apply the same idea to "Find the Duplicate Number" in an immutable array.
+**Answer:** Let $F$ be the head-to-entry distance, $C$ the cycle length, and $k$ the entry-to-meeting distance in Phase 1. Since `fast` travels twice `slow`'s distance and laps `slow` by $m \ge 1$ cycles, $2(F + k) - (F + k) = mC$, giving $F = (m - 1)C + (C - k)$. Resetting one pointer to `head` (distance $F$ to entry) and stepping the other from the meeting point (distance $C - k$ forward to entry plus $m-1$ full loops) at speed 1 guarantees both collide at the cycle entry. In *Find the Duplicate Number* (`n + 1` integers in `[1, n]`), treating `i -> nums[i]` as a `next` pointer creates a functional graph where the repeated value has in-degree $\ge 2$ (the cycle entry) and index `0` has in-degree `0` (guaranteed outside the cycle).
 
-**Why do we use dummy head/tail nodes when implementing linked list manipulations (like reversing, deleting, or merging)?** #flashcard
-Dummy nodes eliminate edge cases where the head of the list changes (e.g., inserting at the head, deleting the head, or merging empty lists). This prevents complex null-pointer checks and keeps code clean.
+**Cross-questions to expect:**
+- *Could `slow` finish more than one lap inside the cycle before `fast` catches it?* -> No: when `slow` reaches entry $E$, `fast` is already inside the cycle at some gap $< C$, and the gap shrinks by 1 every step, so collision occurs within $< C$ steps.
+- *What happens if you detect cycles with `slow == fast` instead of `slow is fast` in Python?* -> Two distinct `ListNode` objects with equal `.val` could falsely trigger if `__eq__` compares values.
 
-**Explain the pointer manipulation required to reverse a linked list iteratively in-place.** #flashcard
-Initialize `prev = None`, `curr = head`.
-```python
-while curr:
-    nxt = curr.next
-    curr.next = prev
-    prev = curr
-    curr = nxt
-return prev
-```
+**Trap:** Trying to start the Floyd array reduction from index `1` instead of `0`—values are in `[1, n]`, so `1` could already lie inside the cycle while `0` is guaranteed to be on the acyclic tail!
 
-**How does the fast and slow pointer technique identify the middle of a linked list, and where does `slow` land for even-length lists?** #flashcard
-Advance `slow` by 1 step and `fast` by 2 steps. When `fast` or `fast.next` becomes `None`, `slow` is at the midpoint. In even-length lists (e.g., 4 nodes), if starting both at `head`, `slow` lands at the 3rd node (start of the second half).
+### Q3 (Hard): Why does an LRU Cache require a Doubly Linked List instead of a Singly Linked List, and how would you deep-copy a linked list with random pointers in $O(1)$ extra space?
+**Answer:** In an LRU Cache, `get(key)` locates a node in the middle via the HashMap in $O(1)$ and must unlink it to move it to the MRU front. Unlinking a middle node in a singly linked list requires finding its predecessor (`prev.next = node.next`), which takes an $O(N)$ linear scan unless the node also stores `prev`—so a Doubly Linked List is mandatory to keep `get` and `put` strictly $O(1)$. For *Copy List with Random Pointer* without an $O(N)$ HashMap, interleave each clone right after its original (`A -> A' -> B -> B'`), assign `A'.random = A.random.next` (since every original's clone sits immediately at `.next`), and finally unweave the alternating nodes back into the original list and cloned list.
 
-**How do you resolve tie-breaking when pushing ListNode objects into a Python heapq for Merge K Sorted Lists?** #flashcard
-Since `ListNode` objects are not comparable, pushing `(node.val, node)` will raise a `TypeError` on duplicate values. To prevent this, push a 3-tuple `(node.val, list_index, node)`, using the unique `list_index` as the tie-breaker.
+**Cross-questions to expect:**
+- *How do you Merge K Sorted Lists without modifying `ListNode` to implement `__lt__`?* -> Push `(node.val, list_idx, node)` into `heapq`; the unique `list_idx` breaks value ties so Python never compares `ListNode` instances directly.
+- *What changes if we evict by Least Frequently Used (LFU) instead of LRU?* -> One DLL is no longer enough; you partition nodes into per-frequency DLL buckets plus a `min_freq` tracker (covered in [Design a Data Structure](12-design-a-data-structure.md)).
 
-**Describe the two-phase pointer mechanics of Floyd's Cycle Detection for finding the entry point of a loop.** #flashcard
-- **Phase 1**: Advance `slow` by 1 and `fast` by 2 until they meet at intersection $I$ inside the cycle.
-- **Phase 2**: Reset `slow` to `head` and leave `fast` at $I$. Advance both by 1 step. They will meet exactly at the cycle entry point.
+**Trap:** Leaving the input list interleaved or failing to check `if orig.random:` before reading `orig.random.next` in the $O(1)$-space Random Pointer copy.
+
+---
+
+## 7. Takeaways & Connections
+
+- **Key Takeaways:**
+  - Linked lists trade $O(1)$ random access and cache locality for $O(1)$ pointer splicing at a known reference.
+  - Anchor head-mutating operations with a **dummy sentinel**, save `nxt = curr.next` before reversing, and compare node pointers with `is`.
+  - Floyd's Phase 2 works solely because $F = (m - 1)C + (C - k)$, matching head-to-entry and meeting-to-entry distances modulo $C$.
+  - Pairing a **HashMap** (`$O(1)$` locate) with a **sentinel DLL** (`$O(1)$` unlink/move) is the blueprint for LRU caches and ordered eviction structures.
+- **Next & Related Topics:**
+  - Dual-structure composition, LFU caches, and concurrency sharding: [Design a Data Structure](12-design-a-data-structure.md)
+  - Merging $K$ sorted lists with a min-heap: [Heaps & Priority Queues](10-heap.md)
+  - Two-pointer patterns on contiguous arrays: [Two Pointers](../03-algorithms/02-two-pointers.md)
+  - Practice problems & runnable lab: [Linked List Practice](../04-practice/data-structures/07-linked-list.md) · [Lab 02: Stacks, Deques, Linked Lists & LRU](../labs/02_stack_deque_linkedlist_lru.py)

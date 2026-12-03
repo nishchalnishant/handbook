@@ -87,7 +87,7 @@ The challenges listed above are each a section in their own right — data repre
 [../04-evaluation/](../04-evaluation/README.md), scalability in
 [../12-systems-and-scale/](../12-systems-and-scale/README.md).
 
-**Provenance:** restored from `introduction-to-ai.md`, which the repo restructure deleted. Only
+**Provenance:** restored from `introduction-to-ai`, which the repo restructure deleted. Only
 the orientation material was kept; the remainder of that file (algorithms, evaluation metrics,
 transfer learning, interview Q&A) is covered at greater depth in the sections above and was
 deliberately not carried forward.

@@ -1,4 +1,7 @@
 ---
+module: "Kubernetes Orchestration"
+topic: "RBAC, Pod Security & Policy"
+status: "unread"
 description: Kubernetes RBAC, Pod Security, OPA/Gatekeeper, Secrets management, and supply chain security for senior engineers.
 ---
 

@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "locker-service", "strategy", "inheritance", "geohash"]
+status: "unread"
+---
+
+# Design Locker Service
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** The core algorithm is simple but easy to mess up. A Small package fits S, M, L, XL. A Large package only fits L, XL. Use a sorted mapping or Enums with size comparators to handle this cleanly.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, locker-service, strategy, inheritance, geohash]
----
-# Design Locker Service
 
 > **Difficulty**: Medium
 > **Asked at**: Amazon, DoorDash, Shopify

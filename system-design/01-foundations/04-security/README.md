@@ -1,3 +1,10 @@
+---
+module: "System Design / Foundations"
+topic: "Security"
+tags: ["system-design", "01-foundations"]
+status: "unread"
+---
+
 # Security
 
 How to secure your systems against unauthorized access, data leaks, and API abuse.

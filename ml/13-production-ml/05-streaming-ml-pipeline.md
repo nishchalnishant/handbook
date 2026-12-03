@@ -4,24 +4,28 @@ topic: System Design
 subtopic: Streaming Ml Pipeline
 status: unread
 tags: [productionml, ml, system-design-streaming-ml-pip]
+difficulty: "intermediate"
 ---
+
 # Streaming ML Pipeline Architecture
+
+## 1. The Problem & Intuition
 
 ```mermaid
 flowchart LR
     subgraph Ingestion["Event Ingestion"]
-        A1[User Events] --> A4[Kafka\nEvent Bus]
+        A1[User Events] --> A4["Kafka\nEvent Bus"]
         A2[System Logs] --> A4
         A3[External APIs] --> A4
     end
     subgraph StreamProc["Stream Processing"]
-        A4 --> B1[Flink/Spark\nStreaming]
-        B1 --> B2[Windowed\nAggregations\n1m/5m/1h]
-        B2 --> B3[Real-Time\nFeature Compute]
+        A4 --> B1["Flink/Spark\nStreaming"]
+        B1 --> B2["Windowed\nAggregations\n1m/5m/1h"]
+        B2 --> B3["Real-Time\nFeature Compute"]
     end
     subgraph FeatureLayer["Feature Layer"]
-        B3 --> C1[Online Store\nRedis under 5ms]
-        B3 --> C2[Offline Store\nDelta Lake]
+        B3 --> C1["Online Store\nRedis under 5ms"]
+        B3 --> C2["Offline Store\nDelta Lake"]
     end
     subgraph Serving["ML Serving"]
         C1 --> D1[Feature Retrieval] --> D2[Model Inference] --> D3[Response]
@@ -35,7 +39,9 @@ flowchart LR
 
 ---
 
-## What Real-Time ML Pipelines Are
+## 2. First-Principles Mechanics
+
+### What Real-Time ML Pipelines Are
 
 **The problem**: batch ML pipelines score users nightly. Fraud decisions must happen in 100ms during a payment. Recommendations must reflect the current session. Batch ML is blind to events from the last few hours.
 
@@ -55,36 +61,13 @@ Response Delivery   | API Gateway            | <10ms
 
 ---
 
-## Kafka: Topic and Partition Design
+### Kafka: Topic and Partition Design
 
 **The mechanics**:
 
-```python
-from kafka import KafkaProducer
-import json, time
 
-producer = KafkaProducer(
-    bootstrap_servers=['kafka:9092'],
-    value_serializer=lambda v: json.dumps(v).encode('utf-8'),
-    key_serializer=lambda k: k.encode('utf-8'),
-    batch_size=65536,      # 64KB batch
-    linger_ms=5,           # wait 5ms to fill batch
-    compression_type='snappy',
-    acks='all'             # wait all replicas
-)
+The runnable pattern is in section 4.
 
-def publish_transaction(user_id: str, txn: dict):
-    producer.send(
-        topic='transaction-events',
-        key=user_id,       # same user → same partition → ordering guaranteed
-        value={
-            'user_id': user_id,
-            'amount': txn['amount'],
-            'merchant_id': txn['merchant_id'],
-            'event_time': int(time.time() * 1000)
-        }
-    )
-```
 
 **Partitioning strategy**:
 
@@ -100,7 +83,7 @@ merchant_id  | Merchant events colocated       | Merchant risk scoring
 
 ---
 
-## Flink: Windowed Aggregations
+### Flink: Windowed Aggregations
 
 **The mechanics**:
 
@@ -155,7 +138,7 @@ GROUP BY user_id, HOP(event_time, INTERVAL '1' MINUTE, INTERVAL '1' HOUR);
 
 ---
 
-## Exactly-Once Semantics
+### Exactly-Once Semantics
 
 **The mechanics**:
 
@@ -192,7 +175,7 @@ Exactly-once   | Lower     | Higher  | Fraud scoring, billing events
 
 ---
 
-## Online Inference Integration
+### Online Inference Integration
 
 **Asynchronous precompute pattern** (preferred for high-traffic):
 
@@ -225,7 +208,7 @@ def get_prediction(entity_id: str) -> dict:
 
 ---
 
-## Latency vs Throughput Tradeoffs
+### Latency vs Throughput Tradeoffs
 
 ```
 Use Case              | Latency Target | Throughput  | Pattern
@@ -251,7 +234,7 @@ estimate_workers(10_000, 80)
 
 ---
 
-## Monitoring Streaming Pipelines
+### Monitoring Streaming Pipelines
 
 ```python
 from prometheus_client import Counter, Histogram, Gauge
@@ -280,7 +263,50 @@ feature_age = Gauge('feature_age_seconds', 'Feature staleness', ['feature_view']
 
 **What breaks**: monitoring Kafka broker health but not consumer lag. The cluster appears healthy while the pipeline falls minutes behind, silently degrading feature freshness. Always monitor consumer lag per group with lag-based alerts.
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+Take the smallest numeric case named in the mechanics and evaluate one step by hand before trusting a library call. The formulas above are the ones to plug in. If a symbol is a probability, keep it inside $(0, 1)$ and clip only at $10^{-8}$ when a log is required.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+from kafka import KafkaProducer
+import json, time
+
+producer = KafkaProducer(
+    bootstrap_servers=['kafka:9092'],
+    value_serializer=lambda v: json.dumps(v).encode('utf-8'),
+    key_serializer=lambda k: k.encode('utf-8'),
+    batch_size=65536,      # 64KB batch
+    linger_ms=5,           # wait 5ms to fill batch
+    compression_type='snappy',
+    acks='all'             # wait all replicas
+)
+
+def publish_transaction(user_id: str, txn: dict):
+    producer.send(
+        topic='transaction-events',
+        key=user_id,       # same user → same partition → ordering guaranteed
+        value={
+            'user_id': user_id,
+            'amount': txn['amount'],
+            'merchant_id': txn['merchant_id'],
+            'event_time': int(time.time() * 1000)
+        }
+    )
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
 
 ### Q1: In a streaming pipeline, how do you handle training-serving skew caused by feature timing? [Hard]
 
@@ -312,7 +338,7 @@ You use **Watermarks** and **Allowed Lateness**. A watermark is a threshold indi
 
 ---
 
-## Flashcards
+### Flashcards
 
 **Why is monitoring Kafka broker health insufficient for a streaming ML pipeline?** #flashcard
 The cluster can appear healthy while consumer lag grows and the pipeline falls minutes behind — features go stale silently. Always monitor consumer lag per group with lag-based alerts, not just broker health.
@@ -325,3 +351,12 @@ Aggressive (e.g. 10s) gives low latency but drops more late-arriving events. Con
 
 **Why choose asynchronous precompute over synchronous inference for high-traffic real-time ML?** #flashcard
 Precomputing predictions on feature update (and caching them) avoids paying inference latency on the request path; only re-infer when features changed meaningfully, falling back to synchronous inference as a cold-start path.
+
+## 7. Takeaways & Connections
+
+- Streaming ML Pipeline Architecture is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `13-production-ml/05-streaming-ml-pipeline.md`.

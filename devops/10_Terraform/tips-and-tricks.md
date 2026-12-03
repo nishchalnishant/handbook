@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Terraform"
+subtopic: "Tips And Tricks"
+status: unread
+---
 # Terraform Tips & Tricks
 
 ```

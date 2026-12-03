@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Download Manager — my attempt"
+subtopic: "lld/problems/p32_download_manager"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Download Manager — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

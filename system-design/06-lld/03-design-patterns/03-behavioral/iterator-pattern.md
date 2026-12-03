@@ -1,496 +1,233 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Iterator Pattern — provides a way to access the elements of an aggregate object sequentially without exposing its underlying representation (list, stack, tree, etc.).
->
-> **Key concepts:**
-> - The problem: you want to iterate over a custom collection (e.g., a Binary Search Tree or a Graph), but you don't want to expose its internal node structure to the client.
-> - The fix: extract the traversal behavior into a separate `Iterator` object.
-> - Interface: the Iterator has methods like `hasNext()` and `next()`.
-> - Decoupling: the client code uses the Iterator interface, completely unaware of whether it's traversing an array, a linked list, or a complex tree.
-> - Built-in: in Java, this is deeply integrated via the `Iterable` and `Iterator` interfaces, powering the enhanced `for-each` loop.
->
-> **Key takeaway:** You rarely need to write this from scratch in LLD interviews because standard libraries provide it. However, if asked to implement a custom data structure (like a specialized graph), providing an Iterator is the correct OOP approach.
+---
+module: "System Design / Low-Level Design"
+topic: "Iterator Pattern"
+subtopic: "Uniform traversal without exposing collection internals; fail-fast vs fail-safe; lazy vs eager"
+prerequisites: ["../../02-solid-principles/01-single-responsibility.md", "../../00-methodology/05-spotting-the-pattern.md"]
+difficulty: "intermediate"
+tags: ["lld", "design-patterns", "behavioral", "iterator", "java"]
+status: "unread"
+---
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Behavioral
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
 # Iterator Pattern
 
-> 🔵 **Java idiom:** This is *built into the language*: implement `Iterable<T>` (returns an `Iterator<T>` with `hasNext()`/`next()`) and your object works in a for-each loop. **JDK equivalent:** the entire Collections framework; `Scanner`. **Interview gotcha:** know **fail-fast vs fail-safe** — most collection iterators throw `ConcurrentModificationException` if the collection is structurally modified mid-iteration (via a `modCount` check), while `CopyOnWriteArrayList` / `ConcurrentHashMap` iterators are weakly-consistent/fail-safe. Mention `Iterator.remove()` as the *only* safe way to delete during iteration, and that Java 8 `Stream`s are the functional alternative for internal iteration.
-
-## Question
-
-You have a `VideoLibrary` that stores videos internally in an `ArrayList`. You need to let a client iterate through all videos. You also have a `PlaylistLibrary` that uses a `LinkedList`. The client code must work the same way for both. Write the traversal code.
-
-Try it before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Iterator Pattern]
-├── Core Concept
-│   ├── What → Provide sequential access to collection elements without exposing internals
-│   └── Why → Client code works identically for ArrayList, LinkedList, tree, graph
-├── Key Components
-│   ├── Iterator interface → hasNext(); next()
-│   ├── Concrete Iterators → ArrayListIterator, LinkedListIterator
-│   ├── Iterable interface → iterator() — collection implements this
-│   └── Client → only uses hasNext()/next(); doesn't know the underlying structure
-├── When to Use
-│   ├── ✓ Hide internal representation (switch ArrayList to TreeSet without changing callers)
-│   ├── ✓ Multiple simultaneous traversals of the same collection
-│   └── ✓ Provide uniform iteration over different data structures (composite tree)
-├── When NOT to Use
-│   ├── ✗ Direct index access needed — iterator hides positional info
-│   └── ✗ Simple List with no abstraction requirement — enhanced for-loop is sufficient
-├── Trade-offs
-│   ├── Pro: Decouples traversal logic from collection; swap structure without changing client
-│   └── Con: Stateful — concurrent modification during iteration causes ConcurrentModificationException
-├── Real-World Examples
-│   ├── Java Iterable/Iterator → every Collection implements Iterable; enables for-each
-│   └── Database ResultSet → rows fetched one at a time via next() without loading all into memory
-└── Interview Angles
-    ├── Internal vs External → internal hides loop; external gives caller control (Java uses external)
-    ├── Fail-fast → modCount check throws ConcurrentModificationException if mutated during iteration
-    └── Code challenge: implement an Iterator for a binary tree (in-order traversal)
-```
-
----
-
-## Problem Without the Pattern
-
-The obvious approach — expose the internal collection directly:
-
-```java
-class VideoLibrary {
-    private List<Video> videos = new ArrayList<>();  // list (like ArrayList)
-
-    List<Video> getVideos() {
-        return videos;  // exposes internal list
+```mermaid
+classDiagram
+    class Playlist {
+        <<interface>>
+        +createIterator() Iterator
     }
-}
-
-
-class PlaylistLibrary {
-    private LinkedList<Video> videos = new LinkedList<>();  // linked list
-
-    LinkedList<Video> getVideos() {
-        return videos;  // exposes internal linked list
+    class Iterator {
+        <<interface>>
+        +hasNext() boolean
+        +next() Video
     }
-}
-
-
-// Client must know the concrete type to iterate:
-List<Video> vids = library.getVideos();
-for (int i = 0; i < vids.size(); i++) {
-    process(vids.get(i));  // only works because we know it's a List
-}
+    class YouTubePlaylist
+    class YouTubePlaylistIterator
+    Playlist <|.. YouTubePlaylist
+    Iterator <|.. YouTubePlaylistIterator
+    YouTubePlaylist ..> YouTubePlaylistIterator : creates
 ```
 
-**What breaks**:
-1. **Encapsulation broken**: The client knows the internal data structure. Changing `list` to `set` inside `VideoLibrary` breaks all client code.
-2. **No uniform traversal**: `list` iterates with `[i]`, `deque` with `.popleft()`, a custom BST with a recursive walk. Each requires different client code.
-3. **Exposes internal mutability**: `get_videos()` returns a live reference — the caller can `videos.clear()` the library.
+## 1. The Problem & Intuition
 
----
+A `VideoLibrary` keeps its videos in an `ArrayList`, a `PlaylistLibrary` keeps them in a `LinkedList`, and a client must traverse both the same way. The naive move is a getter that returns the internal collection:
 
-## Derive the Minimal Fix
-
-The constraint: **the client must not know the internal structure; traversal interface must be identical regardless of storage type**.
-
-Step 1 — define an `Iterator` interface using Java's `Iterator<T>` contract:
-```java
-interface PlaylistIterator<T> {
-    boolean hasNext();
-    T next();
-}
-```
-
-Step 2 — the collection creates and returns its own iterator (it knows its internal structure; the client does not need to):
 ```java
 class VideoLibrary {
     private List<Video> videos = new ArrayList<>();
-
-    PlaylistIterator<Video> createIterator() {
-        return new YouTubePlaylistIterator(videos);
-    }
+    List<Video> getVideos() { return videos; }   // leaks the internal list
 }
+// Client must know the concrete type:
+List<Video> vids = library.getVideos();
+for (int i = 0; i < vids.size(); i++) process(vids.get(i));
 ```
 
-Step 3 — the client only uses the iterator, regardless of the underlying structure:
-```java
-PlaylistIterator<Video> it = library.createIterator();
-while (it.hasNext()) {
-    process(it.next());
-}
-```
+Three things break at once. Encapsulation is gone: the client now depends on `List`, so swapping the field to a `Set` or a tree breaks every caller. There is no uniform traversal: a list is walked by index, a deque by `popleft`, a BST by a recursive walk, so each storage choice demands different client code. And the returned reference is live, so any caller can `clear()` the library. A fourth pain shows up later: two parts of the program traversing the same playlist need hand-managed index variables.
 
-Changing `VideoLibrary` to use a `set` internally requires updating only the `create_iterator()` factory — the client is untouched.
+The intent of the Iterator pattern is to move traversal into a separate object that the collection hands out, so clients see only `hasNext()` and `next()`. Mental model: the channel-up button on a TV remote. You neither know nor care whether channels sit in an array, a linked list, or a satellite frequency table; you ask for "the next one".
 
----
+## 2. First-Principles Mechanics
 
-> **Category**: Behavioral Pattern
-> **Purpose**: Provide a way to access elements of a collection sequentially without exposing its underlying representation.
+The pattern needs two cooperating contracts. The collection (aggregate) promises to produce an iterator; the iterator owns the cursor state (a position, a stack for a tree walk, a database cursor) and exposes the minimal protocol.
 
-## Real-Life Analogy
-
-**A TV remote's channel-up button.**
-
-When you press the channel-up button on a TV remote, you don't need to know:
-- Whether channels are stored as an array, a linked list, a database query, or a satellite frequency table.
-- How the "next channel" is calculated.
-- How many channels exist.
-
-You just press the button. One at a time. In sequence. The remote gives you a consistent interface — "give me the next item" — regardless of how the collection is internally organized.
-
-An Iterator is exactly that channel-up button. It provides a uniform `has_next()` / `next()` contract regardless of the underlying data structure. Change the collection from `list` to `deque` to a custom tree — the client code using the iterator doesn't change at all.
-
----
-
-## Formal Definition
-
-The Iterator Pattern is a behavioral design pattern that entrusts the traversal behavior of a collection to a separate object. It traverses elements without exposing the underlying operations. Whether the collection is an array, a list, a tree, or a custom structure, you use the same iterator interface to access it one element at a time.
-
-**Key Components**:
-
-| Component | Role | Example |
+| Participant | Role | Example |
 |---|---|---|
-| **Iterator Interface** | Defines `hasNext()` and `next()` contract. | `PlaylistIterator` |
-| **Concrete Iterator** | Implements traversal logic for a specific collection. | `YouTubePlaylistIterator` |
-| **Aggregate Interface** | Defines `createIterator()` — the collection provides its own iterator. | `Playlist` |
-| **Concrete Aggregate** | The actual collection. Returns an iterator without exposing internals. | `YouTubePlaylist` |
+| Iterator interface | Declares `hasNext()` and `next()` | `Iterator<Video>` |
+| Concrete iterator | Holds traversal state for one collection type | `YouTubePlaylistIterator` |
+| Aggregate interface | Declares a factory for iterators | `Playlist` / `Iterable<T>` |
+| Concrete aggregate | The real collection; returns an iterator, never its internals | `YouTubePlaylist` |
+| Client | Uses only the two interfaces | `Main` |
 
----
+Because the cursor lives in the iterator, you can have many independent traversals of the same collection, and you can add `ReversePlaylistIterator` or a filtering iterator without touching the collection (OCP), while the collection no longer carries traversal logic (SRP).
 
-## Understanding the Problem
+| Situation | Iterator | Alternative |
+|---|---|---|
+| Hide representation, allow swap of structure | Yes | Exposing `List` (couples callers) |
+| Several simultaneous or alternative traversals | Yes | Index fields inside the collection (not reentrant) |
+| Simple local list, no abstraction needed | Overkill | Plain enhanced for-loop |
+| Need random access by position | Wrong tool | Expose `get(i)` on a `List` interface |
+| Functional pipelines (map/filter) | Internal iteration | `Stream` |
 
-Direct exposure of the internal structure:
+Java builds this in: implement `Iterable<T>` and the enhanced for-each loop works. External iteration (caller drives `next()`) is what Java uses; internal iteration (`forEach`, streams) hides the loop. Collection iterators are fail-fast: they compare a `modCount` snapshot and throw `ConcurrentModificationException` if the collection is structurally modified mid-traversal, except through `Iterator.remove()`. `CopyOnWriteArrayList` and `ConcurrentHashMap` iterators are weakly consistent (fail-safe) and never throw it.
+
+## 3. Worked Numerical / Trace Example
+
+Traversing a 3-video playlist `[A, B, C]` with the refined iterator (`position` starts at 0):
+
+| Call | position before | Check | Returns | position after |
+|---|---|---|---|---|
+| `hasNext()` | 0 | 0 < 3 | true | 0 |
+| `next()` | 0 | | A | 1 |
+| `hasNext()` | 1 | 1 < 3 | true | 1 |
+| `next()` | 1 | | B | 2 |
+| `next()` | 2 | | C | 3 |
+| `hasNext()` | 3 | 3 < 3 | false | 3 |
+| `next()` | 3 | hasNext false | throws `NoSuchElementException` | 3 |
+
+Lazy vs eager memory, for a library of 1,000,000 videos with 8-byte references. An eager approach (copy the list into a snapshot for each traversal) allocates 8,000,000 bytes, about 8 MB, per traversal; ten concurrent traversals cost about 80 MB before touching any `Video` object. The lazy iterator stores one reference to the list and one `int`: O(1) extra space per traversal regardless of size, so ten traversals cost on the order of hundreds of bytes. A database `ResultSet` is the same idea: it fetches rows on demand rather than materialising the result.
+
+Fail-fast trace: list `[A, B, C]` has `modCount = 3` after three adds. An iterator captures `expectedModCount = 3`. After `next()` returns A, code calls `list.remove(B)` so `modCount = 4`. The next `next()` compares 4 != 3 and throws `ConcurrentModificationException`. Calling `iterator.remove()` instead updates `expectedModCount` too, so it is safe.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Step 1 leaves a leak: the client builds `new YouTubePlaylistIterator(playlist.getVideos())`, so the internal list is still exposed. The refined version has the collection create its own iterator:
 
 ```java
-// A simple Video class
 class Video {
     private final String title;
+    Video(String title) { this.title = title; }
+    String getTitle() { return title; }
+}
 
-    Video(String title) {
-        this.title = title;
-    }
+interface Playlist extends Iterable<Video> {
+    Iterator<Video> createIterator();
+    default Iterator<Video> iterator() { return createIterator(); }
+}
 
-    String getTitle() {
-        return title;
+class YouTubePlaylistIterator implements Iterator<Video> {
+    private final List<Video> videos;
+    private int position = 0;
+
+    YouTubePlaylistIterator(List<Video> videos) { this.videos = videos; }
+
+    public boolean hasNext() { return position < videos.size(); }
+
+    public Video next() {
+        if (!hasNext()) throw new NoSuchElementException();
+        return videos.get(position++);
     }
 }
 
-// YouTubePlaylist class
-class YouTubePlaylist {
+class YouTubePlaylist implements Playlist {
     private final List<Video> videos = new ArrayList<>();
 
-    void addVideo(Video video) {
-        videos.add(video);
-    }
+    void addVideo(Video video) { videos.add(video); }
 
-    List<Video> getVideos() {
-        return videos;  // Exposes internal structure
+    public Iterator<Video> createIterator() {
+        return new YouTubePlaylistIterator(videos);   // no getVideos() anymore
     }
 }
 
-// Client Code
 public class Main {
     public static void main(String[] args) {
         YouTubePlaylist playlist = new YouTubePlaylist();
         playlist.addVideo(new Video("LLD Tutorial"));
         playlist.addVideo(new Video("System Design Basics"));
 
-        // Client is tightly coupled to List<Video>
-        for (Video v : playlist.getVideos()) {
+        Iterator<Video> iterator = playlist.createIterator();
+        while (iterator.hasNext()) {
+            System.out.println(iterator.next().getTitle());
+        }
+        for (Video v : playlist) {          // works because Playlist is Iterable
             System.out.println(v.getTitle());
         }
     }
 }
 ```
 
-**Issues**:
+The same idea in Python, where a generator makes the iterator lazy for free and a BST in-order walk (the classic interview exercise) keeps its state on an explicit stack:
 
-| Problem | Description |
-|---|---|
-| **Exposes internal structure** | `getVideos()` returns the raw list. Clients can modify it — breaks encapsulation. |
-| **Tight coupling to collection type** | Client code depends on `List`. Change to a custom tree breaks every caller. |
-| **No control over traversal** | Traversal logic is managed outside the class. Can't enforce custom order without changing client code. |
-| **Difficult multiple independent traversals** | Two parts of the program iterating the same playlist simultaneously requires manual index management. |
-
----
-
-## Solution: Iterator Pattern (Step 1 — Basic)
-
-```java
-// ========== Video class representing a single video ==========
-class Video {
-    private final String title;
-
-    Video(String title) {
-        this.title = title;
-    }
-
-    String getTitle() {
-        return title;
-    }
-}
+```python
+class Node:
+    def __init__(self, val, left=None, right=None):
+        self.val, self.left, self.right = val, left, right
 
 
-// ========== YouTubePlaylist class (Aggregate) ==========
-class YouTubePlaylist {
-    private final List<Video> videos = new ArrayList<>();
+class BSTIterator:
+    """In-order iterator: O(h) memory, O(1) amortised next()."""
 
-    // Method to add video to playlist
-    void addVideo(Video video) {
-        videos.add(video);
-    }
+    def __init__(self, root):
+        self._stack = []
+        self._push_left(root)
 
-    // Method to expose internal video list
-    List<Video> getVideos() {
-        return videos;
-    }
-}
+    def _push_left(self, node):
+        while node:
+            self._stack.append(node)
+            node = node.left
 
+    def __iter__(self):
+        return self
 
-// ========== Concrete Iterator class ==========
-class YouTubePlaylistIterator implements Iterator<Video> {
-    private final List<Video> videos;
-    private int position = 0;
-
-    YouTubePlaylistIterator(List<Video> videos) {
-        this.videos = videos;
-    }
-
-    // Check if more videos are left to iterate
-    public boolean hasNext() {
-        return position < videos.size();
-    }
-
-    // Return the next video in sequence
-    public Video next() {
-        if (!hasNext()) {
-            throw new NoSuchElementException();
-        }
-        return videos.get(position++);
-    }
-}
+    def __next__(self):
+        if not self._stack:
+            raise StopIteration
+        node = self._stack.pop()
+        self._push_left(node.right)
+        return node.val
 
 
-// ========== Main (Client code) ==========
-public class Main {
-    public static void main(String[] args) {
-        YouTubePlaylist playlist = new YouTubePlaylist();
-        playlist.addVideo(new Video("LLD Tutorial"));
-        playlist.addVideo(new Video("System Design Basics"));
+class Playlist:
+    def __init__(self):
+        self._videos = []
 
-        // Client directly creates the iterator using internal list (not ideal)
-        YouTubePlaylistIterator iterator = new YouTubePlaylistIterator(playlist.getVideos());
+    def add(self, v):
+        self._videos.append(v)
 
-        // Use the iterator to loop through the playlist
-        while (iterator.hasNext()) {
-            System.out.println(iterator.next().getTitle());
-        }
-    }
-}
+    def __iter__(self):
+        yield from self._videos   # lazy, internal list never exposed
+
+
+tree = Node(2, Node(1), Node(3))
+print(list(BSTIterator(tree)))   # [1, 2, 3]
 ```
 
-**One issue remains**: The client still accesses `playlist.get_videos()` — the internal list is still exposed for creating the iterator. The collection should provide its own iterator.
+## 5. Failure Modes, Tradeoffs & Reality
 
----
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| ConcurrentModificationException | Crash in a loop that removes elements | Structural change bypassing the iterator's `modCount` | Use `Iterator.remove()`, `removeIf`, or a concurrent collection |
+| Leaked internals | Callers mutate or depend on the backing list | `getVideos()` returns the live list | Return an iterator or `Collections.unmodifiableList` |
+| Stale or inconsistent view | Missing or duplicated elements under concurrency | Weakly-consistent (fail-safe) iterator reads a snapshot | Accept it, or lock around the traversal |
+| Shared iterator state | Two loops interfere | One iterator instance reused across traversals | Create a fresh iterator per traversal |
+| Boilerplate overkill | Extra classes for a trivial list | Pattern applied where a for-loop suffices | Just implement `Iterable` or use the language's built-in |
+| Wrong abstraction | Need `get(i)` but only have `next()` | Iterator hides positional info | Expose an indexed interface instead |
 
-## Refined Solution: Collection Provides Its Own Iterator
+What breaks first in practice: mutating a collection while iterating over it. Interview answers should name fail-fast behaviour and the single safe removal path, and note that a custom iterator for a tree needs explicit state (a stack) because it cannot rely on recursion across `next()` calls.
 
-```java
-// ========== Video class representing a single video ==========
-class Video {
-    private final String title;
+## 6. Interview Angles
 
-    Video(String title) {
-        this.title = title;
-    }
+**[Easy] What problem does the Iterator pattern solve, and how does Java support it?**
+It gives a uniform `hasNext()`/`next()` traversal without exposing the collection's representation. Java builds it in via `Iterable<T>` and `Iterator<T>`, which power the for-each loop; `Collection`, `Scanner`, and `ResultSet`-style cursors all follow it.
+**Cross-questions to expect:** internal vs external iteration; can you have two iterators on one list; why does the aggregate create the iterator rather than the client.
+**Trap:** having the client construct the iterator from `getVideos()`, which still leaks the internal list.
 
-    String getTitle() {
-        return title;
-    }
-}
+**[Medium] Explain fail-fast vs fail-safe iterators and the safe way to delete during iteration.**
+Fail-fast iterators (`ArrayList`, `HashMap`) snapshot `modCount` and throw `ConcurrentModificationException` when it differs, on a best-effort basis. Fail-safe or weakly consistent ones (`CopyOnWriteArrayList`, `ConcurrentHashMap`) iterate over a snapshot or tolerate concurrent change without throwing. Deleting safely means `Iterator.remove()` or `Collection.removeIf`.
+**Cross-questions to expect:** is fail-fast guaranteed; cost of copy-on-write; what do streams do.
+**Trap:** claiming fail-fast is a thread-safety mechanism; it is only a debugging aid.
 
+**[Hard] Implement an in-order iterator for a binary search tree with O(h) memory and amortised O(1) `next()`.**
+Keep an explicit stack: push the leftmost chain on construction; `next()` pops a node, pushes the leftmost chain of its right child, and returns the value. Each node is pushed and popped once, so n calls cost O(n) total, and the stack never exceeds the tree height h.
+**Cross-questions to expect:** support `hasPrevious`; make it work on a composite tree with mixed node types; make it thread-safe; relation to the Visitor pattern for tree operations.
+**Trap:** flattening the tree into a list first, which is O(n) memory and defeats laziness.
 
-// ================ Playlist interface ================
-// (acts as a contract for collections that are iterable)
-interface Playlist extends Iterable<Video> {
-    Iterator<Video> createIterator();
+## 7. Takeaways & Connections
 
-    default Iterator<Video> iterator() {
-        return createIterator();
-    }
-}
-
-
-// ========== Concrete Iterator class ==========
-// Implements the actual logic for traversing the YouTubePlaylist
-class YouTubePlaylistIterator implements Iterator<Video> {
-    private final List<Video> videos;
-    private int position = 0;
-
-    YouTubePlaylistIterator(List<Video> videos) {
-        this.videos = videos;
-    }
-
-    // Check if more videos are left
-    public boolean hasNext() {
-        return position < videos.size();
-    }
-
-    // Return the next video in the playlist
-    public Video next() {
-        if (!hasNext()) {
-            throw new NoSuchElementException();
-        }
-        return videos.get(position++);
-    }
-}
-
-
-// ========== YouTubePlaylist class (Aggregate) ==========
-// Implements Playlist to guarantee it provides an iterator
-class YouTubePlaylist implements Playlist {
-    private final List<Video> videos = new ArrayList<>();
-
-    // Method to add a video to the playlist
-    void addVideo(Video video) {
-        videos.add(video);
-    }
-
-    // Instead of exposing the list, return an iterator
-    public Iterator<Video> createIterator() {
-        return new YouTubePlaylistIterator(videos);
-    }
-}
-
-
-// ========== Main (Client code) ==========
-public class Main {
-    public static void main(String[] args) {
-        YouTubePlaylist playlist = new YouTubePlaylist();
-        playlist.addVideo(new Video("LLD Tutorial"));
-        playlist.addVideo(new Video("System Design Basics"));
-
-        // Client asks for an iterator — no access to internal data structure
-        Iterator<Video> iterator = playlist.createIterator();
-
-        // Iterate through the playlist using the provided interface
-        while (iterator.hasNext()) {
-            System.out.println(iterator.next().getTitle());
-        }
-    }
-}
-```
-
-### Class Diagram
-
-```mermaid
-classDiagram
-    class Playlist {
-        <<interface>>
-        +createIterator() PlaylistIterator
-    }
-
-    class PlaylistIterator {
-        <<interface>>
-        +hasNext() boolean
-        +next() Video
-    }
-
-    class Video {
-        -String title
-        +getTitle() String
-    }
-
-    class YouTubePlaylistIterator {
-        -List~Video~ videos
-        -int position
-        +hasNext() boolean
-        +next() Video
-    }
-
-    class YouTubePlaylist {
-        -List~Video~ videos
-        +addVideo(Video video)
-        +createIterator() PlaylistIterator
-    }
-
-    class Main {
-        +main(String[] args)
-    }
-
-    Playlist <|.. YouTubePlaylist
-    PlaylistIterator <|.. YouTubePlaylistIterator
-    YouTubePlaylistIterator o-- Video
-    YouTubePlaylist o-- Video
-    YouTubePlaylist ..> YouTubePlaylistIterator : creates
-    Main ..> Playlist : uses
-    Main ..> PlaylistIterator : uses
-```
-
----
-
-## How Iterator Resolves the Issues
-
-| Problem | Solution |
-|---|---|
-| **Exposes internal structure** | `YouTubePlaylist` no longer has `getVideos()`. The collection returns an iterator, not its internal list. |
-| **No standard traversal** | All traversal uses the consistent `hasNext()` / `next()` interface, regardless of underlying structure. |
-| **Traversal logic spread across client** | Index/position tracking is inside `YouTubePlaylistIterator` — client code is clean. |
-| **Tight coupling to collection type** | Client depends only on `Playlist` and `YouTubePlaylistIterator` interfaces. Switch to `MusicPlaylist` (different internal structure) — client doesn't change. |
-| **Can't customize traversal** | Add `ReversePlaylistIterator` implementing the same iterator protocol. The collection just returns a different iterator. |
-
----
-
-## When to Use
-
-- You want to traverse a collection **without exposing its internal structure**.
-- You need **multiple traversal strategies** (forward, reverse, filtered) for the same collection.
-- You want a **unified way to traverse different collection types** (list, set, tree, database cursor).
-- You want to **decouple iteration logic from collection logic**.
-
----
-
-## Real-World Examples
-
-- **Java's `Iterator<T>`**: `List`, `Set`, `Map.entrySet()` all implement `Iterable`. The `for-each` loop uses this iterator.
-- **Database Cursors**: A database cursor iterates over result rows without loading the entire result set into memory.
-- **File Readers**: `Files.lines(path)` or `BufferedReader.readLine()` reads lines one at a time.
-
----
-
-## Pros & Cons
-
-**Pros**
-- Hides internal structure — clients traverse without knowing how the collection is built.
-- Unified traversal interface — same `hasNext()`/`next()` for any collection.
-- Supports multiple traversal strategies — forward, reverse, filtered, all as separate iterator classes.
-- Follows SRP (iteration logic separated) and OCP (new iterators without modifying collections).
-
-**Cons**
-- Adds extra classes/interfaces — more boilerplate for simple lists.
-- Can be overkill for small, simple data structures where a direct `for` loop is cleaner.
-- External iteration is manual — the client manages the `while iterator.hasNext()` loop unless further abstracted.
-
----
-
-## Applied In
-
-This concept is used by **2 problems** in this repo:
-
-**Low-Level Design**
-
-- [Design Search Engine (Inverted Index)](../../06-problems/04-advanced-niche/27-design-search-engine.md)
-- [Design Text Editor](../../06-problems/04-advanced-niche/31-design-text-editor.md)
-
+- The collection hands out an iterator; the iterator owns the cursor; the client sees two methods.
+- Lazy iteration costs O(1) extra space per traversal versus O(n) for a copy.
+- Know fail-fast vs fail-safe and `Iterator.remove()` cold.
+- Pair with Composite for uniform tree traversal: [Composite](../02-structural/composite-pattern.md); use Visitor when you need operations rather than just traversal: [Visitor](visitor-pattern.md).
+- Sibling behavioral patterns: [Mediator](mediator-pattern.md), [Memento](memento-pattern.md), [Interpreter](interpreter-pattern.md), [Strategy](strategy-pattern.md), [Observer](observer-pattern.md), [State](state-pattern.md), [Command](command-pattern.md), [Chain of Responsibility](chain-of-responsibility.md), [Template Method](template-method-pattern.md).
+- Creational neighbour: [Factory](../01-creational/factory-pattern.md) (`createIterator()` is a factory method).
+- Principles: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open-Closed](../../02-solid-principles/02-open-closed.md); recognition: [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Applied in: [Design Search Engine](../../06-problems/04-advanced-niche/27-design-search-engine.md), [Design Text Editor](../../06-problems/04-advanced-niche/31-design-text-editor.md).

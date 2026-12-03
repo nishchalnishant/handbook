@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Sliding Window 🪟"
+subtopic: "Coding patterns/Sliding_Window"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Sliding Window 🪟
 
 ## Description

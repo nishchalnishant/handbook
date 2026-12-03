@@ -1,3 +1,10 @@
+---
+module: "System Design"
+topic: "Master Summary — Complete System Design Repository"
+tags: ["system-design"]
+status: "unread"
+---
+
 # Master Summary — Complete System Design Repository
 
 Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content files in this repository: 72 HLD/LLD problem write-ups plus 172 conceptual, methodology, pattern, template, and reference files covering the entire repo.
@@ -3211,7 +3218,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 
 ### Designing Data-Intensive Applications (DDIA)
 
-*File: `08-reference/book-summaries/ddia.md`*
+*File: `08-reference/book-notes/ddia.md`*
 
 **What this covers:** A chapter-by-chapter summary of *Designing Data-Intensive Applications (DDIA)* by Martin Kleppmann, widely considered the most important book for senior backend engineers.
 
@@ -3227,7 +3234,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 
 ### Appendix A: Additional Topics
 
-*File: `08-reference/book-summaries/head-first-java/appendix-a-additional-topics.md`*
+*File: `08-reference/book-notes/head-first-java/appendix-a-additional-topics.md`*
 
 **What this covers:** Leftover topics that didn't fit into the main chapters, including bit manipulation, immutability, and access modifiers.
 
@@ -3240,7 +3247,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Access modifiers are your primary tool for encapsulation. A solid grasp of when to use `protected` vs `default` (package-private) is a hallmark of an experienced Java developer.
 ### Chapter 0: How to Use This Book
 
-*File: `08-reference/book-summaries/head-first-java/chapter-00-how-to-use-this-book.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-00-how-to-use-this-book.md`*
 
 **What this covers:** The pedagogical philosophy behind the "Head First" series and how to get the most out of the book.
 
@@ -3252,7 +3259,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Don't just read passively. Do the exercises, look at the pictures, and try to explain the concepts out loud to trick your brain into storing the information long-term.
 ### Chapter 1: Breaking the Surface
 
-*File: `08-reference/book-summaries/head-first-java/chapter-01-breaking-the-surface.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-01-breaking-the-surface.md`*
 
 **What this covers:** The absolute basics of Java, including the structure of a class, the main method, and how Java code is compiled and executed.
 
@@ -3265,7 +3272,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Java is strictly object-oriented, but execution always starts in a static context (the `main` method). Your first job is usually to create an object inside `main` and hand control over to it.
 ### Chapter 2: Classes and Objects
 
-*File: `08-reference/book-summaries/head-first-java/chapter-02-classes-and-objects.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-02-classes-and-objects.md`*
 
 **What this covers:** An introduction to Object-Oriented Programming (OOP) and how classes act as blueprints for objects.
 
@@ -3278,7 +3285,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Stop thinking in terms of procedural steps and start thinking in terms of "Things" (Objects). A program is just a bunch of objects sending messages (method calls) to each other.
 ### Chapter 3: Primitives and References
 
-*File: `08-reference/book-summaries/head-first-java/chapter-03-primitives-and-references.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-03-primitives-and-references.md`*
 
 **What this covers:** How variables work in Java, specifically the critical difference between primitive types and object references.
 
@@ -3291,7 +3298,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Java passes everything by value. But when passing an object, the "value" being passed is the bits representing the reference (the remote control), meaning the receiving method can modify the original object.
 ### Chapter 4: How Objects Behave
 
-*File: `08-reference/book-summaries/head-first-java/chapter-04-how-objects-behave.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-04-how-objects-behave.md`*
 
 **What this covers:** How objects behave in Java through methods, parameters, return types, and encapsulation.
 
@@ -3303,7 +3310,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** The core of object-oriented design is encapsulation. By hiding the internal state, you prevent external classes from putting your object into an invalid state.
 ### Chapter 5: Extra-Strength Methods
 
-*File: `08-reference/book-summaries/head-first-java/chapter-05-extra-strength-methods.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-05-extra-strength-methods.md`*
 
 **What this covers:** Building a complete program (a simple game called "Sink a Dot Com") and the standard Java loop constructs.
 
@@ -3315,7 +3322,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** This chapter transitions you from isolated syntax rules into writing a functioning program with loops, input parsing, and state tracking. The enhanced `for` loop is almost always preferred over the traditional `for` loop when iterating over collections.
 ### Chapter 6: Using the Java Library
 
-*File: `08-reference/book-summaries/head-first-java/chapter-06-using-the-java-library.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-06-using-the-java-library.md`*
 
 **What this covers:** Exploring the Java Standard Library (API), particularly focusing on `ArrayList` and reading JavaDocs.
 
@@ -3327,7 +3334,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Never use a standard array when you don't know the exact size of the collection in advance. `ArrayList` is the most commonly used data structure in Java programming.
 ### Chapter 7: Inheritance and Polymorphism
 
-*File: `08-reference/book-summaries/head-first-java/chapter-07-inheritance-and-polymorphism.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-07-inheritance-and-polymorphism.md`*
 
 **What this covers:** Core OOP concepts: Inheritance (the IS-A relationship) and Polymorphism.
 
@@ -3340,7 +3347,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Polymorphism allows you to write flexible, extensible code. You can write a method that takes an `Animal` array and calls `.makeNoise()` on all of them, and it works perfectly whether the array contains `Dog`, `Cat`, or `Lion` objects.
 ### Chapter 8: Interfaces and Abstract Classes
 
-*File: `08-reference/book-summaries/head-first-java/chapter-08-interfaces-and-abstract-classes.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-08-interfaces-and-abstract-classes.md`*
 
 **What this covers:** The power of abstraction in Java, using `abstract` classes and `interface`s.
 
@@ -3353,7 +3360,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Use an abstract class for a shared base implementation among closely related classes (IS-A). Use an interface to define a role that any class can play, regardless of where it is in the inheritance tree (e.g., `Pet`, `Serializable`).
 ### Chapter 9: Life and Death of an Object
 
-*File: `08-reference/book-summaries/head-first-java/chapter-09-life-and-death-of-an-object.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-09-life-and-death-of-an-object.md`*
 
 **What this covers:** The lifecycle of an object: Constructors, the Heap, the Stack, and Garbage Collection.
 
@@ -3365,7 +3372,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Understanding the Stack and the Heap is crucial for debugging `NullPointerException`s and memory leaks. Objects live on the Heap until their reference count drops to zero, at which point the Garbage Collector destroys them.
 ### Chapter 10: Numbers Matter
 
-*File: `08-reference/book-summaries/head-first-java/chapter-10-numbers-matter.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-10-numbers-matter.md`*
 
 **What this covers:** The `static` keyword, the `Math` library, and Wrapper classes (Autoboxing).
 
@@ -3378,7 +3385,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Think of `static` as "belongs to the class, not the object." If a behavior shouldn't change depending on which object is executing it, it should probably be static.
 ### Chapter 11: Risky Behavior
 
-*File: `08-reference/book-summaries/head-first-java/chapter-11-risky-behavior.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-11-risky-behavior.md`*
 
 **What this covers:** Exception handling in Java. How to write code that deals with unpredictable runtime errors (like network failures or bad file paths).
 
@@ -3390,7 +3397,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Exceptions are for exceptional circumstances, not for regular control flow. If a file might be missing, catch the exception. If a user enters a negative number, use an `if` statement, not an exception.
 ### Chapter 12: A Very Graphic Story
 
-*File: `08-reference/book-summaries/head-first-java/chapter-12-a-very-graphic-story.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-12-a-very-graphic-story.md`*
 
 **What this covers:** Introduction to Graphical User Interfaces (GUIs) in Java using the Swing library, focusing on event handling.
 
@@ -3402,7 +3409,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** While writing desktop Swing apps is rare today, the concept of Event Listeners is fundamental. The exact same pattern (registering a callback function to handle an asynchronous event) is used in Javascript DOM manipulation, Android development, and Node.js.
 ### Chapter 13: Work on Your Swing
 
-*File: `08-reference/book-summaries/head-first-java/chapter-13-work-on-your-swing.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-13-work-on-your-swing.md`*
 
 **What this covers:** Layout Managers in Java Swing and advanced GUI components.
 
@@ -3415,7 +3422,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Layout managers are early implementations of responsive design. They allow a UI to gracefully adapt when a user resizes the window, much like Flexbox or CSS Grid do for the web today.
 ### Chapter 14: Saving Objects
 
-*File: `08-reference/book-summaries/head-first-java/chapter-14-saving-objects.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-14-saving-objects.md`*
 
 **What this covers:** How to persist object state beyond the lifetime of the JVM using Serialization and File I/O.
 
@@ -3428,7 +3435,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Serialization is a powerful tool for saving the exact state of an object graph, but it's fragile. If the class definition changes before deserialization, things break. Today, JSON/XML mapping is usually preferred over native Java serialization.
 ### Chapter 15: Make a Connection
 
-*File: `08-reference/book-summaries/head-first-java/chapter-15-make-a-connection.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-15-make-a-connection.md`*
 
 **What this covers:** Network programming with Sockets and Multithreading in Java.
 
@@ -3441,7 +3448,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Multithreading introduces extreme complexity (race conditions, deadlocks). Always lock the minimum amount of code necessary when dealing with shared mutable state.
 ### Chapter 16: Data Structures
 
-*File: `08-reference/book-summaries/head-first-java/chapter-16-data-structures.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-16-data-structures.md`*
 
 **What this covers:** The Java Collections Framework and how to use Generics for type safety.
 
@@ -3454,7 +3461,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** The Collections framework is the bread and butter of Java programming. Understand when to use a List (order matters), a Set (uniqueness matters), or a Map (key lookups matter).
 ### Chapter 17: Release Your Code
 
-*File: `08-reference/book-summaries/head-first-java/chapter-17-release-your-code.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-17-release-your-code.md`*
 
 **What this covers:** How to package, deploy, and execute Java applications.
 
@@ -3467,7 +3474,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** A Java program isn't just one file. It's a structured hierarchy of packages. JAR files are the standard way to bundle these hierarchies so a user can just double-click or run `java -jar App.jar`.
 ### Chapter 18: Distributed Computing
 
-*File: `08-reference/book-summaries/head-first-java/chapter-18-distributed-computing.md`*
+*File: `08-reference/book-notes/head-first-java/chapter-18-distributed-computing.md`*
 
 **What this covers:** Java Remote Method Invocation (RMI), servlets, and enterprise computing concepts.
 
@@ -3480,7 +3487,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** While RMI is mostly legacy today (replaced by REST APIs, gRPC, and microservices), the underlying concept—using a local proxy (stub) to abstract away the complexity of a network call—remains a fundamental architectural pattern.
 ### Head First Java
 
-*File: `08-reference/book-summaries/head-first-java/head-first-java.md`*
+*File: `08-reference/book-notes/head-first-java/head-first-java.md`*
 
 **What this covers:** A massive single-file compilation of all 18 chapters of notes from *Head First Java*.
 
@@ -3496,7 +3503,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 
 ### Chapter 0: Introduction
 
-*File: `08-reference/book-summaries/head-first-ooand/chapter-00-introduction.md`*
+*File: `08-reference/book-notes/head-first-ooand/chapter-00-introduction.md`*
 
 **What this covers:** The introduction to the *Head First OOA&D* learning approach.
 
@@ -3507,7 +3514,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Like all Head First books, you need to actively engage with the material to retain the complex architectural concepts introduced later.
 ### Chapter 1: Well-Designed Apps Rock
 
-*File: `08-reference/book-summaries/head-first-ooand/chapter-01-well-designed-apps-rock.md`*
+*File: `08-reference/book-notes/head-first-ooand/chapter-01-well-designed-apps-rock.md`*
 
 **What this covers:** The foundational rules of building great software, using a "Guitar inventory" application as an example.
 
@@ -3520,7 +3527,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Code that works today but breaks when requirements change tomorrow is bad code. The goal of OOA&D is to build software that is easy to modify.
 ### Chapter 2: Gathering Requirements
 
-*File: `08-reference/book-summaries/head-first-ooand/chapter-02-gathering-requirements.md`*
+*File: `08-reference/book-notes/head-first-ooand/chapter-02-gathering-requirements.md`*
 
 **What this covers:** How to extract the real requirements from a customer, using a "Dog Door" application as an example.
 
@@ -3533,7 +3540,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Customers rarely know exactly what they want. It is your job as an analyst to write down use cases, find the edge cases (alternate paths), and ensure the system accounts for them *before* you write the code.
 ### Chapter 3: Requirements Change
 
-*File: `08-reference/book-summaries/head-first-ooand/chapter-03-requirements-change.md`*
+*File: `08-reference/book-notes/head-first-ooand/chapter-03-requirements-change.md`*
 
 **What this covers:** Dealing with the inevitable truth of software development: requirements will always change mid-project.
 
@@ -3545,7 +3552,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** The single constant in software engineering is change. By encapsulating what varies and delegating responsibilities, you create a system that can absorb new requirements without breaking existing functionality.
 ### Chapter 4: Analysis
 
-*File: `08-reference/book-summaries/head-first-ooand/chapter-04-analysis.md`*
+*File: `08-reference/book-notes/head-first-ooand/chapter-04-analysis.md`*
 
 **What this covers:** Textual analysis. How to translate the use cases written in plain English into concrete classes and methods.
 
@@ -3557,7 +3564,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Don't start coding from a blank slate. Write the use case, highlight the nouns, highlight the verbs, and you instantly have your first draft of a class diagram.
 ### Chapter 5: Good Design = Flexible Software
 
-*File: `08-reference/book-summaries/head-first-ooand/chapter-05-good-design-flexible-software.md`*
+*File: `08-reference/book-notes/head-first-ooand/chapter-05-good-design-flexible-software.md`*
 
 **What this covers:** Abstracting away concrete implementations to create truly flexible, plug-and-play software architectures.
 
@@ -3569,7 +3576,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Flexibility in software comes from loose coupling. If Class A doesn't know exactly what Class B is (because it only knows Class B's Interface), Class A won't break when Class B changes.
 ### Chapter 6: Solving Really Big Problems
 
-*File: `08-reference/book-summaries/head-first-ooand/chapter-06-solving-really-big-problems.md`*
+*File: `08-reference/book-notes/head-first-ooand/chapter-06-solving-really-big-problems.md`*
 
 **What this covers:** Scaling up OOA&D techniques to handle large, complex systems (like a massive strategy game framework).
 
@@ -3581,7 +3588,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Big problems are just collections of small problems. Don't let the scale overwhelm you. Break the system down into modules, and apply the OOA&D process (Requirements -> Analysis -> Design) to each module independently.
 ### Chapter 7: Architecture
 
-*File: `08-reference/book-summaries/head-first-ooand/chapter-07-architecture.md`*
+*File: `08-reference/book-notes/head-first-ooand/chapter-07-architecture.md`*
 
 **What this covers:** Defining the overarching structure of an application—its Architecture.
 
@@ -3593,7 +3600,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Don't start coding the easy, boring parts first. Identify the highest-risk, most architecturally significant use cases and prove they work before committing to the design.
 ### Chapter 8: Design Principles
 
-*File: `08-reference/book-summaries/head-first-ooand/chapter-08-design-principles.md`*
+*File: `08-reference/book-notes/head-first-ooand/chapter-08-design-principles.md`*
 
 **What this covers:** The core principles of Object-Oriented Design (the SOLID principles, though not explicitly named as such here).
 
@@ -3606,7 +3613,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** These principles are the guardrails of good design. If you find yourself copying and pasting code, or changing a class every time a new feature is added, you are violating these principles.
 ### Chapter 9: Iterating and Testing
 
-*File: `08-reference/book-summaries/head-first-ooand/chapter-09-iterating-and-testing.md`*
+*File: `08-reference/book-notes/head-first-ooand/chapter-09-iterating-and-testing.md`*
 
 **What this covers:** The iterative development process and Test-Driven Development (TDD).
 
@@ -3619,7 +3626,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Big Bang integration (writing all the code and praying it works together at the end) always fails. Iteration and TDD ensure that your software is always in a working, verifiable state.
 ### Chapter 10: The OOAD Lifecycle
 
-*File: `08-reference/book-summaries/head-first-ooand/chapter-10-the-ooad-lifecycle.md`*
+*File: `08-reference/book-notes/head-first-ooand/chapter-10-the-ooad-lifecycle.md`*
 
 **What this covers:** Bringing all the concepts together into a unified Object-Oriented Analysis and Design Lifecycle.
 
@@ -3630,7 +3637,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** This chapter serves as a roadmap for any new software project. You don't just start typing. You talk to the customer, write use cases, find the objects, design the architecture, apply SOLID principles, and iterate.
 ### Head First OOA&D
 
-*File: `08-reference/book-summaries/head-first-ooand/head-first-ooand.md`*
+*File: `08-reference/book-notes/head-first-ooand/head-first-ooand.md`*
 
 **What this covers:** A massive single-file compilation of all chapters from *Head First Object-Oriented Analysis & Design*.
 

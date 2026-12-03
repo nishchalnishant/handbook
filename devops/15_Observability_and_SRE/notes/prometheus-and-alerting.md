@@ -1,4 +1,7 @@
 ---
+module: "Observability & SRE"
+topic: "Prometheus Internals, PromQL & Alerting"
+status: "unread"
 description: Prometheus internals, PromQL, alerting rules, Alertmanager routing, and production observability patterns.
 ---
 

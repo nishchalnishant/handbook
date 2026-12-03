@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Exam Preparation"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 28 — Exam Preparation
 
 ## 1. Learning Objectives

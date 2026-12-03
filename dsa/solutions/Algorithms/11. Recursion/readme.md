@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Recursion Overview"
+subtopic: "Algorithms/11. Recursion"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Recursion Overview
 
 Function calls itself to solve smaller instances of the problem.

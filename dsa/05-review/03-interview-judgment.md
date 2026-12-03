@@ -1,353 +1,265 @@
 ---
-module: 03-patterns
-topic: Interview Judgment — reasoning tools & live decision-making
-tags: [logic, proof, counterexamples, decision-making, interview-strategy, google-l3, l4]
+module: "05 — Review & Interview Judgment"
+topic: "Interview Judgment & Mock Rounds"
+subtopic: "Reasoning tools, commit-vs-pivot rules, hint decoding, scripted bug recovery, 25-problem mock sets, and senior follow-up chains"
+prerequisites: ["../01-foundations/01-how-to-think.md", "../00-start-here/02-round-cheatsheet.md"]
+difficulty: "advanced"
+tags: ["interview-judgment", "proofs", "counterexamples", "mocks", "senior", "l4", "follow-ups"]
+status: "unread"
 ---
-# Interview Judgment — Reasoning Tools & Live Decision-Making
+# Interview Judgment — Reasoning Tools, Live Decisions & Mock Rounds
 
-## What this covers
+[How to Think](../01-foundations/01-how-to-think.md) teaches you how to derive patterns from waste, and the [Round Cheatsheet](../00-start-here/02-round-cheatsheet.md) sets your 45-minute clock. Yet candidates with solid pattern knowledge still fail interviews because of **live judgment errors**: coding an unverified hunch at minute 8, defending a broken assumption when the interviewer hints at an edge case, or abandoning a viable approach out of anxiety at minute 22.
 
-> [!abstract] In this file
-> **Covers:** Reasoning tools (examples as experiments, invariants, quick proofs, feasibility estimates), live decisions (commit vs pivot, hints, recovery, trade-offs), a 25-problem mock set with L4 chains, and senior follow-up chains.
-> **You'll be able to:** Make and justify decisions out loud during a 45-minute round, run a final-week revision, and extend any solve along senior follow-up axes.
-> **Prereqs:** How to think · **Pair with:** [How to think](../01-foundations/01-how-to-think.md) · [L3 cheatsheet](../00-start-here/02-round-cheatsheet.md) · [Senior delta](../00-start-here/04-senior-delta.md) · **Time:** 1.5 h + 25 × 45 min mocks
+This guide trains both sides of interview execution: **Part A** installs pre-code verification tools (experimental examples, loop invariants, 30-second proofs, feasibility math); **Part B** scripts live decisions (commit vs pivot, hint decoding, recovery, trade-off menus); **Part D** provides 25 graded mock problems plus L4 follow-up chains; and **Part E** drills Senior (SDE-3) escalation axes.
 
-**Sections:** [A1. Examples are experiments — design them, don't just "try one"](#a1-examples-are-experiments--design-them-dont-just-try-one) · [A2. Invariants — the sentence that makes code correct by construction](#a2-invariants--the-sentence-that-makes-code-correct-by-construction) · [A3. The three proof moves you can actually run in 45 minutes](#a3-the-three-proof-moves-you-can-actually-run-in-45-minutes) · [A4. Estimate before you build — the 30-second feasibility check](#a4-estimate-before-you-build--the-30-second-feasibility-check) · [B1. Commit vs pivot — the explicit rule](#b1-commit-vs-pivot--the-explicit-rule) · [B2. Choosing between two plausible approaches](#b2-choosing-between-two-plausible-approaches) · [B3. Hints are data — decode them, don't survive them](#b3-hints-are-data--decode-them-dont-survive-them) · [B4. Recovery playbook — the three failure moments, scripted](#b4-recovery-playbook--the-three-failure-moments-scripted) · [B5. Trade-offs — always present them as a menu, never as a monologue](#b5-trade-offs--always-present-them-as-a-menu-never-as-a-monologue) · [B6. The judgment drill (how to train any of this)](#b6-the-judgment-drill-how-to-train-any-of-this) · [The one-card summary](#the-one-card-summary) · [Set 1: Must Solve Cleanly (No Hints)](#set-1-must-solve-cleanly-no-hints) · [Set 2: Build Fluency (Aim for Clean First Attempt)](#set-2-build-fluency-aim-for-clean-first-attempt) · [Set 3: Stretch Problems (Common at Google, Separates Offers)](#set-3-stretch-problems-common-at-google-separates-offers) · [Mock Interview Scoring Guide](#mock-interview-scoring-guide) · [Weak Area Drill List](#weak-area-drill-list) · [L4 (SDE-2) Mock Rounds — follow-up chains](#l4-sde-2-mock-rounds--follow-up-chains) · [1. Count-vs-existence](#1-count-vs-existence) · [2. Streaming / online](#2-streaming--online) · [3. Update-heavy / deletion-heavy](#3-update-heavy--deletion-heavy) · [4. Memory-constrained](#4-memory-constrained) · [5. Concurrency discussion](#5-concurrency-discussion) · [6. One-vs-all](#6-one-vs-all) · [7. Scale-change (100x)](#7-scale-change-100x) · [See Also](#see-also)
+```mermaid
+flowchart LR
+    EXP["Part A: Test Example + Invariant + 10^8 Check"] --> DEC{"Min 10 Checkpoint?"}
+    DEC -->|"Viable Optimal"| CODE["Code + Menu Trade-Offs"]
+    DEC -->|"Stalled"| BF["Ship Clean Brute Force -> Optimize Waste"]
+    CODE --> HINT["Part B: Decode Hints & Script Bug Recovery"]
+    HINT --> MOCK["Part D & E: 25 Mocks + L4 / Senior Chains"]
+```
 
 ---
 
-> [!IMPORTANT]
-> **The missing layer this file adds.** [How to think](../01-foundations/01-how-to-think.md) teaches you to *derive* patterns. [The round cheatsheet](../00-start-here/02-round-cheatsheet.md) maps keywords → structures. Neither teaches the two skills that actually decide close interviews: **convincing yourself an idea is correct before spending 15 minutes coding it**, and **making good calls under uncertainty** — commit or pivot, which of two approaches, what to do with a hint, how to recover from a wrong path. Strong candidates don't fail because they lack patterns; they fail because they coded the wrong idea confidently or abandoned the right idea nervously. This file trains that judgment.
+## PART A — Reasoning Tools (Run Before and While Coding)
 
----
+### A1. Examples Are Experiments — Design Four Types Deliberately
 
-# PART A — REASONING TOOLS (logic you run before and while coding)
+Passive candidates only trace the prompt's sample input. Treat examples as **falsification instruments**:
 
-## A1. Examples are experiments — design them, don't just "try one"
-
-Most candidates use examples passively (trace the given sample). Examples are actually your **hypothesis-testing instrument**, and there are exactly four kinds worth constructing, each answering a different question:
-
-| Example type | Question it answers | How to build it |
+| Example Type | Question It Answers | How to Construct It |
 |---|---|---|
-| **Smallest interesting case** | "What does the mechanism look like with no noise?" | n = 2 or 3, the minimum where a real decision occurs. (n = 0/1 are edge cases, not insight cases.) |
-| **Structure-revealing case** | "What does my hand do when solving this?" | ~8–10 elements, solve it manually, then *introspect the procedure your eyes ran* — it's often the algorithm |
-| **Adversarial case** | "What input would embarrass my current idea?" | Attack your idea's assumption directly: duplicates if you assumed distinct, negatives if you assumed positive, ties if you sort, all-equal elements, already-sorted / reverse-sorted |
-| **Boundary case** | "Does the code survive the edges?" | Saved for the dry run — see [Universal Edge Cases](../00-start-here/02-round-cheatsheet.md) |
+| **Smallest interesting case** | *"How does the core mechanism work without noise?"* | $n = 2$ or $3$ where a real decision occurs ($n = 0/1$ are boundary cases, not insight cases) |
+| **Structure-revealing case** | *"What procedure do my eyes actually run?"* | ~8–10 elements solved manually, then introspected step-by-step |
+| **Adversarial case** | *"What input breaks my assumption?"* | Attack your assumption directly: duplicates, negatives, ties, all-equal, sorted/reverse-sorted |
+| **Boundary case** | *"Does the implementation survive edges?"* | Saved for the minute-35 dry run ([Universal Edge Cases](../00-start-here/02-round-cheatsheet.md#2-universal-edge-case-checklist)) |
 
-The discipline: after forming an approach and *before* coding it, spend 60 seconds deliberately trying to **break** it with an adversarial case. Finding your own counterexample at minute 8 costs one minute; the interviewer finding it at minute 35 costs the round. The mindset shift is from lawyer (defending your idea) to scientist (attacking it) — interviews reward scientists.
+**Counterexample-hunting procedure (60 seconds before coding):**
+1. State your shortcut's hidden assumption explicitly (*"Always picking the largest coin first is safe"*).
+2. Construct a 3–4 element input putting that assumption under tension (coins `{1, 3, 4}` for target `6`; or a long interval blocking two short intervals).
+3. If no counterexample appears after two minutes and you can sketch an exchange argument, commit. If a counterexample breaks it, **announce the refutation out loud**—disproving your own flawed shortcut before writing code is a strong hire signal.
 
-**The counterexample-hunting procedure** (for "is this greedy/shortcut valid?"):
-1. State the *assumption* your shortcut relies on, explicitly. ("Taking the largest first is never wrong.")
-2. Build the smallest input where that assumption is *under tension* — where a locally-worse choice could plausibly win. Tension usually needs only 3–4 elements with skewed values (coins {1,3,4} target 6; intervals where the longest one blocks two short ones).
-3. Two minutes without a counterexample + a sketchable exchange argument (A3) → commit. Counterexample found → you just earned the pivot *with proof in hand* — say it out loud; disproving your own idea cleanly is a hire signal, not a stumble.
+### A2. Invariants — One Sentence That Prevents Off-by-One Bugs
 
-## A2. Invariants — the sentence that makes code correct by construction
+An **invariant** is one sentence that holds before and after every loop iteration:
 
-An **invariant** is one sentence that is true before and after every iteration. It is not academic decoration; it's the difference between *writing* a loop and *hoping* a loop:
+- **Binary search:** *"The answer, if present, lies strictly inside `[lo, hi]`."* Every update to `lo` or `hi` preserves this or contains an off-by-one bug.
+- **Reader/writer partition:** *"Everything strictly left of `write` is finalized output."*
+- **Kadane's algorithm:** *"`curr` equals the maximum subarray sum ending **exactly** at the current index."*
+- **Sliding window:** *"`[left, right]` is the longest valid window ending at `right`."*
+- **Size-$K$ heap:** *"The heap holds the $K$ best elements seen so far, with the weakest keeper at the root."*
 
-- Binary search: "the answer, if it exists, is always inside `[lo, hi]`." Every line of the loop either preserves this or is a bug — and every off-by-one question ("`mid` or `mid+1`?") is answered by the sentence, not by memory.
-- Partition/writer loops: "everything left of `write` is final output." 
-- Kadane: "`cur` = best subarray *ending exactly here*."
-- Sliding window: "`[left, right]` is the largest valid window ending at `right`."
-- Heap top-k: "the heap holds the best k seen so far."
+Speak this invariant sentence before writing the loop, then audit variables against that sentence during your dry run rather than re-deriving meaning from scratch.
 
-**The practice:** before coding any loop, say its invariant in one sentence. While coding, each statement's job is "restore the invariant after admitting the new element." During the dry run, *check the invariant at each step* instead of re-deriving what the variables mean — it converts dry runs from re-solving into auditing. If you can't state an invariant, you don't yet understand your own algorithm; that discovery costs 30 seconds now versus a rewrite later.
+### A3. The Three 30-Second Proof Moves
 
-## A3. The three proof moves you can actually run in 45 minutes
+When an interviewer asks *"Why is this guaranteed to work?"*, every valid justification fits one of three patterns:
 
-Interviewers ask "why does this work?" — and there are only three answer shapes. Knowing them by name means never being speechless:
+1. **Invariant + Induction (loops & recursion):** *"True at initialization; each iteration preserves it; at termination it implies the answer."* This is the loop dual of the recursive leap of faith in [Recursion to DP](../03-algorithms/07-recursion-to-dp.md).
+2. **Exchange Argument (greedy):** *"Take any optimal solution differing from my first greedy choice; swap my choice in; total cost/count gets no worse; apply induction."*
+3. **No-Candidate-Escapes (two pointers, monotonic stack, binary search):** *"Every discarded candidate is strictly dominated—here is why—so the true optimum can never be skipped."*
 
-1. **Invariant + induction** (for loops): "True initially; each step preserves it; at termination it implies the answer." This is the loop version of the DP contract / leap of faith ([Masterclass §1.2](../03-algorithms/07-recursion-to-dp.md#12-the-leap-of-faith--the-single-most-important-idea-in-this-file)) — the same induction, standing up instead of recursing down.
-2. **Exchange argument** (for greedy): "Take any optimal solution that disagrees with my first choice; swap my choice in; it got no worse; induct." Thirty spoken seconds. If you can't sketch it, downgrade your confidence in the greedy ([How to think — Greedy](../01-foundations/01-how-to-think.md#greedy--the-only-pattern-that-requires-a-proof)).
-3. **No-candidate-escapes** (for discard-based patterns — two pointers, monotonic stack, binary search halving): "I only ever discard candidates that are *dominated* — here's the one-line domination proof — so the answer is never discarded." When you move a pointer, be able to finish the sentence "…and this can't skip the answer because ___."
+At L3, deliver these cleanly when asked; at L4+, volunteer move 2 or 3 in one crisp sentence *as* you choose the pointer rule.
 
-L3 bar: run these when asked. L4 bar: run move 2 or 3 *unprompted* in one sentence as you make the choice ("moving the shorter wall is safe because keeping it caps every future area"). One sentence, not a lecture.
+### A4. The 30-Second Feasibility Check
 
-## A4. Estimate before you build — the 30-second feasibility check
-
-Before committing to an approach, multiply it out: *states × work per state*, or *iterations × cost per iteration*, against ~10⁷–10⁸ simple operations/second. "n = 10⁵, my idea is O(n²) = 10¹⁰ — dead on arrival, don't code it." This one habit prevents the most expensive interview failure mode: 20 minutes implementing something that could never pass, discovered only when the interviewer asks for complexity. Feasibility math comes *before* implementation, always — it's step 2 of the [solve loop](../01-foundations/01-how-to-think.md#2-the-solve-loop-run-this-every-single-time) for exactly this reason.
+Multiply **states $\times$ work per state** against $\sim 10^8$ simple operations per second *before* coding ([Complexity Budgets](../01-foundations/02-complexity-and-python.md)): *"With $n = 10^5$, an $O(n^2)$ double loop takes $10^{10}$ ops—dead on arrival, so I need $O(n \log n)$ or $O(n)$."* Never discover TLE at minute 38.
 
 ---
 
-# PART B — LIVE DECISION-MAKING (the judgment calls, with actual rules)
+## PART B — Live Decision-Making Rules
 
-Every rule below exists because the natural instinct under pressure is wrong: sunk cost says keep digging, ego says hide the confusion, anxiety says start coding. These are the overrides.
+### B1. Commit vs. Pivot — Evidence Over Discomfort
 
-## B1. Commit vs pivot — the explicit rule
+The two fatal extremes are grinding a dead approach for 25 minutes or thrashing across three half-baked ideas. Obey one rule:
 
-The worst outcomes come from the two extremes: grinding a dead approach for 25 minutes, or hopping between three approaches and finishing none. The rule:
+> **Pivot only on *evidence*, never on *discomfort*.** Evidence means a concrete counterexample, a failed feasibility estimate (A4), or a missing operation you can name (*"heaps cannot delete arbitrary middle keys without lazy deletion"*). Discomfort (*"this feels messy"*) means push forward—switching only repeats the friction with fewer minutes left.
 
-> **Pivot only on *evidence*, never on *discomfort*.** Evidence = a counterexample, a failed feasibility estimate (A4), or a missing piece you can name ("this needs deletions and my heap can't"). Discomfort = "this feels hard / I don't remember how" — that is a signal to push, not switch, because the next approach will hit the same wall plus a time deficit.
+- **The 10-minute checkpoint:** If 10 minutes after reading the prompt you still lack an optimal approach passing A4, **stop searching silently** and implement the clean brute force first, then optimize its named waste. Zero working code at minute 25 is the #1 reject pattern.
+- **The one-pivot budget:** Past minute 20, allow at most **one** evidence-backed pivot. After that, ship clean working code and state the optimal upgrade verbally—a clean working $O(N^2)$ with an articulate *"replacing this inner scan with a heap drops it to $O(N \log K)$"* beats broken $O(N \log K)$ code every time.
 
-Operational form — the **10-minute checkpoint**: if 10 minutes past problem-read you have no approach that survives A4's math, *stop optimizing in your head* and say: "Let me implement the brute force cleanly and then optimize the bottleneck." A working brute force is points on the board, the raw material for the four levers, and evidence of structured thinking. Zero code at minute 25 is the single most common reject shape — brute-force-first is the insurance against it.
+### B2. Choosing Between Two Plausible Approaches
 
-And its mirror — the **one-pivot budget**: past minute 20, you get at most one approach change, and only with evidence in hand. After that, ship the best thing you have and state its limitation honestly. A correct O(n²) with a spoken "the O(n log n) version would replace this scan with a heap" beats a broken O(n log n) every time — interviewers can grade the sentence; they can't grade code that doesn't run.
+When two approaches both pass feasibility math, optimize for **minute-30 debuggability**:
 
-## B2. Choosing between two plausible approaches
+1. **Fewer moving parts under pressure** (BFS over Dijkstra when unweighted; sort + scan over custom balanced trees).
+2. **Graceful degradation** over brittle all-or-nothing index gymnastics.
+3. **Follow-up extendability** ([How to Think — Escalation Grammar](../01-foundations/01-how-to-think.md#2-first-principles-mechanics--pattern-derivations)) as a tiebreaker.
 
-When both ideas pass the feasibility math, stop weighing "which is cleverer" — decide on **implementation risk**, in priority order:
+Then **offer the decision aloud**: *"I see an $O(\log N)$ two-heap design and a simpler $O(N \log N)$ sort-based version; given our 45-minute window, I recommend coding the two-heap design—or would you prefer the simpler version first?"*
 
-1. **Fewer moving parts under pressure.** BFS over Dijkstra when both work; sorting + one pass over a clever structure; iterative over recursive when depth is scary. You are choosing what your minute-30 self has to debug.
-2. **Which failure is recoverable?** An approach that degrades gracefully (works, but slower) beats one that's all-or-nothing (either the invariant is exactly right or the output is garbage).
-3. **Extendability** — only as a tiebreak, and only if you've internalized the [escalation grammar](../01-foundations/01-how-to-think.md#the-escalation-grammar-what-follow-ups-will-be): which version survives "now it's a stream / now return all of them"?
+### B3. Hints Are Data — Decode Them Immediately
 
-Then do the senior move: **offer the decision.** "I see a two-heap O(log n) design and a simpler sort-based O(n log n) per query; given 45 minutes I'd code the sort version and talk through the heap upgrade — sound good?" This shows both ideas, converts a private gamble into a shared plan, and interviewers almost always respond well to it. Choosing silently forfeits the credit for the road not taken.
-
-## B3. Hints are data — decode them, don't survive them
-
-A hint is not a deduction on your scorecard by itself; *missing* the hint is. Interviewer utterances come in three intensities, and each demands a different response:
-
-| Signal | What it actually means | Correct response |
+| Interviewer Signal | What It Actually Means | Required Response |
 |---|---|---|
-| "Are you sure that handles X?" / "Walk me through X" | **There is a bug, and X triggers it.** This is never idle curiosity. | Stop. Trace X honestly and slowly. Do not say "yes it's fine" from memory — that answer, wrong, is the worst moment available in an interview. |
-| "Is there anything about the input you're not using?" / "What if it were sorted?" | You've missed the intended lever; they're pointing at it. | Take it fully: re-run the [stuck moves](../01-foundations/01-how-to-think.md#4-when-you-are-truly-stuck--the-seven-moves) *with their ingredient as the axis*. Half-taking a hint (nodding, continuing as before) reads worse than needing it. |
-| "OK. What's the complexity?" (mid-implementation) | Your approach is too slow and they're inviting you to notice. | Actually recompute it fresh — don't repeat your earlier claim. Then: "…which is n², too slow for this n — the bottleneck is this inner scan; replacing it with ___." |
-| Silence while you're stuck | You've been quiet too long. | Narrate your candidate directions and *ask a real question*: "I'm deciding between modeling this as a graph or as intervals — is one of those a dead end?" Asking a specific question is fine; asking "am I on the right track?" repeatedly is not. |
+| *"Are you sure that handles X?"* / *"Walk me through X"* | **X exposes a live bug.** | Stop coding and trace `X` line-by-line immediately; never brush it off from memory. |
+| *"Is there input structure you aren't using?"* | You missed a key lever (sortedness, DAG, bounds). | Re-run the seven stuck moves with that exact property as the axis. |
+| *"What is the complexity of this step?"* (mid-code) | Your current draft exceeds the target budget. | Recompute fresh, identify the bottleneck line, and propose the swap. |
+| Silence while you stall | You have been quiet too long. | Narrate your two candidate models and ask a sharp comparison question. |
 
-Meta-rule: **a used hint costs a little; a wasted hint costs a lot.** When one arrives, treat it as the highest-priority input in the room — the interviewer just told you where the points are.
+### B4. Scripted Recovery for Three Panic Moments
 
-## B4. Recovery playbook — the three failure moments, scripted
+- **Bug found in minute-37 dry run:** Say *"Good—caught a bug"* calmly. Classify before editing: **transcription bug** (off-by-one, swapped args $\to$ fix locally) vs **invariant bug** (`while` vs `if`, wrong state $\to$ step back and fix cause). Re-trace from the failing step plus one edge case.
+- **Approach collapses at minute 25:** Name *precisely* what broke (*"negative numbers break window monotonicity"*), ask **once** for a direction check on the replacement (*"Prefix sum + hash map fixes this—good to rebuild?"*), and reuse existing scaffolding.
+- **Total freeze at minute 5:** Run Steps 3–5 of the Solve Loop: manually solve a 10-element case, state the brute force and its complexity aloud, and name its repeated work.
 
-Pre-scripting these turns panic moments into procedure. Each has a wrong instinct to override.
+### B5. Trade-Offs as a Priced Menu
 
-**Dry run exposes a bug (minute ~37).** Wrong instinct: patch the symptom at the line where the trace went wrong. Right procedure: (1) say "good — found a bug" in an even tone (composure here is graded); (2) classify before touching code — is it the *invariant* (idea wrong: needs thought, maybe a `while` should be `if`) or the *transcription* (idea right, code wrong: off-by-one, swapped args — safe to fix locally)? (3) fix at the cause, re-run the trace *from the failing step*, and also check the fix against one boundary case — symptom-patches breed sibling bugs and interviewers watch for whack-a-mole.
+Present choices in three sentences: *"Option A sorts in place ($O(N \log N)$ time, $O(1)$ space, mutates input). Option B uses a hash map ($O(N)$ time, $O(N)$ extra space, preserves input). Unless memory is tight, I'll default to Option B—sound good?"*
 
-**Approach collapses at minute 25.** (You now have evidence it can't work.) Not recoverable to full marks — recoverable to a hire: (1) say precisely *what* broke: "this window invariant dies with negative numbers — growing the window no longer moves the sum one way"; naming the cause proves the understanding the broken code can't. (2) Ask for the direction check *once*: "I think the fix is prefix sums + a hashmap — before I rebuild, does that direction make sense?" (When one approach has died, one direction-check is free; two is a pattern.) (3) Rebuild only what changed — most scaffolding (I/O, loops, helpers) usually survives.
+### B6. Training Judgment Deliberately
 
-**Total blank at minute 5.** Wrong instinct: silence, or re-reading the problem a fourth time. Right procedure — this is exactly what the [solve loop](../01-foundations/01-how-to-think.md#2-the-solve-loop-run-this-every-single-time) steps 3–5 are *for*: solve a 10-element case by hand and watch your hand; say the brute force out loud with its complexity (this always exists — "try every subarray: O(n²)"); name its waste. Speaking the brute force has a second function beyond points: it breaks the freeze. Motion creates thought, not the other way around.
+Timestamp your mock decisions (commit time, doubt time, pivot reason), write a 1-sentence **pre-mortem** before coding (*"the most likely failure mode here is..."*), practice authoring 3 escalating hints per week for a familiar problem, and log mock misses by **decision error** (ignored 10-min checkpoint, silent trade-off, defended bug) rather than only by topic.
 
-## B5. Trade-offs — always present them as a menu, never as a monologue
+### The One-Card Judgment Summary
 
-When multiple legitimate versions exist (time vs space, simple vs optimal, sorted vs hashed), the L4-shaped move is a **priced menu plus a recommendation**:
-
-> "Option A: sort in place, O(n log n), destroys input order. Option B: hashmap, O(n) time but O(n) extra space. If the array is reusable I'd take B; if memory is the constraint, A. I'll default to B."
-
-Three sentences. It demonstrates you see the whole space, it hands the interviewer a steering wheel (they often reveal hidden requirements in response — "actually, memory is tight" tells you the follow-up), and it's the miniature of real engineering judgment, which is what the whole exercise is a proxy for. Deciding silently gets you graded only on the branch you took.
-
-## B6. The judgment drill (how to train any of this)
-
-Judgment doesn't improve by reading — it improves by *forcing the decision points to be explicit* in practice:
-
-1. **Timestamp your mocks.** Note the clock when you commit to an approach, when doubts appear, and when you pivot. Review: was each pivot evidence-based or discomfort-based (B1)? Most people discover they pivot on discomfort and grind on sunk cost — the exact opposite of the rule.
-2. **Pre-mortem every commit.** Before coding, one sentence: "the most likely way this approach fails is ___." (Trains A1's adversarial instinct; also catches missing state dimensions early.)
-3. **Play interviewer.** Once a week, take a problem you know cold and write the three hints you'd give a struggling candidate, in escalating order. Nothing teaches hint-*decoding* (B3) faster than authoring hints.
-4. **Log misses by decision, not by topic** — extend the [training protocol](../01-foundations/01-how-to-think.md#the-training-protocol-how-to-study-this-file): was the failure a pattern gap, or a judgment failure (ignored the 10-minute checkpoint, defended instead of traced, silent trade-off)? Most candidates past 100 solved problems miss on judgment, not patterns — which means this log, not more problems, is where the next hire-signal comes from.
+1. Build an **adversarial case** before coding—act as scientist, not lawyer.
+2. State a one-sentence **loop invariant** before writing any loop.
+3. Prove correctness via **invariant+induction**, **exchange argument**, or **no-candidate-escapes**.
+4. Multiply **states $\times$ work** against $10^8$/sec *before* coding.
+5. Pivot only on **evidence**, never discomfort; max one pivot after minute 20.
+6. No optimal path at minute 10 $\to$ put a clean **brute force** on the board.
+7. Choose the approach your **minute-30 self can debug**, and pitch alternatives aloud.
+8. Treat hints as high-priority data; *"Are you sure about X?"* means trace `X` now.
+9. Classify bugs as **invariant vs transcription** before patching.
+10. Present trade-offs as a **priced menu + recommendation**.
 
 ---
 
-## The one-card summary
+## PART D — Mock Rounds (25 Problems + L4 Chains)
 
-> 1. Examples are experiments: build the **adversarial case** against your own idea *before* coding — scientist, not lawyer.
-> 2. Every loop gets an **invariant sentence** before it gets code; dry-run by auditing the invariant.
-> 3. Three proof moves cover every "why does this work": **invariant+induction · exchange · no-candidate-escapes.**
-> 4. **Multiply it out** (states × work vs ~10⁸/sec) before implementing, never after.
-> 5. Pivot on **evidence** (counterexample, failed math, nameable gap) — never on discomfort. One pivot after minute 20, max.
-> 6. No approach by minute 10 → **brute force on the board**, then optimize its named waste.
-> 7. Between two viable approaches: pick the one your **minute-30 self can debug**; offer the choice out loud.
-> 8. Hints are targeting data. "Are you sure about X?" means X breaks it — trace X, don't reassure.
-> 9. Bug found: classify **invariant vs transcription** before touching a line.
-> 10. Trade-offs are a **menu with prices and a recommendation**, spoken in three sentences.
+Solve these 25 problems **cold** (no notes, 35–45 minutes each) in order. Early problems unlock the patterns tested in later sets.
 
----
+### Set 1: Must Solve Cleanly (No Hints)
 
-# PART D — MOCK ROUNDS
-
-> [!IMPORTANT]
-> **How to use this part**: Do these 25 problems **cold** (no notes, 35–45 min per problem). They are ranked by Google L3 frequency. If you can solve all 25 cleanly, you are ready. Do them in order — early problems unlock the patterns you need for later ones.
-
-## Set 1: Must Solve Cleanly (No Hints)
-
-These cover the patterns that appear in **every** Google L3 loop. Inability to solve any of these is a direct reject signal.
-
-| # | Problem | Pattern | Expected Time | Notes |
-|---|---------|---------|---------------|-------|
-| 1 | **Two Sum** | Hash map | 5 min | Warm-up. Should be reflex. |
-| 2 | **Longest Substring Without Repeating Characters** | Sliding window | 10 min | Canonical variable window |
-| 3 | **Number of Islands** | DFS/BFS flood fill | 15 min | Grid graph — must be clean |
-| 4 | **Binary Tree Level Order Traversal** | BFS | 10 min | Layered BFS template |
-| 5 | **Course Schedule** (Cycle detection) | Kahn's topo sort | 20 min | Edge direction gotcha |
-| 6 | **Coin Change** | DP (unbounded knapsack) | 20 min | `dp[0]=0`; build bottom-up |
-| 7 | **Merge Intervals** | Sorting + greedy | 15 min | Sort by start; check overlap |
+| # | Problem | Pattern | Target Time | Key Check |
+|---|---|---|---|---|
+| 1 | **Two Sum** | Hash map | 5 min | Complement check before insert |
+| 2 | **Longest Substring Without Repeating Characters** | Sliding window | 10 min | `last_seen` jump or set shrink |
+| 3 | **Number of Islands** | Grid DFS / BFS | 15 min | Mark visited immediately |
+| 4 | **Binary Tree Level Order Traversal** | Layered BFS | 10 min | Snapshot `len(q)` per level |
+| 5 | **Course Schedule** | Kahn's topo sort | 20 min | Edge direction `prereq -> course` |
+| 6 | **Coin Change** | 1D Unbounded DP | 20 min | `dp[0] = 0`, `inf` sentinel |
+| 7 | **Merge Intervals** | Sort + sweep | 15 min | Sort by start; `start <= prev_end` |
 | 8 | **Search in Rotated Sorted Array** | Binary search | 15 min | Identify sorted half first |
-| 9 | **Valid Parentheses** | Stack | 10 min | Map close→open; stack match |
-| 10 | **Group Anagrams** | Hash map + sorted key | 15 min | Key = sorted string |
+| 9 | **Valid Parentheses** | Stack | 10 min | Close-to-open map + empty stack check |
+| 10 | **Group Anagrams** | Canonical hash key | 15 min | Sorted string or 26-count tuple |
 
----
+### Set 2: Build Fluency (Clean First Attempt)
 
-## Set 2: Build Fluency (Aim for Clean First Attempt)
+| # | Problem | Pattern | Target Time | Key Check |
+|---|---|---|---|---|
+| 11 | **Minimum Window Substring** | Sliding window + freq | 30 min | `have == need` incremental counter |
+| 12 | **Longest Common Subsequence** | 2D DP | 25 min | `(i, j)` table from scratch |
+| 13 | **Word Search** | Grid backtracking | 25 min | Mark cell visited, restore on exit |
+| 14 | **Find Median from Data Stream** | Two heaps | 25 min | Keep `|max_h| - |min_h| <= 1` |
+| 15 | **Lowest Common Ancestor (Binary Tree)** | Post-order DFS | 20 min | Both children non-null $\implies$ current is LCA |
+| 16 | **Pacific Atlantic Water Flow** | Reverse multi-source BFS/DFS | 30 min | Flow uphill from coast borders; intersect |
+| 17 | **Jump Game** | Greedy | 15 min | Track `furthest` reachable index |
+| 18 | **Kth Largest Element in an Array** | Heap or Quickselect | 15 min | Size-$K$ min-heap |
+| 19 | **Clone Graph** | BFS/DFS + old-to-new map | 20 min | Register clone before recursing |
+| 20 | **Combination Sum** | Backtracking | 20 min | Pass `i` (reuse) instead of `i + 1` |
 
-These are the problems that separate L3 hires from strong L3 rejects. You should need no hints.
+### Set 3: Stretch Problems (Strong Hire Signal)
 
-| # | Problem | Pattern | Expected Time | Notes |
-|---|---------|---------|---------------|-------|
-| 11 | **Minimum Window Substring** | Sliding window + freq | 30 min | `have` vs `need`; two counters |
-| 12 | **Longest Common Subsequence** | 2D DP | 25 min | `dp[i][j]` from scratch |
-| 13 | **Word Search** | Backtracking + DFS | 25 min | Mark visited in-place; restore |
-| 14 | **Find Median from Data Stream** | Two heaps | 25 min | Max-heap left, min-heap right |
-| 15 | **Lowest Common Ancestor (Binary Tree)** | Tree DFS postorder | 20 min | Return node if found; if both sides non-null → LCA |
-| 16 | **Pacific Atlantic Water Flow** | Reverse BFS from borders | 30 min | Two BFS sets; intersect |
-| 17 | **Jump Game** | Greedy | 15 min | Track furthest reachable |
-| 18 | **Kth Largest Element in an Array** | Heap or quickselect | 15 min | Min-heap of size K |
-| 19 | **Clone Graph** | BFS + hash map | 20 min | Create clone before recursing |
-| 20 | **Combination Sum** | Backtracking | 20 min | `start` index; recurse with `i` (reuse allowed) |
+| # | Problem | Pattern | Target Time | Key Check |
+|---|---|---|---|---|
+| 21 | **Word Ladder** | Implicit graph BFS | 35 min | Wildcard buckets or `a..z` edits |
+| 22 | **Serialize and Deserialize Binary Tree** | Preorder DFS | 35 min | `None` markers + iterator consumption |
+| 23 | **Trapping Rain Water** | Two pointers / mono stack | 25 min | Move side with smaller `max` |
+| 24 | **Maximum Profit in Job Scheduling** | DP + Binary search | 40 min | Sort by end time; `bisect` compatible prior |
+| 25 | **Alien Dictionary** | Topo sort + edge extraction | 35 min | Invalid prefix (`abc` before `ab`) $\implies$ `""` |
 
----
+### Mock Scoring Guide & Weak-Area Drills
 
-## Set 3: Stretch Problems (Common at Google, Separates Offers)
+- **Clean (target $\ge 17/20$ on Sets 1+2):** Solved inside budget, bug-free or self-caught in dry run, accurate Big-O.
+- **Partial:** Solved 5+ minutes over budget, or bug caught only after interviewer hint.
+- **Fail:** Incomplete, required major structural hint, or wrong complexity.
 
-If you can solve all of these, you are overperforming L3 and will likely get a strong hire.
+| Weak Area | 3-Problem Repair Sequence |
+|---|---|
+| **Sliding Window** | Minimum Window Substring $\to$ Find All Anagrams $\to$ Longest Repeating Character Replacement |
+| **Graph BFS / Topo** | Rotting Oranges $\to$ 01 Matrix $\to$ Course Schedule II $\to$ Alien Dictionary |
+| **Tree DP** | Diameter of Binary Tree $\to$ Binary Tree Max Path Sum $\to$ House Robber III |
+| **2D DP** | Unique Paths $\to$ Longest Common Subsequence $\to$ Edit Distance |
+| **Backtracking & Heap** | Subsets $\to$ Permutations $\to$ N-Queens · Merge K Lists $\to$ Task Scheduler |
+| **Binary Search** | Koko Eating Bananas $\to$ Find Minimum in Rotated Array $\to$ Split Array Largest Sum |
 
-| # | Problem | Pattern | Expected Time | Notes |
-|---|---------|---------|---------------|-------|
-| 21 | **Word Ladder** | BFS on implicit graph | 35 min | One-letter edits = neighbors; remove from set when visited |
-| 22 | **Serialize and Deserialize Binary Tree** | DFS preorder | 35 min | Use `None` markers; split on `,` |
-| 23 | **Trapping Rain Water** | Two pointers or monotonic stack | 25 min | Two-pointer: `min(max_l, max_r) - height[i]` |
-| 24 | **Maximum Profit in Job Scheduling** | DP + binary search | 40 min | Sort by end time; BS to find non-overlapping previous job |
-| 25 | **Alien Dictionary** | Topo sort + edge extraction | 35 min | Compare adjacent words → first diff = edge; cycle → return `""` |
+### L4 (SDE-2) Mock Rounds — Follow-Up Chains
 
----
+An L4 round requires solving the **base in ~20–25 minutes** and clearing **Follow-Up 1** cleanly inside 45 minutes ([Google L4 & Amazon SDE-2 Delta](../00-start-here/03-l4-sde2-delta.md)):
 
-## Mock Interview Scoring Guide
-
-For each attempt, score yourself:
-
-| Score | Criteria |
-|-------|----------|
-| ✅ **Clean** | Solved within time, correct on first run (or found own bug in dry-run), stated complexity correctly |
-| ⚠️ **Partial** | Solved but needed 5+ min extra, OR found bug only after interviewer hinted |
-| ❌ **Fail** | Did not solve, or solved with major hint, or couldn't state complexity |
-
-**Target before the interview:** ≥ 17/20 on Sets 1+2 at ✅ Clean.
-
----
-
-## Weak Area Drill List
-
-Use this when a mock attempt reveals a gap:
-
-| Weak Area | Drill These |
-|-----------|-------------|
-| Sliding window | Minimum Window Substring → Find All Anagrams → Longest Repeating Char Replacement |
-| Graph BFS | Rotting Oranges → Walls and Gates → Shortest Path in Binary Matrix |
-| Topo sort | Course Schedule II → Alien Dictionary → Sequence Reconstruction |
-| Tree DP | Max Path Sum → Diameter → House Robber III |
-| 2D DP | Unique Paths → LCS → Edit Distance → Interleaving Strings |
-| Backtracking | Subsets → Permutations → N-Queens → Sudoku Solver |
-| Heap | Merge K Sorted → Task Scheduler → Ugly Number II |
-| Binary search | Koko Eating Bananas → Find Minimum in Rotated Array → Split Array Largest Sum |
-
----
-
-## L4 (SDE-2) Mock Rounds — follow-up chains
-
-> [!IMPORTANT]
-> An L4 round is not one problem — it's a **chain**. Budget 45 min per round: base problem solved cleanly in ~20–25 min, then the interviewer escalates. Simulate that: solve the base, then *without a break* attempt each follow-up. A round "passes" only if you get through follow-up 1. Full L4 bar: [`00-start-here/03-l4-sde2-delta.md`](../00-start-here/03-l4-sde2-delta.md).
-
-| Round | Base (20–25 min) | Follow-up 1 | Follow-up 2 (stretch) |
+| Round | Base (20–25 min) | Follow-Up 1 (On Bar) | Follow-Up 2 (Strong Hire) |
 |---|---|---|---|
-| A | Insert Delete GetRandom O(1) | allow duplicates | weighted `getRandom` (→ Random Pick with Weight) |
-| B | Merge Intervals | bookings arrive online (→ My Calendar I) | reject only triple bookings (→ My Calendar II) |
-| C | Network Delay Time (Dijkstra cold) | grid version, minimize max edge (→ Path With Minimum Effort) | at most k stops — why Dijkstra breaks (→ Cheapest Flights) |
-| D | LRU Cache | evict by frequency (→ LFU) | thread safety — discuss locking, don't code |
-| E | Word Search | many words to find (→ Word Search II, Trie) | prune trie nodes after matches |
-| F | Kth Largest in a Stream | median of a stream (→ two heaps) | values can be *corrected* later (→ lazy deletion, Stock Price Fluctuation) |
-| G | Longest Increasing Subsequence | O(n log n) version | 2-D: Longest Increasing Path in a Matrix |
-| H | Rotting Oranges | BFS from all targets (→ 01 Matrix) | answer counts *routes* not cells (→ Bus Routes) |
-
-Scoring per round: base unsolved = not ready; base + F1 = on the bar; base + F1 + F2 = strong hire territory. Log which *invariant* failed, per the [Pattern Ladders](02-ladders.md#the-study-protocol-non-negotiable) protocol.
+| **A** | Insert Delete GetRandom $O(1)$ | Allow duplicates | Weighted random pick (prefix + `bisect`) |
+| **B** | Merge Intervals | Online arrivals (*My Calendar I*) | Allow double, reject triple (*My Calendar II*) |
+| **C** | Network Delay Time (Dijkstra) | Grid min-max effort (*Path With Minimum Effort*) | At most $K$ stops (*Cheapest Flights*, Bellman-Ford) |
+| **D** | LRU Cache | Frequency eviction (*LFU Cache*) | Thread safety (discuss locking, no code) |
+| **E** | Word Search | Multi-word grid (*Word Search II*, Trie) | Prune matched Trie leaf nodes |
+| **F** | Kth Largest in a Stream | Stream median (two heaps) | Corrected values (*Stock Price Fluctuation*, lazy delete) |
+| **G** | Longest Increasing Subsequence | $O(N \log N)$ patience sort | 2D implicit DAG (*Longest Increasing Path in Matrix*) |
+| **H** | Rotting Oranges | Nearest exit / distance (*01 Matrix*) | Node granularity shift (*Bus Routes*) |
 
 ---
 
-# PART E — SENIOR FOLLOW-UP CHAINS
+## PART E — Senior Follow-Up Chains (`T3`)
 
-> [!IMPORTANT]
-> **How to use this part:** These are not new problems — they're the standard **third link** in a chain, attached to the `⚡ T1` / `🎯 T2` bases in [Part D](#part-d--mock-rounds) and [`00-start-here/03-l4-sde2-delta.md`](../00-start-here/03-l4-sde2-delta.md). At senior level you should propose these escalations yourself before the interviewer asks. Bare `T3` = senior follow-up tier; full tier context: [`00-start-here/04-senior-delta.md`](../00-start-here/04-senior-delta.md).
+At Senior (SDE-3 / L5) level, these seven escalation axes act as the **third link** on top of Part D. Propose the applicable axis unprompted before being asked ([SDE-3 / Senior Delta](../00-start-here/04-senior-delta.md)).
 
-## 1. Count-vs-existence
+### 1. Count vs. Existence
 
-The cheapest senior escalation: "can you also tell me *how many*, not just whether one exists?" Existence checks (any/DFS-early-exit/binary search) often can't be trivially converted — the follow-up is graded on recognizing *when* the existing structure transfers and when it forces a rewrite.
-
-| Base (existence) | Follow-up (count) | Does the structure transfer? |
+| Base (Existence) | Follow-Up (Count) | Does Structure Transfer? |
 |---|---|---|
-| Word Search (does word exist) | Count all occurrences | Yes — remove early exit, sum instead of return |
-| Number of Islands (are there islands) | Max Area of Island / count sizes | Yes — accumulate size during flood fill |
-| Course Schedule (can finish) | Count all valid orderings | **No** — becomes combinatorial, needs different approach (backtracking or DP over bitmask, out of scope — say so) |
-| Two Sum (does pair exist) | Count pairs summing to target | Yes — hashmap of counts instead of indices |
+| Word Search (`exists?`) | Count all board occurrences | **Yes** — remove early return, sum branches |
+| Number of Islands | Max area / island sizes | **Yes** — accumulate DFS/BFS size |
+| Course Schedule (`can finish?`) | Count all valid topological orders | **No** — combinatorial (`#P`-hard / bitmask DP; state so) |
+| Two Sum (`pair exists?`) | Count pairs summing to target | **Yes** — store frequency counts instead of single index |
 
----
+### 2. Streaming / Online
 
-## 2. Streaming / online
-
-Full base structures: [`04-practice/data-structures/10-heap.md`](../04-practice/data-structures/10-heap.md), [`04-practice/data-structures/12-design.md`](../04-practice/data-structures/12-design.md).
-
-| Base (offline, all data upfront) | Streaming follow-up | Key insight |
+| Offline Base | Streaming Follow-Up | Key Mechanism |
 |---|---|---|
-| Kth Largest Element in an Array | Kth Largest in a Stream | Maintain a min-heap of size k; O(log k) per insert instead of full re-sort |
-| Find Median of Two Sorted Arrays | Find Median from Data Stream | Two heaps (max-heap left, min-heap right), rebalance on insert |
-| Merge Intervals | My Calendar I/II (bookings arrive online) | No global sort available — check overlap against existing intervals on each insert |
-| Top K Frequent Elements | Top K Frequent in a stream (bounded memory) | Exact top-k needs full counts; unbounded stream forces approximate (count-min sketch) — name the trade-off |
+| Kth Largest in Array | Kth Largest in Stream | Size-$K$ min-heap ($O(\log K)$ per insert) |
+| Median of Two Sorted Arrays | Median from Data Stream | Two balanced heaps |
+| Merge Intervals | My Calendar I / II | Binary search / sweep over live bookings |
+| Top K Frequent Elements | Bounded-memory stream heavy hitters | Exact needs $O(U)$; unbounded stream $\to$ Count-Min Sketch + heap (approximate) |
 
----
+### 3. Update-Heavy / Deletion-Heavy
 
-## 3. Update-heavy / deletion-heavy
+- **Kth Largest $\to$ Corrected Values:** Maintain truth map + **lazy deletion** on heap pops (*Stock Price Fluctuation*).
+- **LRU Cache $\to$ Explicit `delete(key)`:** Unlink DLL node and delete hashmap entry atomically.
+- **Union-Find $\to$ Edge Deletions:** Classic DSU only merges; if deletions are known offline, replay backward as additions.
 
-| Base (static or insert-only) | Follow-up | Key insight |
-|---|---|---|
-| Kth Largest in a Stream | Values can be corrected/removed later (Stock Price Fluctuation) | Heap doesn't support arbitrary deletion — use **lazy deletion**: pop-and-check against a "stale" hashmap when the top is read |
-| LRU Cache | Support deleting a key besides eviction | Must unlink from DLL *and* remove from hashmap — same invariant, extra edge case (key not present) |
-| Union-Find (static components) | Support disconnecting an edge | Classic union-find doesn't support split — say so. If all deletions are known upfront, replay them backward as unions; otherwise rebuild (link-cut trees are out of scope) |
+### 4. Memory-Constrained
 
----
+- **Two Sum ($O(N)$ map):** If data exceeds RAM, external merge sort + two pointers in $O(1)$ extra memory.
+- **BFS Visited Set:** Use **Bidirectional BFS** to shrink frontier from $O(b^d)$ to $O(b^{d/2})$, or bitsets for dense integer IDs.
+- **Sliding Window Max:** Recognize aloud that a monotonic deque already bounds memory to $O(k)$.
 
-## 4. Memory-constrained
+### 5. Concurrency Discussion (Talk Only — Never Implement)
 
-| Base | Follow-up | Key insight |
-|---|---|---|
-| Two Sum (hashmap, O(n) space) | What if array doesn't fit in memory? | Sort externally (or if sorted already) → two pointers, O(1) extra space, trade time for space |
-| BFS shortest path (visited set) | Graph too large for a visited set in memory | Bidirectional BFS reduces frontier size; or bitset instead of hashset if node IDs are dense integers |
-| Sliding Window Maximum (deque) | Window is huge, deque still bounded — note it already *is* memory-efficient (O(k)) | Good place to demonstrate you recognize when no further reduction is needed |
-
----
-
-## 5. Concurrency discussion
-
-**Discussion only — never implement.** State the shared mutable state, name the hazard, name the fix at a level of "which primitive," not code.
-
-| Structure | Shared state | Hazard | Fix (name it, don't implement) |
+| Component | Shared Mutable State | Race Hazard | Production Fix (Name Only) |
 |---|---|---|---|
-| LRU/LFU Cache | hashmap + DLL | Two threads evict + insert concurrently → corrupted list | Coarse lock around get/put, or read-write lock if reads dominate |
-| Rate limiter | request counter/window | Check-then-increment race lets two requests both pass the limit | Atomic compare-and-swap, or move counter to a single-threaded owner (actor model) |
-| Producer-consumer (Design Hit Counter under load) | shared counter or queue | Lost updates | Blocking queue with internal lock, or atomic increment |
+| **LRU / LFU Cache** | Hash map + DLL pointers | Concurrent `get()`/`put()` corrupts DLL links | Coarse mutex, sharded locks, or RW lock (note `get` mutates recency) |
+| **Rate Limiter** | Request counter / window log | Check-then-increment lets burst exceed limit | Atomic CAS / Redis Lua script / single-threaded actor |
+| **Hit Counter** | Circular buckets / deque | Lost increments under parallel writes | Atomic counters per slot or per-thread sharded counters |
 
----
+### 6. One-vs-All
 
-## 6. One-vs-all
+- **Shortest path to one target $\to$ all targets:** Free with BFS/Dijkstra if you remove early exit.
+- **Validate one BST $\to$ count valid BSTs of $n$ nodes:** Different problem class (Catalan numbers / DP).
+- **Find one anagram $\to$ all start indices:** Same sliding window, collect every match index.
 
-| Base (one target) | Follow-up (all targets) | Key insight |
+### 7. Scale-Change ($100\times$) Reflex
+
+| Current Complexity at $n \sim 10^4$ | At $n \sim 10^7\text{–}10^9$ | Required Unprompted Action |
 |---|---|---|
-| Shortest path to a target node | Shortest path to *all* nodes | Already what BFS/Dijkstra compute — the follow-up is free if you didn't early-exit |
-| Validate one BST | Count all ways to build a BST from n nodes | Different problem class (Catalan number / DP) — recognize it's not a tweak |
-| Find one anagram substring | Find all anagram substrings (Find All Anagrams) | Same sliding window, don't return early — collect all valid start indices |
+| $O(N^2)$ DP or scan | TLE ($10^{14}$) | Redesign to $O(N \log N)$ (e.g., LIS `tails`) or $O(N)$ |
+| $O(N \log N)$ sort | Still viable (or external sort) | State it is fine and avoid over-engineering |
+| In-memory hash set of all items | Exceeds RAM | Propose external sort, sharding, or Bloom filter / Count-Min Sketch |
+| Recursive DFS | Stack overflow risk | Convert to explicit iterative stack |
 
----
-
-## 7. Scale-change (100x)
-
-The reflex being tested: does a complexity-class change trigger an unprompted redesign proposal?
-
-| Problem | At n ~ 10^4 | At n ~ 10^7–10^9 | What changes |
-|---|---|---|---|
-| Any O(n²) DP | Fine | Must reduce — look for O(n log n) reformulation (e.g. LIS via binary search) or state-space reduction | Approach swap, not micro-optimization |
-| Any O(n log n) sort-based | Fine | Still fine, usually | Say so and move on — don't over-engineer |
-| In-memory hashmap/set of all elements | Fine | May not fit in memory | External sort, streaming, or approximate structure (bloom filter / count-min sketch) |
-| Recursive DFS | Fine | Stack overflow risk | Convert to iterative with an explicit stack |
-
----
-
-## See Also
-
-- [How to think](../01-foundations/01-how-to-think.md) — the solve loop, four levers, stuck moves, escalation grammar, pattern ladders
-- [Recursion → DP](../03-algorithms/07-recursion-to-dp.md) — the contract/induction method this file's proof moves generalize
-- [Pattern sheet](01-pattern-sheet.md) — triggers, decision trees, DS/algorithm selection
-- [Round cheatsheet](../00-start-here/02-round-cheatsheet.md) — execution timeline, edge-case checklist, keyword → structure tables
-- [`00-start-here/04-senior-delta.md`](../00-start-here/04-senior-delta.md) — senior tier definitions and bar
+**Connections:** [How to Think](../01-foundations/01-how-to-think.md) · [Pattern Recognition Master Sheet](01-pattern-sheet.md) · [Graded Pattern Ladders](02-ladders.md) · [Round Cheatsheet](../00-start-here/02-round-cheatsheet.md) · [Senior Delta](../00-start-here/04-senior-delta.md)

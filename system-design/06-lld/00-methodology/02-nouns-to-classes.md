@@ -1,104 +1,116 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Step 2 of the LLD process — mechanically converting your requirements list into candidate classes by underlining nouns, then filtering each one through a 4-way classification.
->
-> **Key ideas:**
-> - Underline every noun in your requirements list. Each one is a *candidate* — not automatically a class.
-> - Classify each candidate as: Entity (has identity + lifecycle), Value Object (immutable, defined by its values), Enum (closed, small set of options), or Attribute (belongs inside another class, isn't its own class).
-> - The identity test is the single most useful filter: "do I need to tell two instances apart even if all their fields are equal?" Yes → Entity. No → Value Object.
-> - Under-modeling (missing a class) gets caught in Step 3 when a relationship doesn't make sense. Over-modeling (a class for everything) is the more common interview failure — resist it.
->
-> **Key takeaway:** Every noun is a suspect, not a verdict. The classification step is what separates a clean 6-8 class diagram from a bloated 20-class one that buries the interview in ceremony.
-
 ---
-module: 06-lld
-topic: Methodology
-status: unread
-tags: [06-lld, methodology, uml, class-design]
----
-# Step 2 — Nouns to Classes
-
-This is the mechanical trick that makes "imagining the classes" stop feeling like guessing. You're not inventing entities from nothing — you're filtering a list you already produced in Step 1.
-
+module: "System Design / Low-Level Design"
+topic: "Nouns to Classes"
+subtopic: "Entity, value object, enum, attribute classification"
+prerequisites: ["01-problem-decomposition.md"]
+difficulty: "beginner"
+tags: ["06-lld", "methodology", "class-design", "entity", "value-object"]
+status: "unread"
 ---
 
-## The mechanical pass
+# Step 2: Nouns to Classes
 
-1. Take your Step 1 requirements list.
-2. Underline every noun and noun phrase.
-3. Deduplicate synonyms (e.g., "spot" and "space" are the same candidate).
-4. Run each surviving candidate through the classification tree below.
-
-```
-[Noun Classification]
-├── Does it need a unique identity that persists across state changes?
-│   ├── YES → Entity (its own class, usually with an ID field)
-│   │   Examples: Vehicle, Ticket, Booking, User, Driver, Trip
-│   └── NO → continue
-├── Is it fully defined by its values, immutable, and interchangeable with
-│   any other instance holding the same values?
-│   ├── YES → Value Object (own class, no ID, equals() by value)
-│   │   Examples: Money, Address, TimeRange, GeoCoordinate
-│   └── NO → continue
-├── Is it a small, closed, fixed set of named options?
-│   ├── YES → Enum
-│   │   Examples: VehicleType {CAR, TRUCK, BIKE}, TripStatus {REQUESTED, MATCHED, ...}
-│   └── NO → continue
-└── Does it only ever appear as a field inside exactly one other class,
-    with no independent behavior or lifecycle?
-    ├── YES → Attribute, not a class
-    │   Examples: "license plate" (a String field on Vehicle), "spot number" (an int on ParkingSpot)
-    └── Reconsider — you likely missed a relationship; revisit in Step 3
+```mermaid
+flowchart TD
+    N["Underlined noun"] --> I{"Needs identity across state changes?"}
+    I -->|"yes"| E["Entity"]
+    I -->|"no"| V{"Immutable and defined by values?"}
+    V -->|"yes"| VO["Value Object"]
+    V -->|"no"| S{"Small closed set of options?"}
+    S -->|"yes"| EN["Enum"]
+    S -->|"no"| A["Attribute, or revisit in Step 3"]
 ```
 
-### Entity vs. Value Object — the identity test
+## 1. The Problem & Intuition
 
-Ask: *if I create two instances with identical field values, are they the same thing or two different things?*
+You have a requirements list from [Step 1](01-problem-decomposition.md), and a blank whiteboard. The naive move is to "imagine" classes, which feels like guessing and produces either a missing class discovered at minute 30 or a bloated diagram with a box for every word. The fix is mechanical: you are not inventing entities, you are filtering a list you already produced.
 
-- Two `Ticket`s with the same entry time and spot — still two different tickets (different cars used them). → **Entity**.
-- Two `Money` objects both representing $50 — completely interchangeable, no reason to distinguish them. → **Value Object**.
+Every noun is a suspect, not a verdict. Under-modeling is caught cheaply in [Step 3](03-relationships-and-uml.md) when a relationship does not make sense. Over-modeling, a class for everything, is the more common failure and buries the interview in ceremony: a clean 6 to 8 class model beats a 20-class one.
 
-Getting this right matters because Entities need an `id` field and identity-based `equals()`; Value Objects should be immutable and compared by value. Interviewers notice when candidates give a `Money` class a database-style ID, or forget an ID on `Booking`.
+## 2. First-Principles Mechanics
 
-### Enum vs. class — don't over-build
+The pass: take the requirements list, underline every noun and noun phrase, merge synonyms ("spot" and "space"), then classify each survivor.
 
-A common over-engineering trap: turning `VehicleType` into a class hierarchy (`Vehicle` → `Car`, `Truck`, `Bike` subclasses) when a simple `enum VehicleType { CAR, TRUCK, BIKE }` field on `Vehicle` is enough.
+| Class | Test | Code consequence | Examples |
+|---|---|---|---|
+| Entity | Two instances with identical fields are still different things | Has an `id`; identity-based `equals()`; has a lifecycle | Vehicle, Ticket, Booking, Driver, Trip |
+| Value Object | Fully defined by values, immutable, interchangeable | No id; `equals()` by value; immutable | Money, Address, TimeRange, Location |
+| Enum | Small, closed, fixed set of named options | `enum` field, often with a lookup map | VehicleType, TripStatus |
+| Attribute | Appears only inside one other class, no own behavior or lifecycle | Plain field | license plate (String), spot number (int) |
 
-Reach for a subclass hierarchy only when the types have **different behavior**, not just a different label. If `Car.calculateFee()` and `Truck.calculateFee()` genuinely differ in logic, subclassing (or Strategy — see [05](05-spotting-the-pattern.md)) earns its keep. If the only difference is "which enum value gets looked up in a rate table," an enum + a map is simpler and is the correct answer, not a shortcut.
+The identity test decides most cases: two `Ticket`s with the same entry time and spot are still two tickets (different cars used them), so Entity; two `Money` objects of \$50 are fully interchangeable, so Value Object. Interviewers notice a `Money` with a database id, or a `Booking` without one.
 
----
+Enum versus subclass hierarchy: turning `VehicleType` into `Car`, `Truck`, `Bike` subclasses is over-engineering when an `enum VehicleType` field suffices. Subclass (or Strategy, see [Step 5](05-spotting-the-pattern.md)) only when the types have different behavior, not just a different label. If the only difference is which rate-table row gets looked up, an enum plus a map is the correct answer, not a shortcut. A `LicensePlate` class is justified only if it carries its own validation or is compared independently.
 
-## Worked mini-example: continuing the ride-sharing requirements
+## 3. Worked Numerical / Trace Example
 
-From [01-problem-decomposition.md](01-problem-decomposition.md)'s requirements list, the underlined nouns are: *rider, driver, request, trip, fare, location, status*.
+Nouns underlined in the ride-sharing requirements: rider, driver, request, trip, fare, location, status.
 
 | Candidate | Classification | Why |
 |---|---|---|
-| Rider | Entity | Has identity across many trips |
-| Driver | Entity | Has identity, has a lifecycle (available/busy) |
-| Trip | Entity | Needs identity — two trips with identical rider/driver/fare are still distinct trips |
-| Fare | Value Object | Fully defined by amount + currency; no identity needed |
-| Location | Value Object | Defined by (lat, lng); two identical coordinates are interchangeable |
-| TripStatus | Enum | Small closed set: REQUESTED, MATCHED, IN_PROGRESS, COMPLETED, CANCELLED |
-| "request" | Not a separate class | It's really `Trip` in the REQUESTED state — don't create a redundant `RideRequest` class unless the interviewer says requests outlive/differ from trips |
+| Rider | Entity | Identity across many trips |
+| Driver | Entity | Identity and lifecycle (available/busy) |
+| Trip | Entity | Two trips with identical rider/driver/fare are still distinct |
+| Fare | Value Object | Amount plus currency, no identity |
+| Location | Value Object | (lat, lng); equal coordinates are interchangeable |
+| TripStatus | Enum | REQUESTED, MATCHED, IN_PROGRESS, COMPLETED, CANCELLED |
+| "request" | Not a class | It is `Trip` in the REQUESTED state; add `RideRequest` only if requests outlive or differ from trips |
 
-Note the last row: the mechanical pass will sometimes surface a noun that turns out to be a state of an existing entity rather than a new class. That's a normal, expected outcome of the filter — not a mistake.
+Result: 3 entities, 2 value objects, 1 enum from 7 nouns, and one noun absorbed into an existing state. Surfacing a noun that turns out to be a state is an expected outcome of the filter, not a mistake.
 
----
+## 4. Minimal Code / Config / Execution Pattern
 
-## Common mistakes
+```java
+enum TripStatus { REQUESTED, MATCHED, IN_PROGRESS, COMPLETED, CANCELLED }
 
-- **A class per noun, no filtering.** If every underlined word becomes a class, you'll end up with 15+ boxes for a problem that needs 6. Apply the tree.
-- **Skipping value objects.** Passing raw `double` for money or raw `(double, double)` for coordinates works but throws away type safety and a natural home for related logic (e.g., `Money.add()`, `Location.distanceTo()`). Small value objects are cheap and read as more senior.
-- **Modeling attributes as classes "to be safe."** A `LicensePlate` class is only justified if it has its own validation logic or is shared/compared independently. Otherwise it's a `String` field on `Vehicle` — say so and move on.
+record Location(double lat, double lng) {}          // value object: equals by value
+record Money(long amountMinor, String currency) {}   // value object, immutable
 
----
+class Trip {                                          // entity: identity by id
+    private final String id;
+    private TripStatus status = TripStatus.REQUESTED;
+    Trip(String id) { this.id = id; }
+    @Override public boolean equals(Object o) {
+        return o instanceof Trip t && id.equals(t.id);
+    }
+    @Override public int hashCode() { return id.hashCode(); }
+}
+```
 
-## Interview Angles
+## 5. Failure Modes, Tradeoffs & Reality
 
-- Say the classification out loud as you go: "Trip needs identity, so that's an entity; Fare is just an amount and currency, so I'll make it a value object." This narrates judgment, which is what's being graded.
-- If the interviewer challenges a classification ("why is that an enum and not a class?"), the identity/behavior test above is your answer: "because there's no behavior that differs per type, just a label."
-- Aim for 5-8 core entities for a medium problem. More than ~10 by the time you reach Step 3 is a signal to fold some into value objects or attributes.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Class per noun | 15+ boxes for a 6-class problem | No filtering | Apply the classification tree |
+| Skipping value objects | Raw `double` money, `(double,double)` coordinates | Seen as ceremony | Small value objects give type safety and a home for `add()`, `distanceTo()` |
+| Attribute as class "to be safe" | `LicensePlate` with no logic | Fear of under-modeling | Make it a `String` field and say so |
+| Enum as hierarchy | `Car`/`Truck` subclasses differing only by label | Reflexive OOP | Enum plus rate map unless behavior differs |
+| Entity without id / VO with id | Wrong `equals()`, subtle bugs | Identity test skipped | Run the identity test per noun |
 
-**Next:** [03-relationships-and-uml.md](03-relationships-and-uml.md) — connect these classes into a diagram.
+What breaks first in practice is the count: by Step 3 more than about 10 classes signals you should fold some into value objects or attributes.
+
+## 6. Interview Angles
+
+**[Easy] Entity versus value object?**
+Entity has identity that persists through state change and is compared by id; a value object is immutable and compared by its values.
+**Cross-questions to expect:** Is `Address` an entity? (Usually a value object unless shared and independently updated.)
+**Trap:** Giving a value object an id.
+
+**[Medium] Why is `VehicleType` an enum and not subclasses?**
+There is no behavior that differs per type, just a label feeding a rate lookup. Subclass only when behavior differs.
+**Cross-questions to expect:** When would you subclass? (Different fee logic per type, then prefer Strategy.)
+**Trap:** Reflexive inheritance hierarchies.
+
+**[Hard] The prompt says "request" and "trip". Do you create both classes?**
+Not by default; check whether a request has a different lifecycle or data than a trip. If it is just the REQUESTED state, model it as status on `Trip`.
+**Cross-questions to expect:** What changes if requests must be queued independently?
+**Trap:** Duplicating an entity to mirror each noun.
+
+Say the classification aloud: "Trip needs identity, so entity; Fare is amount and currency, so value object." Narrated judgment is what is graded.
+
+## 7. Takeaways & Connections
+
+- Underline, deduplicate, classify: Entity, Value Object, Enum, Attribute.
+- Aim for 5-8 core classes on a medium problem.
+- Previous: [Step 1](01-problem-decomposition.md). Next: [Step 3, Relationships and UML](03-relationships-and-uml.md).
+- See [SRP](../02-solid-principles/01-single-responsibility.md), [LLD template](../../07-interview-templates/01-frameworks/02-lld-template.md), [Strategy](../03-design-patterns/03-behavioral/strategy-pattern.md).

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "LLD 01 — Parking Lot (FULLY WORKED — study this one)"
+subtopic: "lld/01_parking_lot"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # LLD 01 — Parking Lot (FULLY WORKED — study this one)
 
 > **`INTERVIEW.md`** in this folder is the same design spoken aloud as a

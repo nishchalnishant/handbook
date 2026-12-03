@@ -1,142 +1,125 @@
-# DevSecOps (Security in DevOps)
+---
+module: "DevOps"
+topic: "DevSecOps and Security Engineering"
+subtopic: "Module overview"
+prerequisites: ["../13_AWS/README.md"]
+difficulty: "advanced"
+tags: [devsecops, sast, dast, vault, supply-chain, slsa, secrets, sbom, container-scanning]
+status: "unread"
+---
 
-```
-DevSecOps
-├── Shift-Left Security
-│   ├── IDE plugins (pre-commit hooks)
-│   ├── PR/MR scanning gates
-│   └── Cost: 10x cheaper to fix early vs production
-├── Security Testing Pillars
-│   ├── SAST — static analysis (Semgrep, SonarQube, CodeQL)
-│   ├── DAST — runtime scanning (OWASP ZAP, Burp Suite)
-│   ├── SCA — dependency CVEs (Trivy, Snyk, Grype)
-│   └── Secret Scanning — leaked credentials (Gitleaks, TruffleHog)
-├── Container & IaC Security
-│   ├── Image scanning (Trivy, Grype, Clair)
-│   ├── IaC scanning (Checkov, tfsec, Terrascan)
-│   └── Distroless / minimal base images
-├── Compliance as Code
-│   ├── CIS Benchmarks (kube-bench)
-│   ├── SOC2 / PCI-DSS controls
-│   └── Policy enforcement (OPA Gatekeeper, Kyverno)
-├── Advanced Supply Chain
-│   ├── SLSA Levels 0-4 (provenance, hermetic builds)
-│   ├── SBOM (Syft, CycloneDX, SPDX, Dependency-Track)
-│   └── Artifact signing (Cosign, Sigstore, Rekor)
-├── Zero Trust & Secrets
-│   ├── HashiCorp Vault (dynamic secrets, PKI, audit logs)
-│   ├── External Secrets Operator
-│   └── mTLS between services (Istio, Linkerd)
-├── Secure CI/CD Architecture
-│   ├── OIDC federation (no static credentials)
-│   ├── Least-privilege pipeline roles (IRSA, Workload Identity)
-│   └── Stage order: SAST → SCA → Build → Scan → Sign → Deploy
-├── Commands Quick Reference
-│   ├── trivy image --severity CRITICAL,HIGH
-│   ├── checkov -d . --framework terraform
-│   └── gitleaks detect --source . --verbose
-├── Troubleshooting
-│   ├── False positive tuning (.trivyignore, nosemgrep)
-│   └── --ignore-unfixed for unfixable upstream CVEs
-└── Production Best Practices
-    ├── Immutable infrastructure
-    ├── Least privilege everywhere
-    └── Audit logging for all secret access
+# DevSecOps and Security Engineering
+
+DevSecOps replaces last-minute manual security sign-offs with continuous, machine-enforced gates embedded directly across Git commit, build, artifact signing, admission control, and runtime syscall monitoring. Rather than merely scanning source code for bugs, modern pipelines verify cryptographic **build provenance (SLSA)**, generate **SBOMs**, replace static DB passwords with **dynamic short-TTL Vault leases**, and block unsigned images right at Kubernetes admission.
+
+```mermaid
+flowchart LR
+    A["git commit"] -->|"pre-commit hook"| B["Secrets Check (gitleaks)"]
+    B --> C["CI: SAST (Semgrep) + SCA/SBOM (Trivy / Syft)"]
+    C --> D["Build Minimal Image"]
+    D --> E["Image CVE Gate + Keyless Sign & Attest (Cosign / SLSA)"]
+    E -->|"Kyverno / OPA Admission Verify"| F["Deploy to Cluster"]
+    F --> G["DAST (ZAP) + Runtime eBPF Alerts (Falco)"]
 ```
 
-## First Principles
+## 1. The Problem & Intuition
 
-Security found late is expensive to fix. Shift security left — run checks where developers already work (in CI). Code has vulnerabilities (SAST), dependencies have vulnerabilities (SCA), running apps have vulnerabilities (DAST). Secrets in code are permanent leaks — scan for them. Supply chain: verify what you build is what you ship (SLSA, SBOM, signing).
+Supply-chain compromises (`SolarWinds`, `Codecov`, `xz-utils`) proved attackers no longer need to exploit public web firewalls when they can poison a CI runner, hijack a transitive npm/PyPI library, or swap an unsigned container tag after tests pass! Meanwhile, static database credentials stored in `.env` files or CI secrets sit shared indefinitely across environments with zero audit trail. Shifting security left means **failing unsafe artifacts automatically before production** *and* binding every deployment to verifiable cryptographic identity.
 
-DevSecOps is the practice of integrating security into every stage of the software development lifecycle (SDLC). It shifts security from a "final gate" at the end to a continuous process that begins as soon as a developer writes the first line of code.
+## 2. First-Principles Mechanics
 
-#### 1. Shift Left Security
-The core principle of DevSecOps is **"Shift Left"**.
-*   **Traditional:** Security testing happens just before release. If a bug is found, it's expensive to fix and delays the project.
-*   **DevSecOps:** Security testing (scanning) happens in the IDE and during every Git commit. Finding a bug early costs 10x less than finding it in production.
+- **Multi-Stage Scanning (`Secrets -> SAST -> SCA -> Container -> DAST -> Runtime`):**
+  - **Pre-commit / Push (`gitleaks`):** Stops API keys from entering Git DAGs (note: once pushed, rotation is mandatory — deletion commits alone don't scrub history).
+  - **SAST (`Semgrep`, `CodeQL`):** Inspects source ASTs without running code (catches SQLi, unsafe deserialization, SSRF early; tunes rules to curb false positives).
+  - **SCA & SBOM (`Trivy`, `Grype`, `Syft`):** Inventories direct *and* transitive packages (`CycloneDX`/`SPDX` SBOM) so when zero-days like `Log4Shell` drop, you query every affected container inventory in seconds instead of rebuilding guesses.
+  - **DAST (`OWASP ZAP`):** Probes running staging endpoints dynamically for misconfigured CORS, auth bypasses, and headers missed statically.
+  - **Runtime Detection (`Falco` via eBPF):** Watches kernel syscalls (`unexpected shell inside nginx container`, `cat /etc/shadow`) in real time.
+- **Dynamic Secrets vs. Static Vaults (`HashiCorp Vault`):** Static passwords share blast radius indefinitely. Vault authenticates pods via native K8s ServiceAccount JWT (`Kubernetes Auth Method` or cloud IAM), minting **unique per-pod dynamic PostgreSQL/AWS credentials with a 1-hour lease** automatically revoked upon expiry (`zero shared DB password`).
+- **Supply Chain Integrity (`SLSA` + `Sigstore Cosign` + `Admission Policy`):** Signing an image digest (`@sha256:...`) via Cosign keyless OIDC + attaching an immutable **SLSA provenance attestation** proves *what exact Git SHA and isolated CI builder* produced the bytes — verified cleanly by **Kyverno** / **OPA Gatekeeper** before any Pod starts in production!
 
-#### 2. The Security Testing Pillars
-1.  **SCA (Software Composition Analysis):** Scans your third-party libraries (npm, pip, maven) for known vulnerabilities. (e.g., Snyk, Trivy).
-2.  **SAST (Static Application Security Testing):** Scans your source code for "bad coding patterns" (e.g., hardcoded passwords, SQL injection). (e.g., SonarQube, Semgrep).
-3.  **DAST (Dynamic Application Security Testing):** Attacks your *running* application from the outside to find vulnerabilities like Cross-Site Scripting (XSS). (e.g., OWASP ZAP).
-4.  **Secret Scanning:** Scans your Git history for leaked API keys, passwords, or certificates. (e.g., Gitleaks, TruffleHog).
+| Layer | Security Question Answered | Representative Tooling | Enforcement Gate |
+|---|---|---|---|
+| **Code & Deps** | Are patterns or pinned dependencies vulnerable? | `gitleaks`, `Semgrep`/`CodeQL`, `Trivy fs` | Block PR merge on `HIGH/CRITICAL` fixable CVEs or secrets |
+| **Artifacts** | Who built this container, from which SHA, and what's inside? | `Syft` (SBOM), `Cosign` + **SLSA Provenance** | **Kyverno** `verifyImages` blocks unsigned / `:latest` images |
+| **Secrets** | Can compromised pods steal permanent credentials? | **HashiCorp Vault Dynamic Secrets** + External Secrets | Short TTL leases (`1h`) auto-revoked per pod |
+| **Runtime** | Is a running pod executing suspicious syscalls? | **Falco** (eBPF) + read-only rootfs + seccomp | Alert SIEM / auto-quarantine pod |
 
-#### 3. Container & Infrastructure Security
-*   **Image Scanning:** Every Docker image must be scanned for OS-level vulnerabilities before being pushed to a registry.
-*   **IaC Scanning:** Tools like `Checkov` or `Tfsec` scan your Terraform/CloudFormation code for misconfigurations (e.g., an S3 bucket that is open to the public).
+## 3. Worked Numerical / Trace Example
 
-#### 4. Compliance as Code
-In regulated industries (Banking, Healthcare), you must prove your systems are compliant (SOC2, HIPAA). DevSecOps uses automated audits to ensure that every change meets security standards before it is deployed.
+Trace a **Log4Shell-style zero-day (`CVE-XXXX`) incident response** & **Cosign admission trace** across a 120-microservice fleet:
+1. **Without SBOM + Digest Pinning:** Engineering triggers emergency manual CI greps across 120 repos, taking **4–6 days** to discover which running pods embed transitive library `v2.14.1` (some old releases were even rebuilt off `:latest` tags with lost build history!).
+2. **With SLSA + CycloneDX SBOMs stored per `@sha256` digest:** Running one central SBOM query (`trivy` / Dependency-Track against OCI registry attestations) returns the exact **7 affected image digests** across 3 clusters in **< 15 seconds**.
+3. **Admission Prevention Trace:** An attacker steals registry push creds and overwrites `app:v1.2.3` tag with a backdoored layer (`new sha256:999...`). When Kubernetes pulls `app:v1.2.3`, **Kyverno** resolves the tag to `sha256:999...`, checks Rekor transparency log + Cosign certificate (`oidc: https://token.actions.githubusercontent.com`, `repo: acme/app`), detects **zero matching provenance signature** for `sha256:999...`, and **rejects Pod creation before pulling a single byte**!
 
-***
+## 4. Minimal Configuration Pattern
 
-#### 🔹 1. Improved Notes: Advanced DevSecOps
-*   **SLSA (Supply-chain Levels for Software Artifacts):** A security framework to prevent tampering and improve the integrity of the software supply chain.
-*   **SBOM (Software Bill of Materials):** An exhaustive list of every library and component in your software. Think of it as a "nutrition label" for your code.
-*   **Zero Trust Architecture:** The mindset that "the network is always compromised." Every service must verify the identity of any other service before talking to it (using mTLS).
+CI Security Pipeline (`Trivy` image gate + `Cosign` keyless OIDC signing) paired with **Kyverno admission policy** rejecting unsigned images:
 
-#### 🔹 2. Interview View (Q&A)
-*   **Q:** What is the difference between SAST and DAST?
-*   **A:** SAST is "White Box" testing (scans the code without running it). DAST is "Black Box" testing (attacks the running app without knowing how the code works).
-*   **Q:** How do you handle secrets in a CI/CD pipeline?
-*   **A:** Never use environment variables or hardcoded strings. Use a specialized **Vault** (like HashiCorp Vault or AWS Secrets Manager) and inject secrets dynamically at runtime.
+```yaml
+# .github/workflows/sec.yml snippet (inside OIDC-enabled build job)
+      - name: Generate SBOM and fail on fixable Critical CVEs
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: "${{ env.REGISTRY }}/api@${{ steps.build.outputs.digest }}"
+          format: "table"
+          severity: "CRITICAL"
+          ignore-unfixed: true
+          exit-code: "1"
 
-***
-
-#### 🔹 3. Architecture & Design: The Secure CI/CD Pipeline
-1.  **Pre-commit:** Linting and Secret Scanning.
-2.  **Build:** SAST and SCA scanning.
-3.  **Registry:** Image signing and vulnerability scanning.
-4.  **Deploy:** Admission controllers in K8s verify the image signature.
-5.  **Monitor:** Runtime security (e.g., Falco) detects suspicious behavior in production.
-
-***
-
-#### 🔹 4. Commands & Configs (Security Tools)
-```bash
-# Scan a Docker image for vulnerabilities
-trivy image nginx:latest
-
-# Scan a Terraform directory for misconfigurations
-checkov -d .
-
-# Search for secrets in a Git repository
-gitleaks detect --source . -v
+      - name: Sign immutable image digest via Sigstore Cosign (OIDC keyless)
+        run: cosign sign --yes "${{ env.REGISTRY }}/api@${{ steps.build.outputs.digest }}"
 ```
 
-***
+Kubernetes **Kyverno** admission gate enforcing signed images from your verified GitHub Actions builder:
 
-#### 🔹 5. Troubleshooting & Debugging
-*   **Scenario:** A developer says the "Security Scan is blocking the build" but it's a False Positive.
-*   **Fix:** Use a `.snyk` or `.trivyignore` file to explicitly ignore a specific CVE, but always document *why* it's safe to ignore (e.g., "This library is only used for dev-testing, not in the final binary").
+```yaml
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: verify-signed-prod-images
+spec:
+  validationFailureAction: Enforce
+  rules:
+    - name: check-cosign-signature
+      match:
+        any:
+          - resources:
+              kinds: ["Pod"]
+              namespaces: ["production"]
+      verifyImages:
+        - imageReferences: ["registry.company.com/*"]
+          attestors:
+            - entries:
+                - keyless:
+                    subject: "https://github.com/acme/*"
+                    issuer: "https://token.actions.githubusercontent.com"
+```
 
-***
+## 5. Failure Modes, Edge Cases & Reality
 
-#### 🔹 6. Production Best Practices
-*   **Immutable Infrastructure:** Never "patch" a server in production. Rebuild it from a fresh, scanned image.
-*   **Principle of Least Privilege:** Every container and service should have the minimum permissions needed to function.
-*   **Audit Everything:** Log every access attempt and every configuration change.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Alert fatigue / devs bypass Trivy CI** | Every PR fails on unpatchable OS distro CVEs (`will_not_fix`) | CI ran `--exit-code 1` on all CVEs instead of fixable or `CRITICAL/HIGH` | Set `--ignore-unfixed` + distroless base images + versioned VEX/`.trivyignore` expiry reviews |
+| **Leaked secret kept in Git history** | Deleted password works weeks later for external attacker | Committing a removal file never alters historical commit blobs | **Rotate credential immediately**, then purge via `git filter-repo` & block via `gitleaks` |
+| **Vault token / lease expires mid-long-job** | Batch worker crashes `permission denied` after 1h | Client cached Vault secret without lease renewal/reload | Use **Vault Agent Injector** / ESO short reload intervals + handle reconnect cleanly |
+| **Policy breaks critical system components** | Kyverno blocks `kube-system` or emergency hotfix pods | `ClusterPolicy` omitted exclusion on system namespaces / break-glass policy | Exclude `kube-system` cleanly + document audited emergency break-glass procedure |
 
-***
+*What breaks first in practice:* Turning on strict CVE blocking (`exit-code: 1`) across bloated Debian/Ubuntu base images without `--ignore-unfixed` or minimal **distroless** bases — stalling all developer merges over hundreds of unpatchable noise CVEs until teams force security checks off completely!
 
-#### 🔹 Cheat Sheet / Quick Revision
-| **Concept** | **Purpose** | **DevOps Context** |
-| :--- | :--- | :--- |
-| `CVE` | Vulnerability ID | Common Vulnerabilities and Exposures (e.g., Log4j). |
-| `CVSS` | Severity Score | A 0-10 scale. Usually, Critical (9+) blocks the build. |
-| `Vault` | Secret storage | Storing DB passwords and SSL keys securely. |
-| `mTLS` | Auth between services | Ensuring Service A and Service B trust each other. |
+## 6. Interview Angles
 
-***
+- **[Easy]** Contrast SAST, SCA, and DAST, and place each at the right pipeline stage.
+  - *Answer:* **SAST** analyzes unexecuted application source code for insecure patterns (`Semgrep`, `CodeQL` at PR time). **SCA** checks third-party dependencies/OS libraries in lockfiles & images against CVE databases (`Trivy`, `Snyk` at build). **DAST** attacks a running staging deployment externally over HTTP (`OWASP ZAP`) to catch runtime auth, TLS, and routing flaws.
+- **[Medium]** How do **HashiCorp Vault Dynamic Secrets** protect databases dramatically better than Kubernetes Secrets synced once from Vault?
+  - *Answer:* Synced static passwords still sit identical across all pods indefinitely until human rotation. With Vault's database secrets engine, Vault generates a dedicated short-lived DB role (`v-k8s-orders-a81f` with TTL `1h`) on demand for each pod instance, tracks issuance in audit logs, and drops the DB user automatically on lease expiry — shrinking breach blast radius to one pod for one hour cleanly.
+- **[Hard]** Walk through implementing **SLSA Level 2–3** image integrity end-to-end from code push to Kubernetes admission without storing long-lived signing keys in CI.
+  - *Answer:* Enforce protected `main` branches + two-person review in Git. Inside GitHub Actions (isolated hosted runner), run `slsa-framework/slsa-github-generator` / `cosign sign` using ephemeral **OIDC keyless signing** (`Fulcio` issues short-lived cert bound to the Git SHA & builder identity, logged publicly/privately in **Rekor** transparency log alongside an in-toto **SLSA Provenance** attestation pushed to the OCI registry by immutable `@sha256` digest — never mutable `:latest`!). Finally, deploy **Kyverno** / **OPA Gatekeeper** (`Connaisseur`/`Ratify`) as a Kubernetes `ValidatingWebhookConfiguration` requiring valid Cosign signatures + matching `repository/workflow` issuer claims before any Pod schedules in production namespaces.
+- **Cross-questions to expect:** Why does digest pinning (`@sha256:...`) pair critically with Cosign verification? How does an **SBOM** speed up incident triage during a zero-day announcement?
+- **Trap:** Signing a mutable tag (`cosign sign app:prod`) cleanly while Kubernetes pulls `:prod` days later — without resolving and enforcing immutable **digests (`@sha256:...`)** at admission, signature checks suffer Time-of-Check to Time-of-Use (**TOCTOU**) swaps!
 
-This is Section 14: DevSecOps. For a senior role, you should focus on **Software Supply Chain Security**, **Sigstore / Cosign**, and **Runtime Security Monitoring**.
+## 7. Takeaways & Connections
 
-## System Design Perspective
-
-**Policy as Code at Scale (OPA/Gatekeeper):** Admission webhooks (OPA Gatekeeper, Kyverno) are the last enforcement point before workloads run. Design policies with `warn` mode first, then `deny`. Use `failurePolicy: Ignore` for non-critical policies so a policy engine restart never blocks deployments. Version-control all `ConstraintTemplate` + `Constraint` objects alongside the cluster manifests they govern.
-
-**Runtime Security (Falco):** Scanning images before deployment does not detect attacks that happen after deployment. Falco uses eBPF to watch kernel syscalls and fires alerts when a container opens a shell, reads `/etc/passwd`, or makes unexpected outbound connections. Route Falco alerts through Falcosidekick to Slack/PagerDuty and treat them as Sev-2 incidents by default. Maintain a curated rule override file to suppress noisy default rules.
-
-**Secret Rotation Architecture:** Static secrets should not exist. The rotation lifecycle for dynamic secrets: application authenticates to Vault via Kubernetes ServiceAccount JWT → Vault issues a short-lived database credential (TTL=1h) → Vault Agent sidecar renews before expiry → on TTL breach Vault revokes the credential and the app re-authenticates. For long-lived static secrets that cannot be eliminated, implement automated rotation: Lambda/Cloud Function rotates the secret in Secrets Manager, updates the downstream system, and triggers a rolling restart of pods that mount the secret.
-
-**Zero-Trust Network Architecture:** The default Kubernetes network model allows all pods to talk to all pods. Zero-trust requires: (1) default-deny `NetworkPolicy` in every namespace, (2) service mesh mTLS so only pods with valid SPIFFE SVIDs can connect, (3) `AuthorizationPolicy` in Istio so even authenticated pods are limited to specific HTTP paths/methods, (4) egress restriction so pods cannot call arbitrary internet endpoints. Apply these in layers — each provides independent defense-in-depth.
+- Cut CVE noise cleanly before enforcing CI gates by building onto **`distroless` minimal bases** + filtering `--ignore-unfixed` with documented `.trivyignore` expiries.
+- Anchor supply chain trust on **OIDC keyless Cosign signatures + SLSA provenance + immutable `@sha256` admission enforcement**, paired with **Vault dynamic leases** for database access.
+- **Deepen:** [SAST/DAST scanning](notes/sast-dast-scanning.md) · [Vault & secret management](notes/secret-management-vault.md) · [Supply chain security & SLSA](notes/supply-chain-security-and-slsa.md) · [Interview Q&A](interview.md)
+- **Next module:** [15 — Observability and SRE](../15_Observability_and_SRE/README.md)

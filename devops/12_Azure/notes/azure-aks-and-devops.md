@@ -1,4 +1,7 @@
 ---
+module: "Azure Cloud & DevOps"
+topic: "AKS Architecture & Azure DevOps Pipelines"
+status: "unread"
 description: Azure AKS architecture, AKS node pools, Azure DevOps pipelines, and enterprise Azure patterns for senior engineers.
 ---
 

@@ -1,3 +1,12 @@
+---
+module: "dp-patterns"
+topic: "Grid DP"
+subtopic: "Grid_DP"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 # Grid DP
 
 ## Introduction

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Linux Basics For Kubernetes"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 02 — Linux Basics for Kubernetes
 
 ## 1. Learning Objectives

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "GitLab CI"
+subtopic: "Notes"
+status: unread
+---
 # GitLab CI/CD — Deep Dive Notes
 
 ```

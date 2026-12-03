@@ -1,105 +1,119 @@
-# 05 — Pipelines: CI, CT, CD, aur CM 🔁
+---
+module: "17 — MLOps"
+topic: "Pipelines: CI, CT, CD, and CM"
+subtopic: "Continuous Training triggers, pipeline orchestrators, data linting, and evaluation gates"
+prerequisites: ["04_experiment-tracking-and-registry.md"]
+difficulty: "intermediate"
+tags: ["mlops", "continuous-training", "kubeflow", "airflow", "evaluation-gates", "great-expectations"]
+status: "unread"
+---
 
-Files 01–04 assume hain. Is file ka goal: tera existing CI/CD gyaan ML pipeline pe map karna, aur woh ek genuinely naya concept samajhna — **Continuous Training (CT)**.
+# 05 — Pipelines: CI, CT, CD, and CM
 
-## CI aur CD tujhe pata hai. Yahan kya badalta hai.
+Traditional DevOps stops at `CI -> CD -> Monitor` because compiled code does not decay on its own. An ML pipeline adds **CT (Continuous Training)** and **CM (Continuous Monitoring)** because data evolves continuously — closing an automated loop between production drift signals and fresh model builds.
 
-| Pipeline | Normal software mein | ML mein |
-|---|---|---|
-| **CI** (Continuous Integration) | Har commit pe lint, unit test, build | Code lint karo, feature transformation logic unit-test karo, har commit pe data schemas validate karo |
-| **CT** (Continuous Training) | *Normal software mein exist hi nahi karta* | Trigger hone pe model automatically retrain karo (naya data, drift detect hua, schedule) |
-| **CD** (Continuous Delivery/Deployment) | Built artifact deploy karo agar tests pass hue | Naya model version deploy karo agar evaluation gates pass hue |
-| **CM** (Continuous Monitoring) | Uptime/latency/error-rate monitoring | Yeh sab, PLUS model-quality monitoring (drift, accuracy decay) — file 07 dekho |
-
-CT hi woh ek truly naya concept hai. **First principle se socho:** code ek static artifact hai — jab tak koi usse change nahi karta, woh waisa hi rehta hai. Lekin model? Uski quality apne aap degrade ho sakti hai time ke saath, bina kisi ne code touch kiye — duniya badalti hai, data badalta hai, aur model ko pata hi nahi chalta jab tak tu retrain na kare. Traditional CI/CD mein kisi ne yeh socha hi nahi tha ki koi artifact khud-ba-khud stale ho jayega.
-
-## CT run trigger kaun karta hai?
-
-- **Schedule** — har raat / har hafte retrain, kuch bhi ho.
-- **Data volume** — jab N naye labeled examples accumulate ho jayein, retrain karo.
-- **Drift detected** — ek monitoring job (file 07) flag karti hai ki incoming data ab training data jaisa nahi laga raha.
-- **Performance drop** — model se juda business KPI (conversion rate, fraud catch rate) threshold se neeche gir gaya.
-
-## Pipeline ko orchestrate karna
-
-File 02 ke steps (data validation → feature engineering → training → evaluation → registration → deployment) ko ek orchestrator chahiye jo unhe order mein chalaye, failures pe retry kare, aur steps ke beech artifacts pass kare. Options:
-
-- **Kubeflow Pipelines** — Kubernetes-native, har step ek container hai.
-- **SageMaker Pipelines** — AWS-managed equivalent.
-- **Vertex AI Pipelines** — GCP-managed equivalent.
-- **Airflow** — general-purpose DAG orchestrator, ML pipelines ke liye bhi commonly use hota hai, especially data-prep parts ke liye.
-
-DevOps analogy: yeh bilkul Jenkins/GitHub Actions/GitLab CI pipeline jaisa hai, bas stages usually containerized steps ka DAG (directed acyclic graph) hote hain, linear shell-command sequence nahi — kyunki ML pipelines aksar branch aur merge karte hain (e.g., teen candidate model architectures parallel mein train karo, phir best wala pick karo).
-
-```yaml
-# conceptual pipeline definition (Kubeflow-style)
-steps:
-  - validate_data:      { runs: great_expectations_check.py }
-  - build_features:      { runs: feature_pipeline.py, needs: [validate_data] }
-  - train:                { runs: train.py, needs: [build_features] }
-  - evaluate:             { runs: evaluate.py, needs: [train] }
-  - register_if_better:  { runs: promote.py, needs: [evaluate] }
+```mermaid
+flowchart TD
+    TRIG["Trigger: Drift Alert / Schedule / +N New Labels"] --> CI["Data Linting (Great Expectations / TFDV)"]
+    CI --> FEAT["Build Features (Feast Offline)"]
+    FEAT --> CT["Train Challenger Model (CT Container)"]
+    CT --> GATE{"Eval Gates Pass vs Champion?"}
+    GATE -->|"Fail"| STOP["Alert Team & Abort Promotion"]
+    GATE -->|"Pass"| REG["Register Staging / Challenger"]
+    REG --> CD["CD Rollout (Shadow -> Canary -> Prod)"]
+    CD --> CM["CM Loop (Latency + Drift Telemetry)"]
+    CM -->|"Threshold Breached"| TRIG
 ```
 
-## Evaluation gates — ML pipeline ke "tests"
+## 1. The Problem & Intuition
 
-Naye trained model (**challenger**) ko promote hone se pehle evaluation gates pass karne padte hain — yeh CI test suite ka ML equivalent hai jo ek bekaar build ko merge hone se rokta hai.
+Suppose fraudsters adapt tactics every four weeks. If retraining stays manual, model precision slides silently until chargebacks spike enough to trigger an incident. Conversely, automating `train.py` blindly on a cron schedule *without* data linting and evaluation gates guarantees corrupting production the first time an upstream data feed shifts units or emits nulls. Production MLOps requires **automated pipelines guarded by strict data and metric gates**.
+
+## 2. First-Principles Mechanics
+
+### Mapping DevOps CI/CD to ML CI/CT/CD/CM
+
+| Loop Stage | Conventional Software | ML Engineering Equivalent | Key Tooling |
+|---|---|---|---|
+| **CI** (Continuous Integration) | Lint source, unit tests, build image | Test feature functions, validate training script, enforce schema contracts | pytest, Ruff, Great Expectations, GitHub Actions |
+| **CT** (Continuous Training) | *Does not exist* | Automatically re-execute data prep $\to$ training $\to$ eval DAG on fresh data | Kubeflow Pipelines, Vertex AI, SageMaker, Airflow |
+| **CD** (Continuous Delivery) | Deploy container if CI tests pass | Promote challenger from Staging $\to$ Production if evaluation gates pass | ArgoCD + KServe / Triton / Seldon |
+| **CM** (Continuous Monitoring) | Uptime, p99 latency, 5xx errors | Infra metrics + input PSI/KS drift + proxy confidence & delayed accuracy | Prometheus + Evidently AI / WhyLabs / Arize |
+
+### What Triggers a CT Pipeline?
+
+1. **Drift Detection:** Input distribution metric (PSI/KS) breaches threshold relative to training baseline.
+2. **Schedule:** Predictable cadence (weekly/monthly) matching domain seasonality.
+3. **Labeled Data Volume Threshold:** Sufficient verified labels arrived (e.g., `50,000` resolved orders).
+4. **Business KPI Decay:** Observed conversion, fraud catch rate, or click-through rate drops below SLO.
+
+### Pipeline Orchestrators & Evaluation Gates
+
+Unlike linear Jenkins bash steps, ML training pipelines form **Directed Acyclic Graphs (DAGs)** that pass multi-GB datasets between isolated containers (`Kubeflow Pipelines`, `Vertex AI Pipelines`, `SageMaker Pipelines`, `Apache Airflow` / `Dagster`). Notice the two mandatory quality gates:
+- **Upstream Data Gate ("Data Linting"):** Fails fast *before* burning GPU dollars if required columns become `>5%` null, row count drops `>50%`, or enum sets gain broken categories.
+- **Downstream Evaluation Gate ("ML Integration Test"):** Blocks registry promotion unless the challenger outperforms (or stays within tolerance of) the live champion on overall score, **minority subgroup fairness**, and **latency/size budget**.
+
+## 3. Worked Numerical / Trace Example
+
+Trace an automated CT run triggered on Sunday (`new labels = 85,000`) for a payment fraud model:
+1. **Data Linting Gate:** Expected nightly row volume `[80k, 120k]`, null rate `< 0.5%`. Sunday batch passes (`85,120` rows, `0.12%` nulls). Zero GPU compute wasted on bad data.
+2. **Training & Champion/Challenger Benchmark:**
+   - Champion (`v9` live): `Recall@1%FPR = 0.782`, `Region_EU Recall = 0.710`, `p99 = 6.1 ms`.
+   - Challenger (`v10`): `Recall@1%FPR = 0.794` (`+0.012`), **`Region_EU Recall = 0.610` (`-0.100` drop!)**, `p99 = 6.4 ms`.
+3. **Gate Verdict:** Although headline global metric improved by `+1.2%`, the slice regression gate (`max_subgroup_drop <= 0.02`) catches the `10%` drop on European transactions (caused by sparse EU sampling in last week's window) and **aborts promotion**, paging the ML owner while keeping `v9` safely online.
+
+## 4. Minimal Code / Config Pattern
+
+Minimal Python evaluation gate checking global regression, subgroup floor, and latency threshold (`ast.parse`-clean):
 
 ```python
-# evaluation_gate.py — training ke baad, registry promotion se pehle chalta hai
+from dataclasses import dataclass
 
-champion_metric = get_last_recorded_metric("churn-predictor", stage="Production")
-challenger_metric = evaluate(new_model, validation_set)
+@dataclass(frozen=True)
+class EvalReport:
+    overall_auc: float
+    min_slice_auc: float
+    p99_ms: float
 
-# Gate conditions
-if challenger_metric.accuracy < champion_metric.accuracy - 0.01:
-    fail("challenger accuracy regressed more than 1% vs champion")
-
-if challenger_metric.fairness_score < MIN_FAIRNESS_THRESHOLD:
-    fail("challenger failed fairness check")
-
-# Promote
-register_model(new_model, stage="Staging")  # seedha Production nahi — file 06 dekho
+def passes_promotion_gate(
+    champion: EvalReport,
+    challenger: EvalReport,
+    max_regression: float = 0.005,
+    max_latency_ms: float = 15.0,
+) -> tuple[bool, str]:
+    if challenger.overall_auc < champion.overall_auc - max_regression:
+        return False, f"Overall AUC regressed: {challenger.overall_auc:.3f}"
+    if challenger.min_slice_auc < champion.min_slice_auc - max_regression:
+        return False, f"Subgroup slice regressed: {challenger.min_slice_auc:.3f}"
+    if challenger.p99_ms > max_latency_ms:
+        return False, f"Latency SLA exceeded: {challenger.p99_ms:.1f}ms"
+    return True, "Approved for Staging rollout"
 ```
 
-Typical gates: accuracy/precision/recall champion ke against ek threshold se zyada regress nahi honi chahiye; fairness/bias checks; latency/model-size checks (bada model zyada accurate ho sakta hai par serve karne ke liye bahut slow); training set pe hi data quality checks (jahan null nahi hone chahiye wahan null nahi, schema expectations se match karta hai).
+## 5. Failure Modes, Edge Cases & Reality
 
-## Data validation — "linting" step
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Missing data validation before GPU train** | Pipeline burns `$400` in GPU time before producing NaN model | Corrupted upstream ETL feed enters trainer unchecked | Put Great Expectations / Pandera gate strictly *before* GPU step |
+| **Circular drift-retrain storm** | Model retrains daily on corrupted traffic, degrading rapidly | Bad model feedback loop alters user behavior $\to$ triggers new drift retrain | Require human sign-off or cooldown windows + feedback de-biasing |
+| **Monolithic single-container DAG** | Retuning evaluation metric requires re-running 3h preprocessing | Prep, train, and eval coupled inside one script | Split pipeline into cacheable Kubeflow/Dagster steps passing URIs |
+| **Code CI disconnected from CT** | Feature transform bug deployed to prod before model catches up | Feature PR tested with mock dict, not full CT smoke train | Run fast synthetic-data end-to-end CT smoke test on feature PRs |
 
-Training shuru hone se pehle hi, incoming data validate karo: correct schema, unexpected nulls nahi, values expected ranges ke andar, row count mein achanak change nahi. Tools: **Great Expectations**, **TensorFlow Data Validation (TFDV)**, **Pandera**.
+*What breaks first in practice:* Re-running an entire 4-hour training pipeline only to discover downstream that an upstream column renamed `amount_usd` to `amount_cents` — cured immediately by inserting a 5-second schema validation step at node 1 of the DAG.
 
-DevOps analogy: yeh ek linter/static-analysis step hai, bas code ki jagah data check kar raha hai — "kya yeh data aisa lag raha hai jo ek sane model produce karega," na ki "yeh compile hota hai ya nahi."
+## 6. Interview Angles
 
-## Sab jodke dekho
+- **[Easy]** Why does MLOps introduce Continuous Training (CT) when traditional DevOps already has CI and CD?
+  - *Answer:* CI validates new code changes and CD deploys builds. CT exists because ML performance decays even with zero code edits as real-world data shifts — requiring an automated loop that retrains on fresh snapshots, checks metrics against the champion, and produces a new candidate artifact.
+- **[Medium]** How do evaluation gates differ from standard unit/integration tests in CI?
+  - *Answer:* Software tests are binary pass/fail assertions on deterministic code behavior. ML evaluation gates are relative statistical comparisons (`challenger >= champion - epsilon`) spanning headline quality, slice-level fairness, calibration, and serving latency — and must block automated promotion whenever any critical slice regresses.
+- **[Hard]** You enable automated CT on a credit-risk model. Two months later, approval rates spiral downward even though validation AUC looks healthy. What happened?
+  - *Answer:* **Feedback loop / selection bias:** Once the model rejects applicants, you never observe ground-truth repayment for rejected applicants (`censored labels`). Retraining strictly on approved/paid outcomes narrows the training population slice-by-slice, creating self-reinforcing drift. Mitigate via controlled exploration buckets, periodic human audits, and Level 1 promotion review.
+- **Cross-questions to expect:** When would you pick Airflow vs Kubeflow Pipelines? How do you avoid running expensive multi-hour CT on every Git PR?
+- **Trap:** Putting `great_expectations` validation **after** training or relying solely on aggregate validation accuracy without slice checks.
 
-```
-   trigger (schedule / drift / data volume)
-             │
-             ▼
-   ┌───────────────────────────────────────────────┐
-   │  CT PIPELINE (Kubeflow/Airflow se orchestrated) │
-   │  1. Data validate karo                            │
-   │  2. Features build karo                            │
-   │  3. Train karo (challenger)                        │
-   │  4. Champion ke against evaluate karo (gate)        │
-   │  5. Register karo (Staging, agar gate pass hua)      │
-   └───────────────────────────────────────────────┘
-             │
-             ▼
-   CD: challenger ko Staging environment mein deploy karo (shadow/canary — file 06)
-             │
-             ▼
-   CM: challenger ka real-world performance monitor karo (file 07)
-             │
-             ▼
-   Production pe promote karo, ya rollback — insaan ya automated decision
-```
+## 7. Takeaways & Connections
 
-## Quick self-check ✅
-
-1. CT ka full form kya hai aur normal software pipeline ko yeh kyun nahi chahiye?
-2. Teen cheezein bata jo CT run trigger kar sakti hain.
-3. Evaluation gate kya hai, aur yeh normal CI test suite se kaise similar hai (aur kaise alag hai)?
-4. Data validation training se pehle kyun hoti hai, baad mein kyun nahi?
-
-**Next:** [`06_deployment-and-serving.md`](06_deployment-and-serving.md) — evaluation gate pass kar chuka model actually real users ke saamne safely kaise aata hai.
+- Put cheap **data linting (`CI for data`) first** in every DAG so bad snapshots fail in seconds, never after GPU hours.
+- Gate every **CT $\to$ Registry promotion** on relative Champion-vs-Challenger quality, slice safety, and serving latency bounds.
+- **Next:** Ship passing candidates safely to live traffic in [06 — Deployment & Serving](06_deployment-and-serving.md).

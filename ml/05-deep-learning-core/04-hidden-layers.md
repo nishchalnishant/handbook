@@ -4,12 +4,16 @@ topic: Components
 subtopic: Hidden Layers
 status: unread
 tags: [deeplearning, ml, components-hidden-layers]
+difficulty: "intermediate"
 ---
+
 # Hidden Layers
 
+## 1. The Problem & Intuition
+
 ---
 
-## Why Depth Exists
+### Why Depth Exists
 
 **The problem**: a single linear layer can only draw straight-line decision boundaries. Adding more linear layers does not help — $W_2(W_1 x) = (W_2 W_1)x$ collapses into a single linear transformation. For any real problem (images, language, audio), the input-output relationship is highly non-linear and hierarchically structured. A flat linear model cannot represent it.
 
@@ -27,7 +31,9 @@ Early layers learn simple features (edges, frequencies, character n-grams). Midd
 
 ---
 
-## Width vs Depth
+## 2. First-Principles Mechanics
+
+### Width vs Depth
 
 **The problem**: given a fixed parameter budget, should you put it into more neurons per layer (wider) or more layers (deeper)?
 
@@ -48,7 +54,7 @@ Rule of thumb: add depth before width when underfitting. Pair any depth increase
 
 ---
 
-## Layer Types
+### Layer Types
 
 | Layer | Operation | What it's for |
 | :--- | :--- | :--- |
@@ -62,40 +68,7 @@ Rule of thumb: add depth before width when underfitting. Pair any depth increase
 
 ---
 
-## Residual Connections
-
-**The problem**: adding more layers should make a network at least as good as a shallower one — the deeper network can just learn identity mappings in the extra layers. In practice, very deep networks perform *worse* than shallower ones on training data. They are harder to optimize — the identity mapping is difficult to learn from scratch with random initialization.
-
-**The core insight**: make the identity mapping trivially easy by adding a skip connection. The layer only needs to learn the *residual* — the deviation from identity — which can be zero (and near-zero is easy to learn from random small initialization).
-
-**The mechanics**:
-
-$$H(x) = F(x) + x$$
-
-The layer learns $F(x) = H(x) - x$ (the residual). If the optimal transformation is near-identity, $F(x) \approx 0$ and learning converges quickly. If the layer should transform significantly, $F(x)$ captures that.
-
-Gradient benefit: the gradient of $H$ with respect to $x$ is $\nabla F + 1$. The "+1" term provides a direct gradient highway — even if $\nabla F$ vanishes, at least gradient magnitude 1 flows through the skip connection.
-
-```python
-class ResidualBlock(nn.Module):
-    def __init__(self, dim):
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(dim, dim),
-            nn.LayerNorm(dim),
-            nn.GELU(),
-            nn.Linear(dim, dim),
-        )
-    
-    def forward(self, x):
-        return x + self.net(x)   # residual connection
-```
-
-**What breaks**: if the skip connection adds $x$ but the layer outputs have very different scale, the sum is dominated by one term. This is managed by normalization layers and careful initialization (see weight initialization). Also: residual connections require matching dimensions across the skip — if dimensions change, you need a projection.
-
----
-
-## Normalization Layers
+### Normalization Layers
 
 **The problem**: as weights update during training, the distribution of each layer's activations shifts — the mean and variance change. Deeper layers must constantly adapt to shifting input distributions from earlier layers, which slows learning and destabilizes training. This is internal covariate shift.
 
@@ -116,7 +89,7 @@ $$\text{RMSNorm}(x) = \frac{x}{\text{RMS}(x)} \cdot \gamma, \quad \text{RMS}(x) 
 
 ---
 
-## Practical Sizing
+### Practical Sizing
 
 **Width**: start with powers of 2 (256, 512, 1024). There is no magic number — scale with dataset size and task complexity. For tabular data, 128–512 is usually sufficient. For vision/NLP, 512–4096.
 
@@ -131,7 +104,38 @@ $$\text{RMSNorm}(x) = \frac{x}{\text{RMS}(x)} \cdot \gamma, \quad \text{RMS}(x) 
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+A width-4 ReLU network on scalar input $x = 1$ with all weights $0.5$ and biases $0$ computes hidden activations $\mathrm{ReLU}(0.5) = 0.5$ four times. The output weight vector $(1,1,1,1)$ produces $2.0$. The same map with depth 1 and a single weight cannot bend. Stacking another ReLU layer is what lets the piecewise-linear regions multiply.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+class ResidualBlock(nn.Module):
+    def __init__(self, dim):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(dim, dim),
+            nn.LayerNorm(dim),
+            nn.GELU(),
+            nn.Linear(dim, dim),
+        )
+    
+    def forward(self, x):
+        return x + self.net(x)   # residual connection
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
 
 ### Q: Why is depth more parameter-efficient than width? [Easy]
 
@@ -165,7 +169,31 @@ BatchNorm computes mean/variance across the batch dimension at training time, bu
 
 ---
 
-## Connections
+## 7. Takeaways & Connections
+
+### Residual Connections
+
+**The problem**: adding more layers should make a network at least as good as a shallower one — the deeper network can just learn identity mappings in the extra layers. In practice, very deep networks perform *worse* than shallower ones on training data. They are harder to optimize — the identity mapping is difficult to learn from scratch with random initialization.
+
+**The core insight**: make the identity mapping trivially easy by adding a skip connection. The layer only needs to learn the *residual* — the deviation from identity — which can be zero (and near-zero is easy to learn from random small initialization).
+
+**The mechanics**:
+
+$$H(x) = F(x) + x$$
+
+The layer learns $F(x) = H(x) - x$ (the residual). If the optimal transformation is near-identity, $F(x) \approx 0$ and learning converges quickly. If the layer should transform significantly, $F(x)$ captures that.
+
+Gradient benefit: the gradient of $H$ with respect to $x$ is $\nabla F + 1$. The "+1" term provides a direct gradient highway — even if $\nabla F$ vanishes, at least gradient magnitude 1 flows through the skip connection.
+
+
+The runnable pattern is in section 4.
+
+
+**What breaks**: if the skip connection adds $x$ but the layer outputs have very different scale, the sum is dominated by one term. This is managed by normalization layers and careful initialization (see weight initialization). Also: residual connections require matching dimensions across the skip — if dimensions change, you need a projection.
+
+---
+
+### Connections
 
 - [07-normalization.md](07-normalization.md) — full treatment of normalization layers, pre-norm vs. post-norm placement
 - [01-backpropagation.md](01-backpropagation.md) — why residual connections fix vanishing gradients, at the derivative level

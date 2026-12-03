@@ -502,4 +502,4 @@ Prefill is compute-bound and processed once per request, but decode happens once
 ## Where to Next
 
 - [AI Infrastructure](../20-ai-infrastructure/README.md) — the platform layer above these metrics
-- [Smart Routing and Scheduling](../20-ai-infrastructure/05-smart-routing-and-scheduling.md) — what these metrics drive
+- [Smart Routing and Scheduling](../20-ai-infrastructure/README.md) — what these metrics drive

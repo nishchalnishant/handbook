@@ -1,9 +1,10 @@
 ---
-module: 06-lld
-topic: Architecture and Data
-status: unread
-tags: [06-lld, system-design, architecture, api, database]
+module: "System Design / Low-Level Design"
+topic: "Architecture and Data"
+tags: ["06-lld", "system-design", "architecture", "api", "database"]
+status: "unread"
 ---
+
 # Architecture & Data Design for LLD
 
 > **Why this matters for SDE-3:** 

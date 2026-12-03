@@ -1,4 +1,15 @@
+---
+module: "amazon-sde2-revision"
+topic: "Amazon SDE-2 Interview Preparation Guide"
+subtopic: "README"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "amazon-sde2-revision"]
+status: "unread"
+---
 # Amazon SDE-2 Interview Preparation Guide
+
+> **Handbook Navigation:** See [L4 / SDE-2 Delta & Bar](../00-start-here/03-l4-sde2-delta.md) for seniority expectations and [System Design Start Here](../../system-design/START-HERE.md) for the system design loop.
 
 This repository is a revision-first collection of core data structures and
 algorithmic patterns for Amazon SDE-2-style interviews.

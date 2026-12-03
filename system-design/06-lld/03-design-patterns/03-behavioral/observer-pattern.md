@@ -1,3 +1,13 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Design Patterns"
+subtopic: "Behavioral"
+tags: ["06-lld", "system-design", "design-patterns"]
+status: "unread"
+---
+
+# Observer Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,14 +22,6 @@
 >
 > **Key takeaway:** Observer is extremely common in LLD (e.g., "Design a Notification System" or "Design a Live Cricket Scoreboard"). It's the OOP foundation of event-driven architectures.
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Behavioral
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
-# Observer Pattern
 
 > 🔵 **Java idiom:** A `Subject` maintains `List<Observer>` and calls `update()` on each; observers register/deregister. **Note the legacy `java.util.Observer`/`Observable` are deprecated since Java 9** (don't cite them) — the modern JDK equivalents are `PropertyChangeListener`, `java.util.concurrent.Flow` (reactive streams / back-pressure), and framework events (Spring `@EventListener`, Swing/AWT listeners). **Interview gotcha:** call out the failure modes — memory leaks if observers never deregister (use weak references or explicit removal), the risk of notification during iteration (copy the list or use `CopyOnWriteArrayList`), and *push vs pull* (send the changed data in `update()` vs let observers query the subject back). This is the backbone of event-driven and MVC architectures.
 

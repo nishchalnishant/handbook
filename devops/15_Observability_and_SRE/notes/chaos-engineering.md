@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Observability and SRE"
+subtopic: "Chaos Engineering"
+status: unread
+---
 # Chaos Engineering & Resilience Testing
 
 ```

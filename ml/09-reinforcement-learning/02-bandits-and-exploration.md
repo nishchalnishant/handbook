@@ -5,12 +5,16 @@ subtopic: ""
 status: unread
 tags: [rl, bandits, exploration, thompson-sampling, ucb, ab-testing]
 prerequisites: [probability, bayes-theorem, confidence-intervals]
+difficulty: "intermediate"
 ---
+
 # Bandits and the Exploration–Exploitation Trade-off
 
+## 1. The Problem & Intuition
+
 ---
 
-## The Problem It Solves
+### The Problem It Solves
 
 You have $k$ options — ad creatives, ranking models, onboarding flows — and each returns a noisy reward when chosen. You want to maximize total reward while *discovering* which option is best. Every trial spent learning about a bad option is reward forfeited; every trial spent exploiting your current best risks locking in a mistake made on thin evidence.
 
@@ -20,7 +24,7 @@ This is the **exploration–exploitation trade-off**, and the bandit setting iso
 
 ---
 
-## Intuition
+### Intuition
 
 A row of slot machines with unknown payout rates. Pull arms, observe payouts, maximize total winnings over 1,000 pulls.
 
@@ -28,7 +32,8 @@ Pull only the arm that's done best so far and you may be exploiting a machine th
 
 ---
 
-## The Mechanics
+## 2. First-Principles Mechanics
+
 
 ### Regret: the right objective
 
@@ -47,12 +52,9 @@ The reason $\varepsilon$-greedy is theoretically unsatisfying falls out immediat
 
 **1. ε-greedy** — with probability $\varepsilon$, pick uniformly at random; otherwise pick the current best.
 
-```python
-def epsilon_greedy(counts, values, eps=0.1):
-    if np.random.random() < eps:
-        return np.random.randint(len(values))   # explore
-    return int(np.argmax(values))               # exploit
-```
+
+The runnable pattern is in section 4.
+
 
 Trivial to implement and reason about. Its flaw is that exploration is *undirected* — it is equally likely to try an arm it has already proven terrible as one it knows nothing about. Decaying $\varepsilon_t \propto 1/t$ recovers logarithmic regret.
 
@@ -96,7 +98,9 @@ This is the bridge to personalization: not "which creative is best?" but "which 
 
 ---
 
-## Worked Example
+## 3. Worked Numerical / Trace Example
+
+### Worked Example
 
 Three ad creatives, Bernoulli rewards. After 100 impressions:
 
@@ -122,7 +126,18 @@ $$\text{UCB}_C = 0.100 + \sqrt{\tfrac{2\ln 100}{10}} = 0.100 + 0.960 = 1.060$$
 
 ---
 
-## When It Breaks
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+def epsilon_greedy(counts, values, eps=0.1):
+    if np.random.random() < eps:
+        return np.random.randint(len(values))   # explore
+    return int(np.argmax(values))               # exploit
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+### When It Breaks
 
 | Failure | Mechanism | Mitigation |
 | :--- | :--- | :--- |
@@ -136,7 +151,7 @@ $$\text{UCB}_C = 0.100 + \sqrt{\tfrac{2\ln 100}{10}} = 0.100 + 0.960 = 1.060$$
 
 ---
 
-## Production Notes
+### Production Notes
 
 - **Bandits vs. A/B tests.** An A/B test fixes allocation, runs to a predetermined sample size, and delivers a clean statistical inference. A bandit reallocates traffic continuously and maximizes reward *during* the experiment. Use an A/B test when you need a defensible causal estimate for a one-time decision; use a bandit when you need ongoing allocation and the cost of showing a bad variant is real.
 - **Bandits complicate inference.** Because allocation depends on observed rewards, the collected data is not i.i.d. Naive confidence intervals on bandit data are wrong. If you need valid post-hoc inference, use always-valid inference or reserve a small fixed-allocation holdout.
@@ -146,7 +161,8 @@ $$\text{UCB}_C = 0.100 + \sqrt{\tfrac{2\ln 100}{10}} = 0.100 + 0.960 = 1.060$$
 
 ---
 
-## Interview Angles
+## 6. Interview Angles
+
 
 ### Q: What's the exploration–exploitation trade-off? [Easy]
 
@@ -224,7 +240,9 @@ A second contributing mechanism: with no discounting, thousands of early success
 
 ---
 
-## Connections
+## 7. Takeaways & Connections
+
+### Connections
 
 - **Foundations:** [01-rl-foundations.md](01-rl-foundations.md) — MDPs, and why bandits are the stateless special case
 - **When it becomes sequential:** [03-value-based-methods.md](03-value-based-methods.md)

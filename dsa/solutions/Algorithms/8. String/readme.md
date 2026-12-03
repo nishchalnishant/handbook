@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "String Algorithms Overview"
+subtopic: "Algorithms/8. String"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # String Algorithms Overview
 
 String manipulation is a core part of programming interviews.
@@ -18,7 +27,7 @@ String manipulation is a core part of programming interviews.
    - Check if string is palindrome (ignoring casing/non-alphanumeric).
 3. **[Longest Common Prefix](Easy/longest_common_prefix.py)**
    - Common prefix among array of strings.
-4. **[Valid Anagram](../8.%20Hashing/Easy/valid_anagram.py)**
+4. **[Valid Anagram](../../Data_Structures/8.%20Hashing/Easy/valid_anagram.py)**
    - Check if strings are anagrams.
 
 ### Medium
@@ -28,7 +37,7 @@ String manipulation is a core part of programming interviews.
    - Run-length encoding.
 3. **[Zigzag Conversion](Medium/zigzag_conversion.py)**
    - Zigzag pattern printing.
-4. **[Group Anagrams](../8.%20Hashing/Medium/group_anagrams.py)**
+4. **[Group Anagrams](../../Data_Structures/8.%20Hashing/Medium/group_anagrams.py)**
    - Grouping.
 
 ### Hard

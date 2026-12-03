@@ -1,3 +1,13 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Design Patterns"
+subtopic: "Structural"
+tags: ["06-lld", "system-design", "design-patterns"]
+status: "unread"
+---
+
+# Facade Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,14 +22,6 @@
 >
 > **Key takeaway:** Use Facade to hide "spaghetti" coordination logic from the client. In Spring/Java, @Service classes often act as facades orchestrating multiple Repositories.
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Structural
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
-# Facade Pattern
 
 > 🔵 **Java idiom:** A single class exposing coarse-grained methods that orchestrate several subsystem classes — often a Spring `@Service` layer coordinating repositories, mappers, and clients so controllers see one simple API. **JDK equivalent:** `javax.faces.context.FacesContext`, `java.net.URL.openConnection()` hiding sockets/streams, SLF4J over logging backends. **Interview gotcha:** a Facade *simplifies* but must not *forbid* — subsystem classes stay accessible for power users; it adds convenience, not a hard wall (that's a different concern). Contrast with Adapter (Facade defines a *new simpler* interface over many classes; Adapter matches *one existing* interface). It reduces coupling: clients depend on the facade, not the subsystem graph.
 

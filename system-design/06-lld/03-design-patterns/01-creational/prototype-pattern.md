@@ -1,3 +1,13 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Design Patterns"
+subtopic: "Creational"
+tags: ["06-lld", "system-design", "design-patterns"]
+status: "unread"
+---
+
+# Prototype Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -13,14 +23,6 @@
 >
 > **Key takeaway:** Use Prototype when object initialization is costly and you need many similar instances. In Java, beware of the default `Object.clone()` (it's a shallow copy and requires `Cloneable`, which is considered a broken interface).
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Creational
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
-# Prototype Pattern
 
 > 🔵 **Java idiom:** Python has `copy.copy()`/`copy.deepcopy()` built in; Java's native path is `Cloneable` + `Object.clone()`, which is **widely considered broken** — it's a marker interface, `clone()` is `protected` on `Object`, does a shallow copy, and bypasses constructors. **Prefer a copy constructor (`new Foo(other)`) or a static `copyOf` factory** instead. If you must use `clone()`, override it `public`, call `super.clone()`, then deep-copy mutable fields by hand. **Interview gotcha:** the shallow-vs-deep-copy distinction is the whole point — a shallow clone shares nested mutable references, so mutating the copy corrupts the original.
 

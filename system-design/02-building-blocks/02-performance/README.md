@@ -1,3 +1,10 @@
+---
+module: "System Design / Building Blocks"
+topic: "Performance"
+tags: ["system-design", "02-building-blocks"]
+status: "unread"
+---
+
 # Performance
 
 Components you add when the system is correct but too slow, or when it needs to survive load it cannot serve.

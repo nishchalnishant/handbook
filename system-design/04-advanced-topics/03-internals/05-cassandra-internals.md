@@ -1,210 +1,187 @@
-> [!NOTE]
-> ** 5-Minute Summary**
->
-> **What this covers:** The database that Apple uses to store 10 Petabytes of data across 100,000 servers without a single point of failure.
->
-> **Key topics:**
-> - **The Problem:** Standard databases have a "Leader". If the Leader dies, the database freezes while it holds an election.
-> - **Masterless Architecture:** Cassandra has no Leaders. Every single server is completely equal. You can unplug 50 servers and it won't even flinch.
-> - **The Ring (Consistent Hashing):** Cassandra places all its servers on a giant mathematical clock to distribute data perfectly evenly.
-> - **Gossip Protocol:** How do 1,000 equal servers communicate without a Leader? They gossip. Server A whispers a secret to Server B. Server B whispers it to Server C. Within 1 second, all 1,000 servers know the secret.
-> - **Tunable Consistency:** You can choose your Quorum. Do you want lightning-fast, risky writes? Or slow, perfectly accurate writes? You choose on every single query!
->
-> **Key takeaway:** If you are building a system that requires 100% uptime (Availability) and massive Write speeds (like logging billions of IoT sensor metrics), Cassandra is the undisputed king.
-
 ---
-module: 04-advanced-topics
-status: unread
-tags: [04-advanced-topics, system-design, internals, databases, nosql]
----
-# Apache Cassandra Internals - System Design Guide
-
-> This guide explains the internal magic of Cassandra using simple analogies.
-
+module: "System Design / Advanced Topics"
+topic: "Apache Cassandra Internals"
+subtopic: "Token ring, gossip, LSM write path, compaction, tunable consistency, repair, LWT"
+prerequisites: ["01-index-structures.md", "../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md"]
+difficulty: "advanced"
+tags: ["cassandra", "nosql", "lsm-tree", "quorum", "gossip", "internals"]
+status: "unread"
 ---
 
-## Why Should I Care?
+# Apache Cassandra Internals
 
-Imagine a normal business with a CEO (Leader) and 100 employees (Followers).
-All decisions must go through the CEO. If the CEO goes on vacation, the business stops until they elect an interim CEO. This is how PostgreSQL, MongoDB, and most databases work.
+```mermaid
+flowchart LR
+    C["Client"] --> CO["Coordinator (any node)"]
+    CO -->|"token owner"| R1["Replica 1"]
+    CO --> R2["Replica 2"]
+    CO --> R3["Replica 3"]
+    R1 --> CL["Commit log (sequential)"]
+    CL --> MT["Memtable (sorted, in RAM)"]
+    MT -->|"flush"| SS["SSTable (immutable)"]
+    SS -->|"compaction"| SS2["Merged SSTable"]
+```
 
-Now imagine a hippie commune with 100 people. There is no CEO. Everyone is completely equal. Anyone can make a decision. If 10 people get sick, the other 90 people just keep working perfectly fine.
+## 1. The Problem & Intuition
 
-In System Design, this is called a **Masterless Architecture**, and **Apache Cassandra** is the most famous example.
-Because there is no CEO bottleneck, Cassandra can handle a truly absurd amount of traffic. Apple uses it to handle over *100 million operations per second*. Netflix uses it to keep their website running even if Amazon AWS deletes an entire data center by accident.
+A leader-based database funnels every write through one primary. When it dies, writes stall during election, and its single disk and CPU cap write throughput. For workloads like IoT telemetry, messaging history or activity logs that need 100% write availability and near-linear scale, that single point is unacceptable. Cassandra removes it: every node is a peer, any node can coordinate any request, data is spread by consistent hashing, and the client chooses per query how many replicas must agree. Writes are made cheap by an LSM-tree storage engine that never seeks on write.
 
----
+The trade is that without a leader, replicas can diverge, so Cassandra needs explicit machinery for deciding how many replicas to consult (tunable consistency) and for healing stale ones (read repair, hinted handoff, anti-entropy repair). It also punishes data models that fight the storage engine.
 
-## The Ring (How data is stored)
+## 2. First-Principles Mechanics
 
-If all 100 servers are equal, how does Cassandra know where to save your profile?
+### Token ring, partitioner, vnodes
 
-It uses **Consistent Hashing**.
-> ** Analogy:** Cassandra draws a giant clock on the floor. It places the 100 servers randomly around the clock. When you try to save a user named "Alice", Cassandra runs "Alice" through a math formula. The formula spits out "4:15 PM". Cassandra walks clockwise from 4:15 until it bumps into a server. That server gets the data!
+The **partitioner** (Murmur3 by default) hashes the partition key into a 64-bit **token**. The ring is divided into token ranges owned by nodes; the owner of a token stores the first replica and the next nodes clockwise (rack-aware under `NetworkTopologyStrategy`) store the rest. **The partition key alone decides placement**, so data modelling is placement. **Virtual nodes** give each physical node many small ranges: data spreads evenly, and when a node dies its ranges are rebuilt from many peers in parallel instead of overloading two ring neighbours. `NetworkTopologyStrategy` spreads replicas across racks and datacentres so one failure domain cannot take out a quorum; `LOCAL_QUORUM` keeps coordination inside one datacentre ([Global distribution](../../03-scaling/04-global-distribution.md)).
 
-**Replication:** Because servers crash, saving data on just one server is dangerous. Cassandra doesn't just hand the data to the first server it bumps into. It keeps walking clockwise and hands a copy of the data to the *next two servers* as well. (A Replication Factor of 3).
+### Gossip
 
----
+There is no central membership service. Every second each node exchanges state (heartbeat versions, load, schema, up/down) with 1 to 3 random peers; information spreads exponentially, reaching a cluster of hundreds of nodes in seconds. Failure detection is probabilistic (phi-accrual): a suspicion level rises as heartbeats go missing rather than a fixed timeout.
 
-## The Gossip Protocol (How they talk)
+### LSM write path and read path
 
-If there is no central Leader, how do the 100 servers know if one of them is broken?
+A write appends to the **commit log** (sequential, durable), updates the in-memory **memtable**, and is acknowledged. No disk seek and no read-before-write. When the memtable fills it is flushed to an immutable **SSTable**. A read merges the memtable and candidate SSTables, reconciling by timestamp (last write wins); **Bloom filters** per SSTable, a partition index/summary, and the key and row caches avoid touching irrelevant files. This is the LSM trade from [Index structures](01-index-structures.md): fast sequential writes, read amplification paid back by compaction.
 
-> ** Analogy:** High school gossip.
-> Server A notices that Server B isn't answering the phone.
-> Server A randomly whispers to Server C: *"Hey, I think B is dead."*
-> Next millisecond, Server C randomly whispers to Server D: *"Hey, A told me that B is dead."*
-> Next millisecond, both C and D whisper the rumor to two other servers.
+### Compaction strategies
 
-This is called the **Gossip Protocol**. It spreads exponentially. Within 1 second, all 100 servers have heard the rumor, and they all mathematically agree that Server B is dead, without anyone having to be the "Boss."
-
----
-
-## Tunable Consistency (The Magic Dial)
-
-In a Masterless system, you have 3 copies of "Alice's Profile" sitting on 3 different servers.
-When a user wants to read Alice's profile, how many of those 3 servers do you need to check?
-
-Cassandra lets you turn a dial (Tunable Consistency) on *every single query*.
-
-1. **Consistency Level: ONE (Lightning Fast)**
-   - *How it works:* The user asks Server 1 for the profile. Server 1 instantly hands it over.
-   - *The Danger:* What if Server 2 actually has a newer, updated version of the profile? You just gave the user stale data! (You chose Speed over Accuracy).
-2. **Consistency Level: ALL (Perfectly Accurate)**
-   - *How it works:* The user asks for the profile. Cassandra asks all 3 servers, compares the answers, and returns the absolute newest one.
-   - *The Danger:* If Server 3 is currently rebooting, the query fails! (You chose Accuracy over Speed).
-3. **Consistency Level: QUORUM (The Goldilocks Zone)**
-   - *How it works:* You ask a strict majority (2 out of 3 servers). As long as 2 agree, you trust them. If 1 server is dead, the system keeps working perfectly. This is what 99% of companies use.
-
----
-
-## Healing Stale Replicas (Read Repair, Hints, Anti-Entropy)
-
-Tunable consistency raises an obvious question: if you write at QUORUM (2 of 3), **the third replica is now wrong**. What fixes it?
-
-Cassandra has three repair mechanisms, running at different timescales. Knowing all three — and when each one fires — is a standard senior follow-up.
-
-### 1. Read Repair (fixes it on the next read)
-
-When a read touches multiple replicas and they disagree, Cassandra notices:
-
-1. Coordinator asks replicas for the data (and cheap digests from the rest).
-2. The digests don't match → some replica is stale.
-3. Coordinator picks the newest version by timestamp, returns it to the user.
-4. **In the background, it writes the correct value back to the stale replica.**
-
-> **💡 Analogy:** Three friends each wrote down a phone number. You ask all three, notice one has an old number, tell the user the correct one — and then correct your friend's notebook while you're at it.
-
-The catch: read repair only fixes data that somebody actually *reads*. Cold data stays wrong forever.
-
-### 2. Hinted Handoff (fixes it when a node comes back)
-
-Replica 3 is down when the write arrives. Rather than lose it, the coordinator stores a **hint** — a note saying "when Replica 3 returns, give it this write."
-
-When Replica 3 rejoins, the coordinator replays the hints and it catches up in seconds.
-
-> **💡 Analogy:** Your neighbour isn't home, so you sign for their parcel and hand it over when they're back.
-
-The catch: hints have a time limit (`max_hint_window_in_ms`, 3 hours by default). A node down longer than that gets no hints — it has to be repaired the slow way.
-
-### 3. Anti-Entropy Repair (the scheduled deep clean)
-
-The backstop for everything the other two missed: cold data never read, and nodes that were down longer than the hint window.
-
-Nodes compare **Merkle trees** — a hash tree over their data ranges. Comparing root hashes is one comparison; if they differ, you walk down the tree and find the exact mismatched ranges without shipping the whole dataset over the network. Only the differing ranges get streamed.
-
-This runs as an explicit operation (`nodetool repair`), typically weekly, and it's expensive.
-
-| Mechanism | Trigger | Fixes | Misses |
-|-----------|---------|-------|--------|
-| Read repair | On read | Data being actively read | Cold data |
-| Hinted handoff | Node rejoins | Short outages | Outages > hint window |
-| Anti-entropy repair | Scheduled / manual | Everything | Nothing (but slow + costly) |
-
-> **🎤 Interview note:** "Write at QUORUM and read at QUORUM gives you strong consistency because R + W > N" is the correct headline — but the follow-up is *"so what repairs the replica that missed the write?"* Naming all three mechanisms, and noting that read repair alone leaves cold data permanently stale, is what separates a memorized formula from real understanding. These same three mechanisms appear in DynamoDB and Riak — they all descend from the Dynamo paper.
-
----
-
-## Interview Questions to Practice
-
-1. **"What is the main architectural difference between Cassandra and MongoDB?"**
-   *Answer:* MongoDB uses a Leader-Follower (Master-Slave) architecture, meaning writes must go through a single primary node, making it vulnerable to leader-election downtime. Cassandra uses a Masterless (Peer-to-Peer) architecture based on a Consistent Hashing ring, meaning any node can accept any read or write, providing 100% availability and massive write scalability with no single point of failure.
-2. **"How does Cassandra maintain cluster health and detect dead nodes without a central controller?"**
-   *Answer:* It uses a Gossip Protocol. Every second, each node randomly selects 1 to 3 other nodes and exchanges state information about itself and the rest of the cluster. This peer-to-peer communication ensures that topology changes and node failures propagate exponentially and quickly to the entire cluster.
-3. **"What does 'Tunable Consistency' mean in Cassandra?"**
-   *Answer:* Because Cassandra is a Masterless, distributed system, replicas can become temporarily out of sync. Tunable Consistency allows the developer to choose the `Consistency Level` (e.g., ONE, QUORUM, ALL) for each individual read or write operation. You can explicitly trade off latency and availability against strict data consistency based on the specific needs of the query.
-
----
-
-# 🎯 SDE-3 Deep Dive
-
-The ring + gossip + tunable consistency + repair is the architecture. Seniors get pushed on **the LSM write path (why Cassandra is a write monster), compaction strategy selection, the token ring / vnodes / partitioner mechanics, the data-modeling pitfalls that actually take clusters down (hot/wide partitions, tombstones), and lightweight transactions.**
-
-## The LSM write path — why writes are so fast
-
-Cassandra is an **LSM-tree** store, and that's the whole reason it eats writes. A write never seeks on disk:
-
-1. Append to the **commit log** (durable, sequential write).
-2. Update the **memtable** (in-memory, sorted by key).
-3. Ack the client. *No disk seek, no read-before-write.*
-4. When the memtable fills, flush it to an immutable **SSTable** on disk (sequential write).
-
-Reads are the price you pay: a key may live in the memtable *plus* several SSTables, so a read merges them. To avoid touching every SSTable, each has a **bloom filter** (is this key possibly here?) and a **partition index/summary**. A read that misses the row cache checks bloom filters, reads only the SSTables that might contain the key, merges by timestamp (last-write-wins), and returns.
-
-> **Senior signal:** "Cassandra is fast at writes because writes are append-only sequential I/O (LSM), and slower/more-complex at reads because a row is scattered across immutable SSTables that must be merged." Contrast with a B-tree store (Postgres/MySQL, [`07-mysql-internals.md`](07-mysql-internals.md)) which does read-modify-write in place — fast reads, write amplification.
-
-## Compaction — the background tax, and choosing a strategy
-
-Immutable SSTables accumulate; compaction merges them, drops tombstones, and reclaims space. **The strategy is a real interview question because it's a workload decision:**
+Compaction merges SSTables, drops overwritten data and expired tombstones, and bounds read cost.
 
 | Strategy | Best for | Trade-off |
 |---|---|---|
-| **STCS** (Size-Tiered) | Write-heavy | Low write amplification, but a key can span many SSTables → read amplification + space spikes |
-| **LCS** (Leveled) | Read-heavy | Bounds a key to ~1 SSTable per level → great reads, but high write amplification |
-| **TWCS** (Time-Windowed) | Time-series / TTL data | Compacts by time window, expires whole SSTables cheaply → ideal for metrics/IoT |
+| STCS (size-tiered) | Write-heavy | Low write amplification; a key can span many SSTables, space spikes |
+| LCS (leveled) | Read-heavy | About one SSTable per level per key; high write amplification |
+| TWCS (time-window) | Time series with TTL | Whole expired windows dropped cheaply; poor for out-of-order updates |
 
-Getting this wrong is a classic prod incident: STCS on a read-heavy table = read latency; LCS on a write-heavy table = compaction can't keep up and SSTables pile up.
+STCS on a read-heavy table gives read latency; LCS on a write-heavy table lets SSTables pile up because compaction cannot keep up.
 
-## The token ring, vnodes, and partitioner
+### Tunable consistency and quorum math
 
-The "clock" analogy is consistent hashing, but the mechanics matter:
+With replication factor `N`, a write succeeds after `W` replicas acknowledge and a read consults `R` replicas. If `R + W > N`, every read quorum overlaps every write quorum in at least one replica, so a read sees the latest acknowledged write (resolved by timestamp). `QUORUM = floor(N/2) + 1`. `ONE` is fast but may return stale data; `ALL` is accurate but fails if any replica is down.
 
-- The **partitioner** (Murmur3 by default) hashes the partition key to a **token**; the node owning that token range stores the row. **The partition key alone decides placement** — this is why data modeling is placement.
-- **Virtual nodes (vnodes):** each physical node owns *many* small token ranges, not one. This spreads data evenly and, critically, means when a node dies its ranges are rebuilt from **many** peers in parallel (fast rebuild) instead of overloading its two ring neighbours.
-- **Rack/DC awareness:** `NetworkTopologyStrategy` places the 3 replicas across different racks/AZs so a rack loss doesn't take out a quorum. `LOCAL_QUORUM` keeps quorum reads/writes inside one datacenter to avoid cross-region latency ([`../../03-scaling/04-global-distribution.md`](../../03-scaling/04-global-distribution.md)).
+### Healing stale replicas
 
-## The data-modeling pitfalls that kill clusters
+| Mechanism | Trigger | Fixes | Misses |
+|---|---|---|---|
+| Read repair | A read finds digest mismatch | Data being read | Cold data never read |
+| Hinted handoff | Replica down at write time; coordinator stores a hint, replays on return | Short outages | Outages longer than `max_hint_window` (3 h default) |
+| Anti-entropy repair (`nodetool repair`) | Scheduled or manual; compares Merkle trees of token ranges | Everything, streaming only differing ranges | Nothing, but expensive |
 
-These are what a senior is *really* being tested on — Cassandra punishes bad modeling brutally:
+### Lightweight transactions and data-model pitfalls
 
-- **Hot partitions:** a bad partition key (e.g., keying by `country` or `status`) funnels all traffic to the few nodes owning those tokens. One key = one node's problem. **Model queries first; the partition key must spread load.**
-- **Wide partitions / unbounded growth:** a partition that grows forever (e.g., all events keyed only by `user_id`) creates multi-GB partitions that blow up heap and compaction. Fix with a **composite/bucketed key** (`user_id + month`).
-- **Tombstone hell:** deletes and TTL expiries write **tombstones**, not removals. A read scanning a partition full of tombstones (queue-like delete-heavy workloads) can time out reading thousands of dead cells. `gc_grace_seconds` (default 10 days) delays their purge so a down node doesn't resurrect deleted data — but it means Cassandra is a **terrible queue**. Naming "don't use Cassandra as a queue" is a senior tell.
+Tunable consistency gives no isolation, so check-then-set is racy. **LWT** (`IF NOT EXISTS`) runs a Paxos round for linearizable compare-and-set at roughly four round trips, an order of magnitude slower than a normal write; the consensus background is in [Consensus algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md). Modelling pitfalls that take clusters down:
 
-## Lightweight transactions (LWT) — when you need CAS
+- **Hot partitions:** a low-cardinality partition key (`country`, `status`) funnels traffic to a few nodes.
+- **Wide partitions:** unbounded growth under one key (all events for `user_id`) creates multi-GB partitions that hurt heap and compaction; bucket the key (`user_id + month`).
+- **Tombstones:** deletes and TTLs write tombstones that persist for `gc_grace_seconds` (10 days default) so a down replica cannot resurrect data; delete-heavy, queue-like access makes reads scan thousands of dead cells. Cassandra is a poor queue.
 
-Tunable consistency gives no isolation, so "check-then-set" (unique username, seat booking) is racy. **LWT** (`IF NOT EXISTS` / `IF col = ?`) runs **Paxos** across the replicas for linearizable compare-and-set:
+## 3. Worked Numerical / Trace Example
 
-- It's ~4 round trips vs a normal write's 1 → **an order of magnitude slower.** Use it only for the rare operation that genuinely needs it; never as the default write path.
-- Ties to consensus ([`02-consensus-protocols.md`](02-consensus-protocols.md)) — LWT is Cassandra bolting a Paxos round onto a normally leaderless store precisely because leaderless can't do atomic CAS.
+### Quorum arithmetic
 
-## Interview probes you should survive
+| N | QUORUM | Tolerates failures at QUORUM | Strong consistency options (R+W>N) |
+|---|---|---|---|
+| 3 | 2 | 1 | W=2,R=2 (4>3); W=3,R=1 (4>3); W=1,R=3 |
+| 5 | 3 | 2 | W=3,R=3 (6>5) |
+| 3, W=1, R=1 | n/a | 2 | 2 is not greater than 3: stale reads possible |
 
-- *"Why is Cassandra so fast at writes and comparatively slow at reads?"* → LSM tree: writes are append-only sequential I/O to commit log + memtable (no read-before-write); reads must merge the memtable and multiple immutable SSTables (mitigated by bloom filters + row cache).
-- *"You have a read-heavy table with growing read latency — what would you check?"* → Compaction strategy (STCS scatters a key across many SSTables → read amplification); switch to LCS. Also check for tombstones and wide partitions.
-- *"A few nodes are hot while the rest are idle — why?"* → Hot partition from a low-cardinality partition key funneling tokens to a few nodes; remodel the key to spread load (add a bucketing component).
-- *"You need a unique-username constraint on a masterless store — how?"* → LWT (`IF NOT EXISTS`) runs Paxos for linearizable CAS; accept it's ~4× slower and confine it to that operation.
-- *"Why is Cassandra a bad message queue?"* → Delete-heavy workloads generate tombstones that aren't purged until `gc_grace_seconds`; reads scan through them and time out. The access pattern fights the storage engine.
+### Write and read trace, N=3, W=QUORUM, R=QUORUM
 
----
+Simplified ring with token space 0-100 and nodes A=25, B=50, C=75, D=100. Key hashes to token 60, so the first node clockwise at or after 60 is C (75), then D (100), then A (25): replicas {C, D, A}.
 
-## Applied In
+```text
+t=100  Write v1 (ts=100) acked by C, D, A.
+t=200  Write v2 (ts=200). A is down. Coordinator sends to C and D, both ack -> W=2 satisfied.
+       Coordinator stores a hint for A. Client sees success.
+t=210  Read at QUORUM (R=2): A is still down, so the coordinator asks C and D.
+       Both return v2 -> overlap guaranteed since 2+2 > 3. Returns v2.
+t=300  A returns. Hint replayed, A now has v2.
+       If A had returned and a client read at ONE hit A BEFORE the hint replay, it would see v1: stale.
+```
 
-This concept is used by **3 problems** in this repo:
+If the outage had exceeded the 3 h hint window, A would stay at v1 until read repair touched the key or a scheduled `nodetool repair` ran.
 
-**High-Level Design**
+### Write-path capacity
 
-- [Design a Distributed Key-Value Store](../../05-hld-problems/01-easy/key-value-store.md)
-- [Design an Ad Click Aggregator](../../05-hld-problems/03-hard/ad-click-aggregator.md)
-- [Design a Metrics Monitoring System (Prometheus + Grafana)](../../05-hld-problems/03-hard/metrics-monitoring-system.md)
+A node ingesting 50,000 writes/s of 500 B each is 25 MB/s sequential to the commit log. With a 256 MB memtable flush threshold it flushes about every 10 s (256 / 25), producing one SSTable per flush; STCS merges roughly four similar-sized SSTables per tier, so the node sustains the rate as long as compaction bandwidth exceeds about 25 MB/s times the write amplification (often 4 to 10x for STCS/LCS), roughly 100 to 250 MB/s of disk throughput budget.
 
+## 4. Minimal Code / Config / Execution Pattern
+
+```sql
+-- Replication per datacentre; replicas spread across racks
+CREATE KEYSPACE metrics WITH replication = {
+  'class': 'NetworkTopologyStrategy', 'dc1': 3, 'dc2': 3
+};
+
+-- Bucketed partition key avoids wide partitions; TWCS suits TTL'd time series
+CREATE TABLE metrics.readings (
+  sensor_id  text,
+  day        date,
+  ts         timestamp,
+  value      double,
+  PRIMARY KEY ((sensor_id, day), ts)
+) WITH CLUSTERING ORDER BY (ts DESC)
+  AND compaction = {'class': 'TimeWindowCompactionStrategy',
+                    'compaction_window_unit': 'DAYS', 'compaction_window_size': 1}
+  AND default_time_to_live = 2592000
+  AND gc_grace_seconds = 864000;
+
+-- Per-query consistency (cqlsh)
+CONSISTENCY LOCAL_QUORUM;
+INSERT INTO metrics.readings (sensor_id, day, ts, value)
+VALUES ('s1', '2026-11-29', toTimestamp(now()), 21.5);
+
+-- Linearizable CAS via Paxos (use sparingly)
+INSERT INTO users (username, email) VALUES ('alice', 'a@x.com') IF NOT EXISTS;
+```
+
+```bash
+nodetool repair -pr metrics     # primary-range anti-entropy repair, run per node on a schedule
+nodetool tablestats metrics.readings   # SSTable count, tombstones per read, partition size
+```
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Hot nodes | A few nodes at high CPU, others idle | Low-cardinality partition key | Remodel key, add bucketing |
+| Oversized partitions | GC pauses, compaction stalls | Unbounded growth under one key | Composite key (key + time bucket) |
+| Slow reads over time | Latency climbs, many SSTables per read | STCS on read-heavy table, tombstones | Switch to LCS, fix delete pattern, run compaction |
+| Tombstone timeouts | `TombstoneOverwhelmingException` | Delete-heavy / queue workload | Redesign, TWCS with TTL, avoid queues |
+| Stale reads | Old value returned | `ONE` reads, or `R+W <= N` | Use QUORUM reads and writes |
+| Zombie data | Deleted rows reappear | Repair not run within `gc_grace_seconds` | Schedule repair more often than gc_grace |
+| Slow unique-check writes | LWT latency 10x | Paxos round trips under contention | Confine LWT, or remodel |
+
+What breaks first in practice is data modelling rather than hardware: hot or wide partitions and tombstones. Skipped repairs come next, since without them hinted handoff and read repair leave cold data diverged and `gc_grace` expiry can resurrect deletes.
+
+## 6. Interview Angles
+
+**[Easy] What is the main architectural difference between Cassandra and MongoDB/PostgreSQL?**
+Cassandra is masterless: any node coordinates any request, data is placed by a consistent-hashing ring, and there is no leader election or single write point. Leader-based systems send writes through a primary and stall during failover.
+**Cross-questions to expect:** How does a coordinator find replicas? How does the cluster detect dead nodes (gossip)?
+**Trap:** Claiming "100% availability" regardless of consistency level; ALL fails when one replica is down.
+
+**[Medium] Explain tunable consistency and what makes QUORUM reads and writes strongly consistent.**
+Per query you choose how many replicas must respond. With `R + W > N` read and write sets overlap, so a read sees the newest write by timestamp. For N=3, QUORUM is 2 and tolerates one failure. The follow-up is what repairs the replica that missed the write: hinted handoff for short outages, read repair for data being read, and anti-entropy repair for the rest.
+**Cross-questions to expect:** What if clocks skew (last-write-wins)? How does `LOCAL_QUORUM` differ from `QUORUM` across datacentres?
+**Trap:** Stating the formula without the repair mechanisms; read repair alone leaves cold data stale.
+
+**[Hard] Why are Cassandra writes fast and reads comparatively expensive, and how do you tune for a read-heavy table?**
+Writes are commit-log append plus memtable update with no seek or read-before-write. Reads merge the memtable and several immutable SSTables, helped by Bloom filters and caches. For read-heavy tables, check compaction strategy (STCS scatters a key across SSTables; LCS bounds it), tombstones, and partition size.
+**Cross-questions to expect:** What is write amplification under LCS? Why can't you delete cheaply? How do vnodes speed node rebuilds?
+**Trap:** Recommending an index or secondary index first, rather than fixing the partition key and compaction.
+
+**[Medium] How do you enforce a unique username on a masterless store?**
+Lightweight transaction (`IF NOT EXISTS`), which runs Paxos for linearizable CAS at about four round trips; restrict it to that operation.
+**Cross-questions to expect:** What happens under contention on the same key? Alternatives?
+**Trap:** Using plain QUORUM writes, which do not prevent concurrent duplicates.
+
+## 7. Takeaways & Connections
+
+- Placement is the partition key; model queries first to spread load and bound partition size.
+- The write path is sequential (commit log + memtable); the read path pays with SSTable merges, offset by Bloom filters and compaction.
+- `R + W > N` gives overlap; QUORUM of 3 is 2. Repair mechanisms keep replicas converging; schedule repairs inside `gc_grace_seconds`.
+- Use LWT sparingly; do not use Cassandra as a queue.
+
+Related: [Index structures](01-index-structures.md), [Consistent hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Replication](../../02-building-blocks/03-data-partitioning/02-replication.md), [Consistency and conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), [Consensus algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md), [DynamoDB internals](08-dynamodb-internals.md).
+
+Applied in: [Key-value store](../../05-hld-problems/01-easy/key-value-store.md), [Ad click aggregator](../../05-hld-problems/03-hard/ad-click-aggregator.md), [Metrics monitoring system](../../05-hld-problems/03-hard/metrics-monitoring-system.md).

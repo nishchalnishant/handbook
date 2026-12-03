@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Production Best Practices"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 27 — Production Best Practices
 
 ## 1. Learning Objectives

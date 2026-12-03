@@ -1,3 +1,12 @@
+---
+module: "amazon-sde2-revision"
+topic: "len(order) != n → cycle exists"
+subtopic: "imp"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "amazon-sde2-revision"]
+status: "unread"
+---
 ## ⚡ Cheat Sheet (Quick Revision)
 
 **What's in this file and when to reach for each:**
@@ -483,55 +492,55 @@ while pq:
 binary 
 
 ```python
-    def mergeKLists(self, lists: List[Optional[ListNode]]) -> Optional[ListNode]:
-        """
-        Approach: Uses a divide-and-conquer pairwise merge strategy. In each pass, adjacent pairs of lists are merged using a standard two-pointer merge, halving the number of lists each round. This continues until a single sorted list remains. It avoids using a heap entirely and achieves O(n log k) with O(1) auxiliary space per merge.
+def mergeKLists(self, lists: List[Optional[ListNode]]) -> Optional[ListNode]:
+    """
+    Approach: Uses a divide-and-conquer pairwise merge strategy. In each pass, adjacent pairs of lists are merged using a standard two-pointer merge, halving the number of lists each round. This continues until a single sorted list remains. It avoids using a heap entirely and achieves O(n log k) with O(1) auxiliary space per merge.
 
-        Key Insight: By pairing and merging lists bottom-up (like merge sort), each node is touched O(log k) times across all rounds, giving the same asymptotic complexity as a heap approach but with simpler constant factors and no heap overhead.
+    Key Insight: By pairing and merging lists bottom-up (like merge sort), each node is touched O(log k) times across all rounds, giving the same asymptotic complexity as a heap approach but with simpler constant factors and no heap overhead.
 
-        Gotchas:
-        - When the number of lists is odd, the last list in a round has no pair and must be passed through unchanged (handled by the `if (i+1) < len(lists)` guard that substitutes None as l2).
-        - An empty `lists` input or a list containing only None nodes must return None without crashing.
-        - The inner `mergeList` dummy-node pattern is required; directly stitching nodes without a dummy forces messy head-initialization logic.
-        - Forgetting to advance `tail = tail.next` inside the while loop creates an infinite loop.
+    Gotchas:
+    - When the number of lists is odd, the last list in a round has no pair and must be passed through unchanged (handled by the `if (i+1) < len(lists)` guard that substitutes None as l2).
+    - An empty `lists` input or a list containing only None nodes must return None without crashing.
+    - The inner `mergeList` dummy-node pattern is required; directly stitching nodes without a dummy forces messy head-initialization logic.
+    - Forgetting to advance `tail = tail.next` inside the while loop creates an infinite loop.
 
-        Tricks:
-        - Using a dummy ListNode as the head sentinel in `mergeList` eliminates the special case of an empty result list.
-        - Iterating with `range(0, len(lists), 2)` cleanly handles both even and odd list counts in one loop.
-        - Replacing `lists` with `mergedLists` in-place each round keeps the loop concise without extra index tracking.
-        """
-        if not lists or len(lists) == 0:
-            return None
-        # Pairwise merge lists until only one list remains.
-        while len(lists) > 1:
-            mergedLists = []
-            for i in range(0, len(lists), 2):
-                l1 = lists[i]
-                # If there's no pair for the last list, use None.
-                l2 = lists[i + 1] if (i + 1) < len(lists) else None
-                mergedLists.append(self.mergeList(l1, l2))
-            lists = mergedLists
-        return lists[0]
+    Tricks:
+    - Using a dummy ListNode as the head sentinel in `mergeList` eliminates the special case of an empty result list.
+    - Iterating with `range(0, len(lists), 2)` cleanly handles both even and odd list counts in one loop.
+    - Replacing `lists` with `mergedLists` in-place each round keeps the loop concise without extra index tracking.
+    """
+    if not lists or len(lists) == 0:
+        return None
+    # Pairwise merge lists until only one list remains.
+    while len(lists) > 1:
+        mergedLists = []
+        for i in range(0, len(lists), 2):
+            l1 = lists[i]
+            # If there's no pair for the last list, use None.
+            l2 = lists[i + 1] if (i + 1) < len(lists) else None
+            mergedLists.append(self.mergeList(l1, l2))
+        lists = mergedLists
+    return lists[0]
 
-    def mergeList(self, l1, l2):
-        """Solves or supports the merge list interview problem."""
-        dummy = ListNode()
-        tail = dummy
-        # Merge nodes of l1 and l2 in sorted order.
-        while l1 and l2:
-            if l1.val < l2.val:
-                tail.next = l1
-                l1 = l1.next
-            else:
-                tail.next = l2
-                l2 = l2.next
-            tail = tail.next
-        # Append remaining nodes from either list.
-        if l1:
+def mergeList(self, l1, l2):
+    """Solves or supports the merge list interview problem."""
+    dummy = ListNode()
+    tail = dummy
+    # Merge nodes of l1 and l2 in sorted order.
+    while l1 and l2:
+        if l1.val < l2.val:
             tail.next = l1
-        if l2:
+            l1 = l1.next
+        else:
             tail.next = l2
-        return dummy.next
+            l2 = l2.next
+        tail = tail.next
+    # Append remaining nodes from either list.
+    if l1:
+        tail.next = l1
+    if l2:
+        tail.next = l2
+    return dummy.next
 ```
 
 ---

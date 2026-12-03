@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "food-delivery", "state-machine", "observer", "strategy"]
+status: "unread"
+---
+
+# Design a Food Delivery System
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** In an LLD interview, you can't design the whole backend. Focus on the core domain models and specifically on the dispatching logic (Strategy) and the status updates (Observer).
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, food-delivery, state-machine, observer, strategy]
----
-# Design a Food Delivery System
 
 > **Difficulty**: Medium-Hard  
 > **Asked at**: Amazon, Uber, DoorDash  

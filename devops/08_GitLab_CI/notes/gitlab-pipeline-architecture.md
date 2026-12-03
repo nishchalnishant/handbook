@@ -1,4 +1,7 @@
 ---
+module: "GitLab CI/CD"
+topic: "Pipeline Architecture, DAGs & Runners"
+status: "unread"
 description: GitLab CI pipeline architecture internals, runner configuration, DAGs, and enterprise patterns for senior engineers.
 ---
 

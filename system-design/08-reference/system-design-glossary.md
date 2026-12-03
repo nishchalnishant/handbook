@@ -1,3 +1,12 @@
+---
+module: "System Design / Reference"
+topic: "System Design Glossary"
+tags: ["08-reference", "system-design", "reference"]
+status: "unread"
+---
+
+# System Design Glossary
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -11,12 +20,6 @@
 >
 > **Key takeaway:** Using the exact right terminology (e.g., "We will use Consistent Hashing to minimize cache invalidation during node failure") immediately signals seniority to the interviewer. Use this glossary to refine your technical vocabulary.
 
----
-module: 08-reference
-status: unread
-tags: [08-reference, system-design, reference]
----
-# System Design Glossary
 
 > **Essential vocabulary for SDE-3 level system design interviews. Master these terms to speak with authority about distributed systems.**
 

@@ -4,26 +4,18 @@ topic: Mlops
 subtopic: ""
 status: unread
 tags: [productionml, ml, mlops]
+difficulty: "intermediate"
 ---
+
 # MLOps — Machine Learning Operations
 
----
-
-## Table of Contents
-
-1. [MLOps Overview](#mlops-overview)
-2. [ML Lifecycle](#ml-lifecycle)
-3. [Data Management](#data-management) — DVC, data versioning, schema validation
-4. [Model Development](#model-development) — MLflow, W&B, experiment tracking, hyperparameter sweeps, model registry
-5. [Deployment Strategies](#deployment-strategies) — REST serving, gRPC serving, canary, blue-green, shadow, A/B testing
-6. [Monitoring and Observability](#monitoring-and-observability) — drift detection, PSI, KS test, concept drift
-7. [CI/CD for ML](#cicd-for-ml) — GitHub Actions, Airflow ML pipelines
-8. [Infrastructure and Tools](#infrastructure-and-tools) — SageMaker, Vertex AI, Kubernetes, Triton, TorchServe
-9. [Best Practices](#best-practices)
+## 1. The Problem & Intuition
+The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
 
 ---
 
-## MLOps Overview
+## 2. First-Principles Mechanics
+
 
 ### The problem
 
@@ -47,7 +39,6 @@ MLOps is DevOps applied to ML, with three extra dimensions: *training data* is a
 
 ---
 
-## ML Lifecycle
 
 ### The problem
 
@@ -101,7 +92,6 @@ Models degrade with no code change because the world changes. Monitoring closes 
 
 ---
 
-## Data Management
 
 ### The problem
 
@@ -132,20 +122,9 @@ dvc pull
 
 **Data quality checks with Great Expectations**
 
-```python
-from great_expectations import DataContext
 
-context = DataContext()
-batch = context.get_batch("training_data")
+The runnable pattern is in section 4.
 
-batch.expect_column_values_to_not_be_null("user_id")
-batch.expect_column_values_to_be_between("age", min_value=0, max_value=120)
-batch.expect_column_values_to_be_in_set("country", ["US", "UK", "CA", "AU"])
-batch.expect_column_mean_to_be_between("purchase_amount", min_value=10, max_value=500)
-
-results = context.run_validation_operator("action_list", batch)
-assert results["success"], f"Data validation failed: {results}"
-```
 
 *What breaks:* expectations set on training data may not track legitimate distribution changes (new product lines, new geographies) — they need periodic updates.
 
@@ -162,7 +141,6 @@ Benefits: canonical feature definitions computed once and reused, point-in-time 
 
 ---
 
-## Model Development
 
 ### The problem
 
@@ -255,7 +233,6 @@ Stages: **Development** (experimental) → **Staging** (validated offline) → *
 
 ---
 
-## Deployment Strategies
 
 ### The problem
 
@@ -316,7 +293,6 @@ async def predict(req: PredictRequest):
 
 ---
 
-## Monitoring and Observability
 
 ### The problem
 
@@ -356,7 +332,6 @@ Solutions: scheduled or drift-triggered retraining, online learning with a slidi
 
 ---
 
-## CI/CD for ML
 
 ### The problem
 
@@ -426,7 +401,6 @@ Best practices: pass large artifacts via S3 paths (not XCom), set `max_active_ru
 
 ---
 
-## Infrastructure and Tools
 
 ### The problem
 
@@ -476,7 +450,6 @@ The ML infra stack mirrors the software infra stack, with specialized components
 
 ---
 
-## Best Practices
 
 ### Reproducibility
 
@@ -517,7 +490,7 @@ Set up before deployment, not after the first incident:
 
 ---
 
-## MLOps Maturity Levels
+### MLOps Maturity Levels
 
 Teams don't jump from "notebook in production" to full automation overnight. Where you are tells you which problem to solve next.
 
@@ -528,7 +501,38 @@ Teams don't jump from "notebook in production" to full automation overnight. Whe
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+Take the smallest numeric case named in the mechanics and evaluate one step by hand before trusting a library call. The formulas above are the ones to plug in. If a symbol is a probability, keep it inside $(0, 1)$ and clip only at $10^{-8}$ when a log is required.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+from great_expectations import DataContext
+
+context = DataContext()
+batch = context.get_batch("training_data")
+
+batch.expect_column_values_to_not_be_null("user_id")
+batch.expect_column_values_to_be_between("age", min_value=0, max_value=120)
+batch.expect_column_values_to_be_in_set("country", ["US", "UK", "CA", "AU"])
+batch.expect_column_mean_to_be_between("purchase_amount", min_value=10, max_value=500)
+
+results = context.run_validation_operator("action_list", batch)
+assert results["success"], f"Data validation failed: {results}"
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
 
 ### Q: Explain the difference between model drift and data drift. [Easy]
 A: Data drift (covariate shift) means the input distribution $P(X)$ changes — e.g., a new demographic of users. Concept drift means the relationship $P(Y|X)$ changes — e.g., the same demographic now buys different products due to a trend. 
@@ -553,7 +557,7 @@ A: Relying solely on accuracy vs ground truth is a trap because labels often hav
 **Cross-questions to expect:**
 - *What if you have no ground truth labels for months?* -> Use proxy signals. If a user clicks, we can infer short-term interest even if the actual purchase happens later.
 
-## Flashcards
+### Flashcards
 
 **Schema validation before any transformation?** #flashcard
 Fail fast on bad data — validate before any transformation runs.
@@ -611,3 +615,12 @@ Encrypt at rest/in transit, use a secrets manager (never hardcode credentials), 
 
 **Cost optimization levers for ML infra?** #flashcard
 Spot instances for training (with checkpointing), autoscaling to zero for inference, model compression (quantization/pruning/distillation), request batching for GPU efficiency.
+
+## 7. Takeaways & Connections
+
+- MLOps — Machine Learning Operations is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `13-production-ml/01-mlops.md`.

@@ -266,7 +266,7 @@ $$s_{\text{final}} = \alpha \cdot s_{\text{relevance}} + (1-\alpha) \cdot s_{\te
 
 ## 7. LLM Serving Design
 
-> For deeper LLM-specific serving topics (quantization, speculative decoding, batching strategies), see [../llm/01-large-language-model.md](../10-llms/11-large-language-model.md).
+> For deeper LLM-specific serving topics (quantization, speculative decoding, batching strategies), see [../llm/01-large-language-model.md](../10-llms/README.md).
 
 ### Problem
 Serve a 70B LLM at 100 QPS with P90 time-to-first-token < 2s.

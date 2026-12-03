@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Helm"
+subtopic: "Helm Advanced Patterns"
+status: unread
+---
 # Advanced Helm Patterns
 
 A technical deep-dive into enterprise Helm patterns: OCI-based chart distribution, library/helper chart architectures, and multi-chart orchestration with Helmfile.

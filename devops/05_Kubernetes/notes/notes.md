@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Kubernetes"
+subtopic: "Notes"
+status: unread
+---
 # Kubernetes — Deep Theory Notes
 
 ```

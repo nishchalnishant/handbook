@@ -1,3 +1,10 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Structural Design Patterns"
+tags: ["system-design", "06-lld"]
+status: "unread"
+---
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >

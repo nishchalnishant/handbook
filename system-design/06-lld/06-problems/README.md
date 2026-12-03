@@ -1,3 +1,10 @@
+---
+module: "System Design / Low-Level Design"
+topic: "LLD Interview Problems"
+tags: ["system-design", "06-lld"]
+status: "unread"
+---
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -72,14 +79,14 @@ A curated collection of **44** Low-Level Design (LLD) interview problems. Proble
 36. [Design High-Contention Counter](04-advanced-niche/36-design-high-contention-counter.md) — LongAdder, Striped counters
 
 ### Additional Problems (Common Gaps)
-37. [Design Stack Overflow](06-additional-problems/37-design-stack-overflow.md) — Voting, Reputation, Strategy (Ranking), Observer
-38. [Design a Social Network (LinkedIn / Facebook)](06-additional-problems/38-design-social-network.md) — Connection State Machine, Feed Fan-out, Strategy (Ranking)
-39. [Design a Stock Brokerage System](06-additional-problems/39-design-stock-brokerage.md) — Strategy (Order Execution), Observer (Price Triggers), Concurrency
-40. [Design a Digital Wallet Service](06-additional-problems/40-design-digital-wallet.md) — Double-Entry Ledger, Idempotency, Deadlock-Free Locking
-41. [Design a Car Rental System](06-additional-problems/41-design-car-rental.md) — Interval Scheduling, Strategy (Pricing), Concurrency
-42. [Design a Restaurant Management System](06-additional-problems/42-design-restaurant-management.md) — State Pattern (Order Lifecycle), Observer (Kitchen Display)
-43. [Design an Airline Management System](06-additional-problems/43-design-airline-management.md) — Seat Holding, Strategy (Fare Pricing), Concurrency
-44. [Design a Task Management System](06-additional-problems/44-design-task-management.md) — Observer (Activity Log), Command (Undo/Redo), Optimistic Locking
+37. [Design Stack Overflow](05-additional-problems/37-design-stack-overflow.md) — Voting, Reputation, Strategy (Ranking), Observer
+38. [Design a Social Network (LinkedIn / Facebook)](05-additional-problems/38-design-social-network.md) — Connection State Machine, Feed Fan-out, Strategy (Ranking)
+39. [Design a Stock Brokerage System](05-additional-problems/39-design-stock-brokerage.md) — Strategy (Order Execution), Observer (Price Triggers), Concurrency
+40. [Design a Digital Wallet Service](05-additional-problems/40-design-digital-wallet.md) — Double-Entry Ledger, Idempotency, Deadlock-Free Locking
+41. [Design a Car Rental System](05-additional-problems/41-design-car-rental.md) — Interval Scheduling, Strategy (Pricing), Concurrency
+42. [Design a Restaurant Management System](05-additional-problems/42-design-restaurant-management.md) — State Pattern (Order Lifecycle), Observer (Kitchen Display)
+43. [Design an Airline Management System](05-additional-problems/43-design-airline-management.md) — Seat Holding, Strategy (Fare Pricing), Concurrency
+44. [Design a Task Management System](05-additional-problems/44-design-task-management.md) — Observer (Activity Log), Command (Undo/Redo), Optimistic Locking
 
 ---
 

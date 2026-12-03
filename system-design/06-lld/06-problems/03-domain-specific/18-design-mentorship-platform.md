@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "mentorship-platform", "scheduling", "conflict-resolution", "observer"]
+status: "unread"
+---
+
+# Design Mentorship Platform
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -11,13 +20,6 @@
 >
 > **Key takeaway:** Handling time is tricky. Always store intervals as UTC timestamps, not formatted strings. Use a simple interval overlap check for the availability logic.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, mentorship-platform, scheduling, conflict-resolution, observer]
----
-# Design Mentorship Platform
 
 > **Difficulty**: Medium
 > **Asked at**: Amazon, Coursera, LinkedIn

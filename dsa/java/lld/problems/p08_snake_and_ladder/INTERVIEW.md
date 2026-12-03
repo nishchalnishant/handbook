@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "p08 Snake and Ladder — THE SCRIPT, run end to end"
+subtopic: "lld/problems/p08_snake_and_ladder"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # p08 Snake and Ladder — THE SCRIPT, run end to end
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Decision tree: `../../../notes/TEXT_TO_CODE.md`.

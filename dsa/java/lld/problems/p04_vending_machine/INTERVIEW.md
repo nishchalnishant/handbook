@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Vending Machine — THE SCRIPT, run end to end"
+subtopic: "lld/problems/p04_vending_machine"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Vending Machine — THE SCRIPT, run end to end
 
 > Spoiler. Attempt Phases 1–4 in `ATTEMPT.md` first.

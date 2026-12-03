@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Drill 06 — null, equals, and hashCode (the three classic wounds)"
+subtopic: "drills/d06"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Drill 06 — null, equals, and hashCode (the three classic wounds)
 
 Read reference/00_WHY_YOU_FEEL_LOST.md Model 3 first.

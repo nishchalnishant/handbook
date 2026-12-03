@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "comment-system", "tree", "composite", "strategy"]
+status: "unread"
+---
+
+# Design a Nested Comment System
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** The interviewer will heavily probe how you store and retrieve the nested structure from a database. Be prepared to explain the Materialized Path approach for O(1) thread retrieval.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, comment-system, tree, composite, strategy]
----
-# Design a Nested Comment System
 
 > **Difficulty**: Medium  
 > **Asked at**: Amazon, Meta, Twitter  

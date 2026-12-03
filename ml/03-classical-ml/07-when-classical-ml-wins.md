@@ -4,12 +4,16 @@ topic: When Classical Ml Wins
 subtopic: ""
 status: unread
 tags: [classicalml, ml, when-classical-ml-wins]
+difficulty: "intermediate"
 ---
+
 # When Classical ML Wins
 
+## 1. The Problem & Intuition
+
 ---
 
-## The Problem This Answers
+### The Problem This Answers
 
 **The problem**: You have a tabular dataset, a business deadline, and a colleague insisting you need a neural network. You need a principled answer to "when does classical ML produce better results — not just faster results — than deep learning?" Without that answer, you will routinely build systems that are slower, less interpretable, harder to maintain, and no more accurate than what gradient boosting would have given you in a tenth of the time.
 
@@ -17,7 +21,9 @@ tags: [classicalml, ml, when-classical-ml-wins]
 
 ---
 
-## Tabular Data Dominance
+## 2. First-Principles Mechanics
+
+### Tabular Data Dominance
 
 **The problem**: You have a CSV with 40 columns — age, income, zip code, account balance, days since last login. A neural network researcher says to tokenize each feature and run a Transformer. An ML engineer says to run XGBoost. You need to know who is right and why.
 
@@ -31,7 +37,7 @@ Categorical features illustrate the gap concretely. A column with 5,000 unique z
 
 ---
 
-## Sample Efficiency
+### Sample Efficiency
 
 **The problem**: You have 3,000 labeled examples. A team member proposes fine-tuning a large neural network. You know this will overfit. You need to explain why, and what to use instead.
 
@@ -50,7 +56,7 @@ Categorical features illustrate the gap concretely. A column with 5,000 unique z
 
 ---
 
-## Interpretability Requirements
+### Interpretability Requirements
 
 **The problem**: Your model denies a loan application. The applicant asks why. The regulator asks why. Under GDPR Article 22, FCRA adverse action requirements, and the EU AI Act, "the model said no" is not a sufficient answer. You need per-prediction, per-feature explanations that survive legal scrutiny.
 
@@ -77,7 +83,7 @@ This is a SHAP force plot on an XGBoost model, computed exactly with TreeSHAP, l
 
 ---
 
-## Latency-Critical Inference
+### Latency-Critical Inference
 
 **The problem**: Your system needs to score 100,000 transactions per second. Or respond within 2ms to an ad auction bid. A neural network requires GPU hardware and 50ms per batch. You need a model that fits inside the latency budget.
 
@@ -96,18 +102,15 @@ This is a SHAP force plot on an XGBoost model, computed exactly with TreeSHAP, l
 
 For even greater speedup, gradient-boosted trees can be compiled to native C:
 
-```python
-import treelite
-model = treelite.Model.load("model.json", model_format="xgboost")
-model.export_lib(toolchain="gcc", libpath="./model.so", verbose=True)
-# Compiled model runs ~3x faster than native XGBoost predict()
-```
+
+The runnable pattern is in section 4.
+
 
 **What breaks**: Neural networks close the latency gap with batch inference — scoring 512 examples simultaneously on a GPU becomes cheap per-example. If your system can batch predictions (e.g., a recommendation engine scoring many users at once), neural networks become competitive on throughput even if single-prediction latency is high. For true single-request, low-latency requirements (HFT, per-packet network scoring, embedded systems), classical ML is the only viable option.
 
 ---
 
-## Class Imbalance Handling
+### Class Imbalance Handling
 
 **The problem**: Your fraud dataset is 0.5% positive. Standard cross-entropy loss is dominated by the 99.5% negatives. The model predicts "not fraud" for everything and achieves 99.5% accuracy. You need a mechanism to force the model to learn the minority class.
 
@@ -131,7 +134,7 @@ model = xgb.XGBClassifier(
 
 ---
 
-## Calibration
+### Calibration
 
 **The problem**: Your fraud model scores an application at 0.85. The risk team uses this number to set reserve requirements. If the model is miscalibrated — applicants scored at 0.85 default only 40% of the time — the reserve is wrong, and the financial exposure is mispriced.
 
@@ -153,7 +156,7 @@ When calibrated probabilities are a hard requirement (medical risk scoring, insu
 
 ---
 
-## Feature Engineering Advantage
+### Feature Engineering Advantage
 
 **The problem**: You have sensor readings from a factory machine. The raw readings show no predictive signal. But a domain expert tells you that "vibration increase over the past 24 hours relative to a 30-day baseline" is the leading indicator of failure. A neural network that sees raw readings will take hundreds of thousands of examples to discover this interaction. A classical model with this feature as an engineered input will find it immediately.
 
@@ -174,7 +177,7 @@ The workflow: exploratory analysis to identify monotone relationships and satura
 
 ---
 
-## Decision Framework
+### Decision Framework
 
 **The problem**: You are starting a new ML project and need to choose a model class before writing a line of code. Without a systematic framework, this becomes an unstructured debate based on preferences and hype.
 
@@ -211,7 +214,7 @@ Input: problem specification
 
 ---
 
-## Practical Comparison Table
+### Practical Comparison Table
 
 | Condition | Classical ML advantage | Deep learning advantage |
 |---|---|---|
@@ -227,3 +230,60 @@ Input: problem specification
 | No domain expertise, novel domain | — | Learned representations from raw input |
 
 For active-recall drilling on these terms, see [classical-ml-flashcards.md](_flashcards.md).
+
+## 3. Worked Numerical / Trace Example
+
+Two classifiers with uncorrelated errors of $0.1$ each, combined by majority vote of three independent copies, err only when at least two are wrong: $3(0.1)^2(0.9) + (0.1)^3 = 0.028$. The ensemble error is under a third of the single-model error. Correlation between the copies eats that gain.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import treelite
+model = treelite.Model.load("model.json", model_format="xgboost")
+model.export_lib(toolchain="gcc", libpath="./model.so", verbose=True)
+# Compiled model runs ~3x faster than native XGBoost predict()
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### [Easy] What problem does When Classical ML Wins exist to solve?
+
+State the failure of the naive approach in one sentence, then the invariant this method restores.
+
+**Cross-questions to expect:** What would you measure to show the failure is gone?
+
+**Trap:** Defining the method by its library name and skipping the failure it removes.
+
+### [Medium] Where does this break on data you would actually ship?
+
+Name one assumption (independence, stationarity, overlap, calibration, or capacity) and the production symptom when it fails.
+
+**Cross-questions to expect:** How would you detect that failure within a day of deploy?
+
+**Trap:** Listing algorithms with no decision rule for when you would refuse this one.
+
+### [Hard] What would you change first if the metric and the user outcome disagree?
+
+Separate ranking quality, probability quality, and the product decision. Change the decision or the data before you change the model class.
+
+**Cross-questions to expect:** Which plot or table would you bring to that argument?
+
+**Trap:** Proposing a larger model when the label or the split is the defect.
+
+## 7. Takeaways & Connections
+
+- When Classical ML Wins is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `03-classical-ml/07-when-classical-ml-wins.md`.

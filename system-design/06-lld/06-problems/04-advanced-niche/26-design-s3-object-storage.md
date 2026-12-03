@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "s3", "file-system", "composite", "permissions", "metadata"]
+status: "unread"
+---
+
+# Design S3 Object Storage / File System
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** This is the quintessential Composite Pattern problem. Focus heavily on how `getSize()` works recursively on a `Directory` and how path resolution (`/usr/bin/java`) traverses the tree.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, s3, file-system, composite, permissions, metadata]
----
-# Design S3 Object Storage / File System
 
 > **Difficulty**: Hard
 > **Asked at**: Amazon, Dropbox, Google

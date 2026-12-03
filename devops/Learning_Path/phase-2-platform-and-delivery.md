@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "DevOps Learning Path"
+subtopic: "phase-2-platform-and-delivery"
+status: unread
+---
 # Phase 2 - Platform And Delivery Core
 
 ```
@@ -71,8 +77,8 @@ By the end of this phase, you should be able to take an application from source 
 4. `../06_Jenkins/scenarios.md`
 5. `../05_Kubernetes/notes/containers-orchestration-README.md`
 6. `../10_Terraform/README.md`
-7. `../07_Interview_Preparation/interview-questions-easy.md`
-8. `../07_Interview_Preparation/interview-questions-medium.md`
+7. [Docker Interview Q&A](../04_Docker/interview.md)
+8. [Kubernetes Interview Q&A](../05_Kubernetes/interview.md)
 
 ## What To Master
 
@@ -143,7 +149,7 @@ Move to Phase 3 only when you can:
 - [End-to-End Pipeline Example](../06_Jenkins/scenarios.md)
 - [Containers and Orchestration](../05_Kubernetes/notes/containers-orchestration-README.md)
 - [Terraform](../10_Terraform/README.md)
-- [Medium Interview Questions](../07_Interview_Preparation/interview-questions-medium.md)
+- [Scenario-Based Interview Drills](../Interview_Prep/scenario-drills.md)
 - [Platform Engineering for CI/CD](../06_Jenkins/notes/platform-engineering-for-cicd.md) (for senior depth)
 
 ***

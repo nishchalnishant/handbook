@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "version-control", "git", "dag", "graph", "command"]
+status: "unread"
+---
+
+# Design Version Control System
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** Do not store full copies of the project for every commit. Explain how Git uses immutable hashing to share unchanged blobs and trees between commits.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, version-control, git, dag, graph, command]
----
-# Design Version Control System
 
 > **Difficulty**: Hard
 > **Asked at**: Amazon, Google, Atlassian

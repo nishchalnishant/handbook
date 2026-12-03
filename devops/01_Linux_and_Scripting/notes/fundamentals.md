@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Linux and Scripting"
+subtopic: "Fundamentals"
+status: unread
+---
 # Linux Fundamentals
 
 ```

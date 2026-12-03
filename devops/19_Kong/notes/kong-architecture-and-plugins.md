@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Kong"
+subtopic: "Kong Architecture And Plugins"
+status: unread
+---
 # Kong Gateway Architecture & Custom Plugins
 
 An in-depth look at Kong’s enterprise runtime architecture, execution phases, and step-by-step custom plugin design.

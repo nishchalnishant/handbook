@@ -1,3 +1,10 @@
+---
+module: "System Design / Foundations"
+topic: "System Design Basics"
+tags: ["system-design", "01-foundations"]
+status: "unread"
+---
+
 # System Design Basics
 
 The mental model every other page builds on: the four axes systems are measured against, the core building blocks, and the CAP/PACELC trade-off.

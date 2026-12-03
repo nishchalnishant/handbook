@@ -1,386 +1,182 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** An introduction to designing Machine Learning systems at scale, focusing on the differences between traditional software systems and ML pipelines.
->
-> **Key concepts:**
-> - Training Pipeline vs Inference Pipeline: Training is batch-heavy and done offline. Inference (serving predictions) is real-time and latency-sensitive.
-> - Data Drift / Concept Drift: Models degrade over time as the real world changes. You must monitor input distributions and set up automated retraining loops.
-> - Feature Store: A centralized database that stores cleaned, curated features so both training and inference pipelines use the exact same data logic (preventing training-serving skew).
-> - Evaluation: Offline metrics (Precision/Recall) vs Online metrics (A/B testing, click-through rates).
->
-> **Key takeaway:** Designing an ML system is 80% data engineering (pipelines, feature stores, monitoring) and 20% actual model training. Focus the design on data flow, not on the math of the neural network.
+---
+module: "System Design / Reference"
+topic: "ML System Design"
+subtopic: "Feature stores, training-serving skew, batch vs online inference, A/B testing, drift monitoring"
+prerequisites: ["../07-interview-templates/01-frameworks/01-hld-template.md", "cloud-services-cheat-sheet.md"]
+difficulty: "intermediate"
+tags: ["ml-system-design", "feature-store", "training-serving-skew", "inference", "drift", "monitoring"]
+status: "unread"
+---
 
----
-module: 08-reference
-status: unread
-tags: [08-reference, system-design, reference]
----
 # ML System Design
 
-## The Unique Challenges of ML Systems
-
-ML systems are fundamentally different from traditional software systems in three ways:
-
-1. **Non-deterministic**: given the same input, the model may not always give the same output (stochastic sampling, model updates, hardware differences)
-2. **Data-dependent**: the system's behavior is determined by training data, not just code — a "bug" might be a data problem, not a code problem
-3. **Needs retraining**: the world changes; a model trained on last year's data degrades over time (concept drift)
-
-**Analogy:** Traditional software is like a precise recipe — same ingredients, same steps, same dish every time. An ML system is like a restaurant that changes its menu based on what customers ordered last month. The chef needs new training data (menu feedback from customers), a training pipeline (recipe development and testing), and a serving pipeline (kitchen service). If customers' tastes change and you don't update the menu, sales drop — even though the kitchen is working perfectly.
-
-This is why ML systems need:
-- **Data pipelines** alongside code pipelines
-- **Model monitoring** alongside system monitoring
-- **Retraining infrastructure** not just serving infrastructure
-
----
-
-## Reference Mindmap
-
-```
-ML System Design
-├── Core Problem
-│   └── ML systems add data pipelines, model drift, and retraining to standard system complexity
-├── Feature Store
-│   ├── Centralized repository for pre-computed, reusable features
-│   ├── Offline store → batch features for training (S3 + Parquet / BigQuery)
-│   ├── Online store → low-latency feature lookup at serving time (Redis / DynamoDB)
-│   └── Key benefit → training/serving skew prevention; feature reuse across teams
-├── Training Pipeline
-│   ├── Data ingestion → raw data from warehouse or event streams
-│   ├── Feature engineering → transform raw signals into model inputs
-│   ├── Model training → distributed if needed (Spark MLlib, PyTorch DDP, SageMaker)
-│   └── Evaluation → held-out test set + offline metrics before promotion
-├── Model Serving
-│   ├── Real-time inference → low latency (<100 ms); REST/gRPC endpoint; stateless replicas
-│   ├── Batch inference → high throughput; scheduled job; results written to DB/S3
-│   └── Model registry → versioned model artifacts; promotes candidate → staging → prod
-├── A/B Testing & Experimentation
-│   ├── Traffic splitting → route % of requests to challenger model
-│   ├── Guard-rails → auto-rollback if online metrics degrade beyond threshold
-│   └── Logging → capture request + prediction + outcome for offline analysis
-├── Monitoring
-│   ├── Data drift → input feature distribution shifts from training distribution
-│   ├── Concept drift → relationship between features and label changes over time
-│   └── Triggers → schedule retraining when drift metric exceeds threshold
-├── When to Use Real-Time vs Batch Inference
-│   ├── Real-time → recommendation at request time, fraud detection, search ranking
-│   └── Batch → pre-compute recommendations overnight, risk scoring for all accounts
-└── Interview Angles
-    ├── "How do you prevent training/serving skew?" → shared feature store for both paths
-    ├── "How do you detect model degradation?" → monitor prediction distribution + outcome metrics
-    └── "How do you retrain without downtime?" → blue/green model deployment via registry
+```mermaid
+flowchart LR
+    A["Raw data (warehouse + event logs)"] --> B["Validation + feature engineering"]
+    B --> C["Offline store (S3 / BigQuery)"]
+    B --> D["Online store (Redis / DynamoDB)"]
+    C --> E["Training + evaluation"]
+    E --> F["Model registry"]
+    F --> G["Model server"]
+    D --> G
+    G --> H["Predictions + logging"]
+    H --> I["Drift monitoring"]
+    I -->|"Retrain trigger"| E
 ```
 
----
+## 1. The Problem & Intuition
 
-## Feature Store
+A fraud model scores 0.95 AUC offline and misses half the fraud in production, while every dashboard on the serving cluster is green. Nothing is "broken" in the software sense: the code runs, the latency is fine. The failure lives in the data. Three properties make ML systems different from ordinary services. They are data-dependent, so a bug may be a data problem rather than a code problem. They can be non-deterministic (sampling, model updates, hardware differences). And they decay, because the world changes and a model trained on last year's data degrades (concept drift).
 
-**What is it?**
+Think of a restaurant that adapts its menu to what customers ordered last month. The kitchen can run flawlessly while sales fall because tastes shifted. That is why an ML system needs data pipelines beside code pipelines, model monitoring beside system monitoring, and retraining infrastructure beside serving infrastructure. The practical consequence for an interview: designing an ML system is mostly data engineering (pipelines, feature stores, monitoring) and a smaller part model training, so centre the design on data flow, not on the network architecture.
 
-A feature store is a centralized repository for pre-computed, reusable features used to train and serve ML models.
+LLM serving, RAG, and agents have their own systems concerns and live in the AI engineering handbook: see [AI system design framework](../../ai-engineering/16-ai-system-design-cases/01-ai-system-design-framework-and-math.md), [inference serving](../../ai-engineering/11-inference-serving-and-ai-infra/README.md), and [RAG systems](../../ai-engineering/07-rag-systems/README.md). This page covers classical ML systems.
 
-**Analogy:** A shared pantry where pre-processed ingredients (features) are stored for all chefs (models) to use. Without a feature store, every chef preps from scratch — the pasta chef boils water, the pizza chef boils water, the soup chef boils water. With a feature store, you boil it once and everyone uses it. The pantry has two sections: a fresh section (online store, low-latency) for real-time use, and a bulk section (offline store) for training.
+## 2. First-Principles Mechanics
 
-**Two components:**
+### Feature store and training-serving skew
+
+If feature logic differs between training (offline, SQL over history) and serving (online, application code), production inputs differ from what the model learned on and offline metrics stop predicting online behaviour. A feature store removes that gap by defining each feature once and serving it through two paths. Examples: Feast (open source), Tecton, SageMaker Feature Store, Vertex AI Feature Store.
 
 | Component | Purpose | Latency | Storage |
-|-----------|---------|---------|---------|
-| Online Store | Serve features at inference time | < 10ms | Redis, DynamoDB, Cassandra |
-| Offline Store | Provide features for training | Seconds | S3, HDFS, BigQuery |
+|---|---|---|---|
+| Online store | Features at inference time | < 10 ms | Redis, DynamoDB, Cassandra |
+| Offline store | Features for training | Seconds | S3, HDFS, BigQuery |
 
-**Training-serving skew (critical problem):**
-If the feature computation logic differs between training (offline) and serving (online), the model's performance in production won't match its evaluation metrics. Feature stores solve this by using the same feature definitions for both.
+Feature types: batch (daily/hourly, e.g. `user_avg_spend_last_30_days`, `item_purchase_count`), real-time computed on request (`time_since_last_click`, `cart_value_at_checkout`), and streaming pre-computed via Kafka + Flink (`user_click_rate_last_5_minutes`). Defence in depth against skew: shared definitions, integration tests comparing offline and online values for the same entity, and shadow mode.
 
-**Examples:** Feast (open source), Tecton, AWS SageMaker Feature Store, Vertex AI Feature Store
+### Training pipeline
 
-**Feature types:**
-- **Batch features** (computed daily/hourly): `user_avg_spend_last_30_days`, `item_purchase_count`
-- **Real-time features** (computed on the fly): `time_since_last_click`, `cart_value_at_checkout`
-- **Pre-computed streaming features** (Kafka + Flink): `user_click_rate_last_5_minutes`
+The flow is data collection, validation, feature engineering, training, evaluation, registry, serving.
 
----
+- **Collection:** batch from the warehouse (Snowflake, BigQuery, Redshift), streams from logs (Kafka to S3), labels from annotation or implicit feedback (clicks, purchases, ratings). Enforce schema, null-rate thresholds, and distribution checks as quality gates.
+- **Validation** (often skipped, always regretted): schema, statistical shift versus the previous run, label balance and accuracy. Tools: TFX Data Validation, Great Expectations, Deequ.
+- **Feature engineering:** normalisation, encoding, embeddings, rolling and lag features, cross features. Joins must be point-in-time correct: join features as of the label event's timestamp, never the current time, or the model sees the future (target leakage).
+- **Training:** distributed (parameter servers, data parallelism with PyTorch DDP or Horovod), tuning (grid, random, Bayesian with Optuna), experiment tracking (MLflow, Weights & Biases). Classical theory lives in [ml/](../../ml/README.md).
+- **Evaluation gates:** offline (AUC, precision@k, NDCG, RMSE), business in shadow mode (CTR, conversion, revenue per user), fairness across slices, regression tests on known edge cases. Offline metrics do not always predict online performance, so A/B test before full rollout.
+- **Registry:** training dataset version and time range, metrics, feature schema version, artifact location, stage (staging, production, archived). Tools: MLflow, SageMaker, Vertex AI. Deeper treatment: [feature store architecture](../../ml/13-production-ml/07-feature-store-architecture.md), [model registry](../../ml/13-production-ml/09-model-registry-versioning.md).
 
-## Training Pipeline
+### Batch versus online inference
 
-```
-Data Collection → Data Validation → Feature Engineering → Model Training → Evaluation → Model Registry → Serving
-```
+| | Batch | Online |
+|---|---|---|
+| Flow | Nightly job scores everyone, writes to DB/cache; request does a lookup | Request calls feature store then model server |
+| Pros | Simple, can use expensive models, batch GPU use | Fresh, uses real-time signals |
+| Cons | Stale, cannot react to what the user just did | Latency SLA, always-on serving cost |
+| Use | Weekly recommendations, email targeting, overnight risk scores | Fraud at transaction time, ranking, live recommendations |
 
-### 1. Data Collection
+Online path: client, API gateway, feature service (online store), model server (TF Serving, TorchServe, Triton). Latency budget: features < 5 ms (Redis or in-process cache), inference < 20 ms (ONNX, TensorRT, quantization), network < 10 ms, total < 50 ms. Serving optimisations: quantization (float32 to int8, 4x smaller), ONNX export, TensorRT on NVIDIA GPUs, distillation of a large teacher into a small student.
 
-- Batch data from data warehouse (Snowflake, BigQuery, Redshift)
-- Streaming data from event logs (Kafka → S3)
-- Labels from annotation pipelines or implicit feedback (clicks, purchases, ratings)
+**Two-stage pattern** (recommendation, search): stage 1 retrieves cheaply (millions of items to ~100 candidates by embedding similarity with ANN such as FAISS or ScaNN); stage 2 ranks the candidates with a full-feature model to the top 10.
 
-**Data quality gates:** enforce schema, null rate thresholds, distribution checks before training proceeds.
+### Experimentation
 
-### 2. Data Validation (often skipped, always regretted)
+Never send a new model to 100% of traffic. Shadow mode first: run the challenger on all traffic without serving it, compare predictions offline to catch data and logic bugs. Then split traffic (for example 90/10), track business metrics (CTR, conversion, revenue per session), latency (p50, p99), and prediction-confidence distribution. Size the test from minimum detectable effect and sample size; typical runs are 1-2 weeks at 95% confidence. Ramp 5% to 20% to 50% to 100% with auto-rollback on degradation. See [A/B testing](../../ml/04-evaluation/06-ab-testing-experimentation.md).
 
-- Schema validation: expected columns, data types
-- Statistical validation: check for distribution shift vs. previous training run
-- Label quality: check label balance, label accuracy
+### Drift monitoring
 
-Tools: TFX Data Validation, Great Expectations, Deequ (AWS)
+| Drift | Definition | Example | Detection |
+|---|---|---|---|
+| Data (input) | Feature distributions move away from training | Pre-COVID fraud model sees COVID-era shopping | Track mean/std/percentiles; KS test or PSI vs training; alert on threshold |
+| Concept | Input-to-label relationship changes | Device fingerprints once tied to fraud now belong to legitimate users | Delayed labels (chargebacks lag days/weeks), proxy metrics (dispute rate), periodic retraining every N days |
+| Prediction | Output distribution shifts | CTR predictions drop from 0.05-0.15 to 0.01-0.04 | Monitor mean, variance, histogram; works without ground truth |
 
-### 3. Feature Engineering
+Also monitor infrastructure: p50/p99/p999 latency, error rate (server errors, feature store timeouts), CPU/GPU utilisation, throughput versus baseline. Concept drift is hardest because labels arrive late. Operations context: [MLOps](../../ml/13-production-ml/01-mlops.md), [production diagnosis](../../ml/13-production-ml/10-production-diagnosis-flowchart.md).
 
-- Normalization, encoding, embedding
-- Time-based features: rolling averages, lag features
-- Cross features: `user_category_affinity × item_category`
+### Reference systems
 
-**Point-in-time correct joins:** when creating training data from time-series, join features at the timestamp of the label event, not the current time. Getting this wrong causes target leakage (model learns from future data it won't have at inference time).
+- **Recommendation:** candidate generation (user x item embeddings, ANN, 100-500 candidates), ranking with per-candidate features, then business-rule filtering (already purchased, out of stock). Decisions: embedding refresh cadence, cold start (content-based features and popularity fallback), diversity versus relevance to avoid filter bubbles. The challenge is latency at scale, not accuracy.
+- **Fraud detection:** must decide at transaction time, needs high precision (false positives block real users), labels delayed. Combine a rule engine (fast, interpretable) with an ML model (catches novel patterns) and a human review queue. Features: amount, merchant category, velocity (N transactions in the last hour), device fingerprint, location consistency. Fraud is 0.1-1% of transactions: use class weights, SMOTE, threshold tuning, and precision-recall rather than accuracy.
+- **Search ranking:** retrieval (BM25 or dense BERT embeddings + ANN, top 1000) then learning-to-rank (LambdaMART, LightGBM, neural). Click data has position bias, corrected with inverse propensity weighting. Metrics: NDCG@K, MRR; online CTR and zero-result rate.
 
-### 4. Model Training
+Tool map: feature store (Feast, Tecton), tracking (MLflow, W&B), serving (TF Serving, TorchServe, Triton, BentoML), ANN (FAISS, ScaNN, Pinecone, Weaviate), orchestration (Airflow, Kubeflow, Metaflow, Vertex Pipelines), monitoring (Evidently, Arize, WhyLabs, Grafana), distributed training (DDP, Horovod, SageMaker Training). Cloud equivalents: [cloud services cheat sheet](cloud-services-cheat-sheet.md).
 
-- Distributed training for large models: parameter servers, data parallelism (PyTorch DDP, Horovod)
-- Hyperparameter tuning: grid search, random search, Bayesian optimization (Optuna)
-- Experiment tracking: log metrics, parameters, artifacts per run (MLflow, Weights & Biases)
+## 3. Worked Numerical / Trace Example
 
-### 5. Evaluation
+Design: recommendations for 100M users and 10M items, 20M daily active users, 10 recommendation requests per active user per day.
 
-Never deploy a model without evaluation gates:
+1. Average QPS: 20M x 10 = 200M requests/day / 86,400 ≈ 2,315 QPS. Peak at 3x ≈ 7,000 QPS.
+2. Ranking load: 100 candidates per request x 7,000 = 700K candidate scores/s. If one ranker replica (assumed) scores 20K candidates/s, that needs 700K / 20K = 35 replicas, plus headroom.
+3. Online feature store: 100M users x 50 features x 4 B = 20 GB raw. At roughly 3x overhead for keys and structure (assumed) that is about 60 GB, which fits a small Redis cluster.
+4. Item embeddings: 10M items x 128 dims x 4 B = 5.12 GB, which fits in memory on each ANN replica.
+5. Latency budget: features 5 ms + inference 20 ms + network 10 ms = 35 ms of a 50 ms SLA, leaving 15 ms slack for the gateway and retries.
+6. Drift check by PSI: training bins [0.5, 0.3, 0.2], production [0.4, 0.3, 0.3]. PSI = sum (a - e) ln(a / e) = (-0.1)(ln 0.8) + 0 + (0.1)(ln 1.5) = 0.0223 + 0.0405 ≈ 0.063. Common rules of thumb treat below 0.1 as stable, but this is an alerting convention, not a law; set thresholds per feature.
+7. A/B ramp: 5% of 7,000 QPS is 350 QPS to the challenger, enough to compare latency early before widening.
 
-| Metric type | Examples |
-|-------------|---------|
-| Offline metrics | AUC, precision@k, NDCG, RMSE |
-| Business metrics (shadow mode) | CTR, conversion rate, revenue per user |
-| Fairness metrics | Performance across demographic slices |
-| Regression tests | Performance on known edge-case test sets |
+Refresh cadence: item embeddings nightly, user embeddings hourly; A/B on CTR and revenue per session.
 
-**Critical principle:** offline metrics don't always predict online performance. Always A/B test before full rollout.
+## 4. Minimal Code / Config / Execution Pattern
 
-### 6. Model Registry
+Point-in-time join (no leakage) and PSI drift score:
 
-Central catalog of trained models with metadata:
-- Training dataset version + time range
-- Evaluation metrics
-- Feature schema version
-- Artifact location (S3 path)
-- Deployment stage (staging, production, archived)
+```python
+import bisect
+import math
 
-Tools: MLflow Model Registry, SageMaker Model Registry, Vertex AI Model Registry
 
----
+def point_in_time_value(history, label_ts):
+    """history: list of (ts, value) sorted by ts. Return latest value at or before label_ts."""
+    times = [t for t, _ in history]
+    i = bisect.bisect_right(times, label_ts) - 1
+    return history[i][1] if i >= 0 else None
 
-## Serving: Batch vs Real-Time Inference
 
-### Batch Inference (Offline)
+def psi(expected, actual, eps=1e-6):
+    total = 0.0
+    for e, a in zip(expected, actual):
+        e, a = max(e, eps), max(a, eps)
+        total += (a - e) * math.log(a / e)
+    return total
 
-Pre-compute predictions for all users/items on a schedule, store results.
 
-```
-Daily job: load model → iterate over all users → compute score → write to DB/cache
-User request at runtime: DB lookup → return pre-computed score
-```
-
-**Use when:** predictions don't need to be fresh at query time, or computation is too expensive to do in real-time.
-
-**Examples:** pre-compute weekly recommendations, email targeting lists, fraud risk scores for overnight review
-
-**Trade-offs:**
-- Pros: simple architecture, can use expensive models, batch GPU utilization
-- Cons: predictions are stale, can't personalize on real-time signals (user just bought something)
-
-### Real-Time Inference (Online)
-
-Model is called at request time, returns a fresh prediction.
-
-```
-User request → Feature Store (online) → Model Server → Prediction → Response
-                                          ↓
-                                     p99 latency SLA: 50ms
+history = [(1, 10.0), (5, 12.5), (9, 20.0)]
+assert point_in_time_value(history, 6) == 12.5
+print(round(psi([0.5, 0.3, 0.2], [0.4, 0.3, 0.3]), 3))
 ```
 
-**Use when:** freshness matters (real-time recommendations, fraud detection during transaction, content ranking)
+A feature definition shared by both paths (Feast style):
 
-**Architecture:**
-```
-Client → API Gateway → Feature Service (online feature store) → Model Server (TF Serving, TorchServe, Triton)
-```
-
-**Latency budget management:**
-- Feature retrieval: < 5ms (Redis / in-process cache)
-- Model inference: < 20ms (optimized model: ONNX, TensorRT, quantization)
-- Network overhead: < 10ms
-- Total: < 50ms for most real-time systems
-
-**Model optimization for serving:**
-- **Quantization**: reduce float32 → int8 (4x smaller, faster, minimal accuracy loss)
-- **ONNX export**: framework-agnostic optimized inference
-- **TensorRT**: GPU-optimized inference for NVIDIA hardware
-- **Distillation**: train a small student model to mimic a large teacher model
-
-### Hybrid: Two-Stage Architecture
-
-Common pattern for recommendation systems:
-
-```
-Stage 1 — Candidate Generation (fast, cheap model):
-  All items (millions) → Embedding similarity / ANN search → Top 100 candidates
-
-Stage 2 — Ranking (expensive, accurate model):
-  Top 100 candidates → Full feature computation → Ranking model → Top 10 results
+```yaml
+feature_view: user_spend
+entity: user_id
+ttl: 7d
+features: [avg_spend_30d, txn_count_1h]
+online: true   # materialised to Redis
+offline: true  # backed by BigQuery / Parquet on S3
 ```
 
-Stage 1 uses approximate nearest neighbor (FAISS, ScaNN) for speed.
-Stage 2 uses a full neural network with rich features for quality.
+## 5. Failure Modes, Tradeoffs & Reality
 
----
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Training-serving skew | Offline AUC high, online poor | Different feature logic per path | Shared feature definitions; offline-vs-online parity tests; shadow mode |
+| Target leakage | Spectacular offline metric, collapse in production | Non point-in-time join | Join at label timestamp |
+| Data drift | Input percentiles shift | World or upstream pipeline changed | PSI/KS alerts, retrain triggers |
+| Concept drift | Quality decays with no input change | Label relationship changed | Delayed-label evaluation, proxy metrics, periodic retrain |
+| Silent bad data | Model degrades after a pipeline change | Validation step skipped | Schema, null-rate, distribution gates |
+| Latency SLA breach | p99 over 50 ms | Slow feature fetch or unoptimised model | Cache features, ONNX/TensorRT, quantize, distill |
+| Cold start | Poor results for new users/items | No interaction history | Content features, popularity fallback |
 
-## A/B Testing for Models
+What breaks first in practice: data quality and skew, long before model capacity. Offline metrics are necessary but not sufficient, so the real gate is shadow mode plus a staged A/B ramp with automatic rollback.
 
-Never deploy a new model to 100% of traffic at once.
+## 6. Interview Angles
 
-**Traffic splitting:**
-```
-New model request → A/B router:
-  90% → Model A (current production)
-  10% → Model B (new challenger)
-```
+**[Easy] How do you handle training-serving skew?** Define features once in a feature store used by both training and serving, add parity tests comparing offline and online values for the same entity, and run shadow mode before launch.
+**Cross-questions to expect:** What does the online store use? Redis or DynamoDB, under 10 ms.
+**Trap:** Saying "retrain more often"; skew is a logic mismatch, not staleness.
 
-**Metrics to track per variant:**
-- Business metrics: CTR, conversion rate, revenue per session
-- Latency metrics: p50, p99 inference latency
-- Model metrics: prediction confidence distribution
+**[Medium] How do you detect a model degrading in production?** Layer signals by latency: prediction-distribution drift (immediate), proxy metrics (near-immediate), delayed ground-truth labels (hours to days). Alert on thresholds and trigger retraining.
+**Cross-questions to expect:** Data versus concept drift? Which needs labels? Concept drift does.
+**Trap:** Relying only on accuracy, which is unavailable until labels arrive.
 
-**Statistical significance:** run the test long enough (minimum detectable effect × sample size calculation). Typical: 1-2 weeks, 95% confidence interval.
+**[Hard] Design recommendations for 100M users and 10M items.** Two stages: ANN candidate generation then a feature-rich ranker, with a feature store giving under 10 ms retrieval, embeddings refreshed nightly (items) and hourly (users), and A/B on CTR and revenue per session. Size it as in §3.
+**Cross-questions to expect:** Cold start? Diversity? How many ranker replicas at peak? How to roll out a new ranker?
+**Trap:** Scoring all 10M items with the heavy model per request.
 
-**Ramp-up strategy:**
-- 5% → 20% → 50% → 100% with evaluation at each stage
-- Automated rollback if metrics degrade beyond threshold
+## 7. Takeaways & Connections
 
-**Shadow mode (before A/B):** run the new model on all traffic but don't serve its results. Compare predictions offline. Catches data/logic bugs before exposing to users.
-
----
-
-## Model Monitoring: Drift Detection
-
-Models degrade silently. Monitoring is non-negotiable.
-
-### Data Drift (Input drift)
-
-The statistical distribution of input features changes compared to training data.
-
-Example: a fraud model trained on pre-COVID purchase patterns receives COVID-era data (people buying more online, fewer physical stores). The model's input distribution has shifted.
-
-**Detection:**
-- Track feature distributions in production (mean, std, percentiles)
-- Compare against training data distribution using statistical tests (KS test, PSI)
-- Alert when drift score exceeds threshold
-
-### Concept Drift (Label drift)
-
-The relationship between inputs and the label changes.
-
-Example: fraudster tactics change. The same device fingerprints that used to signal fraud now belong to legitimate users (fraudsters moved on).
-
-**Harder to detect** because you don't have immediate ground truth labels.
-
-**Techniques:**
-- **Delayed feedback**: wait for chargebacks/returns to arrive (days/weeks lag) then compare predicted vs actual
-- **Proxy metrics**: upstream signals that correlate with label quality (e.g., fraud dispute rate)
-- **Periodic retraining**: retrain on fresh data every N days regardless of drift detection
-
-### Prediction Drift
-
-The distribution of model outputs changes.
-
-Example: recommendation model used to predict CTR 0.05-0.15; now predicting 0.01-0.04. Something is wrong even without ground truth.
-
-**Detection:** monitor prediction distribution (mean, variance, histogram) over time. Alert on significant shifts.
-
-### Infrastructure Metrics
-
-Beyond model quality — monitor the serving infrastructure:
-- Inference latency (p50, p99, p999)
-- Error rate (model server errors, feature store timeouts)
-- Model server CPU/GPU utilization
-- Request throughput vs. baseline
-
----
-
-## Key Systems to Know
-
-### Recommendation System
-
-**Scale challenges:** Amazon recommends from 350M products. Netflix from 15K titles. The challenge isn't accuracy — it's latency at scale.
-
-**Architecture:**
-1. **Candidate generation**: user embedding × item embeddings → ANN search (FAISS) → 100-500 candidates
-2. **Ranking**: per-candidate feature retrieval + ranking model → ordered list
-3. **Filtering**: business rules (already purchased, out of stock, not eligible)
-
-**Key design decisions:**
-- Embedding freshness: how often to recompute user/item embeddings?
-- Cold start: new user/item has no history → use content-based features, popularity-based fallback
-- Diversity vs relevance: pure relevance ranking can result in filter bubbles (add diversity constraints)
-
-### Fraud Detection
-
-**Unique constraints:** must be real-time (decision at transaction time), high precision (false positives are costly — blocked legitimate users), labels are delayed (chargebacks take days).
-
-**Architecture:**
-- Real-time scoring: rule engine (fast, interpretable) + ML model (high recall)
-- Rules: block known fraud patterns instantly
-- ML model: catch novel patterns rules miss
-- Human review queue: high-risk predictions go to analysts
-
-**Features:** transaction amount, merchant category, velocity (N transactions in last 1h), device fingerprint, location consistency (are you transacting from two countries at once?)
-
-**Class imbalance:** fraud is 0.1-1% of transactions. Techniques: SMOTE, class weights, threshold tuning, precision-recall optimization instead of accuracy.
-
-### Search Ranking
-
-**Two-stage:**
-1. **Retrieval**: BM25 (keyword matching) or dense retrieval (BERT embeddings + ANN) → top 1000 documents
-2. **Ranking**: learning-to-rank model (LambdaMART, LightGBM, neural ranker) → ordered results
-
-**Learning to rank**: train on implicit feedback (clicks, dwell time, purchases). Challenge: position bias — items ranked #1 get more clicks regardless of quality. Correct with inverse propensity weighting.
-
-**Evaluation metrics:**
-- NDCG@K (Normalized Discounted Cumulative Gain): accounts for position
-- MRR (Mean Reciprocal Rank): position of first relevant result
-- Online: click-through rate, zero-result rate
-
----
-
-## Interview Talking Points
-
-**"How would you design a recommendation system for 100M users and 10M items?"**
-- Two-stage: candidate generation (ANN on embeddings) + ranking (feature-rich model)
-- Feature store for pre-computed user/item features with < 10ms retrieval
-- Batch-update item embeddings nightly, user embeddings hourly
-- A/B test model changes with CTR and revenue-per-session as primary metrics
-
-**"How do you handle training-serving skew?"**
-- Feature store with shared feature definitions for both training and serving
-- Integration tests that compare offline and online feature values for the same entity
-- Shadow mode: run new model, log predictions, compare offline
-
-**"How do you detect that your model is degrading in production?"**
-- Monitor prediction distribution drift (immediate)
-- Monitor proxy metrics (near-immediate)
-- Monitor delayed ground truth labels (hours to days delay)
-- Set up automated alerts and retraining triggers on drift thresholds
-
-**"What's the hardest part of ML systems?"**
-- Data quality — garbage in, garbage out
-- Training-serving skew — offline metrics don't match online
-- Concept drift — the world changes but the model doesn't know
-- Operational complexity — it's a software system AND a data system AND a model management system
-
----
-
-## Quick Reference
-
-| Component | Tools |
-|-----------|-------|
-| Feature store | Feast, Tecton, SageMaker Feature Store |
-| Experiment tracking | MLflow, Weights & Biases |
-| Model registry | MLflow, SageMaker, Vertex AI |
-| Model serving | TF Serving, TorchServe, Triton, BentoML |
-| ANN search | FAISS, ScaNN, Pinecone, Weaviate |
-| Pipeline orchestration | Airflow, Kubeflow, Metaflow, Vertex Pipelines |
-| Monitoring | Evidently, Arize, WhyLabs, custom Grafana dashboards |
-| Distributed training | PyTorch DDP, Horovod, SageMaker Training |
+- ML systems add data pipelines, drift, and retraining on top of ordinary system design.
+- Prevent skew with one feature definition, point-in-time joins, and parity tests.
+- Choose batch for stale-tolerant scoring and online for freshness, and budget latency per stage.
+- Ship via registry, shadow mode, staged A/B ramp, and automatic rollback; monitor input, prediction, and delayed-label drift.
+- Related: [cloud services cheat sheet](cloud-services-cheat-sheet.md), [HLD template](../07-interview-templates/01-frameworks/01-hld-template.md), [capacity estimation](../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [ML system design (classical)](../../ml/15-system-design/02-ml-system-design.md), [LLM system design cases](../../ai-engineering/16-ai-system-design-cases/README.md).

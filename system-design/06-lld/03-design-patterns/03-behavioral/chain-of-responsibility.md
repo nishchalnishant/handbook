@@ -1,3 +1,13 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Design Patterns"
+subtopic: "Behavioral"
+tags: ["06-lld", "system-design", "design-patterns"]
+status: "unread"
+---
+
+# Chain of Responsibility
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,14 +22,6 @@
 >
 > **Key takeaway:** Use this pattern when you have multiple objects that can handle a request, and the specific handler shouldn't be known a priori by the sender.
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Behavioral
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
-# Chain of Responsibility
 
 > 🔵 **Java idiom:** Each handler holds a `next` reference and either handles or delegates; often modeled as an abstract `Handler` with `setNext()` and a `handle(request)`. **The definitive real-world example is the Servlet `Filter` chain** (`doFilter(req, res, chain)` → `chain.doFilter(...)`), and Spring Security's filter chain / Spring MVC `HandlerInterceptor`s. **Interview gotcha:** decide the semantics up front — does the *first* matching handler stop the chain (classic CoR, e.g. logging levels), or does *every* handler run (a pipeline, e.g. servlet filters)? Also guard against an unhandled request falling off the end (add a default/terminal handler). Java 8+ lets you express the same idea as composed `Function`/`Predicate`s.
 

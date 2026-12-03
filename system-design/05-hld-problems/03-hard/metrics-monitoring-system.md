@@ -1,3 +1,12 @@
+---
+module: "System Design / HLD Problems"
+topic: "Hard"
+tags: ["05-hld-problems", "system-design", "hard", "monitoring", "metrics", "prometheus", "time-series", "alerting"]
+status: "unread"
+---
+
+# Design a Metrics Monitoring System (Prometheus + Grafana)
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** Cardinality control is the primary operational challenge — unbounded label values (user_id, trace_id) make the time-series DB explode in memory; enforce it at ingestion.
 
----
-module: 05-hld-problems
-topic: Hard
-status: unread
-tags: [05-hld-problems, system-design, hard, monitoring, metrics, prometheus, time-series, alerting]
----
-# Design a Metrics Monitoring System (Prometheus + Grafana)
 
 > **Difficulty**: Hard | **Asked at**: Google, Datadog, Netflix, Uber
 

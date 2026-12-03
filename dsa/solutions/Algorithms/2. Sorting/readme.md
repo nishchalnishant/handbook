@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Sorting Overview"
+subtopic: "Algorithms/2. Sorting"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Sorting Overview
 
 Sorting arranges elements in specific order (ascending/descending).

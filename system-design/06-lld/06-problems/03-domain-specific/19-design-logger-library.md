@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "logging", "chain-of-responsibility", "singleton", "strategy"]
+status: "unread"
+---
+
+# Design a Logger Library
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -11,13 +20,6 @@
 >
 > **Key takeaway:** The interviewer wants to see Chain of Responsibility for log levels, Strategy for destinations, and Producer-Consumer (BlockingQueue) for async performance.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, logging, chain-of-responsibility, singleton, strategy]
----
-# Design a Logger Library
 
 > **Difficulty**: Medium  
 > **Asked at**: Amazon, Google  

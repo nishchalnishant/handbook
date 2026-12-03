@@ -1,85 +1,68 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Liskov Substitution Principle (LSP) — subclasses must be substitutable for their base classes without breaking program correctness.
->
-> **Key concepts:**
-> - The problem: a subclass changes the expected behavior of a parent class method. E.g., `Ostrich extends Bird` but throws an exception on `fly()`.
-> - The symptom: callers are forced to use `instanceof` checks (`if (bird instanceof Ostrich)`) to avoid crashing. This defeats polymorphism.
-> - The classic violation: `Square extends Rectangle`. If a caller expects to change width independently of height, a `Square` will break that expectation.
-> - The fix: break the inheritance hierarchy. `Ostrich` and `Sparrow` should both extend `Bird`, but only `Sparrow` implements `Flyable`.
-> - Contracts: subclasses must honor the contract of the parent. They cannot strengthen preconditions (require more) or weaken postconditions (guarantee less).
->
-> **Key takeaway:** If a subclass implements a parent method by throwing `UnsupportedOperationException`, or if a caller needs an `instanceof` check to safely use an object, you have an LSP violation. Fix it by segregating interfaces or using composition.
+---
+module: "System Design / Low-Level Design"
+topic: "Liskov Substitution Principle"
+subtopic: "Behavioral subtyping, contracts, Square/Rectangle, capability interfaces"
+prerequisites: ["02-open-closed.md"]
+difficulty: "intermediate"
+tags: ["lld", "solid", "lsp", "inheritance", "contracts"]
+status: "unread"
+---
 
----
-module: 06-lld
-topic: Solid Principles
-status: unread
-tags: [06-lld, system-design, solid-principles]
----
 # Liskov Substitution Principle (LSP)
 
-**Question**: You have a `processPayment(PaymentMethod p)` method. It calls `p.refund()`. You add `GiftCardPayment extends PaymentMethod`. Someone calls `processPayment(new GiftCardPayment(...))`. The method throws `UnsupportedOperationException` — gift cards aren't refundable. Who is responsible for catching this? How does the caller know?
-
-**Problem without LSP**: The caller accepted a `PaymentMethod` contract that promised `refund()` would work. The subclass violated that promise. Now every caller must `instanceof`-check before calling `refund()`, defeating the purpose of polymorphism. The subtype is not substitutable for the base type.
-
-**Minimal fix**: If `GiftCardPayment` cannot honor the `refund()` contract, it should not extend a class or implement an interface that requires it. Extract a `Refundable` interface. Only `CreditCardPayment` implements it. `processRefund()` takes `Refundable`, not `PaymentMethod`.
-
-**Full principle**: LSP — subtypes must be substitutable for their base types without altering the correctness of the program. Subclasses should only strengthen postconditions and weaken preconditions, never the reverse. If a subclass cannot honor a method's contract, the inheritance hierarchy is wrong.
-
-> **Analogy**: A square is a rectangle in math, but not in code. If you have a rectangle and call `setWidth(5)`, you expect height to stay the same. A square breaks this expectation — it changes both dimensions. So `Square` should NOT extend `Rectangle`.
-
----
-
-## Topic Mindmap
-
-```
-[Liskov Substitution Principle]
-├── Problem It Solves
-│   ├── GiftCardPayment extends PaymentMethod but throws on refund()
-│   ├── Caller accepted a contract; subclass violated it silently
-│   └── Result: instanceof checks everywhere — polymorphism defeated
-├── Core Rule
-│   ├── Subtype must be substitutable for base type, no surprises
-│   ├── Subclass may only strengthen postconditions or weaken preconditions
-│   └── Test: can every subclass pass the parent's unit tests unchanged?
-├── Classic Violations
-│   ├── Square extends Rectangle: setWidth() changes height — breaks contract
-│   ├── Penguin extends Bird: fly() throws UnsupportedOperationException
-│   └── GiftCard extends PaymentMethod: refund() throws at runtime
-├── The Fix Pattern
-│   ├── Extract a narrower interface that only promises what the type can do
-│   ├── Refundable interface → only CreditCardPayment implements it
-│   ├── processRefund() takes Refundable, not PaymentMethod
-│   └── FlyingBird vs Bird: only birds that fly implement FlyingBird
-├── Behavioral Contract Rules
-│   ├── Override must not throw new exception types the base doesn't declare
-│   ├── Override must not require stricter input (weaken preconditions)
-│   └── Override must at least deliver what base promised (strengthen post)
-├── LSP Substitute Test
-│   ├── Replace every use of Parent with Child in isolation
-│   ├── Run parent's test suite against child — all must pass
-│   └── If any test fails, hierarchy is wrong
-├── Relation to Other Principles
-│   ├── LSP enables OCP: you can only substitute if LSP holds
-│   ├── ISP helps LSP: fat interfaces → more opportunities for bad inheritance
-│   └── DIP: when depending on abstractions, LSP guarantees they are safe
-└── Interview Angles
-    ├── Why is Square/Rectangle a classic LSP violation?
-    ├── What is the difference between IS-A in math vs in code?
-    └── How do you fix an LSP violation without changing callers?
+```mermaid
+flowchart TD
+    A["PaymentProcessor (processPayment)"] --> B["StripeProcessor"]
+    A --> C["GiftCardProcessor"]
+    D["Refundable (refund)"] --> B
+    E["processRefund(Refundable)"] -->|"only accepts"| D
 ```
 
-## The Core Idea
+## 1. The Problem & Intuition
 
-If class `B` extends class `A`, then wherever you use an `A`, you should be able to drop in a `B` and the program should still behave correctly. LSP is violated when a subclass overrides behavior in a way that surprises the caller.
+You have `processPayment(PaymentMethod p)` which calls `p.refund()`. Someone adds `GiftCardPayment extends PaymentMethod`, and now a call with a gift card throws `UnsupportedOperationException` because gift cards are not refundable. The caller accepted a contract that promised `refund()` would work; the subclass broke that promise at runtime. Now every caller must `instanceof`-check before calling `refund()`, which defeats polymorphism and drags OCP down with it. The subtype is not substitutable for its base type.
 
-**Simple test**: Can every subclass pass the parent's tests without modification? If not, LSP is violated.
+Mental model: inheritance is a promise about behavior, not about shape. "Is-a" in mathematics is not "is-a" in code. A square is a rectangle in geometry, but if a caller holds a `Rectangle` and calls `setWidth(5)`, it expects the height to stay put. A `Square` that changes both dimensions breaks that expectation silently.
 
----
+## 2. First-Principles Mechanics
 
-## Bad Design (Violates LSP)
+**Statement.** If `B` is a subtype of `A`, any program written against `A` must keep behaving correctly when given a `B`. Simple test: can every subclass pass the parent's test suite unchanged?
+
+**Behavioral contract rules** (design by contract):
+
+- **Preconditions may only be weakened.** An override must accept at least everything the parent accepted. Rejecting inputs the parent allowed (for example only positive numbers) is a violation.
+- **Postconditions may only be strengthened.** An override must deliver at least what the parent promised. Returning `null` when the parent promised non-null is a violation.
+- **No new exception types** the parent contract does not allow. `UnsupportedOperationException` in an override is the canonical red flag.
+- **Invariants of the parent must be preserved** (for example independence of width and height).
+
+If a subclass cannot honor a method, the hierarchy is wrong. The fix is to narrow the promise: extract a capability interface (`Refundable`, `Flyable`) that only the types able to keep it implement, and have callers depend on that narrower type. Alternatively, use a common abstraction without mutators or use composition instead of inheritance.
+
+| Aspect | Violation | Compliant |
+|---|---|---|
+| Override throws unsupported | Gift card `refund()` throws | `Refundable` implemented only by refundable types |
+| Hidden side effect | Square `setWidth` also sets height | Shared `Shape` with `getArea()`, no coupled setters |
+| Narrowed input | Accepts only positives | Same or wider accepted input |
+| Weakened output | May return null | Same or stronger guarantee |
+| Caller code | `instanceof` before every call | Pure polymorphic call |
+
+## 3. Worked Numerical / Trace Example
+
+Rectangle/Square trace with the shared test `setWidth(5); setHeight(10); area == 50`.
+
+| Step | Rectangle (w, h) | Square (w, h) |
+|---|---|---|
+| construct (4,4) as Square, or (4,4) rectangle | (4, 4) | (4, 4) |
+| `setWidth(5)` | (5, 4) | (5, 5) |
+| `setHeight(10)` | (5, 10) | (10, 10) |
+| `getArea()` | 5 x 10 = 50, passes | 10 x 10 = 100, fails |
+
+One test, 2 subtypes, 1 failure: the parent's own test suite already catches the violation.
+
+Payment trace. With the violating hierarchy `PaymentProcessor { processPayment, refund }`, a `GiftCardProcessor` makes `refund` throw. A refund job over 1,000 mixed processors needs an `instanceof` guard or a try/catch on each call; any one missed guard is a production exception. After splitting into `PaymentProcessor` (1 method) and `Refundable` (1 method), the refund job takes `List<Refundable>`; the compiler rejects a gift card, so runtime failures from this cause drop from possible to impossible, and the number of `instanceof` checks drops to 0.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Violation: Square extends Rectangle.
 
 ```java
 class Rectangle {
@@ -124,7 +107,7 @@ class Square extends Rectangle {
 }
 ```
 
-**Why this breaks:**
+Why it breaks:
 
 ```java
 // This test passes for Rectangle but FAILS for Square
@@ -138,14 +121,10 @@ Rectangle r = new Square(4);
 testRectangle(r); // Square breaks the caller's valid assumption
 ```
 
-The caller expected `setWidth` and `setHeight` to be independent. Square violates this contract silently.
-
----
-
-## Good Design (Follows LSP)
+Compliant: a shared abstraction without conflicting mutators.
 
 ```java
-// Abstract Shape — no conflicting contract
+// Abstract Shape - no conflicting contract
 interface Shape {
     int getArea();
 }
@@ -193,11 +172,7 @@ class Square implements Shape {
 }
 ```
 
-Now `Rectangle` and `Square` implement the same `Shape` contract without inheriting incompatible behavior from each other. Both can be used interchangeably where a `Shape` is expected.
-
----
-
-## Another Classic Violation: The "Do Nothing" or "Exception" Override
+The "do nothing or throw" override:
 
 ```java
 class Bird {
@@ -211,12 +186,12 @@ class Penguin extends Bird {
     @Override
     public void fly() {
         throw new UnsupportedOperationException("Penguins can't fly!");
-        // LSP violated — caller expected Bird to fly, Penguin breaks that
+        // LSP violated - caller expected Bird to fly, Penguin breaks that
     }
 }
 ```
 
-**Fix**: Separate the `Flyable` behavior into an interface.
+Fix: separate the behavior into an interface.
 
 ```java
 interface Flyable {
@@ -233,26 +208,22 @@ class Sparrow implements Flyable {
 
 
 class Penguin {
-    // No fly() — Penguin never claimed to fly
+    // No fly() - Penguin never claimed to fly
     public void swim() {
         System.out.println("Penguin swimming...");
     }
 }
 ```
 
----
-
-## LSP in Practice: Payment Processors
+Payment processors, violation:
 
 ```java
-// Base type
 interface PaymentProcessor {
     boolean processPayment(double amount);
     boolean refund(String transactionId);
 }
 
 
-// This is fine
 class StripeProcessor implements PaymentProcessor {
     @Override
     public boolean processPayment(double amount) {
@@ -279,12 +250,14 @@ class GiftCardProcessor implements PaymentProcessor {
     @Override
     public boolean refund(String transactionId) {
         throw new UnsupportedOperationException("Gift cards are non-refundable");
-        // Breaks substitutability — any code using PaymentProcessor expects refund to work
+        // Breaks substitutability - any code using PaymentProcessor expects refund to work
     }
 }
+```
 
+Fix: separate the contract.
 
-// Fix: Separate the contract
+```java
 interface Refundable {
     boolean refund(String transactionId);
 }
@@ -316,43 +289,84 @@ class GiftCardProcessor implements PaymentProcessor {
 }
 ```
 
----
+Python: a contract test that every subtype must pass.
 
-## When to Use in Interviews
+```python
+from abc import ABC, abstractmethod
 
-- Classic interview trap: Square/Rectangle. Mention it proactively and explain WHY it violates LSP.
-- When designing inheritance hierarchies: "Before extending, I ask — does the subclass truly fulfill the parent's entire contract? If any method has to throw `UnsupportedOperationException`, that's a red flag."
-- When reviewing existing code: "I look for overrides that weaken preconditions or strengthen postconditions — both are LSP violations."
 
----
+class Shape(ABC):
+    @abstractmethod
+    def area(self) -> int: ...
 
-## Common Violations
 
-| Violation | Symptom | Fix |
-|---|---|---|
-| `UnsupportedOperationException` in override | Subclass can't honor parent's method | Separate into distinct interface |
-| Override changes behavior silently | Square's `setWidth` also changes height | Don't extend; use composition or common interface |
-| Subclass narrows accepted input | Override only accepts positive numbers when parent accepts all | Keep preconditions the same or weaker |
-| Subclass weakens output guarantee | Override can return null when parent promised non-null | Keep postconditions the same or stronger |
+class Rectangle(Shape):
+    def __init__(self, w: int, h: int):
+        self.w, self.h = w, h
 
----
+    def area(self) -> int:
+        return self.w * self.h
 
-## Interview Tips
 
-**Q: "Give an example of LSP violation"**
-- "Square extending Rectangle. Mathematically, a square is a rectangle. But in code, if you call `setWidth(5)` on a Rectangle, you expect height to be unchanged. A Square overrides this and changes both — breaking the caller's valid assumption."
+class Square(Shape):
+    def __init__(self, side: int):
+        self.side = side
 
-**Q: "How do you detect LSP violations in code reviews?"**
-- "Look for `UnsupportedOperationException` in overrides, or overrides that throw when the parent wouldn't. Also look for precondition strengthening — a subclass that rejects inputs the parent would accept."
+    def area(self) -> int:
+        return self.side * self.side
 
----
 
-## Applied In
+def contract_test(shapes: list[Shape]) -> None:
+    for s in shapes:
+        assert s.area() >= 0  # postcondition every Shape must keep
 
-This concept is used by **2 problems** in this repo:
 
-**Low-Level Design**
+contract_test([Rectangle(5, 10), Square(4)])
+```
 
-- [Design Chess](../06-problems/02-frequent-problems/07-design-chess.md)
-- [Design Coupon System](../06-problems/02-frequent-problems/17-design-coupon-system.md)
+## 5. Failure Modes, Tradeoffs & Reality
 
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| `UnsupportedOperationException` in override | Runtime throw on a valid base call | Subclass cannot honor parent method | Extract a capability interface |
+| Silent behavior change | Square `setWidth` alters height | Inherited mutators with coupled state | Do not extend; common interface or immutability |
+| Narrowed input | Override rejects inputs parent accepted | Strengthened precondition | Keep preconditions equal or weaker |
+| Weakened output | Override returns null | Weakened postcondition | Keep postconditions equal or stronger |
+| `instanceof` guards in callers | Type checks before polymorphic calls | Hierarchy lies about capabilities | Fix the hierarchy, not the callers |
+| Interface explosion | One interface per method (`Walkable`, `Swimmable`, ...) | Over-applying capability split | Group capabilities that always go together |
+
+What breaks first in practice is a mutable inheritance hierarchy where a child overrides a method "just to make it work": it passes the compiler and the happy-path test, and fails only when some distant caller relies on the parent's invariant. A parent-suite-against-child test run catches it early.
+
+## 6. Interview Angles
+
+**[Easy] Give an example of an LSP violation.**
+Square extends Rectangle. A caller sets width 5 and height 10 and expects area 50; a Square's overrides make both sides 10 and the area 100. The subtype broke an assumption that is valid for the base type.
+
+**Cross-questions to expect:** How do you fix it? Is a square not a rectangle? What changes if the types are immutable?
+
+**Trap:** Answering "geometry says a square is a rectangle". Substitutability depends on behavior in code, not on taxonomy.
+
+**[Medium] How do you detect LSP violations in code review?**
+Look for overrides that throw `UnsupportedOperationException` or empty-body overrides, preconditions stricter than the parent, nullable returns where the parent was non-null, and callers that `instanceof` before calling a base method. Then run the parent's test suite against each subclass.
+
+**Cross-questions to expect:** How do you fix a violation without changing callers? Does a no-op override violate LSP? What about `Collections.unmodifiableList` in Java?
+
+**Trap:** Treating a no-op override as harmless. It can silently violate a postcondition ("item was added").
+
+**[Hard] Explain how LSP relates to OCP and DIP, and how you would restructure a `PaymentProcessor` hierarchy where gift cards cannot refund.**
+OCP relies on substitution: adding a subtype is safe only if it honors the contract. DIP trusts abstractions; LSP is what makes that trust valid. Split the interface: `PaymentProcessor.processPayment` for all, `Refundable.refund` for types that can; refund code accepts `Refundable`, so the compiler enforces the contract.
+
+**Cross-questions to expect:** What about a type that refunds only sometimes? (model it with an explicit result type or state, not an exception) How is this related to [ISP](04-interface-segregation.md)? Variance rules for parameter and return types?
+
+**Trap:** Fixing by returning `false` from `refund` and calling it done; the caller now cannot distinguish "refused" from "failed" and the contract is still ambiguous.
+
+## 7. Takeaways & Connections
+
+- Subtypes must honor the parent's behavioral contract: weaker preconditions, stronger postconditions, no new failures, preserved invariants.
+- `UnsupportedOperationException` in an override means the hierarchy is wrong; extract a narrower interface.
+- Test: run the parent's tests against every subclass.
+- Previous: [Open/Closed](02-open-closed.md). Next: [Interface Segregation](04-interface-segregation.md), then [Dependency Inversion](05-dependency-inversion.md). Start: [Single Responsibility](01-single-responsibility.md).
+- Foundations: [Four pillars (inheritance, polymorphism)](../01-oop-fundamentals/four-pillars.md).
+- Patterns: [Strategy](../03-design-patterns/03-behavioral/strategy-pattern.md) and [Adapter](../03-design-patterns/02-structural/adapter-pattern.md) as composition alternatives to risky inheritance.
+- Method: [Relationships and UML](../00-methodology/03-relationships-and-uml.md); framework: [LLD template](../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Applied in: [Chess](../06-problems/02-frequent-problems/07-design-chess.md), [Coupon System](../06-problems/02-frequent-problems/17-design-coupon-system.md).

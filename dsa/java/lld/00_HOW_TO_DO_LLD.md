@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "How to actually do Low-Level Design"
+subtopic: "lld"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # How to actually do Low-Level Design
 
 LLD is not memorizing 23 design patterns. It is a repeatable procedure.

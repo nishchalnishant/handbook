@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Text Editor"
+subtopic: "lld/problems/p31_text_editor"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Text Editor
 
 > **Difficulty**: Hard  |  **Asked at**: Amazon, Microsoft, Dropbox
@@ -20,7 +29,7 @@ Design the backend of a text editor supporting efficient insert, delete, cursor 
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/04-advanced-niche/31-design-text-editor.md`
+   `../../../../system-design/06-lld/06-problems/04-advanced-niche/31-design-text-editor.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

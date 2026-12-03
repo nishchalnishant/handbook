@@ -1,45 +1,47 @@
-# MLOps for DevOps Engineers — Start Here 🚀
+---
+module: "17 — MLOps"
+topic: "MLOps Start Here"
+subtopic: "Mental model, study sequence, and DevOps-to-MLOps bridge"
+prerequisites: ["../16_Platform_Engineering_and_FinOps/README.md"]
+difficulty: "intermediate"
+tags: ["mlops", "roadmap", "devops-bridge", "model-lifecycle"]
+status: "unread"
+---
 
-Bhai, agar tu DevOps jaanta hai — CI/CD, Kubernetes, Terraform, monitoring, sab clear hai — lekin ML ka naam sunte hi thoda ghabra jaata hai, toh yeh folder tere liye hi bana hai. Zero ML background assume kiya gaya hai. Har naya ML concept ek DevOps concept se compare karke samjhaya jayega, kyunki tu already wo jaanta hai.
+# MLOps for DevOps Engineers — Start Here
 
-## Pehle principle se samjhte hai — yeh cheez hai kya, aur exist kyun karti hai
+If you already operate CI/CD pipelines, Kubernetes clusters, Terraform modules, and Prometheus alerts, you already know roughly 80% of MLOps. This track assumes zero ML background and translates every ML concept directly into systems engineering primitives you already trust.
 
-Sabse pehla sawaal jo poochna chahiye: **MLOps ek naya subject hai ya DevOps ka hi extension?**
-
-Answer: extension hai. Tu already jaanta hai `code + config → running service`. Bas ML mein ek naya ingredient add ho jaata hai:
-
+```mermaid
+flowchart LR
+    DEV["Traditional Software: Code + Config"] --> SVC1["Running Service"]
+    ML["ML System: Code + Data + Config"] --> TRAIN["Training Run (GPU Batch)"]
+    TRAIN --> MODEL["Trained Model Artifact"]
+    MODEL --> SVC2["Inference Service + Drift Loop"]
 ```
-Normal app:   code + config                    → running service
-ML app:       code + data + config → trained model → running service
-```
 
-Ek naya artifact aa gaya — **model**. Aur yeh model kisi engineer ne haath se nahi likha, yeh **data se "grow" hua hai** (training naam ke process se). Bas yehi ek fark hai, aur MLOps mein jitni bhi ajeeb-si cheezein lagti hain (feature store, drift monitoring, model registry...) — sab is ek fark ko handle karne ke liye exist karti hain. Agar tu yeh ek line yaad rakhega, poora MLOps "obvious" lagne lagega instead of "naya jargon."
+## Why MLOps Exists
 
-**Toh sawaal yeh nahi hai "MLOps mein kya seekhna hai" — sawaal yeh hai "code ke saath ek aisa artifact aane se kya-kya naya problem aata hai, jo pehle exist hi nahi karta tha."** Har file isi lens se likhi gayi hai.
+In conventional software, behavior lives in human-written code plus configuration. Checking out a tagged Git commit and running the same container build produces identical runtime behavior. In machine learning, a **trained model** is a binary artifact synthesized from historical **data**, not hand-written branching logic.
 
-## Padhne ka order
+> **Core Mental Model:** MLOps is DevOps extended for an artifact (`model weights`) whose "source code" is historical data — meaning it can silently go stale and produce wrong answers even when zero code has changed and every pod returns `HTTP 200`.
 
-Order mein hi padhna — har file pichli file ka gyaan assume karti hai, bilkul jaise ek dependency chain.
+Every specialized MLOps component exists solely to close the gap caused by that third input (**data**): data versioning (`DVC`/`Iceberg`), consistent feature computation (`Feast`), experiment lineage (`MLflow`), automated retraining (`CT`), shadow rollouts, and distribution drift checks.
 
-| # | File | Kya seekhega |
-|---|------|--------------|
-| 01 | [`01_ml-basics-for-devops.md`](01_ml-basics-for-devops.md) | Model asal mein hai kya, training vs inference, vocabulary (dataset, feature, label) — sab DevOps terms se map karke |
-| 02 | [`02_ml-lifecycle-and-artifacts.md`](02_ml-lifecycle-and-artifacts.md) | Poora ML project lifecycle, teen artifacts (code/data/model), reproducibility, MLOps maturity levels |
-| 03 | [`03_data-and-feature-management.md`](03_data-and-feature-management.md) | Data versioning, feature stores, training-serving skew, label leakage |
-| 04 | [`04_experiment-tracking-and-registry.md`](04_experiment-tracking-and-registry.md) | Experiment tracking, hyperparameters, model registry, staging workflow |
-| 05 | [`05_pipelines-ci-ct-cd-cm.md`](05_pipelines-ci-ct-cd-cm.md) | CI/CT/CD/CM pipelines — tere CI/CD ka ML version, plus Continuous Training |
-| 06 | [`06_deployment-and-serving.md`](06_deployment-and-serving.md) | Models ko API ki tarah serve karna, batch vs online vs async, shadow/canary/A-B/blue-green |
-| 07 | [`07_monitoring-and-drift.md`](07_monitoring-and-drift.md) | Model "up" hote hue bhi galat kaise ho sakta hai, data drift vs concept drift |
-| 08 | [`08_platform-gpu-and-cost.md`](08_platform-gpu-and-cost.md) | Kubernetes pe ML chalana, GPU scheduling, distributed training, cost control |
-| 09 | [`09_llmops-and-genai.md`](09_llmops-and-genai.md) | LLMOps: prompt versioning, RAG pipelines, vector databases, LLM serving |
-| — | [`interview.md`](interview.md) | Upar ka sab kuch condensed — Easy / Medium / Hard interview Q&A |
+## Recommended Study Sequence
 
-## Ek line ka mental model — isse kabhi mat bhoolna
+Read files `01` through `09` in sequence because each layer builds directly on the previous invariant:
 
-> **MLOps = DevOps + ab tujhe ek "config file" (model) ko version, test, deploy, aur monitor karna hai jise kisi ne haath se nahi likha — woh data se ugaya gaya hai, isliye woh chupke se stale ho sakta hai, bina code change kiye bhi.**
+| # | Lesson | Core Mechanism Covered | DevOps Equivalent |
+|---|---|---|---|
+| **01** | [ML Basics for DevOps](01_ml-basics-for-devops.md) | Model artifacts, training vs inference, features & labels | Build vs runtime container |
+| **02** | [ML Lifecycle & Artifacts](02_ml-lifecycle-and-artifacts.md) | Three-artifact provenance, reproducibility, MLOps L0/L1/L2 | Immutable builds & CI/CD maturity |
+| **03** | [Data & Feature Management](03_data-and-feature-management.md) | DVC, offline/online feature stores, training-serving skew, leakage | Artifact store + config parity |
+| **04** | [Experiment Tracking & Registry](04_experiment-tracking-and-registry.md) | Run lineage, hyperparameters vs weights, champion/challenger registry | Build history + ECR/ACR tags |
+| **05** | [Pipelines: CI / CT / CD / CM](05_pipelines-ci-ct-cd-cm.md) | Continuous Training DAGs, schema checks, evaluation gates | CI test gates + nightly rebuilds |
+| **06** | [Deployment & Serving](06_deployment-and-serving.md) | Batch/online/async inference, KServe/Triton, shadow → canary → A/B | Envoy/Argo Rollouts traffic split |
+| **07** | [Monitoring & Drift](07_monitoring-and-drift.md) | Data vs concept drift, PSI/KS tests, delayed labels | Blackbox probing + SLO burn rates |
+| **08** | [Platform, GPU & Cost](08_platform-gpu-and-cost.md) | Kubernetes GPU taints, Karpenter scale-to-zero, Spot checkpoints, MIG | Bin-packing + Spot batch pools |
+| **09** | [LLMOps & GenAI](09_llmops-and-genai.md) | Prompt versioning, RAG evaluation, vLLM PagedAttention, semantic cache | Search index + gateway routing |
 
-Yeh line har file ke peeche ka "why" hai. Jab bhi koi naya tool ya practice ajeeb lage, wapas isi line pe aa jaana — 90% chance hai answer yahin milega.
-
-## Agar sirf interview prep chahiye
-
-Seedha [`interview.md`](interview.md) pe jaa. Woh self-contained hai aur same material ko Q&A format mein cover karta hai — tension mat le.
+For holistic architecture synthesis, start with the [Module 17 Overview](README.md). If you are revising directly before an interview loop, pair that overview with the consolidated [MLOps Interview Q&A](interview.md) and deeper LLM engineering modules in [AI Engineering](../../ai-engineering/README.md).

@@ -1,805 +1,319 @@
 ---
-module: 02-algorithms
-topic: Bit Manipulation
-tags: [algorithms, bit-manipulation]
+module: "03 — Algorithms"
+topic: "Bit Manipulation"
+subtopic: "Two's Complement, XOR Cancellation, Brian Kernighan n & (n-1), Lowbit n & -n, Python Unbounded Integer 0xFFFFFFFF Masking, Subset & Submask Enumeration, and Binary Bit Trie"
+prerequisites: ["14-math-and-number-theory.md"]
+difficulty: "intermediate"
+tags: ["algorithms", "bit-manipulation", "xor", "twos-complement", "bitmask", "bit-trie"]
+status: "unread"
 ---
-# Bit Manipulation — L3 Gold Standard
+# Bit Manipulation
 
-← [Algorithms index](README.md) · [Patterns master](../05-review/01-pattern-sheet.md)
-
-## What this covers
-
-> [!abstract] In this file
-> **Covers:** Bitwise operators and the 8 essential tricks: XOR cancellation, lowbit, clear lowest bit, popcount, power-of-two test, masks and subset enumeration.
-> **You'll be able to:** Solve single-number / counting-bits / subset-mask problems; read and write bit tricks without guessing.
-> **Prereqs:** None · **Pair with:** [Bit Manipulation problems](../04-practice/algorithms/13-bit-manipulation.md) · [Bit questions](../04-practice/README.md#bit-manipulation) · **Time:** 1 h
-> **Tiers:** ⚡ T1 must master · 🎯 T2 build fluency · 💤 T3 skip at L3 ([details](../00-start-here/01-roadmap.md#tier-legend))
-
-**Sections:** [Core Idea](#core-idea) · [Operator Reference](#operator-reference) · [Core Tricks — The Essential 8](#core-tricks--the-essential-8) · [Canonical Interview Problems](#canonical-interview-problems) · [Problem Deep Dives](#problem-deep-dives) · [Interview Questions — Logic & Trickiness](#interview-questions--logic--trickiness) · [Quick Revision Triggers](#quick-revision-triggers) · [Flashcards](#flashcards)
-
----
-
-## Core Idea
-
-- **Root problem**: Many number-theory and set-membership problems have O(N) arithmetic solutions; bits reduce these to O(1) word operations.
-- **Core insight**: XOR is its own inverse — `a ^ a = 0` and `a ^ 0 = a`. This cancellation property solves "find the odd one out" problems in O(N) time and O(1) space.
-- **Key invariant**: `n & (n-1)` clears the lowest set bit of `n`. When `n` is a power of 2, this produces 0.
-- **Where it breaks**: Bit tricks are unreadable — always add a comment explaining what the operation does. Sign extension in right-shift (`>>` arithmetic vs `>>>` logical) differs across languages.
-
-> [!warning] Common mistakes
-> - Operator precedence: `n & 1 == 0` parses as `n & (1 == 0)` — always parenthesize `(n & 1) == 0`.
-> - Python ints are unbounded: negative numbers have infinitely many leading 1s, so loops on `n >> 1` never end — mask with `& 0xFFFFFFFF`.
-> - Power-of-two check without `n > 0` — `0 & -1 == 0` returns true for 0.
-> - Right shift on negatives is arithmetic (sign-extending) in Python/C++/Java `>>`; Java's `>>>` is logical.
-> - Using bit tricks where clarity wins — comment every non-obvious expression.
-
----
-
-## Operator Reference
-
-| Operator | Symbol | Example | Result | What It Does |
-|:---------|:-------|:--------|:-------|:-------------|
-| AND | `&` | `5 & 3` | `1` | 1 only where BOTH bits are 1 |
-| OR | `\|` | `5 \| 3` | `7` | 1 where EITHER bit is 1 |
-| XOR | `^` | `5 ^ 3` | `6` | 1 where bits DIFFER |
-| NOT | `~` | `~5` | `-6` | Flip all bits (two's complement) |
-| Left shift | `<<` | `1 << 3` | `8` | Multiply by 2^n |
-| Right shift | `>>` | `8 >> 2` | `2` | Divide by 2^n (arithmetic) |
-
----
-
-## Core Tricks — The Essential 8
-
-### Trick 1: XOR Cancellation — Find the Single Number
-
-> [!IMPORTANT]
-> **The Click Moment**: "Every element appears twice except one" — OR — "find the missing/unique number". XOR cancellation is the O(1) space solution.
-
-```python
-def single_number(nums: list[int]) -> int:
-    result = 0
-    for n in nums:
-        result ^= n
-    return result
-    # All pairs cancel: a^a = 0; the lone number remains
-
-def missing_number(nums: list[int]) -> int:
-    # XOR all indices 0..n with all values
-    result = len(nums)
-    for i, n in enumerate(nums):
-        result ^= i ^ n
-    return result
+```mermaid
+flowchart TD
+    B["Bit Manipulation Problem"] --> Q1{"What is the problem structure?"}
+    Q1 -->|"Pairs / Triples / Missing Element"| XOR["XOR Cancellation (a^a=0) or Bit-Count Mod K"]
+    Q1 -->|"Power of 2 / Popcount / Bit Checks"| BK["Brian Kernighan n & (n-1) / DP i >> 1"]
+    Q1 -->|"Isolate Rightmost 1-Bit / Split Pair"| LSB["Lowbit n & -n (Two's Complement)"]
+    Q1 -->|"Add Without + / 32-Bit Sign Wrap"| ADD["(a ^ b) + ((a & b) << 1) with & 0xFFFFFFFF"]
+    Q1 -->|"Subsets / State DP (N <= 20)"| MASK["Bitmask Loop (1 << n) & Submask (sub - 1) & mask"]
+    Q1 -->|"Max XOR of Any Two Array Elements"| TRIE["Prefix-Set Greedy or MSB->LSB Bit Trie"]
 ```
 
-**Variants:**
-1. **Single Number II `🎯 T2`** — Every element appears *three* times except one. Use bit counting: for each bit position, `count % 3` gives the surviving number's bit.
-2. **Single Number III `🎯 T2`** — Two elements appear once. XOR all → get `a^b`. Find any set bit (e.g. `diff & -diff`), partition numbers by that bit → XOR each partition → `a` and `b`.
+## 1. The Problem & Intuition
 
----
+Hash sets and frequency counters find missing or unique elements in $O(N)$ time, yet they spend $O(N)$ extra heap memory tracking seen values. Bitwise operations pack up to 32 or 64 independent boolean flags—or an entire subset of $N \le 20$ items—into a single CPU word, executing comparisons, cancellations, and state transitions in $O(1)$ hardware cycles with $O(1)$ auxiliary memory.
 
-### Trick 2: Power of Two Check
+The two recurring challenges in interviews are algebraic trickiness and **language integer width**. Algebraically, a tiny handful of identities (`a ^ a = 0`, `n & (n - 1)`, `n & -n`, and `(sub - 1) & mask`) solve almost the entire bit-manipulation category once you recognize why they work. Practically, **Python integers have arbitrary precision** rather than fixed 32-bit registers: negative numbers behave as if padded on the left with infinitely many `1`s, silently breaking C++/Java loops like `while n: n >>= 1` unless you explicitly mask with `0xFFFFFFFF`.
 
-> [!TIP]
-> A power of 2 in binary is exactly one 1-bit. Subtracting 1 flips that bit and all lower bits. So `n & (n-1) == 0` iff `n` is a power of 2.
+| Operator | Symbol | Example | Result | Semantics & Precedence Warning |
+|---|---|---|---|---|
+| **AND** | `&` | `5 & 3` | `1` | `1` only where both bits are `1` (`==` binds tighter than `&`!) |
+| **OR** | `\|` | `5 \| 3` | `7` | `1` where either bit is `1` |
+| **XOR** | `^` | `5 ^ 3` | `6` | `1` where bits differ (`a ^ a = 0`, `a ^ 0 = a`) |
+| **NOT** | `~` | `~5` | `-6` | Flips all bits (`~x == -x - 1` in two's complement) |
+| **Left Shift** | `<<` | `1 << 3` | `8` | Multiplies by $2^k$ (`+`/`-` bind tighter than `<<`!) |
+| **Right Shift** | `>>` | `8 >> 2` | `2` | Arithmetic right shift (sign-extending on negatives; Java `>>>` is logical zero-fill) |
+
+## 2. First-Principles Mechanics & The 8 Essential Tricks
+
+### Two's Complement & Python's Arbitrary-Width Trap
+
+In $w$-bit signed two's complement arithmetic, negating an integer flips every bit and adds `1`:
+
+$$-n = \sim n + 1$$
+
+Because Java and C++ `int` values are fixed at 32 bits, `~0` is `-1` (`0xFFFFFFFF`) and carrying past bit 31 overflows cleanly. In Python, integers expand arbitrarily, so `-5` behaves as `...11111011` with an endless prefix of `1` bits:
+- Arithmetic right shift `(-5) >> 1` evaluates to `-3`, and repeating `n >>= 1` eventually gets stuck at `-1` forever (`-1 >> 1 == -1`)!
+- In *Sum of Two Integers* (`get_sum`), carry bits above bit 31 keep propagating leftward infinitely on negative inputs unless masked each step with `MASK = 0xFFFFFFFF`, then sign-restored at the end (`a if a <= 0x7FFFFFFF else ~(a ^ MASK)`).
+
+### The 8 Essential Bit Tricks
+
+1. **XOR Cancellation (`Single Number`, `Missing Number`, `Single Number II / III`):** XOR is associative, commutative, and self-inverse (`a ^ a = 0`, `a ^ 0 = a`). Folding all elements cancels pairs in $O(N)$ time and $O(1)$ space. When elements appear *three* times (`Single Number II`), track `(ones, twos)` per bit modulo 3 (`ones = (ones ^ x) & ~twos; twos = (twos ^ x) & ~ones`), or sum bit positions mod 3. When *two* singles exist (`Single Number III`), `xor_all = a ^ b` has at least one set bit where `a` and `b` differ; partition the array by `xor_all & -xor_all` and XOR each group.
+2. **Power of Two / Power of Four:** A positive power of two has *exactly one* `1`-bit. Subtracting `1` flips that bit to `0` and all trailing zeros to `1`, so `(n & (n - 1)) == 0` iff `n > 0` has one bit set (`n > 0` is mandatory because `0 & -1 == 0`). For **Power of Four**, additionally require the single bit to sit at an even position: `(n & 0xAAAAAAAA) == 0` (or `n % 3 == 1`).
+3. **Brian Kernighan Popcount (`n & (n - 1)`):** Because `n & (n - 1)` always clears *exactly* the lowest set bit, looping `while n: n &= n - 1` runs in $O(\text{popcount}(n))$ steps instead of 32. For *Counting Bits* (`0..n`), DP reuses shifted prefixes: `dp[i] = dp[i >> 1] + (i & 1)` (or `dp[i] = dp[i & (i - 1)] + 1`) in $O(N)$ total.
+4. **Single-Bit Manipulation (`get`, `set`, `clear`, `toggle`):**
+   - Get bit `i`: `(n >> i) & 1`
+   - Set bit `i`: `n | (1 << i)`
+   - Clear bit `i`: `n & ~(1 << i)`
+   - Toggle bit `i`: `n ^ (1 << i)`
+5. **Lowest Set Bit (`n & -n`):** Substituting `-n = ~n + 1`, every bit strictly *below* the rightmost `1` of `n` is `0` in `n`, flips to `1` in `~n`, and overflows to `0` when adding `+1`—which carries into the rightmost `1` position itself (`1` in both `n` and `~n + 1`), while every bit strictly *above* stays inverted (`b & ~b == 0`). Hence `n & -n` isolates the exact lowest set bit, powering Fenwick Trees and `Single Number III`.
+6. **Reverse Bits (32-Bit Shift/OR):** Extract LSB `n & 1`, append to `res = (res << 1) | (n & 1)`, shift `n >>= 1`, and loop **all 32 iterations** even after `n` reaches `0` so leading zeros shift into the reversed low bits.
+7. **Binary Addition Without `+` (`Sum of Two Integers`):** Bitwise addition separates into carry-free sum (`a ^ b`) and carry propagation (`(a & b) << 1`). Repeat while carry is non-zero (masked to `0xFFFFFFFF` in Python).
+8. **Subset & Submask Enumeration (`(sub - 1) & mask`):** Every integer `mask` in `0 .. (1 << n) - 1` encodes a subset of `n` elements (`mask & (1 << i)`). Better yet, iterating over every submask of a given `mask` does **not** require testing all $2^n$ candidates—loop `sub = mask; while sub: ...; sub = (sub - 1) & mask`, which skips every unset bit of `mask` via binary borrow. Across all $2^n$ outer masks, the total number of inner iterations is $\sum_{k=0}^{n} \binom{n}{k} 2^k = (1 + 2)^n = \mathbf{3^n}$ rather than $4^n$!
+
+Beyond those 8, two recurring medium/hard bit patterns complete the toolkit: **Bitwise AND of Numbers Range** (the AND of `[left..right]` is their shared binary prefix—shift both right until equal, then shift left), and **Maximum XOR of Two Numbers** (either greedily test candidate prefix bits from MSB `31` down to `0` using a hash set of prefixes, or insert numbers MSB-to-LSB into a 2-child **Binary Bit Trie** and greedily branch toward `1 - bit`).
+
+## 3. Worked Step-by-Step Trace
+
+### Trace A: `n & (n - 1)` vs. `n & -n` (8-Bit Two's Complement on `n = 12`)
+
+Represent `n = 12` in 8-bit binary: `00001100`.
+- **Brian Kernighan (`n & (n - 1)`):**
+  1. `12 = 00001100`, `11 = 00001011` $\implies$ `12 & 11 = 00001000 (8)` (`count = 1`, lowest bit at position 2 cleared).
+  2. `8 = 00001000`, `7 = 00000111` $\implies$ `8 & 7 = 00000000 (0)` (`count = 2`, lowest bit at position 3 cleared). Loop terminates after 2 iterations!
+- **Lowbit (`n & -n`):**
+  1. `~12 = 11110011`.
+  2. `-12 = ~12 + 1 = 11110100`.
+  3. `12 & -12 = 00001100 & 11110100 = 00000100 (4)` — isolating bit 2 ($2^2 = 4$).
+
+### Trace B: `get_sum(-1, 2)` in Python With `0xFFFFFFFF` Masking
+
+Let `MASK = 0xFFFFFFFF`:
+- Start: `a = -1 & MASK = 0xFFFFFFFF`, `b = 2 & MASK = 0x00000002`.
+- Step 1: `carry = ((0xFFFFFFFF & 2) << 1) & MASK = 4`; `a = (0xFFFFFFFF ^ 2) & MASK = 0xFFFFFFFD`; `b = 4`.
+- Step 2: `carry = ((0xFFFFFFFD & 4) << 1) & MASK = 8`; `a = 0xFFFFFFF9`; `b = 8`.
+- ...Carry ripples upward through `0x00000008, ..., 0x80000000` until `0x80000000 << 1 & 0xFFFFFFFF == 0`!
+- Final: `a = 0x00000001`, `b = 0`. Since `a <= 0x7FFFFFFF`, return `1`. (If final `a` were `0xFFFFFFFE` from `-3 + 1`, `a > 0x7FFFFFFF` triggers `~(a ^ MASK)` $\implies$ `-2`.)
+
+### Trace C: Submask Enumeration `sub = (sub - 1) & mask` (`mask = 0b1011`)
+
+Start `sub = 1011`:
+1. Visit `1011` $\to$ `(1011 - 1) & 1011 = 1010 & 1011 = 1010`.
+2. Visit `1010` $\to$ `(1010 - 1) & 1011 = 1001 & 1011 = 1001`.
+3. Visit `1001` $\to$ `(1001 - 1) & 1011 = 1000 & 1011 = 1000`.
+4. Visit `1000` $\to$ `(1000 - 1) & 1011 = 0111 & 1011 = 0011` *(borrowing across bit 2 jumps straight over `01xx`!)*.
+5. Visit `0011 -> 0010 -> 0001 -> 0000` (stop, handle empty subset `0` separately if needed).
+
+All 7 non-empty submasks of a 3-bit mask visited in 7 $O(1)$ steps—zero wasted checks!
+
+## 4. Minimal Code Pattern
 
 ```python
+from functools import reduce
+from operator import xor
+
+
+def single_number(nums: list[int]) -> int:
+    return reduce(xor, nums, 0)  # pairs cancel via a ^ a = 0
+
+
+def single_number_ii(nums: list[int]) -> int:
+    ones = twos = 0
+    for n in nums:
+        ones = (ones ^ n) & ~twos  # update ones using old twos
+        twos = (twos ^ n) & ~ones  # update twos using new ones
+    return ones
+
+
+def single_number_iii(nums: list[int]) -> list[int]:
+    xor_all = reduce(xor, nums, 0)
+    lowbit = xor_all & -xor_all  # lowest bit where the two singles differ
+    a = 0
+    for n in nums:
+        if n & lowbit:
+            a ^= n
+    return [a, xor_all ^ a]
+
+
+def missing_number(nums: list[int]) -> int:
+    res = len(nums)
+    for i, v in enumerate(nums):
+        res ^= i ^ v
+    return res
+
+
 def is_power_of_two(n: int) -> bool:
     return n > 0 and (n & (n - 1)) == 0
 
+
 def is_power_of_four(n: int) -> bool:
-    # Power of 4: power of 2 AND the set bit is at an even position
-    # 0xAAAAAAAA = ...10101010 (bits at odd positions)
     return n > 0 and (n & (n - 1)) == 0 and (n & 0xAAAAAAAA) == 0
-```
 
----
 
-### Trick 3: Count Set Bits (Hamming Weight / Popcount)
-
-```python
 def hamming_weight(n: int) -> int:
+    n &= 0xFFFFFFFF  # guard against negative sign extension
     count = 0
     while n:
-        n &= (n - 1)   # clear lowest set bit — Brian Kernighan's algorithm
+        n &= n - 1  # Brian Kernighan: clears lowest set bit
         count += 1
     return count
 
-# Built-in alternative (Python 3.10+)
-def hamming_weight_builtin(n: int) -> int:
-    return bin(n).count('1')
-```
 
-**Brian Kernighan intuition**: `n & (n-1)` always clears exactly one bit (the lowest set bit). So the loop runs exactly `popcount(n)` times.
+def count_bits(n: int) -> list[int]:
+    dp = [0] * (n + 1)
+    for i in range(1, n + 1):
+        dp[i] = dp[i >> 1] + (i & 1)
+    return dp
 
----
 
-### Trick 4: Get / Set / Clear / Toggle a Specific Bit
+def bit_ops_demo(n: int, i: int) -> tuple[int, int, int, int, int]:
+    get_b = (n >> i) & 1
+    set_b = n | (1 << i)
+    clear_b = n & ~(1 << i)
+    toggle_b = n ^ (1 << i)
+    lsb = n & -n
+    return get_b, set_b, clear_b, toggle_b, lsb
 
-```python
-def get_bit(n: int, i: int) -> int:
-    return (n >> i) & 1            # shift i right, check last bit
 
-def set_bit(n: int, i: int) -> int:
-    return n | (1 << i)            # OR with a mask that has only bit i set
-
-def clear_bit(n: int, i: int) -> int:
-    return n & ~(1 << i)           # AND with complement (bit i = 0, rest = 1)
-
-def toggle_bit(n: int, i: int) -> int:
-    return n ^ (1 << i)            # XOR flips only bit i
-```
-
----
-
-### Trick 5: Two's Complement — Lowest Set Bit
-
-```python
-def lowest_set_bit(n: int) -> int:
-    return n & (-n)   # -n = ~n + 1 in two's complement; AND keeps only LSB
-```
-
-Used in Fenwick trees, partitioning for Single Number III.
-
----
-
-### Trick 6: Reverse Bits
-
-```python
 def reverse_bits(n: int) -> int:
     result = 0
     for _ in range(32):
         result = (result << 1) | (n & 1)
         n >>= 1
     return result
-```
 
----
 
-### Trick 7: Add Two Integers Without `+`
-
-```python
 def get_sum(a: int, b: int) -> int:
-    # Python integers are arbitrary precision — mask to 32-bit
-    mask = 0xFFFFFFFF
-    while b & mask:
-        carry = (a & b) << 1
-        a = a ^ b
+    MASK = 0xFFFFFFFF
+    MAX_INT = 0x7FFFFFFF
+    a &= MASK
+    b &= MASK
+    while b:
+        carry = ((a & b) << 1) & MASK
+        a = (a ^ b) & MASK
         b = carry
-    # Handle negative number (sign extension)
-    return a if b == 0 else ~(a ^ mask)
-```
+    return a if a <= MAX_INT else ~(a ^ MASK)
 
----
 
-### Trick 8: Subsets via Bitmask
+def range_bitwise_and(left: int, right: int) -> int:
+    shift = 0
+    while left < right:
+        left >>= 1
+        right >>= 1
+        shift += 1
+    return left << shift
 
-```python
+
+def reverse_integer_32bit(x: int) -> int:
+    INT_MAX = 2**31 - 1
+    sign = -1 if x < 0 else 1
+    x = abs(x)
+    res = 0
+    while x:
+        digit = x % 10
+        x //= 10
+        if res > INT_MAX // 10 or (res == INT_MAX // 10 and digit > (7 if sign > 0 else 8)):
+            return 0
+        res = res * 10 + digit
+    return sign * res
+
+
 def all_subsets(nums: list[int]) -> list[list[int]]:
     n = len(nums)
-    result = []
-    for mask in range(1 << n):   # 2^n masks
-        subset = [nums[i] for i in range(n) if mask & (1 << i)]
-        result.append(subset)
-    return result
+    return [[nums[i] for i in range(n) if mask & (1 << i)] for mask in range(1 << n)]
+
+
+def iter_submasks(mask: int) -> list[int]:
+    subs: list[int] = []
+    sub = mask
+    while sub:
+        subs.append(sub)
+        sub = (sub - 1) & mask
+    subs.append(0)
+    return subs
+
+
+class BitTrieNode:
+    __slots__ = ("child",)
+
+    def __init__(self) -> None:
+        self.child: list[BitTrieNode | None] = [None, None]
+
+
+def find_maximum_xor(nums: list[int]) -> int:
+    root = BitTrieNode()
+    for n in nums:
+        node = root
+        for i in range(31, -1, -1):
+            bit = (n >> i) & 1
+            if node.child[bit] is None:
+                node.child[bit] = BitTrieNode()
+            nxt = node.child[bit]
+            assert nxt is not None
+            node = nxt
+    best = 0
+    for n in nums:
+        node = root
+        curr = 0
+        for i in range(31, -1, -1):
+            bit = (n >> i) & 1
+            want = 1 - bit
+            if node.child[want] is not None:
+                curr |= 1 << i
+                nxt = node.child[want]
+            else:
+                nxt = node.child[bit]
+            assert nxt is not None
+            node = nxt
+        best = max(best, curr)
+    return best
 ```
 
-> [!TIP]
-> **Bitmask DP** uses this pattern when N ≤ 20: state `dp[mask]` represents "what is the optimal answer having visited the set of nodes encoded in mask".
-
----
-
-## Canonical Interview Problems
-
-| Problem | Diff | Tier | Core Trick | Key Insight |
-|:--------|:-----|:-----|:-----------|:------------|
-| Single Number | Easy | `⚡ T1` | XOR cancellation | `a^a=0`; XOR all → lone number |
-| Number of 1 Bits | Easy | `⚡ T1` | Brian Kernighan | `n &= n-1` clears LSB; count iterations |
-| Counting Bits | Easy | `⚡ T1` | DP on bits | `dp[i] = dp[i >> 1] + (i & 1)` |
-| Missing Number | Easy | `⚡ T1` | XOR or Gauss sum | XOR `0..n` with values; or `n(n+1)/2 - sum` |
-| Power of Two | Easy | `⚡ T1` | `n & (n-1) == 0` | Exactly one set bit |
-| Reverse Bits | Easy | `🎯 T2` | Bit shifting | Build reversed 32-bit int LSB-first |
-| Sum of Two Integers | Medium | `🎯 T2` | XOR + carry | XOR = sum without carry; `&<<1` = carry |
-| Single Number II | Medium | `🎯 T2` | Bit count mod 3 | Per-bit sum mod 3 across all numbers |
-| Single Number III | Medium | `🎯 T2` | XOR + LSB partition | XOR all → `a^b`; split by any set bit |
-| Bitwise AND of Numbers Range | Medium | `🎯 T2` | Common prefix | Strip trailing bits until `m == n` |
-| Reverse Integer | Medium | `🎯 T2` | Modular arithmetic | Check 32-bit overflow before append digit |
-| Maximum XOR of Two Numbers | Hard | `⚡ T1` | Bit trie | Greedy opposite bit at each level |
-
----
-
-## Problem Deep Dives
-
-### Single Number `⚡ T1`
-
-> [!example] Problem
-> Given an integer array `nums` where every element appears **twice** except for one element which appears **once**, find and return that single element.
-> You must implement a solution with **linear runtime** and use only **constant extra space**.
->
-> **Example 1:**
-> ```
-> Input: nums = [2,2,1]
-> Output: 1
-> ```
->
-> **Example 2:**
-> ```
-> Input: nums = [4,1,2,1,2]
-> Output: 4
-> ```
->
-> **Constraints:**
-> - `1 <= nums.length <= 3 * 10^4`
-> - `-3 * 10^4 <= nums[i] <= 3 * 10^4`
-> - Each element appears twice except for one element that appears once.
-
-> [!info] Approach
-> XOR is associative and commutative. Duplicates cancel: `x ^ x = 0`. XOR-ing every element leaves the unique number. One pass, O(1) extra space.
-
-> [!note]- Python Solution
-> ```python
-> def single_number(nums: list[int]) -> int:
->     result = 0
->     for n in nums:
->         result ^= n
->     return result
-> ```
-
-> [!success] Complexity
-> Time O(n), Space O(1).
-
-> [!tip] Gotchas
-> - Works for negative numbers — XOR sign follows two's complement rules.
-> - Do not sort + scan — that is O(n log n) and wastes the bit trick.
-
----
-
-### Single Number II `🎯 T2`
-
-> [!example] Problem
-> Given an integer array `nums` where every element appears **three times** except for one element which appears **once**, find the single element.
-> Your algorithm should have **linear runtime** and use only **constant extra space**.
->
-> **Example:**
-> ```
-> Input: nums = [2,2,3,2]
-> Output: 3
-> ```
->
-> **Constraints:**
-> - `1 <= nums.length <= 3 * 10^4`
-> - `-2^31 <= nums[i] <= 2^31 - 1`
-> - Each element appears three times except for one.
-
-> [!info] Approach
-> Count each bit position across all numbers. If a bit appears `3k+1` times total, it belongs to the single number. Maintain `ones` and `twos` bitmasks (state machine) or use an array of 32 counters mod 3.
-
-> [!note]- Python Solution
-> ```python
-> def single_number_ii(nums: list[int]) -> int:
->     ones = twos = 0
->     for n in nums:
->         ones = (ones ^ n) & ~twos
->         twos = (twos ^ n) & ~ones
->     return ones
-> ```
-
-> [!success] Complexity
-> Time O(n), Space O(1).
-
-> [!tip] Gotchas
-> - XOR-all alone fails — triples do not cancel to zero.
-> - Alternative: `sum(bits[i] for n in nums for i in range(32)) % 3` per bit — clearer but slower constant factor.
-
----
-
-### Single Number III `🎯 T2`
-
-> [!example] Problem
-> Given an integer array `nums` in which **exactly two** elements appear once and all other elements appear **twice**, return the two single elements in **any order**.
->
-> **Example:**
-> ```
-> Input: nums = [1,2,1,3,2,5]
-> Output: [3,5]
-> ```
->
-> **Constraints:**
-> - `2 <= nums.length <= 3 * 10^4`
-> - `-2^31 <= nums[i] <= 2^31 - 1`
-> - Each integer appears exactly once or twice.
-
-> [!info] Approach
-> XOR all numbers → `xor = a ^ b` (the two singles). Any set bit in `xor` differs between `a` and `b`. Use `bit = xor & (-xor)` (lowest set bit) to partition nums into two groups; XOR each group separately.
-
-> [!note]- Python Solution
-> ```python
-> def single_number_iii(nums: list[int]) -> list[int]:
->     xor_all = 0
->     for n in nums:
->         xor_all ^= n
->     bit = xor_all & (-xor_all)
->     a = 0
->     for n in nums:
->         if n & bit:
->             a ^= n
->     return [a, xor_all ^ a]
-> ```
-
-> [!success] Complexity
-> Time O(n), Space O(1).
-
-> [!tip] Gotchas
-> - `xor_all` is zero only if the two singles are equal — impossible under problem constraints.
-> - Any set bit works for partitioning; LSB is the usual choice.
-
----
-
-### Number of 1 Bits (Hamming Weight) `⚡ T1`
-
-> [!example] Problem
-> Write a function that takes the unsigned integer `n` and returns the number of `'1'` bits in its binary representation (also known as the **Hamming weight**).
->
-> **Example 1:**
-> ```
-> Input: n = 11   (binary 1011)
-> Output: 3
-> ```
->
-> **Example 2:**
-> ```
-> Input: n = 128  (binary 10000000)
-> Output: 1
-> ```
->
-> **Constraints:**
-> - The input must be a **unsigned** 32-bit integer.
-
-> [!info] Approach
-> **Brian Kernighan:** `n & (n-1)` clears the lowest set bit. Loop until `n == 0`, incrementing count each iteration. Exactly `popcount(n)` iterations.
-
-> [!note]- Python Solution
-> ```python
-> def hamming_weight(n: int) -> int:
->     count = 0
->     while n:
->         n &= n - 1
->         count += 1
->     return count
-> ```
-
-> [!success] Complexity
-> Time O(k) where k = number of set bits; Space O(1).
-
-> [!tip] Gotchas
-> - Python: `bin(n).count('1')` is acceptable in interviews if you also know Brian Kernighan.
-> - For signed negative `n`, mask to 32 bits: `n &= 0xFFFFFFFF`.
-
----
-
-### Counting Bits `⚡ T1`
-
-> [!example] Problem
-> Given an integer `n`, return an array `ans` of length `n + 1` where `ans[i]` is the number of `'1'` bits in the binary representation of `i`.
->
-> **Example:**
-> ```
-> Input: n = 5
-> Output: [0,1,1,2,1,2]
-> Explanation:
-> 0 → 0
-> 1 → 1
-> 2 → 10
-> 3 → 11
-> 4 → 100
-> 5 → 101
-> ```
->
-> **Constraints:**
-> - `0 <= n <= 10^5`
-
-> [!info] Approach
-> **DP recurrence:** dropping the last bit (`i >> 1`) removes exactly one bit if `i` is odd.
-> `dp[i] = dp[i >> 1] + (i & 1)`. O(n) single pass.
-
-> [!note]- Python Solution
-> ```python
-> def count_bits(n: int) -> list[int]:
->     dp = [0] * (n + 1)
->     for i in range(1, n + 1):
->         dp[i] = dp[i >> 1] + (i & 1)
->     return dp
-> ```
-
-> [!success] Complexity
-> Time O(n), Space O(n) for output.
-
-> [!tip] Gotchas
-> - Naive `bin(i).count('1')` per i is O(n log n) — too slow for n = 10^5.
-> - `dp[i] = dp[i & (i-1)] + 1` also works (Brian Kernighan on predecessor).
-
----
-
-### Missing Number `⚡ T1`
-
-> [!example] Problem
-> Given an array `nums` containing `n` distinct numbers in the range `[0, n]`, return the only number in the range that is **missing** from the array.
->
-> **Example 1:**
-> ```
-> Input: nums = [3,0,1]
-> Output: 2
-> ```
->
-> **Example 2:**
-> ```
-> Input: nums = [0,1]
-> Output: 2
-> ```
->
-> **Constraints:**
-> - `n == nums.length`
-> - `1 <= n <= 10^4`
-> - `0 <= nums[i] <= n`
-> - All numbers are unique.
-
-> [!info] Approach
-> **XOR:** XOR all indices `0..n` with all values. Paired `(index, value)` for present numbers cancel; missing index/value survives.
-> **Alternative:** Gauss sum `n*(n+1)//2 - sum(nums)`.
-
-> [!note]- Python Solution
-> ```python
-> def missing_number(nums: list[int]) -> int:
->     result = len(nums)
->     for i, v in enumerate(nums):
->         result ^= i ^ v
->     return result
-> ```
-
-> [!success] Complexity
-> Time O(n), Space O(1).
-
-> [!tip] Gotchas
-> - Gauss formula is simpler to explain but mention overflow on other languages (Python handles big ints).
-> - Sort and scan is O(n log n) — unnecessary.
-
----
-
-### Power of Two `⚡ T1`
-
-> [!example] Problem
-> Given an integer `n`, return `true` if it is a **power of two**. Otherwise, return `false`.
-> An integer `n` is a power of two if there exists an integer `x` such that `n == 2^x`.
->
-> **Example 1:**
-> ```
-> Input: n = 1
-> Output: true   (2^0)
-> ```
->
-> **Example 2:**
-> ```
-> Input: n = 16
-> Output: true
-> ```
->
-> **Example 3:**
-> ```
-> Input: n = 3
-> Output: false
-> ```
->
-> **Constraints:**
-> - `-2^31 <= n <= 2^31 - 1`
-
-> [!info] Approach
-> Powers of two have exactly one set bit. `n & (n-1)` clears the lowest set bit; result is 0 iff `n` had only one bit. Require `n > 0` (0 and negatives fail).
-
-> [!note]- Python Solution
-> ```python
-> def is_power_of_two(n: int) -> bool:
->     return n > 0 and (n & (n - 1)) == 0
-> ```
-
-> [!success] Complexity
-> Time O(1), Space O(1).
-
-> [!tip] Gotchas
-> - `n = 0` → false (not a power of two).
-> - `n = 1` → true (`2^0`).
-
----
-
-### Reverse Bits `🎯 T2`
-
-> [!example] Problem
-> Reverse bits of a given **32-bit unsigned** integer `n` and return the result.
->
-> **Example:**
-> ```
-> Input: n = 43261596  (00000010100101000001111010011100)
-> Output: 964176192   (00111001011110000010100101000000)
-> ```
->
-> **Constraints:**
-> - The input must be a **unsigned** 32-bit integer.
-
-> [!info] Approach
-> Extract LSB of `n` with `n & 1`, append to `result` via `(result << 1) | bit`, then shift `n` right. Repeat 32 times.
-
-> [!note]- Python Solution
-> ```python
-> def reverse_bits(n: int) -> int:
->     result = 0
->     for _ in range(32):
->         result = (result << 1) | (n & 1)
->         n >>= 1
->     return result
-> ```
-
-> [!success] Complexity
-> Time O(32) = O(1), Space O(1).
-
-> [!tip] Gotchas
-> - Must process exactly 32 bits even if leading bits are zero.
-> - Python ints are unbounded — problem expects 32-bit wrap semantics.
-
----
-
-### Sum of Two Integers `🎯 T2`
-
-> [!example] Problem
-> Given two integers `a` and `b`, return the **sum** of the two integers **without using** the operators `+` and `-`.
->
-> **Example 1:**
-> ```
-> Input: a = 1, b = 2
-> Output: 3
-> ```
->
-> **Example 2:**
-> ```
-> Input: a = 2, b = 3
-> Output: 5
-> ```
->
-> **Constraints:**
-> - `-1000 <= a, b <= 1000`
-
-> [!info] Approach
-> Binary addition: **sum without carry** = `a ^ b`; **carry** = `(a & b) << 1`. Repeat until carry is 0. Mask to 32 bits in languages with fixed width; handle sign extension in Python.
-
-> [!note]- Python Solution
-> ```python
-> def get_sum(a: int, b: int) -> int:
->     mask = 0xFFFFFFFF
->     while b & mask:
->         carry = (a & b) << 1
->         a = (a ^ b) & mask
->         b = carry & mask
->     if b > mask // 2:
->         return ~(a ^ mask)
->     return a
-> ```
-
-> [!success] Complexity
-> Time O(32) per carry propagation in worst case, Space O(1).
-
-> [!tip] Gotchas
-> - Python arbitrary precision — mask each iteration or result may grow unbounded.
-> - Interviewers often accept `while b: a, b = a ^ b, (a & b) << 1` with a verbal 32-bit note.
-
----
-
-### Bitwise AND of Numbers Range `🎯 T2`
-
-> [!example] Problem
-> Given two integers `left` and `right` that represent the range `[left, right]` inclusive, return the **bitwise AND** of all numbers in this range, inclusive.
->
-> **Example 1:**
-> ```
-> Input: left = 5, right = 7
-> Output: 4
-> Explanation: 5 & 6 & 7 = 4
-> ```
->
-> **Example 2:**
-> ```
-> Input: left = 0, right = 0
-> Output: 0
-> ```
->
-> **Constraints:**
-> - `0 <= left <= right <= 2^31 - 1`
-
-> [!info] Approach
-> AND of a range equals the **common binary prefix** of `left` and `right`. While `left < right`, shift both right (strip divergent trailing bits). Shift accumulated prefix back left by the same count.
-
-> [!note]- Python Solution
-> ```python
-> def range_bitwise_and(left: int, right: int) -> int:
->     shift = 0
->     while left < right:
->         left >>= 1
->         right >>= 1
->         shift += 1
->     return left << shift
-> ```
-
-> [!success] Complexity
-> Time O(log n), Space O(1).
-
-> [!tip] Gotchas
-> - Brute force AND loop TLEs when `right - left` is huge.
-> - Intuition: once range spans a bit flip, that bit is 0 in the answer.
-
----
-
-### Reverse Integer `🎯 T2`
-
-> [!example] Problem
-> Given a signed 32-bit integer `x`, return `x` with its digits **reversed**. If reversing causes the value to go outside the signed 32-bit range `[-2^31, 2^31 - 1]`, return **0**.
-> Assume the environment does not allow 64-bit integers.
->
-> **Example 1:**
-> ```
-> Input: x = 123
-> Output: 321
-> ```
->
-> **Example 2:**
-> ```
-> Input: x = -123
-> Output: -321
-> ```
->
-> **Example 3:**
-> ```
-> Input: x = 120
-> Output: 21
-> ```
->
-> **Constraints:**
-> - `-2^31 <= x <= 2^31 - 1`
-
-> [!info] Approach
-> Pop last digit: `digit = x % 10` (handle sign). Check overflow **before** `result = result * 10 + digit`. Bounds: `result > INT_MAX // 10` or `(result == INT_MAX // 10 and digit > 7)`.
-
-> [!note]- Python Solution
-> ```python
-> def reverse(x: int) -> int:
->     INT_MAX, INT_MIN = 2**31 - 1, -2**31
->     sign = -1 if x < 0 else 1
->     x = abs(x)
->     result = 0
->     while x:
->         digit = x % 10
->         x //= 10
->         if result > INT_MAX // 10 or (result == INT_MAX // 10 and digit > 7):
->             return 0
->         result = result * 10 + digit
->     return sign * result
-> ```
-
-> [!success] Complexity
-> Time O(log x), Space O(1).
-
-> [!tip] Gotchas
-> - Trailing zeros in input → reversed number has fewer digits (e.g. 120 → 21).
-> - Classic overflow check is the main interview signal — not strictly bit manipulation but grouped here often.
-
----
-
-### Maximum XOR of Two Numbers in an Array `⚡ T1`
-
-> [!example] Problem
-> Given an integer array `nums`, return the **maximum result** of `nums[i] XOR nums[j]` where `0 <= i <= j < n`.
->
-> **Example:**
-> ```
-> Input: nums = [3,10,5,25,2,8]
-> Output: 28
-> Explanation: 5 XOR 25 = 28
-> ```
->
-> **Constraints:**
-> - `1 <= nums.length <= 2 * 10^5`
-> - `0 <= nums[i] <= 2^31 - 1`
-
-> [!info] Approach
-> Build a **binary trie** (MSB → LSB). For each number, walk the trie greedily choosing the **opposite** bit when available to maximize XOR. O(n · 32) time.
-
-> [!note]- Python Solution
-> ```python
-> class TrieNode:
->     __slots__ = ('child',)
->     def __init__(self):
->         self.child = [None, None]
-
-> def find_maximum_xor(nums: list[int]) -> int:
->     root = TrieNode()
->     for n in nums:
->         node = root
->         for i in range(31, -1, -1):
->             bit = (n >> i) & 1
->             if node.child[bit] is None:
->                 node.child[bit] = TrieNode()
->             node = node.child[bit]
->     best = 0
->     for n in nums:
->         node = root
->         curr = 0
->         for i in range(31, -1, -1):
->             bit = (n >> i) & 1
->             want = 1 - bit
->             if node.child[want]:
->                 curr |= 1 << i
->                 node = node.child[want]
->             else:
->                 node = node.child[bit]
->         best = max(best, curr)
->     return best
-> ```
-
-> [!success] Complexity
-> Time O(n · 32), Space O(n · 32) for trie nodes.
-
-> [!tip] Gotchas
-> - `💤 T3` for L3 — know the trie-on-bits idea; full implementation is rare at L3.
-> - Brute force O(n²) fails on n = 2 × 10^5.
-
----
-
-## Interview Questions — Logic & Trickiness
-
-| Question | Diff | Click moment | Core logic | Gotchas |
-|:---------|:-----|:-------------|:-----------|:--------|
-| **Single Number `⚡ T1`** | E | All duplicates cancel via XOR | XOR all numbers | Pairs become 0; lone survives |
-| **Single Number II `🎯 T2`** | M | Triples need per-bit mod 3 | `ones`/`twos` state machine | XOR-all alone fails |
-| **Single Number III `🎯 T2`** | M | Two singles → partition by set bit | XOR all → `a^b`; split groups | `bit = xor & (-xor)` |
-| **Number of 1 Bits `⚡ T1`** | E | Brian Kernighan clears LSB | `while n: n &= n-1; count++` | Know algorithm, not only `bin().count` |
-| **Counting Bits `⚡ T1`** | E | Reuse smaller index | `dp[i] = dp[i>>1] + (i&1)` | O(n) not O(n log n) |
-| **Missing Number `⚡ T1`** | E | XOR indices with values | `res ^= i ^ v`; start `res = n` | Gauss sum alternative |
-| **Power of Two `⚡ T1`** | E | One set bit only | `n > 0 and (n & (n-1)) == 0` | `n = 0` is false |
-| **Reverse Bits `🎯 T2`** | E | Build from LSB | 32 iterations shift/or | Exactly 32 bits |
-| **Sum of Two Integers `🎯 T2`** | M | XOR + carry loop | `a^b` sum; `(a&b)<<1` carry | Mask in Python |
-| **Bitwise AND of Range `🎯 T2`** | M | Common prefix of m and n | Shift until equal; shift back | Brute AND TLEs |
-| **Reverse Integer `🎯 T2`** | M | Check overflow before multiply | Pop digit; pre-check bounds | Returns 0 on overflow |
-| **Maximum XOR `⚡ T1`** | H | Trie on bits MSB→LSB | Greedy opposite bit | Prefix-set greedy is the L3 code; trie is the follow-up |
-
----
-
-## Quick Revision Triggers
-
-- If "find the unique / lone element in a sea of duplicates" → **XOR all**.
-- If "is this number a power of 2?" → `n > 0 and (n & (n-1)) == 0`.
-- If "count set bits in N" → Brian Kernighan `n &= n-1` loop, or `bin(n).count('1')`.
-- If "enumerate all subsets of N elements" → bitmask loop `for mask in range(1<<N)`.
-- If "manipulate specific bit position i" → get: `(n>>i)&1`; set: `n|(1<<i)`; clear: `n&~(1<<i)`; toggle: `n^(1<<i)`.
-- If N ≤ 20 and problem involves "visited sets or subset enumeration" → **Bitmask DP**.
-
----
-
-## See Also
-
-- [Dynamic Programming](08-dynamic-programming.md) — Bitmask DP for TSP / subset problems
-- [Backtracking](06-backtracking.md) — Alternative to bitmask for subset enumeration
-- [Math & Number Theory](14-math-and-number-theory.md) — GCD, prime, modular arithmetic
-
----
-
-## Flashcards
-
-**What is the XOR cancellation property and what interview problem type does it solve?** #flashcard
-`a ^ a = 0` and `a ^ 0 = a`. XOR is its own inverse. If every number appears twice except one, XOR-ing all numbers cancels all pairs and leaves the single unique number. Time O(N), space O(1).
-
-**How does `n & (n-1)` work, and what are its two main uses?** #flashcard
-`n & (n-1)` clears the lowest set bit of `n` because subtracting 1 flips the lowest 1-bit and all lower bits, and AND with the original keeps everything above. Uses: (1) Check `n & (n-1) == 0` to test if `n` is a power of 2. (2) Loop while `n != 0`, doing `n &= (n-1)` and incrementing count — this is Brian Kernighan's algorithm for counting set bits in exactly `popcount(n)` iterations.
-
-**What are the four fundamental single-bit operations (get/set/clear/toggle)?** #flashcard
-- **Get bit i**: `(n >> i) & 1`
-- **Set bit i**: `n | (1 << i)`
-- **Clear bit i**: `n & ~(1 << i)`
-- **Toggle bit i**: `n ^ (1 << i)`
-
-**How does bitmask subset enumeration work, and what is its time complexity?** #flashcard
-For N elements, there are `2^N` subsets. Loop `for mask in range(1 << N)`. For each mask, bit `i` being set means element `i` is included. To extract the subset: `[nums[i] for i in range(N) if mask & (1 << i)]`. Total time: O(N × 2^N). Used in bitmask DP when N ≤ 20.
+Practice these tricks in [`06_strings_bits_range_queries.py`](../labs/06_strings_bits_range_queries.py), work through the problem deep dives in [Bit Manipulation Practice](../04-practice/algorithms/13-bit-manipulation.md), and inspect standalone drills in [Python Bit Manipulation Patterns](../solutions/Coding%20patterns/Bit_Manipulation/readme.md).
+
+## 5. Failure Modes, Edge Cases & Complexity Traps
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Python unbounded negative `>>`** | Infinite loop on negative `n` | `-1 >> 1 == -1` forever in arbitrary precision | Mask to 32 bits (`n &= 0xFFFFFFFF`) before bit-shifting loops |
+| **Missing `0xFFFFFFFF` in `get_sum`** | TLE or wrong sign on `-1 + 2` | Carry overflows past bit 31 instead of wrapping | Mask `a`, `b`, `carry` with `0xFFFFFFFF`; sign-restore via `~(a ^ 0xFFFFFFFF)` |
+| **Operator precedence bug** | `(n & 1 == 0)` evaluates to `0` | `==` and `+`/`-` bind tighter than `&` and `<<` | Always parenthesize `(n & 1) == 0` and `(1 << n) - 1` |
+| **Power-of-two missing `n > 0`** | Returns `True` for `0` (and `INT_MIN` traps) | `0 & -1 == 0` | Always guard with `n > 0 and (n & (n - 1)) == 0` |
+| **Using XOR-all on triples** | Wrong remainder in `Single Number II` | `x ^ x ^ x == x`, not `0` | Use `(ones, twos)` mod-3 state machine or 32-bit frequency mod 3 |
+| **32-slot counting sign bug in Python** | Positive `2^32 - 3` instead of `-3` | Rebuilding bit 31 sets `2^31` positively in Python | After rebuilding 32 bits, apply `if res >= 1 << 31: res -= 1 << 32` |
+
+**What breaks first in interviews:** Writing `if n & 1 == 0:` (which Python parses as `n & (1 == 0)` $\to$ `n & False` $\to$ `0`!) or forgetting `0xFFFFFFFF` masking in `Sum of Two Integers` when the judge tests negative inputs like `a = -1, b = 1`.
+
+## 6. Interview Angles
+
+### Q1 [Easy]: Explain intuitively why `n & (n - 1)` clears the lowest set bit while `n & -n` isolates it, and name one edge case where naive `n & (n - 1) == 0` breaks.
+- **Answer:** Subtracting `1` from `n` borrows from the rightmost `1`-bit—turning that bit into `0` and all trailing `0` bits after it into `1`s, while leaving higher bits untouched. AND-ing `n` with `n - 1` cancels the rightmost `1` and everything below it, clearing strictly the lowest set bit. By contrast, `-n = ~n + 1` flips all bits and adds `1`, which ripples a carry across all trailing `1`s in `~n` until hitting the original rightmost `1`—making that single bit match `n` while every higher bit remains inverted, so `n & -n` isolates the lowest set bit alone. Testing `n & (n - 1) == 0` for powers of two breaks at `n = 0` (`0 & -1 == 0`) unless guarded by `n > 0`.
+- **Cross-questions to expect:**
+  - *How does `Counting Bits` avoid $O(N \log N)$ per-number popcount?* -> Either `dp[i] = dp[i >> 1] + (i & 1)` (strip LSB) or `dp[i] = dp[i & (i - 1)] + 1` (strip lowest set bit), both strictly $O(N)$.
+- **Trap:** Claiming `bin(n).count('1')` works on negative integers—`bin(-5)` is `'-0b101'`, which only counts two `'1'`s instead of 32-bit two's complement bits (`30`).
+
+### Q2 [Medium]: Why does `Sum of Two Integers` without `+` hang in Python on negative numbers when the identical `while b:` loop passes in Java/C++?
+- **Answer:** In 32-bit two's complement (Java/C++), adding `-1 + 1` produces a carry out of bit 31 that wraps off the fixed 32-bit register to `0`, terminating the loop. Because Python integers have infinite arbitrary precision, `-1` has infinitely many leading `1` bits; adding `1` pushes a carry bit upward at bit 32, 33, 34 forever without ever reaching zero. Masking `a`, `b`, and `carry` with `0xFFFFFFFF` emulates a 32-bit register, and checking `if a > 0x7FFFFFFF: return ~(a ^ 0xFFFFFFFF)` recovers Python's negative sign via two's complement inversion.
+- **Cross-questions to expect:**
+  - *How does `Single Number III` recover *two* unique elements in $O(N)$ time and $O(1)$ space?* -> XORing the array gives `xor_all = a ^ b`; since `a != b`, `xor_all` has at least one set bit. Taking `lowbit = xor_all & -xor_all` splits all numbers into two buckets (`num & lowbit != 0` vs `0`); duplicates fall into the same bucket and cancel, while `a` and `b` fall into opposite buckets, leaving `a` in bucket 1 and `xor_all ^ a` as `b`.
+- **Trap:** Using `abs(n)` or shifting negative `n >> 1` until `n == 0` in Python—`n >> 1` converges to `-1`, creating an infinite loop.
+
+### Q3 [Hard]: In `Maximum XOR of Two Numbers` (`LC 421`) and Bitmask DP (`N <= 20`), compare the Bit Trie vs. Prefix-Set Greedy, and prove why iterating submasks with `sub = (sub - 1) & mask` takes $O(3^N)$ total time.
+- **Answer:** For *Maximum XOR*, building a 32-level binary Trie (`0/1` edges from MSB `31` down to `0`) lets each query pick the opposite bit whenever that branch exists in $O(32 N)$ worst-case time; alternatively, testing candidate answer bits MSB-to-LSB using a hash set of `num >> k` prefixes achieves the same $O(32 N)$ asymptotic with tiny code (`target = best | (1 << k)`; check if `p ^ target in prefixes`). For Bitmask DP submask loops, a mask with $k$ set bits has exactly $2^k$ submasks, and `sub = (sub - 1) & mask` visits each one in $O(1)$ without touching unset bits. Summing across all $\binom{n}{k}$ masks of size $k$ gives $\sum_{k=0}^{n} \binom{n}{k} 2^k = (1 + 2)^n = 3^n$ total operations—handling $N \le 15$ easily under interview limits where $4^N$ TLEs.
+- **Cross-questions to expect:**
+  - *Explain the state transitions of `ones = (ones ^ x) & ~twos; twos = (twos ^ x) & ~ones` in `Single Number II`.* -> Each bit cycles cleanly across three states `(twos, ones)`: `00 -> 01 -> 10 -> 00` whenever an incoming `1` bit arrives; `ones` updates first using old `twos`, then `twos` updates using the *new* `ones` so state `10` never flips back into `01` on the same number.
+- **Trap:** Updating `twos` before `ones` or forgetting `~twos`—breaking the 3-state cycle invariant.
+
+### Quick Problem Trigger Table
+
+| Problem | Diff | Tier | Click Moment & Core Logic |
+|---|---|---|---|
+| **Single Number (`LC 136`)** | Easy | `⚡ T1` | Pairwise duplicates cancel: XOR fold all values |
+| **Number of 1 Bits (`LC 191`)** | Easy | `⚡ T1` | `n &= n - 1` clears lowest set bit; mask negatives with `0xFFFFFFFF` |
+| **Counting Bits (`LC 338`)** | Easy | `⚡ T1` | `dp[i] = dp[i >> 1] + (i & 1)` in $O(N)$ |
+| **Missing Number (`LC 268`)** | Easy | `⚡ T1` | XOR indices `0..n` with array values (avoids sum overflow) |
+| **Power of Two / Four (`LC 231`/`342`)** | Easy | `⚡ T1` | `n > 0 and (n & (n - 1)) == 0`; Power of 4 adds `& 0xAAAAAAAA == 0` |
+| **Reverse Bits (`LC 190`)** | Easy | `🎯 T2` | 32-iteration `(res << 1) \| (n & 1)` and `n >>= 1` |
+| **Sum of Two Integers (`LC 371`)** | Med | `🎯 T2` | `a ^ b` + `(a & b) << 1` loop with `0xFFFFFFFF` mask |
+| **Single Number II / III (`LC 137`/`260`)** | Med | `🎯 T2` | `(ones, twos)` mod-3 states; LSB `xor_all & -xor_all` bucket split |
+| **Bitwise AND of Range (`LC 201`)** | Med | `🎯 T2` | Shift `left, right` right until equal (common binary prefix), shift back |
+| **Subsets / Bitmask DP (`LC 78`)** | Med | `⚡ T1` | `for mask in range(1 << n)` and `sub = (sub - 1) & mask` |
+| **Maximum XOR of Two Numbers (`LC 421`)** | Hard | `⚡ T1` | MSB-to-LSB greedy prefix set or Binary Bit Trie ($O(32 N)$) |
+
+## 7. Takeaways & Connections
+
+- **Two workhorse identities:** `n & (n - 1)` clears the lowest set bit (Kernighan popcount & power-of-two test); `n & -n` isolates the lowest set bit (Fenwick Trees & `Single Number III` partitioning).
+- **Python 32-bit hygiene:** Always mask with `& 0xFFFFFFFF` when simulating 32-bit unsigned/signed shifts or carry loops, and always parenthesize `(n & 1) == 0` and `(1 << k) - 1`.
+- **Submask speedup:** Enumerating all submasks of all masks takes $O(3^N)$ via `sub = (sub - 1) & mask` instead of $O(4^N)$.
+- **Next & Practice:** [14-math-and-number-theory.md](14-math-and-number-theory.md) · [15-range-queries.md](15-range-queries.md) · [08-dynamic-programming.md](08-dynamic-programming.md) · [06-backtracking.md](06-backtracking.md) · [Bit Manipulation Practice](../04-practice/algorithms/13-bit-manipulation.md) · [Bits & Range Queries Lab (`06_strings_bits_range_queries.py`)](../labs/06_strings_bits_range_queries.py) · [Python Bit Manipulation Templates](../solutions/Coding%20patterns/Bit_Manipulation/readme.md)

@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Solid Principles"
+tags: ["06-lld", "system-design", "solid-principles"]
+status: "unread"
+---
+
+# Interface Segregation Principle (ISP)
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** ISP is SRP for interfaces. Instead of one massive `MultiFunctionPrinter` interface, create `Printer`, `Scanner`, and `Fax` interfaces. Classes can implement multiple interfaces if they support multiple roles.
 
----
-module: 06-lld
-topic: Solid Principles
-status: unread
-tags: [06-lld, system-design, solid-principles]
----
-# Interface Segregation Principle (ISP)
 
 **Question**: You create a `Worker` interface with `work()`, `eat()`, and `sleep()`. A `Robot` class implements `Worker`. What does `robot.eat()` do?
 

@@ -1,288 +1,252 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design GitHub — code repository hosting with Git operations, pull request workflows, code search, and CI/CD pipeline triggering at millions-of-repos scale.
->
-> **Key design decisions:**
-> - Repository storage: Git objects (blobs, trees, commits, tags) stored in object store; repositories as bare Git repos on distributed storage (Gitaly at GitLab, network of NFS at GitHub)
-> - Repository routing: consistent hashing routes repository operations to specific storage nodes; replica set per shard for HA
-> - Clone/fetch: large repos offloaded to CDN (pack-objects for smart HTTP); popular repos cached at CDN edge; partial clone for monorepos
-> - Pull request model: PR = branch + metadata; diff computed on PR creation and cached; code review inline comments stored as GitHub Suggestions objects
-> - Code search: Elasticsearch full-text index of repository content; incremental indexing on push; indexed by repo, path, language, content
-> - Webhooks: push event → fan-out to registered webhooks; at-least-once via retry queue; CI/CD systems (GitHub Actions) triggered via webhook
-> - CI/CD: GitHub Actions = YAML workflow definition + runner infrastructure; job queue in PostgreSQL; runners pull jobs; artifact storage in S3
->
-> **Key takeaway:** Repository storage routing is the core scalability challenge — consistent hashing with replica sets per shard ensures both load distribution and HA; Git's content-addressable storage (SHA1 objects) naturally enables deduplication.
+---
+module: "System Design / HLD Problems"
+topic: "Design GitHub (Code Repository Hosting)"
+subtopic: "Git object storage, fork networks, trigram code search, PR merge atomicity, webhook and CI fan-out"
+prerequisites: ["../01-easy/web-crawler.md", "dropbox-sync.md"]
+difficulty: "advanced"
+tags: ["hld", "github", "git", "code-search", "trigram", "pull-requests", "webhooks", "ci-cd"]
+status: "unread"
+---
 
----
-module: 05-hld-problems
-topic: Hard
-status: unread
-tags: [05-hld-problems, system-design, hard, github, git, code-hosting, pull-requests, ci-cd]
----
 # Design GitHub (Code Repository Hosting)
 
-> **Difficulty**: Hard | **Asked at**: Microsoft, GitLab, Atlassian, Amazon
+Asked at Microsoft, GitLab, Atlassian, and Amazon. The problem looks like "file storage plus a web UI", but Git's content-addressed object model, fork sharing, regex code search, and push-triggered fan-out each need a specific answer.
 
----
-
-## Problem Statement
-
-Design a code repository hosting platform like GitHub. Developers store Git repositories in the cloud, collaborate via pull requests, run code search, and trigger CI/CD pipelines. The system must handle millions of repositories, large binary files, and high-concurrency cloning during popular repository releases.
-
----
-
-## Functional Requirements
-
-1. **Repository hosting**: Create, clone, push, and pull Git repositories
-2. **Pull requests**: Create PRs, review code (comments, suggestions), merge
-3. **Code search**: Full-text search across all files in all repositories
-4. **Issues and discussions**: Bug tracker and conversation threads
-5. **Releases and tags**: Tag commits, create release archives (zip/tarball)
-6. **CI/CD**: Trigger webhooks on push/PR; integrate with Actions
-
----
-
-## Non-Functional Requirements
-
-- **Scale**: 100M repositories, 50M active developers, 10M git operations/day
-- **Latency**: `git clone` of a 100 MB repo < 10s; `git push` < 5s; code search < 1s
-- **Availability**: 99.99% — a git push must always succeed
-- **Storage**: 100M repos × 500 MB avg = 50 PB; with pack files and dedup: ~15 PB
-- **Concurrency**: 1,000 concurrent clones of `torvalds/linux` during Linus's release
-
----
-
-## Core Entities
-
-| Entity | Key Fields |
-|--------|-----------|
-| `Repository` | repo_id, owner_id, name, is_private, default_branch, disk_path, size_bytes |
-| `Commit` | sha (40-char hex), repo_id, tree_sha, parent_shas[], author, message, timestamp |
-| `Branch` | repo_id, name, head_commit_sha, is_protected |
-| `PullRequest` | pr_id, repo_id, title, author_id, head_branch, base_branch, status, created_at |
-| `PRReview` | review_id, pr_id, reviewer_id, body, state (approved/changes_requested) |
-
----
-
-## API Design
-
-**Git protocol** (SSH/HTTPS Smart HTTP):
+```mermaid
+flowchart LR
+    DEV["Developer"] -->|"git push / clone (SSH, HTTPS)"| FE["Git Frontend (auth + routing)"]
+    FE -->|"consistent hash on repo_id"| RS["Repository Server (bare repo)"]
+    RS -->|"hot objects"| NFS["Local SSD / NFS"]
+    RS -->|"cold packfiles"| S3["Object Store"]
+    RS -->|"post-receive hook"| K["Kafka (push-events)"]
+    K --> WH["Webhook Delivery"]
+    K --> IDX["Search Indexer"]
+    K --> CI["CI Job Queue"]
+    IDX --> ES["Trigram / Search Index"]
+    RS --> PG["PostgreSQL (repos, PRs, issues)"]
 ```
+
+## 1. The Problem & Intuition
+
+Developers store Git repositories in the cloud, collaborate through pull requests, search code, and trigger CI/CD. The functional scope is: create, clone, push, and pull repositories; open, review, and merge pull requests; full-text and regex code search; issues; releases and tags (zip/tarball archives); and webhooks that connect pushes to CI.
+
+The scale targets used throughout this lesson are 100M repositories, 50M active developers, 1B git operations/day, and 10M CI pipeline runs/day. Latency goals are `git clone` of a 100 MB repo under 10 s, `git push` under 5 s, and code search under 1 s. Availability is 99.99% for pushes. One hot spot dominates the tail: 1,000 concurrent clones of a famous repo (the Linux kernel at release time).
+
+Three naive designs fail quickly:
+
+1. **Copy repositories on fork.** Forking the kernel would copy gigabytes and make forks slow and expensive. Millions of forks would multiply storage.
+2. **Index source as words in a standard inverted index.** Developers search for `def connect`, `->`, `x.y[i]`, or a regex. A word tokenizer drops punctuation and cannot answer substring or regex queries.
+3. **Call webhook URLs synchronously inside the push.** Customer endpoints are slow or down. A push that waits on them becomes unreliable.
+
+The mental model is that Git is already a content-addressed key-value store (every blob, tree, and commit is keyed by the hash of its content). The system exploits that property. It does not rebuild it.
+
+## 2. First-Principles Mechanics
+
+### Core entities
+
+| Entity | Key fields |
+|---|---|
+| `Repository` | repo_id, owner_id, name, is_private, default_branch, storage_node, size_bytes, network_id |
+| `Ref` (branch/tag) | repo_id, name, head_sha, is_protected |
+| `PullRequest` | pr_id, repo_id, title, author_id, head_branch, base_branch, status, merge_started_at |
+| `PRReview` | review_id, pr_id, reviewer_id, body, state (approved or changes_requested) |
+
+Commits, trees, and blobs are not DB rows. They live as Git objects in packfiles. The DB holds only metadata: about 100B commits at 1,000 commits per repo would be unmanageable as rows, and Git already stores them well.
+
+### Storage, routing, and forks
+
+Git content-addresses every object by the hash of its content, so identical files across repositories share one blob. Objects are grouped into zlib-compressed packfiles in which each object may be stored as a delta against a similar one, so a 500 MB working history can fit in a pack of roughly 50 MB.
+
+Repositories are routed to storage nodes by consistent hashing on `repo_id`, with a small replica set per shard for HA. Hot repos stay on fast local storage (SSD or NFS) for direct filesystem reads. Cold repos live as packfiles in the object store and are warmed on the first clone. Very large monorepos get dedicated high-capacity servers.
+
+A fork is not a copy. The fork shares a **fork network** (one object pool) with its parent and gets its own ref namespace. A push to the fork writes only the genuinely new objects, which is why forking is near-instant regardless of repo size. The cost is a hazard that content-addressing creates. Shared objects cannot be deleted naively. A commit made in a private repo and pushed to a fork becomes reachable across the network, so garbage collection and access checks must reason over the whole fork network, not one repo.
+
+### Code search: trigram candidate filtering
+
+A word-based inverted index fails on code. The solution is a trigram index, which maps every 3-character substring to the files (and positions) containing it. A query such as `/def\s+connect/` is decomposed into required trigrams (`def`, `con`, `onn`, `nne`, `nec`, `ect`), the posting lists are intersected, and the exact regex runs only on the surviving candidate files. The trigram index is a cheap candidate filter. The regex verification is the real matcher. Trigram indexes are large and costly to rebuild, so indexing is incremental: a push event on Kafka makes an indexer upsert only changed files.
+
+### Merge atomicity and branch protection
+
+Two people clicking "Merge" is a metadata race, solved by a compare-and-set on the PR row (`UPDATE ... WHERE status='open'`, zero rows means you lost). Branch protection (required status checks, required reviews, signed commits, no force-push) must be enforced in the server-side `git-receive-pack` hook, not just in the UI. The UI is advisory, and `git push --force` goes straight to the Git endpoint. Merge strategies are merge commit (`--no-ff`, preserves history), squash (one commit, linear), and rebase (replay on base, linear, no merge commit).
+
+### Webhooks and CI fan-out
+
+A push commits to the repo, then a post-receive hook publishes a `push-events` record to Kafka. Independent consumers (webhook delivery with retry and exponential backoff, search indexer, PR status updater, CI scheduler) react at their own pace. The push never waits on them, and a slow consumer cannot lose or block work. Delivery is at-least-once, so receivers must be idempotent (see [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md)).
+
+| Concern | Naive | Chosen design | Why |
+|---|---|---|---|
+| Fork | Copy objects | Shared object pool per fork network | Instant fork, dedup |
+| Cold storage | All on NFS | Hot on SSD/NFS, cold packs in object store | Tier by clone frequency |
+| Code search | Word index | Trigram index + regex verify | Substring/regex support |
+| Merge race | App lock | CAS on PR row | Exactly one merger wins |
+| Protection | UI check | `git-receive-pack` hook | Force-push cannot bypass |
+| Webhooks | Sync HTTP in push | Kafka + retrying delivery service | Isolate slow endpoints |
+| CI clone | Full clone | Shallow clone (depth=1) | ~10x less bandwidth |
+
+## 3. Worked Numerical / Trace Example
+
+Inputs: 100M repos, 50M DAU, 1B git ops/day, 10M CI runs/day.
+
+**Git operation throughput**
+
+- 1B / 86,400 s = about 11,574 ops/s average.
+- Mix of 60% reads, 30% pushes, 10% API: pushes = 11,574 x 0.30 = about 3,472/s.
+- At 1.5 webhooks per push: 3,472 x 1.5 = about 5,208 webhook events/s.
+
+**Repository storage**
+
+- 100M repos x 50 MB average (packed) = 5 PB raw. With 3x replication, about 15 PB physical.
+- About 10K very large repos (monorepos) x 50 GB = 500 TB, so a tiny fraction of repos holds about 10% of the bytes.
+
+**Clone bandwidth**
+
+- 10% of 50M DAU clone daily = 5M clones x 50 MB = 250 TB/day.
+- 250 TB / 86,400 s = about 2.9 GB/s sustained, which must be absorbed by edge/CDN caching plus pack reuse.
+- Pack generation (`git pack-objects`) is CPU-bound, roughly 200 ms of CPU for a 50 MB pack, so popular repos need cached packs rather than recomputation per clone.
+
+**CI fleet**
+
+- 10M / 86,400 = about 115 pipeline starts/s.
+- At 5 minutes (300 s) each: 115 x 300 = about 34,700 concurrent jobs (Little's law).
+- At 4 vCPUs per job: about 139,000 vCPUs.
+- Full clones at 50 MB: 115 x 50 MB = 5.75 GB/s. Shallow clones at about 5 MB: 115 x 5 MB = 575 MB/s, a 10x saving.
+
+**Metadata DB**
+
+- 100M repos x 5 open PRs = 500M PR rows x 2 KB = about 1 TB, easily sharded by `repo_id`.
+
+**Code search sizing**
+
+- About 50 TB of source compresses to roughly 10 TB of index. At 20 GB per node that is about 500 nodes, queried in parallel.
+
+**Trace: two merges race.** Both requests run the CAS update. Request A sets `status='merging'` and gets one row back. Request B matches zero rows and returns 409. A performs the Git merge, updates the base ref (rejected by the hook if protection rules fail), and sets `status='merged'`. A post-merge event then fans out to deploy, notify, issue-close ("Fixes #456"), and reindex consumers.
+
+**Design consequences.** Object storage keyed by `repo_id + sha` maps Git's content-addressed model onto key-value semantics and avoids a POSIX filesystem at 5 PB. At about 3,500 pushes/s, parallel PUTs across prefixes are sufficient. Webhook calls must be async because 5,208 events/s to unreliable endpoints cannot sit on the push path.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```text
 git clone https://github.com/owner/repo.git
-  → HTTPS smart HTTP protocol:
-    GET /owner/repo.git/info/refs?service=git-upload-pack
-    POST /owner/repo.git/git-upload-pack (negotiation + pack data)
+  GET  /owner/repo.git/info/refs?service=git-upload-pack
+  POST /owner/repo.git/git-upload-pack      (negotiation + pack data)
 
 git push origin main
-  → POST /owner/repo.git/git-receive-pack (refs + pack data)
+  POST /owner/repo.git/git-receive-pack     (refs + pack data)
 ```
 
-**REST API**:
 ```http
 POST /api/v1/repos
-Body: { "name": "my-project", "private": true }
+{ "name": "my-project", "private": true }
 
 POST /api/v1/repos/{owner}/{repo}/pulls
-Body: { "title": "Add feature X", "head": "feature-x", "base": "main" }
+{ "title": "Add feature X", "head": "feature-x", "base": "main" }
 
 GET /api/v1/repos/{owner}/{repo}/contents/{path}?ref=main
-Response 200: { "type": "file", "content": "<base64>", "sha": "..." }
+-> 200 { "type": "file", "content": "<base64>", "sha": "..." }
 
 GET /api/v1/search/code?q=def+connect&repo=owner/repo&language=python
-Response 200: { "items": [{ "path": "db/connection.py", "line": 42, "text": "..." }] }
+-> 200 { "items": [{ "path": "db/connection.py", "line": 42, "text": "..." }] }
 ```
 
----
-
-## High-Level Design
-
-```
-Developer
-  │ git push / git clone (SSH or HTTPS)
-  ▼
-Git Frontend (nginx + git-http-backend or SSH server)
-  │ Auth → Route to correct repository server
-  ▼
-Repository Server
-  │ Git data: stored on local NFS or distributed object store
-  │ git-upload-pack (clone/fetch): read from bare repo
-  │ git-receive-pack (push): write to bare repo → run hooks
-  │
-  ├── Post-receive hook:
-  │     publish event to Kafka (push-events)
-  │     → trigger CI/CD webhooks
-  │     → update search index
-  │     → update PR status
-  │
-  └── Repository metadata: PostgreSQL
-
-Storage:
-  Git object store: S3 (pack files, loose objects)
-  NFS: local fast cache for hot repos
-  PostgreSQL: repositories, commits index, PRs, issues
-  Elasticsearch: code search index
-```
-
----
-
-## Deep Dive 1: Git Storage at Scale
-
-**Problem**: 100M repositories × 500 MB = 50 PB of Git data. Git stores data as objects (blobs for file content, trees for directory structure, commits). How do you store this efficiently at scale?
-
-**Git's native deduplication**: Git content-addresses all objects by SHA-1 of their content. If two repositories have the same file, they share the same blob object. Popular open-source code (Linux headers, standard libraries) appears in millions of forks → stored once.
-
-**Pack files**: Git groups objects into pack files (`.pack`), compressed with zlib. A pack file contains delta-compressed objects — each object is stored as a delta against a similar object. A 500 MB repo may fit in a 50 MB pack file.
-
-**Storage backend**:
-- Actively cloned repos (hot): stored on NFS on the repository server. Direct filesystem access for fast read.
-- Inactive repos (cold): stored as pack files in S3. On first clone after cold tier, warm to NFS.
-- Very large repos (monorepos, Linux kernel): stored on dedicated high-capacity servers with SSD.
-
-**Forking**: When a repo is forked, GitHub does not copy the objects. The fork shares a "storage network" with the parent — both repos point to the same object store. `git push` to the fork writes only the new objects; shared objects are never duplicated. This is why GitHub forks are nearly instant regardless of repo size.
-
-> 🎯 **Staff signal:** The insight is that Git is *already* content-addressed (every blob/tree/commit keyed by SHA-1 of its content), so you don't build dedup — you *inherit* it, and the design work is exploiting it. A fork isn't a copy; it's a new ref namespace pointing into the *shared* object pool of the fork network, which is why forking the Linux kernel is instant regardless of size and a push writes only the genuinely-new objects. Naming "forks share an object store, not copy it" is the tell. The E6 depth is the sharp edges content-addressing creates: (1) **shared objects can't be naively deleted** — a private repo's commit made public in a fork means the object is reachable across the network, so GC and access-control must reason over the whole fork network, not one repo; and (2) delta-compressed pack files trade CPU (repacking, delta resolution on clone) for storage, so hot repos stay unpacked on fast storage while cold repos live as packs in S3 — a tiering decision driven by clone frequency. E5 says "Git dedupes by hash"; E6 turns that into instant forks and names the cross-repo GC/visibility hazard it introduces.
-
----
-
-## Deep Dive 2: Code Search
-
-**Problem**: GitHub Code Search must find every file containing `def connect` across 100M repositories (~500B files, ~50 TB of source code). Return results in < 1 second.
-
-**Elasticsearch for code search**:
-- Index: one document per file, with fields: `repo_id, path, language, content`
-- Analyzer: code-specific tokenizer (splits on non-alphanumeric, preserves identifiers like `camelCase`, `snake_case`)
-- Search query: `{ "match": { "content": "def connect" } }` filtered by `repo_id` or `language`
-
-**Incremental indexing**: On every push, only re-index changed files. Kafka push-events → indexer consumer → Elasticsearch upsert.
-
-**Index size**: 50 TB of source code, compressed with Elasticsearch: ~10 TB. Sharded across 500 ES nodes (20 GB per node), searchable across all shards in parallel.
-
-**Trigram index** (GitHub's actual approach for regex search):
-- For regex-capable search (`/def\s+connect.*/`), Elasticsearch's inverted index is insufficient
-- Precompute all trigrams (3-char substrings) of all files
-- Store: trigram → list of (file_id, position)
-- Query `/def\s+connect/`: extract trigrams `def`, `ef `, `f c`, `con`, `onn`, `nne`, `nec`, `ect` → intersect file lists → verify regex on candidate files
-- Result: regex search on 50 TB code in < 2 seconds
-
-> 🎯 **Staff signal:** The senior realization is that **code search is not text search**, and naming *why the standard inverted index fails* is the tell. A word-based analyzer tokenizes on whitespace and drops punctuation — useless for code, where developers search for `def connect`, `->`, `x.y[i]`, or a regex, none of which are "words." The answer is a **trigram index**: every 3-character substring maps to the files containing it, so any query (including regex) decomposes into its trigrams, you intersect the (much smaller) candidate file lists, then run the exact regex only on those survivors. That's how you get regex over 50 TB in seconds — the trigram index is a *candidate filter*, not the final matcher, and stating that two-stage structure (cheap index narrows, expensive verify confirms) is the E6 line. The tradeoff: trigram indexes are large (every 3-gram of every file) and costly to update, which is why indexing is incremental per-push via Kafka, not a rebuild. E5 says "use Elasticsearch"; E6 explains that code needs substring/regex, hence trigrams as a candidate-generation layer.
-
----
-
-## Deep Dive 3: Pull Request Merge and Branch Protection
-
-**Problem**: A PR has passed review and CI. Two developers simultaneously click "Merge" — only one merge should succeed.
-
-**Merge atomicity** (PostgreSQL):
 ```sql
+CREATE TABLE pull_requests (
+  pr_id            BIGINT PRIMARY KEY,
+  repo_id          BIGINT NOT NULL,
+  author_id        BIGINT NOT NULL,
+  head_branch      TEXT NOT NULL,
+  base_branch      TEXT NOT NULL,
+  status           TEXT NOT NULL CHECK (status IN ('open','merging','merged','closed')),
+  merge_started_at TIMESTAMPTZ,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_pr_repo_status ON pull_requests (repo_id, status);
+
+-- Atomic merge claim: zero rows returned means another request won.
 UPDATE pull_requests
-SET status = 'merging',
-    merge_started_at = now()
-WHERE pr_id = :pr_id
-  AND status = 'open'  -- optimistic lock
+SET status = 'merging', merge_started_at = now()
+WHERE pr_id = :pr_id AND status = 'open'
 RETURNING pr_id;
--- 0 rows: another request already started the merge
 ```
 
-**Merge types**:
-- **Merge commit**: Preserves branch history; creates a merge commit. `git merge --no-ff`
-- **Squash and merge**: Squashes all PR commits into one. Clean linear history.
-- **Rebase and merge**: Replays PR commits on top of base branch. Linear history, no merge commit.
+A sketch of the trigram candidate filter:
 
-**Branch protection rules** (enforced server-side in git-receive-pack hook):
-- Require status checks (CI must pass)
-- Require PR reviews (minimum N approved reviews)
-- Require signed commits
-- Prevent force push (reject non-fast-forward pushes to protected branches)
+```python
+import re
+from collections import defaultdict
 
-**Post-merge actions** (Kafka push-event → downstream services):
-- Deploy: trigger deployment pipeline
-- Notification: notify PR author + reviewers of merge
-- Issue close: if PR body contains "Fixes #456", close issue 456
-- Code search: reindex changed files
+def trigrams(text):
+    return {text[i:i + 3] for i in range(len(text) - 2)}
 
-> 🎯 **Staff signal:** The tell here is recognizing that "merge" hides *two different concurrency problems* and solving each at the right layer. First, the double-click race — two mergers, one merge — is a metadata compare-and-set (`UPDATE ... WHERE status='open' RETURNING`, 0 rows loses), the same optimistic-lock pattern used elsewhere, and it must own the transition so exactly one merge proceeds. Second, and more senior: **branch protection must be enforced in the `git-receive-pack` hook server-side, not in the UI**, because the UI is advisory — a developer can `git push --force` straight to the protected branch and bypass every review/CI gate unless the receiving server itself rejects the non-fast-forward push. Naming that the enforcement point is the receive hook, not the web app, is the E5→E6 line (it's an authorization-at-the-real-boundary insight, mirroring the search-ACL point in the chat system). The last detail is that post-merge fan-out (deploy, notify, reindex, close issues) is decoupled via a push-event stream so a slow downstream can't block the merge or lose work — merge commits the truth, consumers react eventually. E5 says "lock the PR row"; E6 puts protection in the git hook and makes side effects event-driven.
+class TrigramIndex:
+    def __init__(self):
+        self.postings = defaultdict(set)
+        self.files = {}
 
----
+    def add(self, file_id, content):
+        self.files[file_id] = content
+        for t in trigrams(content):
+            self.postings[t].add(file_id)
 
-## Interviewer Questions by Level
+    def search(self, literal, pattern):
+        required = trigrams(literal)
+        candidates = None
+        for t in required:
+            ids = self.postings.get(t, set())
+            candidates = ids if candidates is None else candidates & ids
+            if not candidates:
+                return []
+        rx = re.compile(pattern)
+        return [f for f in (candidates or ()) if rx.search(self.files[f])]
 
-**Junior**:
-- What is a Git repository? What is the difference between `git clone` and `git pull`?
-- What is a pull request? What is the typical PR review flow?
-- What happens when two people push to the same branch at the same time?
+idx = TrigramIndex()
+idx.add(1, "def connect(host): pass")
+idx.add(2, "def disconnect(): pass")
+print(idx.search("def connect", r"def\s+connect"))
+```
 
-**Mid-level**:
-- How does GitHub store 100M repositories efficiently? What is Git's native deduplication?
-- How does fork work at the storage level? Why is forking a large repo nearly instant?
-- How do you prevent two people from merging the same PR simultaneously?
+## 5. Failure Modes, Tradeoffs & Reality
 
-**Senior**:
-- Design GitHub Code Search — how do you index 50 TB of source code for sub-second full-text and regex search?
-- How do you handle 1,000 concurrent clones of a hot repository (like the Linux kernel at release time)?
-- Design GitHub Actions — how do you trigger and orchestrate CI/CD pipelines on git push events?
-- How do you implement pull request code review with inline comments that survive rebases and force pushes?
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Hot repo clone storm | Repo server CPU saturated, clones time out | Every clone recomputes `pack-objects` | Cache packs, serve via CDN/edge, read replicas, partial/shallow clone |
+| Protected branch bypass | Force-push rewrites `main` | Protection enforced only in UI | Enforce in `git-receive-pack` hook |
+| Double merge | Two merges or corrupted PR state | No atomic claim | CAS on `status='open'`; reconcile stuck `merging` rows with a timeout |
+| Webhook storm / slow endpoint | Delayed or lost deliveries | Sync delivery in push path | Kafka, per-endpoint retry with backoff and circuit breaker, idempotent receivers |
+| Stale search results | New code not searchable | Indexer lag or crashed consumer | Incremental index from push events, lag alarms, periodic reconciliation |
+| Fork network GC leak | Private commit becomes reachable via fork | Shared object pool crosses visibility | Network-wide GC with reachability and ACL awareness |
+| Large-file bloat | Repos exceed limits, slow clones | Binaries in history | Git LFS pointers, size limits, partial clone |
+| Search index too large | Cost and rebuild times balloon | Trigram of every file | Skip binaries/vendored dirs, shard by repo, per-push incremental updates |
 
----
+**What breaks first in practice:** the hot-repo clone path and CI clone bandwidth. Pack generation is CPU-heavy and a single popular repo can saturate its shard. Pack caching, shallow clones for CI, and read replicas are the first mitigations. After that, search-index lag is the user-visible symptom.
 
-## Back-of-Envelope Estimation
+## 6. Interview Angles
 
-**Scale inputs (given in NFRs):**
-- 100M repos; 50M active users; 1B git operations/day; 10M CI pipeline runs/day
+**[Easy] What is the difference between `git clone` and `git pull`, and what happens when two people push to the same branch?**
+`clone` creates a full local copy. `pull` is `fetch` plus merge of new remote commits. A push is a ref update: the server accepts it only if it is a fast-forward of the current head, otherwise the second pusher is rejected and must fetch and rebase or merge.
+**Cross-questions to expect:** What is a bare repo? What does a ref actually store?
+**Trap:** Describing Git as storing diffs. It stores snapshots (trees) and compresses via delta packing as a storage optimization.
 
-**Git operation throughput:**
-- 1B git ops/day ÷ 86,400 sec = **~11,574 ops/sec** average
-- Mix: ~60% reads (clone, fetch, ls-remote), ~30% writes (push), ~10% API (REST/GraphQL)
-- Write (push) rate: 11,574 × 30% = **~3,472 pushes/sec**
-- Each push triggers webhooks + CI: 3,472 × 1.5 avg webhooks = **~5,208 webhook events/sec**
+**[Medium] How does GitHub store 100M repositories efficiently, and why is forking nearly instant?**
+Git objects are content-addressed, so duplicates share one object. Packfiles delta-compress. Forks join the parent's fork network, an object pool shared across repos, with a separate ref namespace, so a fork copies only refs and a push adds only new objects. Hot repos stay on fast storage, cold ones become packfiles in an object store.
+**Cross-questions to expect:** How do you garbage-collect safely in a shared pool? What if a private repo's object becomes reachable from a public fork?
+**Trap:** Saying a fork copies the repo. The hazard of shared pools (GC and visibility across the network) is the real depth.
 
-**Repository storage:**
-- 100M repos × average 50 MB per repo (git objects, packfiles) = **~5 PB** raw
-- With 3× replication: **~15 PB** physical across the distributed object store
-- Large repos (monorepos like chromium, android): up to 50 GB each; ~10K large repos × 50 GB = **500 TB** — top 0.01% of repos use 10% of storage
+**[Hard] Design code search over about 50 TB of source with sub-second substring and regex queries.**
+A trigram index maps 3-grams to posting lists of (file, position). A query decomposes into required trigrams, the postings are intersected, and the exact regex runs only on the candidates. Shard the index by repo (about 500 nodes at 20 GB each), scatter-gather in parallel, and update incrementally from Kafka push events. Apply ACL filtering at query time so private repos never leak.
+**Cross-questions to expect:** How do you handle very short or very common trigrams? How do you keep index lag low? What about a rename or force-push?
+**Trap:** Proposing a default Elasticsearch word analyzer. It cannot serve regex or punctuation queries.
 
-**Clone/fetch bandwidth:**
-- 50M DAU; 10% clone per day (5M clones); average clone 50 MB = **~250 TB/day** outbound for clones
-- 250 TB ÷ 86,400 sec = **~2.9 GB/sec** sustained clone bandwidth → served from CDN/edge
+**[Hard] Two reviewers click merge at once, and someone force-pushes to `main`. What guarantees hold, and where?**
+The merge race is solved with a CAS on the PR row so exactly one request proceeds. The force-push is blocked by the receive hook, because the web UI is not a security boundary. Post-merge effects are published as events, so consumers cannot block or lose the merge.
+**Cross-questions to expect:** What if the merger crashes while in `merging`? How do inline PR comments survive rebases and force-pushes?
+**Trap:** Enforcing protection only in the web app, or holding a distributed lock across the whole merge.
 
-**Git pack file generation:**
-- On `git clone`, server runs `git pack-objects` to compute a packfile: CPU-bound
-- Shallow clone (depth=1, for CI): fetch only the latest commit tree — reduces clone from 50 MB to ~5 MB average
-- Full clone CPU: 50 MB packfile generation takes ~200ms server CPU
-- 3,472 pushes/sec trigger GC/pack operations: async, queued, not on the critical path
+## 7. Takeaways & Connections
 
-**CI pipeline capacity:**
-- 10M CI runs/day ÷ 86,400 sec = **~115 pipeline starts/sec**
-- Each pipeline runs for ~5 minutes average
-- Concurrently running pipelines: 115/sec × 300 sec = **~34,500 concurrent CI jobs**
-- Each job needs ~4 vCPUs + 8 GB RAM (build + test): 34,500 × 4 vCPUs = **138,000 vCPUs** for CI fleet
-
-**Metadata DB (repo, commit, PR, issue):**
-- 100M repos × 1,000 commits avg = **100B commit objects** (stored as compressed git objects, not DB rows)
-- DB stores: repo metadata, PR records, issue records, user data — not git objects
-- PR records: 100M repos × 5 avg open PRs = **500M PR rows** × 2 KB each = **~1 TB** — shardable by repo_id
-
-**Architecture decisions driven by these numbers:**
-- **Git object store on distributed blob storage (S3-like), not POSIX filesystem**: 5 PB of git objects across 100M repos cannot fit on one filesystem. Git's content-addressed model (every object is SHA1/SHA256 of its content, stored as a blob) maps naturally to S3's key-value semantics. Repo ID + object SHA = S3 key. No directory structure needed. At 3,472 pushes/sec, S3's parallel PUT rate (~5,500 requests/sec per prefix) handles the load.
-- **Shallow clone by default for CI**: CI doesn't need full git history — only the current commit tree. Shallow clone (depth=1) reduces clone size from 50 MB to ~5 MB average — **10× bandwidth reduction**. At 115 CI pipeline starts/sec, full clones would consume 115 × 50 MB = 5.75 GB/sec of bandwidth. Shallow clones: 115 × 5 MB = 575 MB/sec — fits within a reasonable CDN budget.
-- **Webhook fan-out via Kafka, not synchronous HTTP**: At 5,208 webhook events/sec, synchronously calling each webhook URL (which can be slow, fail, or timeout) on the critical path of a push would make pushes unreliable. Kafka decouples: push completes, event is written to Kafka (<1ms), a webhook delivery service reads from Kafka and retries failed deliveries with exponential backoff. This also enables the event stream for CI triggers, notifications, and audit logs from a single Kafka topic.
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [Storage Fundamentals](../../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md)
-- [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md)
-- [Elasticsearch Internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md)
-- [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md)
-
-**Practice next**
-
-- [Dropbox Sync](../03-hard/dropbox-sync.md)
-- [Web Crawler](../01-easy/web-crawler.md)
-
-Code search reuses the crawler and index machinery.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+- Git's content addressing gives dedup and instant forks for free. The work is tiering storage and handling cross-fork GC and visibility.
+- Route by consistent hash on `repo_id`, replicate per shard, and cache packs for hot repos.
+- Code search needs trigrams as a candidate filter plus an exact verify pass, not a word index.
+- Enforce merge atomicity in metadata and branch protection in the receive hook. Fan out side effects through Kafka with idempotent consumers.
+- Reference lessons: [Storage Fundamentals](../../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Elasticsearch Internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md), [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).
+- Practice next: [Dropbox Sync](dropbox-sync.md) (content-addressed chunks, same dedup idea) and [Web Crawler](../01-easy/web-crawler.md).
+- Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

@@ -1,199 +1,244 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Everything you need to know about Databases for System Design. 
->
-> **Key topics:**
-> - **SQL vs NoSQL:** SQL is a strict Excel spreadsheet (perfect for banking). NoSQL is a flexible folder of documents (perfect for social media).
-> - **ACID vs BASE:** ACID ensures perfection (if a bank transfer fails halfway, it rolls back entirely). BASE accepts chaos for speed (it's okay if your Instagram like-count is a few seconds behind).
-> - **The CAP Theorem:** During a network outage, you must choose between staying online (Availability) or freezing the system to protect data accuracy (Consistency).
-> - **Indexes:** The database's table of contents. It makes reading 100x faster, but writing 2x slower.
-> - **Sharding & Replication:** Replication is copying your database so if one dies, another takes over. Sharding is cutting a massive database in half because it's too big to fit on one computer.
->
-> **Key takeaway:** Choosing the wrong database is the most expensive mistake you can make. Always choose based on what your app needs to do most: read fast, write fast, or never lose money.
-
 ---
-module: 01-foundations
-status: unread
-tags: [01-foundations, system-design, foundations]
----
-# Databases - System Design Guide
-
-> This guide explains the core concepts of databases, how to choose the right one, and how they scale, using simple analogies.
-
+module: "System Design / Foundations"
+topic: "Databases for System Design"
+subtopic: "SQL vs NoSQL, ACID/BASE, isolation levels, B+Tree vs LSM indexes, WAL, replication vs sharding, query-first NoSQL modeling"
+prerequisites: ["../01-system-design-basics/01-fundamentals.md", "../02-hardware-and-networking/01-storage-fundamentals.md"]
+difficulty: "beginner"
+tags: ["system-design", "databases", "sql", "nosql", "acid", "isolation-levels", "indexes", "lsm-tree", "replication", "sharding"]
+status: "unread"
 ---
 
-## 🤷‍♂️ Why Should I Care?
+# Databases for System Design
 
-Imagine you run a bank. User A has $100. User A tries to buy two $100 TVs at the exact same millisecond. 
-If your database isn't built correctly, the computer might check the balance for Purchase 1 (it's $100!), check the balance for Purchase 2 (it's $100!), approve both, and suddenly the user has a negative balance. 
+```mermaid
+flowchart LR
+    App["App Server"] -->|"writes"| P["Primary"]
+    App -->|"reads"| R1["Replica 1"]
+    App -->|"reads"| R2["Replica 2"]
+    P -->|"WAL shipping"| R1
+    P -->|"WAL shipping"| R2
+    P --> W["WAL (sequential)"]
+    P --> I["Index (B+Tree)"]
+    I --> T["Table pages"]
+```
 
-Databases aren't just "places to save text." They are complex pieces of software designed to prevent data corruption, handle millions of users saving data at the exact same time, and quickly search through petabytes of information without freezing. 
+## 1. The Problem & Intuition
 
-If you choose the wrong database architecture, your app will either be painfully slow, or worse, silently lose your users' data.
+User A has \$100 and tries to buy two \$100 TVs in the same millisecond. A naive store checks the balance for purchase 1 (it is \$100), checks it for purchase 2 (still \$100), approves both, and the balance goes to -\$100. Databases exist because "save text to a file" fails the moment two writers overlap, a machine loses power mid-write, or a billion rows must be searched in milliseconds. A database is software that prevents corruption under concurrency, survives crashes, and finds data without reading everything.
 
----
+Pick the wrong one and the app is either painfully slow or silently loses data, which makes the choice among the costliest early decisions. The choice follows what the app does most: read fast, write fast, or never lose money. The rest of this lesson builds the toolkit in the order a request meets it: the data model (SQL vs NoSQL), the guarantees (ACID vs BASE and isolation), the lookup structure (indexes), and the ways to scale (replication and sharding).
 
-## 🏗️ SQL vs NoSQL
+## 2. First-Principles Mechanics
 
-The biggest choice you will make is whether to use a Relational Database (SQL) or a Non-Relational Database (NoSQL).
+### SQL vs NoSQL
 
-### SQL (Relational Databases)
-> **💡 Analogy: A strict Excel Spreadsheet.**  
-> Before you can type anything, you must define the columns (ID, Name, Age). Every row MUST follow those rules. If you try to add a column for "Favorite Color" to one row, the database stops you. 
-> You can also link spreadsheets together. A user ID in the "Orders" sheet must exist in the "Users" sheet. 
+**SQL (relational)** databases (PostgreSQL, MySQL, Oracle) require a schema up front: typed columns, foreign keys, constraints. A user id in `orders` must exist in `users`. You normalize (store each fact once) and `JOIN` at read time. This buys integrity and flexible ad hoc queries; the cost is that joins and cross-row transactions are hard to spread across many machines, so SQL traditionally scales up first and out later.
 
-- **Pros:** Extremely strict rules (Data Integrity). Perfect for financial apps, e-commerce, and anything where data *must* be perfectly structured.
-- **Cons:** Hard to scale across multiple servers (Vertical scaling preferred).
-- **Examples:** PostgreSQL, MySQL, Oracle.
+**NoSQL** databases drop some of that structure to scale out and to model for specific access patterns:
 
-### NoSQL (Non-Relational Databases)
-> **💡 Analogy: A flexible filing cabinet.**  
-> You can just throw a manila folder into the cabinet. One folder might have a Name and Age. The next folder might have a Name, Favorite Color, and a list of 10 hobbies. The cabinet doesn't care.
+| Family | Model | Examples | Best for |
+|---|---|---|---|
+| Document | JSON-like documents | MongoDB, Couchbase | User profiles, catalogs |
+| Key-value | Key to opaque value | Redis, Memcached, DynamoDB | Cache, sessions, carts |
+| Wide-column | Rows with sparse, partitioned column families | Cassandra, HBase | Time series, IoT, logs, heavy writes |
+| Graph | Nodes and edges | Neo4j | Social graphs, recommendations, fraud |
 
-- **Pros:** Incredibly flexible. Because the data isn't strictly linked, it's very easy to split the cabinet across 100 different servers (Horizontal scaling). 
-- **Cons:** It's up to your application code to make sure the data makes sense. 
-- **Examples:** MongoDB, DynamoDB, Cassandra.
+The real reason to reach for NoSQL is rarely "flexibility"; it is **query-first modeling for horizontal scale**. In SQL you model entities and join at read time, and a cross-partition join is a scatter-gather. In NoSQL you denormalize and duplicate so each query touches one partition, designing the table around the query (DynamoDB single-table design, Cassandra's table-per-query). The partition key decides everything: it must spread load evenly and colocate data read together. A key like `country` for a US-heavy app creates a hot partition no hardware fixes. For selection guidance see [Database selection tree](../../07-interview-templates/02-cheat-sheets/03-database-selection-tree.md).
 
----
+### ACID and how it is enforced
 
-## ⚖️ ACID vs BASE (The Rule of Consistency)
+- **Atomicity**: all or nothing, like a vending machine that returns your coins if power dies mid-vend.
+- **Consistency**: declared invariants (foreign keys, unique, check constraints) hold after each transaction. This is not the CAP "C" (linearizability across nodes); conflating them is a red flag.
+- **Isolation**: concurrent transactions do not see each other's partial work, to a degree set by the isolation level.
+- **Durability**: committed data survives crashes.
 
-How does a database handle a power outage in the middle of a save?
+Atomicity and durability come from the **write-ahead log**: the change is appended to a sequential log and `fsync`'d before data pages are modified. On crash the database replays the log, redoing committed work and undoing incomplete work. Physical replication is just shipping that log (Postgres streaming replication). Durability costs an `fsync` (1-10 ms on spinning disks), so databases **group-commit**: batch many transactions' log flushes into one `fsync`. Some systems offer relaxed durability (flush every N ms) as a knob.
 
-### ACID (Used by SQL)
-ACID stands for **Atomicity, Consistency, Isolation, Durability**. 
-> **💡 Analogy:** A vending machine. You put money in, you press the button, the machine drops the snack. If the power cuts out right as the snack falls, the machine *cancels the entire transaction* and drops your coins back in the return slot. **It's all or nothing.**
-- **Use for:** Bank transfers, billing, inventory counts.
+**BASE** (Basically Available, Soft state, Eventually consistent) is the opposite trade: accept temporary divergence for availability and speed. A check deposited at an ATM shows "deposited" instantly but the balance updates by morning. Fine for feeds and view counts, wrong for ledgers. See [Consistency and conflicts](../05-advanced-distributed-theory/01-consistency-and-conflicts.md).
 
-### BASE (Used by NoSQL)
-BASE stands for **Basically Available, Soft state, Eventually consistent**.
-> **💡 Analogy:** Depositing a check at an ATM. The ATM says "Deposited!" instantly (Highly Available). But if you check your balance on your phone 2 seconds later, the money isn't there yet. The bank promises it will *eventually* show up by tomorrow morning (Eventually Consistent). 
-- **Use for:** Social media feeds, YouTube view counts, sensor data. (It's okay if a view count is delayed by 5 seconds).
-
----
-
-## 📚 Types of NoSQL Databases
-
-If you don't use SQL, there are 4 main flavors of NoSQL to choose from:
-
-1. **Document Databases (MongoDB, Couchbase)**
-   - *Analogy:* A folder of JSON documents. 
-   - *Best for:* User profiles, product catalogs.
-2. **Key-Value Stores (Redis, Memcached)**
-   - *Analogy:* A coat-check counter. You hand in a ticket number (Key), you instantly get your coat back (Value). Lightning fast.
-   - *Best for:* Caching, session storage, shopping carts.
-3. **Wide-Column Stores (Cassandra, HBase)**
-   - *Analogy:* A massive spreadsheet designed specifically for writing data incredibly fast, but reading it is a bit harder.
-   - *Best for:* Time-series data, IoT sensor readings, logging.
-4. **Graph Databases (Neo4j)**
-   - *Analogy:* A map of relationships. "User A knows User B who bought Product C."
-   - *Best for:* Social networks, recommendation engines, fraud detection.
-
----
-
-## 🔎 Indexes (How to search fast)
-
-**The Problem:** You have 1 billion users. You want to find the user with the username "JohnDoe". By default, the database has to read every single row one-by-one until it finds John. This takes 5 seconds (A Full Table Scan).
-
-**The Fix:** Create an Index on the "Username" column. 
-> **💡 Analogy:** The index at the back of a textbook. Instead of reading the whole book to find the word "Photosynthesis", you look at the index, it says "Page 42", and you jump straight there.
-
-**The Trade-off:** 
-Indexes make *Reading* lightning fast. But they make *Writing* slower. Why? Because every time you add a new user, the database has to update the table *and* update the index. 
-*Rule of thumb: Never index every column. Only index columns you frequently search by.*
-
----
-
-## ✂️ Scaling: Sharding vs Replication
-
-When your database gets too big for one computer, you have two tools:
-
-### 1. Replication (Copying)
-> **💡 Analogy:** Hiring 3 identical assistants. When the boss (Primary Database) gets a new memo, they copy it and hand it to the assistants (Replica Databases). If someone asks a question (a Read), the assistants can answer it. If someone needs to change a rule (a Write), they must talk to the boss.
-
-- **Why use it?** If the Primary database crashes, a Replica instantly promotes itself to the new Primary (Availability). It also lets you handle millions of "Reads" per second by asking the replicas.
-
-### 2. Sharding (Splitting)
-> **💡 Analogy:** A library is out of shelf space. So, you buy a second building. Building A holds books A-M. Building B holds books N-Z. 
-
-- **Why use it?** When your database is literally too big to fit on a 10 Terabyte hard drive, you *must* cut it in half. You put half the users on Server A, and half on Server B. 
-- **The Catch:** Sharding is a nightmare. If you want to find "All users who like pizza," you now have to ask both servers, combine the results, and sort them. Avoid sharding until it is your absolute last resort.
-
----
-
-## 🎤 Interview Questions to Practice
-
-1. **"What is the difference between SQL and NoSQL?"**
-   *Answer:* SQL is a strict, relational table structure that guarantees ACID consistency (perfect for finance). NoSQL is flexible, document-based, and scales horizontally much easier, but usually sacrifices strict consistency for availability (perfect for social media).
-2. **"What is the CAP Theorem?"**
-   *Answer:* In a distributed database, if the network cable is cut between your servers (Partition), you have to choose. Do you stay online and potentially serve outdated data (Availability), or do you shut down the database to protect data integrity (Consistency)? You can't have both.
-3. **"Why shouldn't I just create an index on every column?"**
-   *Answer:* Because every index takes up physical hard drive space, and more importantly, it slows down writes. Every time you insert a row, the database has to update every single index.
-
----
-
-# 🎯 SDE-3 Deep Dive
-
-The section above is enough to *choose* a database. This section is what separates a senior answer: knowing the mechanisms — isolation levels, index internals, how ACID is actually enforced — well enough to reason about a concrete anomaly under load.
-
-## Transaction isolation levels and the anomalies they prevent
-
-"ACID" is not one thing — the **I (Isolation)** has levels, and each level permits specific anomalies. This is the single most common place a senior candidate is tested.
+### Isolation levels and anomalies
 
 | Isolation level | Dirty read | Non-repeatable read | Phantom read | Cost |
 |---|---|---|---|---|
-| **Read Uncommitted** | ✅ possible | ✅ possible | ✅ possible | Cheapest |
-| **Read Committed** (PG default) | ❌ prevented | ✅ possible | ✅ possible | Low |
-| **Repeatable Read** (MySQL default) | ❌ | ❌ prevented | ✅ possible* | Medium |
-| **Serializable** | ❌ | ❌ | ❌ prevented | Highest |
+| Read Uncommitted | possible | possible | possible | Cheapest |
+| Read Committed (Postgres default) | prevented | possible | possible | Low |
+| Repeatable Read (MySQL default) | prevented | prevented | possible (standard); prevented in InnoDB via next-key locks | Medium |
+| Serializable | prevented | prevented | prevented | Highest |
 
-The anomalies:
-- **Dirty read** — you read another transaction's *uncommitted* write, which may roll back.
-- **Non-repeatable read** — you read a row twice in one transaction and get different values (someone committed an update between).
-- **Phantom read** — you run the same `WHERE` query twice and get a different *set of rows* (someone inserted a matching row).
-- **Write skew** — two transactions each read an overlapping set, make disjoint writes that are individually valid but jointly violate an invariant (e.g., two doctors both go off-call because each saw the other on-call). **Only Serializable prevents write skew** — this is the classic hard-mode question.
+- **Dirty read**: seeing another transaction's uncommitted write, which may roll back.
+- **Non-repeatable read**: the same row read twice yields different values.
+- **Phantom**: the same `WHERE` query returns a different set of rows.
+- **Lost update**: two read-modify-write cycles overwrite each other (the double-spend above at Read Committed).
+- **Write skew**: two transactions read overlapping data and write disjoint rows that jointly break an invariant (two doctors both go off-call, each having seen the other on call). Only Serializable (or explicit locks/constraints) prevents it.
 
-> *MySQL InnoDB's Repeatable Read prevents phantoms in practice via next-key (gap) locking, unlike the SQL standard's definition. Know this distinction; it's a favorite "gotcha."*
+Implementations: **2PL (pessimistic locking)** holds locks to commit and can deadlock; **MVCC** gives each transaction a snapshot by keeping row versions, so readers do not block writers. MVCC (Postgres, Oracle, InnoDB) pays in version bloat, cleaned by VACUUM or the undo log.
 
-**How isolation is implemented:**
-- **Pessimistic (2PL / two-phase locking):** acquire locks, hold to commit. Used by MySQL for Serializable. Blocks; risks deadlock.
-- **Optimistic (MVCC — Multi-Version Concurrency Control):** each write creates a new version tagged with a transaction ID; readers see a consistent snapshot without blocking writers. Used by PostgreSQL and Oracle. "Readers don't block writers, writers don't block readers." The cost is version bloat, cleaned up by **VACUUM** (Postgres) or the undo log (MySQL).
+### Indexes: B+Tree vs LSM-Tree
 
-## Index internals: B-Tree vs LSM-Tree
+Without an index, finding one username among 1 billion rows is a full table scan. An index is a sorted side structure (the textbook index), trading extra space and slower writes (every insert updates the table and every index) for fast reads. Index the columns you filter, join, and sort on; never every column.
 
-"Create an index" hides a fundamental storage-engine choice that dictates read/write performance.
-
-| | **B+Tree** (Postgres, MySQL/InnoDB) | **LSM-Tree** (Cassandra, RocksDB, LevelDB) |
+| | B+Tree (Postgres, InnoDB) | LSM-Tree (Cassandra, RocksDB) |
 |---|---|---|
-| Structure | Balanced tree, updated in place | In-memory memtable → flushed to immutable sorted files (SSTables) |
-| **Reads** | Fast, predictable (O(log n), ~3–4 seeks) | Slower — may check memtable + several SSTables (mitigated by **Bloom filters**) |
-| **Writes** | Slower — random in-place update, must find the page | **Fast** — sequential append to memtable, no seek |
-| Write amplification | Lower | Higher (compaction rewrites data), but **sequential** I/O |
-| Space | Fragmentation, some empty space per page | Compact; compaction reclaims space |
-| Best for | Read-heavy, range scans, OLTP | Write-heavy ingest (time-series, logs, event streams) |
+| Structure | Balanced tree updated in place | Memtable flushed to immutable sorted SSTables, merged by compaction |
+| Reads | Fast, predictable O(log n) | May check memtable plus several SSTables (Bloom filters help) |
+| Writes | Random in-place page updates | Sequential appends; very fast |
+| Write amplification | Lower | Higher (compaction rewrites), but sequential I/O |
+| Best for | Read-heavy OLTP, range scans | Write-heavy ingest: logs, time series, events |
 
-**The senior insight:** LSM turns random writes into sequential writes, which is why write-heavy stores (Cassandra) use it — sequential I/O is orders of magnitude faster on both SSD and HDD. The price is read amplification and **compaction** (background merging of SSTables), which competes for I/O and can cause latency spikes. B+Tree pays on every write to keep reads cheap. **Pick based on your read:write ratio.**
+LSM converts random writes into sequential ones, which is why write-heavy stores use it; the price is read amplification and compaction I/O that can spike latency. B+Tree pays on every write to keep reads cheap. Choose by read:write ratio. Internals continue in [Database internals](../../03-scaling/02-database-internals.md); probabilistic filters in [Bloom filter](../../02-building-blocks/02-performance/04-bloom-filter.md).
 
-## How ACID is actually enforced
+### Scaling: replication vs sharding
 
-- **Atomicity + Durability** come from the **Write-Ahead Log (WAL)**: the change is appended to a sequential log and `fsync`'d *before* the data pages are updated. On crash, the DB replays the WAL to redo committed transactions and rolls back incomplete ones. This is also what physical replication ships (Postgres streaming replication = shipping the WAL).
-- **Consistency** (the C in ACID — constraint consistency, *not* the CAP C) = enforcing declared invariants: foreign keys, unique constraints, check constraints. Your job is to declare them; the DB enforces them transactionally.
-- **Isolation** = the levels above.
+**Replication** copies the primary to replicas. Replicas serve reads (scaling read throughput) and one can be promoted if the primary dies (availability). Writes still go to one primary, and asynchronous replicas lag. **Sharding** splits data across machines when it no longer fits or the write rate exceeds one node. It buys capacity but costs cross-shard queries, transactions, and rebalancing, so exhaust indexing, caching, and replicas first. Details: [Replication](../../02-building-blocks/03-data-partitioning/02-replication.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Consistent hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Database scaling](../../03-scaling/03-database-scaling.md).
 
-**The `fsync` cost:** durability requires the WAL to hit stable storage, and `fsync` is ~1–10ms on spinning disks. This is why databases **group-commit** — batching many transactions' log flushes into one `fsync` — to amortize the cost. It's also why "durable" and "fast" are in tension, and why some systems offer relaxed durability (`fsync` every N ms) as a knob.
+## 3. Worked Numerical / Trace Example
 
-## NoSQL data modeling: query-first, not entity-first
+### A. B+Tree depth and lookup cost
 
-The real reason to reach for NoSQL is usually not "flexibility" — it's **access-pattern-driven modeling** for horizontal scale:
-- **In SQL you normalize** (one fact in one place) and `JOIN` at read time. Joins don't shard — a cross-partition join is a scatter-gather.
-- **In NoSQL you denormalize and duplicate** so each query hits **one partition**. You model the *table around the query*, not the entity. DynamoDB single-table design and Cassandra's "one table per query pattern" are this taken to its conclusion.
-- **Partition key choice is the whole ballgame:** it must spread load evenly (avoid hot partitions) *and* colocate data you read together. A bad partition key (e.g., `country` for a US-heavy app) creates a hot shard that no amount of hardware fixes.
+Assume 8 KB pages, 8-byte keys, 8-byte child pointers: about 16 bytes per entry, so fan-out is roughly `8,192 / 16 = 512`, call it 500.
 
-## Interview probes you should survive
+```text
+depth 1 : 500 keys
+depth 2 : 500^2 = 250,000
+depth 3 : 500^3 = 125,000,000
+depth 4 : 500^4 = 62,500,000,000   >= 1,000,000,000 rows
+```
 
-- *"Two transactions both read a balance, both subtract $100 — how do you prevent the double-spend?"* → `SELECT ... FOR UPDATE` (pessimistic lock) or an optimistic version check / conditional update. At Read Committed the naive read-modify-write is a lost-update bug.
-- *"You need Cassandra to serve a read-your-writes guarantee — how?"* → Tune consistency: `R + W > N` (e.g., N=3, W=QUORUM=2, R=QUORUM=2). Then any read overlaps any write on at least one replica.
-- *"Your write-heavy service is I/O-bound on a B-Tree index — what do you change?"* → An LSM-based store converts random writes to sequential ones; or batch writes, or partition to spread the write hot spot. Name the compaction cost.
-- *"What's the difference between the C in ACID and the C in CAP?"* → ACID-C is invariant/constraint preservation within a transaction. CAP-C is linearizability across nodes. Unrelated; conflating them is a red flag.
-- *"When does Repeatable Read still bite you?"* → Write skew — disjoint writes that jointly break an invariant. Needs Serializable (or an explicit lock/constraint).
+A billion-row index is 4 levels deep. The root and second level (about 501 pages, 4 MB) always sit in RAM, and level 3 (250,000 pages, 2 GB) often does too, so a lookup is about 1 disk read:
+
+```text
+HDD, nothing cached : 4 x 10 ms  = 40 ms
+HDD, top 3 cached   : 1 x 10 ms  = 10 ms
+NVMe, top 3 cached  : 1 x 100 us = 0.1 ms
+```
+
+Index size: `1e9 entries x ~20 B = 20 GB`, which can be cached.
+
+### B. Full scan vs index
+
+Rows of 100 bytes: `1e9 x 100 B = 100 GB`.
+
+```text
+Full scan on NVMe at 1 GB/s : 100 s
+Full scan on HDD at 150 MB/s: ~11 min
+Indexed lookup              : 0.1 - 10 ms
+```
+
+That is a factor of 10^4 to 10^6, which is why "slow query, add an index" is usually the first fix. (A scan of every row can only be hidden by caching a result, not made fast.)
+
+### C. Group commit
+
+Unbatched, each commit pays one `fsync` at 5 ms: `1 / 0.005 = 200 commits/s`. Batching 50 concurrent transactions per flush gives `50 / 0.005 = 10,000 commits/s` with the same disk, at the cost of a few ms of added commit latency.
+
+### D. Quorum arithmetic
+
+N = 3 replicas, W = 2, R = 2: `R + W = 4 > 3`, so every read quorum overlaps every write quorum in at least one replica, giving read-your-writes. With W = 1, R = 1 (`2 < 3`) reads can miss the latest write.
+
+### E. Double-spend trace at Read Committed
+
+```text
+T1: SELECT balance -> 100          T2: SELECT balance -> 100
+T1: UPDATE balance = 100 - 100     T2: UPDATE balance = 100 - 100   (overwrites with 0, one purchase lost)
+```
+
+With `SELECT ... FOR UPDATE`, T2 blocks until T1 commits, then reads 0 and fails the check.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Schema, index, and an indexed query:
+
+```sql
+CREATE TABLE users (
+    id        BIGSERIAL PRIMARY KEY,
+    username  TEXT NOT NULL,
+    balance   BIGINT NOT NULL CHECK (balance >= 0),
+    created   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX idx_users_username ON users (username);
+
+EXPLAIN ANALYZE SELECT * FROM users WHERE username = 'JohnDoe';
+-- expect "Index Scan using idx_users_username", not "Seq Scan"
+```
+
+Preventing the double spend, two ways:
+
+```sql
+-- Pessimistic: lock the row for the duration of the transaction
+BEGIN;
+SELECT balance FROM users WHERE id = 42 FOR UPDATE;
+UPDATE users SET balance = balance - 100 WHERE id = 42;
+COMMIT;
+
+-- Optimistic / conditional: one atomic statement, check rows affected
+UPDATE users SET balance = balance - 100
+WHERE id = 42 AND balance >= 100;
+```
+
+Cassandra tunable consistency (read-your-writes with N = 3):
+
+```sql
+CONSISTENCY QUORUM;
+INSERT INTO events (user_id, ts, payload) VALUES (42, toTimestamp(now()), 'x');
+SELECT * FROM events WHERE user_id = 42 LIMIT 10;
+```
+
+Query-first modeling: one table per query pattern, partition key `user_id`, clustering by `ts`:
+
+```sql
+CREATE TABLE events_by_user (
+    user_id bigint,
+    ts      timestamp,
+    payload text,
+    PRIMARY KEY ((user_id), ts)
+) WITH CLUSTERING ORDER BY (ts DESC);
+```
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Missing index | Query takes seconds to minutes, disk-read heavy | Full table scan | Index filter/join columns; check `EXPLAIN` |
+| Over-indexing | Slow inserts/updates, large disk use | Every write updates every index | Drop unused indexes; index only hot predicates |
+| Lost update / write skew | Negative balance, violated invariant | Read-modify-write at Read Committed or Repeatable Read | `FOR UPDATE`, conditional update, Serializable, constraints |
+| Replica lag | User does not see own write | Async replication | Read-your-writes from primary, sticky reads, `R + W > N` |
+| Hot partition | One shard saturated while others idle | Skewed partition key | Better key, salting, composite keys |
+| Compaction/VACUUM stalls | Periodic latency spikes | Background I/O competes with queries | Throttle, schedule, size I/O headroom |
+| Premature sharding | Cross-shard joins and operational pain | Sharded before exhausting indexes, cache, replicas | Scale vertically, cache, replicas first |
+
+**What breaks first in practice:** a missing or unusable index (a function on the column, or a type mismatch defeats it), then connection exhaustion and lock contention on a hot row, long before sharding is justified. Most "database is slow" incidents are one bad query.
+
+## 6. Interview Angles
+
+**[Easy] Why not index every column?**
+Each index consumes space and must be updated on every insert, update and delete, slowing writes. Index the columns you filter, join and sort by; verify with `EXPLAIN`.
+**Cross-questions to expect:** What is a composite index and column order? What is a covering index?
+**Trap:** Forgetting that indexes help only if the planner can use them (leading column, no function wrapping).
+
+**[Medium] Two transactions both read a balance and subtract \$100. How do you prevent the double spend?**
+Lock the row with `SELECT ... FOR UPDATE`, or use a single conditional update (`WHERE balance >= 100`) and check affected rows, or an optimistic version column. At Read Committed a plain read-modify-write is a lost-update bug.
+**Cross-questions to expect:** What if the two rows live on different shards? (saga or 2PC; see [Saga pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md) and [Two-phase commit](../../09-patterns/01-data-consistency/02-two-phase-commit.md).) Idempotency of retries?
+**Trap:** Believing Repeatable Read always fixes it; write skew still passes.
+
+**[Medium] B+Tree or LSM for a write-heavy event ingest?**
+LSM: sequential appends to a memtable and flushed SSTables avoid random I/O. Accept read amplification (mitigated by Bloom filters) and compaction spikes. B+Tree is better for read-heavy OLTP and range scans.
+**Cross-questions to expect:** What is write amplification? How do you tune compaction?
+**Trap:** Saying LSM is simply "faster"; it moves cost to reads and background work.
+
+**[Hard] How do you get read-your-writes in Cassandra, and what is the C in ACID vs CAP?**
+Choose `R + W > N`, e.g. N = 3, W = R = QUORUM, so any read overlaps any write on one replica. ACID-C is preserving declared invariants inside a transaction; CAP-C is linearizability across replicas. They are unrelated.
+**Cross-questions to expect:** What happens to QUORUM during a partition? What does hinted handoff do?
+**Trap:** Calling a database "CP" or "AP" without saying per-operation tuning.
+
+**[Hard] When does Repeatable Read still bite you?**
+Write skew: two transactions read overlapping rows and write different rows that together violate an invariant. Needs Serializable (SSI in Postgres), explicit locks on the read set, or a constraint capturing the invariant.
+**Cross-questions to expect:** How does Postgres SSI detect it? Cost of Serializable under contention (aborts and retries)?
+**Trap:** Believing MVCC snapshots equal serializability.
+
+## 7. Takeaways & Connections
+
+- Choose the data model by access pattern: SQL for integrity and ad hoc queries, NoSQL for query-first horizontal scale.
+- ACID is enforced by the WAL plus isolation (locks or MVCC); isolation is a menu of anomalies, not a switch.
+- A billion-row B+Tree is four levels deep, so an index turns minutes into milliseconds; LSM trades read cost for sequential writes.
+- Scale in order: index, cache, replicas, then shard.
+- Next: [Security](../04-security/01-security.md), [Consensus algorithms](../05-advanced-distributed-theory/02-consensus-algorithms.md), [Change data capture](../05-advanced-distributed-theory/03-change-data-capture.md), [Database internals](../../03-scaling/02-database-internals.md), [Database scaling](../../03-scaling/03-database-scaling.md), [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md).

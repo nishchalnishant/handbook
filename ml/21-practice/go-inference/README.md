@@ -64,6 +64,6 @@ into a ten-minute reading session that teaches nothing.
 
 ## Related
 
-- [20-ai-infrastructure/08-service-architecture-grpc-go.md](../../20-ai-infrastructure/08-service-architecture-grpc-go.md) — the conceptual layer under these exercises
-- [20-ai-infrastructure/05-smart-routing-and-scheduling.md](../../20-ai-infrastructure/05-smart-routing-and-scheduling.md) — the theory behind exercise 5
-- [20-ai-infrastructure/07-slos-and-observability.md](../../20-ai-infrastructure/07-slos-and-observability.md) — the theory behind exercise 7
+- [20-ai-infrastructure/08-service-architecture-grpc-go.md](../../20-ai-infrastructure/README.md) — the conceptual layer under these exercises
+- [20-ai-infrastructure/05-smart-routing-and-scheduling.md](../../20-ai-infrastructure/README.md) — the theory behind exercise 5
+- [20-ai-infrastructure/07-slos-and-observability.md](../../20-ai-infrastructure/README.md) — the theory behind exercise 7

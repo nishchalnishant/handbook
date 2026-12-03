@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design HTTP Tunneling Service"
+subtopic: "lld/problems/p30_http_tunneling_service"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design HTTP Tunneling Service
 
 > **Difficulty**: Hard  |  **Asked at**: Amazon, Cloudflare
@@ -21,7 +30,7 @@ Design an ngrok-like HTTP tunneling service that exposes a local port to the int
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/04-advanced-niche/30-design-tunneling-service.md`
+   `../../../../system-design/06-lld/06-problems/04-advanced-niche/30-design-tunneling-service.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

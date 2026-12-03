@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "download-manager", "threading", "range-requests", "chunk-merging"]
+status: "unread"
+---
+
+# Design Download Manager
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** Explain how to use `java.util.concurrent.ExecutorService` and `CountDownLatch` (to wait for all chunks to finish before merging). The interviewer is testing your multithreading and network knowledge.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, download-manager, threading, range-requests, chunk-merging]
----
-# Design Download Manager
 
 > **Difficulty**: Hard
 > **Asked at**: Amazon, BitTorrent, Mozilla

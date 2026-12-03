@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "LLD 03 — Rate Limiter"
+subtopic: "lld/03_rate_limiter"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # LLD 03 — Rate Limiter
 
 > **Spoiler warning — this folder now contains a worked solution.**

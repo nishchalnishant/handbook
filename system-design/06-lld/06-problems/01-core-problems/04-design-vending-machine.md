@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "vending-machine", "state-pattern", "strategy", "command"]
+status: "unread"
+---
+
+# Design a Vending Machine
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -11,13 +20,6 @@
 >
 > **Key takeaway:** DO NOT use if-else blocks for state management in a Vending Machine interview. The interviewer specifically wants to see a clean, polymorphic State Pattern implementation.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, vending-machine, state-pattern, strategy, command]
----
-# Design a Vending Machine
 
 > **Difficulty**: Medium  
 > **Asked at**: Amazon, Google, Microsoft  

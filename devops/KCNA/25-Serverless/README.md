@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Serverless"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 25 — Serverless
 
 ## 1. Learning Objectives

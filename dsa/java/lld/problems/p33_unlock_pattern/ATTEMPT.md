@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Unlock Pattern — my attempt"
+subtopic: "lld/problems/p33_unlock_pattern"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Unlock Pattern — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

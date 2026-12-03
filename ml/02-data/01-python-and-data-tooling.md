@@ -4,25 +4,28 @@ topic: Python and Data Tooling
 subtopic: ""
 status: unread
 tags: [foundations, python, numpy, pandas, polars, scipy, vectorization, performance]
+difficulty: "intermediate"
 ---
+
 # Python and Data Tooling
+
+## 1. The Problem & Intuition
 
 **For:** Engineers who know ML theory but need fluency in the libraries that actually move data — NumPy, Pandas, Polars, SciPy — plus the vectorization and memory habits that separate a script that runs in 2 seconds from one that runs in 2 minutes.
 **Use:** A working reference, not a tutorial. Code blocks are runnable; read the "why it matters" lines for the parts interviewers actually probe.
 
 ---
 
-## 1. NumPy: The Substrate Everything Else Sits On
+## 2. First-Principles Mechanics
+
+### 1. NumPy: The Substrate Everything Else Sits On
 
 Every array library in the Python ML stack (PyTorch tensors, Pandas columns, JAX arrays) borrows NumPy's mental model: a contiguous block of typed memory plus a shape/stride descriptor.
 
 ### 1.1 Arrays vs. Python Lists
-```python
-import numpy as np
 
-a = np.array([1, 2, 3], dtype=np.float32)
-a.shape, a.dtype, a.strides   # (3,), float32, (4,)
-```
+The runnable pattern is in section 4.
+
 - A Python list stores pointers to boxed objects (each `int` has overhead ~28 bytes). A NumPy array stores raw values contiguously — no per-element overhead, no pointer chasing.
 - **Why it matters:** this is *why* NumPy is fast. Operations run in C over contiguous memory instead of looping in the Python interpreter.
 
@@ -91,7 +94,6 @@ np.array([1, 2, 3], dtype=np.float32).nbytes  # 12 bytes vs 24 for float64
 
 ---
 
-## 2. Pandas: Tabular Data
 
 ### 2.1 Series and DataFrame
 A `DataFrame` is a dict of `Series` (columns) sharing an index; a `Series` is a NumPy array plus an index. Every Pandas performance question reduces to: "is this operation vectorized (fast, C-level) or row-wise (slow, Python-level)?"
@@ -164,7 +166,7 @@ df.loc[df.revenue > 0, "flag"] = 1
 
 ---
 
-## 3. Polars: Fast DataFrames for the Modern ML Stack
+### 3. Polars: Fast DataFrames for the Modern ML Stack
 
 Polars is a DataFrame library written in Rust with a **lazy, query-optimizing execution engine**. The API looks Pandas-like, but execution is closer to a SQL query planner: automatic multi-threading, Apache Arrow memory layout, and predicate/projection pushdown.
 
@@ -196,7 +198,7 @@ For data that doesn't fit in RAM, `collect(streaming=True)` processes in chunks 
 
 ---
 
-## 4. SciPy: The Numerical Toolkit Above NumPy
+### 4. SciPy: The Numerical Toolkit Above NumPy
 
 SciPy builds domain-specific numerical routines on top of NumPy arrays.
 
@@ -221,7 +223,7 @@ linalg.svd(A)                                    # more solver options than np.l
 
 ---
 
-## 5. Matplotlib and Seaborn: Visualization
+### 5. Matplotlib and Seaborn: Visualization
 
 ```python
 import matplotlib.pyplot as plt
@@ -241,7 +243,7 @@ sns.heatmap(df.corr(), annot=True, cmap="coolwarm")   # correlation matrix — f
 
 ---
 
-## 6. Performance and Memory: General Principles
+### 6. Performance and Memory: General Principles
 
 | Principle | Example |
 |---|---|
@@ -253,17 +255,48 @@ sns.heatmap(df.corr(), annot=True, cmap="coolwarm")   # correlation matrix — f
 | Chunk what doesn't fit in memory | `pd.read_csv(..., chunksize=100_000)` or switch to Polars lazy / Dask for out-of-core processing |
 
 ```python
-# Quick profiling in a notebook
-%timeit df["revenue"].apply(np.log1p)   # vectorized apply
-%timeit np.log1p(df["revenue"].values)  # drop to raw NumPy array — often fastest
+import timeit
 
-import sys
-sys.getsizeof(df) / 1e6                  # rough object size in MB (use df.memory_usage(deep=True).sum() for accurate DataFrame size)
+import numpy as np
+
+
+def profile_log1p(values: list[float]) -> float:
+    """Time log1p on an ndarray. An apply() over rows is the slow path."""
+    arr = np.asarray(values, dtype=np.float64)
+    loops = timeit.repeat(lambda: np.log1p(arr), number=100, repeat=3)
+    return min(loops)
+
+
+print(round(profile_log1p([1.0, 2.0, 3.0, 4.0]), 6))
 ```
 
 ---
 
-## Interview Questions
+## 3. Worked Numerical / Trace Example
+
+A set of 1,000 rows and 50 features with 5 truly useful columns. Mutual information keeps those 5. A wrapper that tries all pairs would score $\binom{50}{2} = 1225$ models. At 2 seconds per cross-validated fit that is about 40 minutes, which is why the filter runs first.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import numpy as np
+
+a = np.array([1, 2, 3], dtype=np.float32)
+a.shape, a.dtype, a.strides   # (3,), float32, (4,)
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### Interview Questions
 
 1. **Why is `df.apply(func, axis=1)` slow, and what's the vectorized alternative?**
    `apply(axis=1)` calls `func` once per row in a Python-level loop, boxing each row into a `Series` — no C-level speedup. Prefer column-wise vectorized ops (`df["a"] + df["b"]`), or `np.where`/`np.select` for conditional logic, reserving `.apply()` for logic that genuinely can't be vectorized.
@@ -285,7 +318,9 @@ sys.getsizeof(df) / 1e6                  # rough object size in MB (use df.memor
 
 ---
 
-## Where to Next
+## 7. Takeaways & Connections
+
+### Where to Next
 
 - **Data cleaning, EDA, and pipelines** → [04-data-processing-and-eda.md](02-data-processing-and-eda.md)
 - **Math foundations these operations implement** → [02-math-and-theory-foundations.md](../01-math-foundations/01-math-and-theory-foundations.md)

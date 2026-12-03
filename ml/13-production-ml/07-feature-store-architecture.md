@@ -4,32 +4,36 @@ topic: System Design
 subtopic: Feature Store Architecture
 status: unread
 tags: [productionml, ml, system-design-feature-store-ar]
+difficulty: "intermediate"
 ---
+
 # Feature Store Architecture
+
+## 1. The Problem & Intuition
 
 ```mermaid
 flowchart LR
     subgraph Sources["Data Sources"]
-        A1[Event Streams\nKafka/Kinesis]
-        A2[Batch Data\nS3/GCS/ADLS]
-        A3[Real-Time APIs\nExternal Data]
+        A1["Event Streams\nKafka/Kinesis"]
+        A2["Batch Data\nS3/GCS/ADLS"]
+        A3["Real-Time APIs\nExternal Data"]
     end
 
     subgraph Ingestion["Ingestion Layer"]
-        B1[Stream Processor\nFlink/Spark Streaming]
-        B2[Batch ETL\nSpark/dbt]
+        B1["Stream Processor\nFlink/Spark Streaming"]
+        B2["Batch ETL\nSpark/dbt"]
     end
 
     subgraph FeatureStore["Feature Store"]
-        C1[Offline Store\nParquet/Delta Lake\nHistorical Features]
-        C2[Online Store\nRedis/DynamoDB\nLow-Latency Lookup]
-        C3[Feature Registry\nMetadata + Lineage]
+        C1["Offline Store\nParquet/Delta Lake\nHistorical Features"]
+        C2["Online Store\nRedis/DynamoDB\nLow-Latency Lookup"]
+        C3["Feature Registry\nMetadata + Lineage"]
     end
 
     subgraph Consumers["Consumers"]
-        D1[Training Pipeline\nPoint-in-Time Join]
-        D2[Inference Service\n<10ms Lookup]
-        D3[Feature Discovery\nData Scientists]
+        D1["Training Pipeline\nPoint-in-Time Join"]
+        D2["Inference Service\n<10ms Lookup"]
+        D3["Feature Discovery\nData Scientists"]
     end
 
     A1 --> B1 --> C2
@@ -45,7 +49,9 @@ flowchart LR
 
 ---
 
-## What a Feature Store Is
+## 2. First-Principles Mechanics
+
+### What a Feature Store Is
 
 **The problem**: ML teams recompute the same features (30-day purchase count, item CTR) independently per model. Training and serving pipelines compute them differently, causing training-serving skew. Features have no metadata, versioning, or discoverability.
 
@@ -66,38 +72,15 @@ Transformation Layer | Compute features from raw data (stream + batch)
 
 ---
 
-## Offline Store Design
+### Offline Store Design
 
 **The problem**: training requires point-in-time correct features — values available at the exact moment each label was generated, not today's values. Using a user's current 100-purchase count for a fraud label generated when they had 5 purchases is leakage.
 
 **The core insight**: the offline store is a historical log of feature values over time, enabling point-in-time joins between label events and feature snapshots.
 
-```python
-import pandas as pd
-from feast import FeatureStore
 
-store = FeatureStore(repo_path=".")
+The runnable pattern is in section 4.
 
-entity_df = pd.DataFrame({
-    "user_id": ["u1", "u2", "u3"],
-    "event_timestamp": [
-        pd.Timestamp("2024-01-15 10:00:00"),
-        pd.Timestamp("2024-01-16 14:30:00"),
-        pd.Timestamp("2024-01-17 09:15:00"),
-    ],
-    "label": [1, 0, 1]
-})
-
-# Feast retrieves feature values as of each event_timestamp — no future leakage
-training_df = store.get_historical_features(
-    entity_df=entity_df,
-    features=[
-        "user_features:purchase_count_30d",
-        "user_features:avg_transaction_amount",
-        "user_features:distinct_merchants_7d",
-    ]
-).to_df()
-```
 
 **Storage format**: Parquet on object storage (S3, GCS), partitioned by date. Delta Lake/Iceberg preferred for ACID + time travel:
 
@@ -118,7 +101,7 @@ historical_features = (
 
 ---
 
-## Online Store Design
+### Online Store Design
 
 **The problem**: inference needs feature values in <10ms. The offline store (Parquet on S3, 100ms+ reads) is too slow.
 
@@ -162,7 +145,6 @@ PostgreSQL + pgpool | 5ms         | 20ms        | Simple but slower
 
 ---
 
-## Feature Transformation Layer
 
 ### Stream Processing for Real-Time Features
 
@@ -213,7 +195,7 @@ thirty_day_features.foreachPartition(lambda rows: materialize_to_redis(rows))
 
 ---
 
-## Feature Registry
+### Feature Registry
 
 **The problem**: as feature libraries grow to thousands of entries across teams, duplication ("user_age" computed 5 ways), deprecated-feature bugs, and poor discoverability follow.
 
@@ -249,7 +231,7 @@ store.apply([user, user_transaction_features])
 
 ---
 
-## Point-in-Time Correctness
+### Point-in-Time Correctness
 
 **The problem**: each label (churn, fraud, click) was generated at a specific time. Training features must reflect values as of that time — using post-event values is leakage.
 
@@ -278,7 +260,7 @@ def point_in_time_join(labels, features, entity_col="user_id",
 
 ---
 
-## Online/Offline Parity Testing
+### Online/Offline Parity Testing
 
 **The problem**: pipeline bugs, timezone mismatches, or incremental-update errors cause the online store to silently diverge from what training used.
 
@@ -308,13 +290,13 @@ Common causes: different null handling between batch/stream, timezone bugs, upst
 
 ---
 
-## Streaming Backfill
+### Streaming Backfill
 
 When deploying a new streaming feature, training needs historical values. Solution: replay raw Kafka events (from topic retention or S3 archive) through the same Flink job in batch mode, writing outputs with original event timestamps — not backfill execution time. Backfill must use the same watermark logic as production and pass point-in-time parity checks before use.
 
 ---
 
-## Feature Freshness vs Latency
+### Feature Freshness vs Latency
 
 ```
 Feature type              | Computation  | Update cadence | Staleness tolerance | Storage
@@ -328,7 +310,7 @@ Historical (lifetime val) | SQL warehouse| Daily/weekly   | Hours               
 
 ---
 
-## Feature Monitoring
+### Feature Monitoring
 
 **1. Feature drift (covariate shift)** — distribution of values changes:
 
@@ -354,7 +336,7 @@ def check_feature_freshness(store, feature_view_name, max_staleness_hours=2):
 
 ---
 
-## Open-Source Feature Store Comparison
+### Open-Source Feature Store Comparison
 
 ```
 Tool         | Offline Store  | Online Store           | Streaming | Deployment    | Best for
@@ -370,7 +352,51 @@ SageMaker FS | S3             | DynamoDB               | Partial   | AWS only   
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+Take the smallest numeric case named in the mechanics and evaluate one step by hand before trusting a library call. The formulas above are the ones to plug in. If a symbol is a probability, keep it inside $(0, 1)$ and clip only at $10^{-8}$ when a log is required.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import pandas as pd
+from feast import FeatureStore
+
+store = FeatureStore(repo_path=".")
+
+entity_df = pd.DataFrame({
+    "user_id": ["u1", "u2", "u3"],
+    "event_timestamp": [
+        pd.Timestamp("2024-01-15 10:00:00"),
+        pd.Timestamp("2024-01-16 14:30:00"),
+        pd.Timestamp("2024-01-17 09:15:00"),
+    ],
+    "label": [1, 0, 1]
+})
+
+# Feast retrieves feature values as of each event_timestamp — no future leakage
+training_df = store.get_historical_features(
+    entity_df=entity_df,
+    features=[
+        "user_features:purchase_count_30d",
+        "user_features:avg_transaction_amount",
+        "user_features:distinct_merchants_7d",
+    ]
+).to_df()
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### Interview Angles
 
 **Design a Feature Store for a fraud detection system:**
 - Identify real-time (velocity) vs batch (user history) features
@@ -403,7 +429,7 @@ A: Depends on how fast the feature changes and how much it affects the model. Ve
 **Q: How do you backfill a streaming feature for historical training data?**
 A: Replay raw events through the same streaming job in batch mode, writing outputs with original event timestamps. Watermarking must match production, `feature_timestamp = window_end_time` (not backfill time), and results must pass point-in-time parity checks before use.
 
-## Flashcards
+### Flashcards
 
 **How does a sorted merge join speed up point-in-time joins over the naive O(n×m) approach?** #flashcard
 Both tables are sorted by (entity_id, timestamp); a single pass with two pointers finds the matching feature row per label in O(n+m) instead of a per-row scan.
@@ -422,3 +448,12 @@ Same transformation code, same materialized data source, shadow testing before l
 
 **Streaming backfill key requirement?** #flashcard
 Replay raw events through the same job in batch mode; write with original event timestamps (window_end_time), not backfill execution time.
+
+## 7. Takeaways & Connections
+
+- Feature Store Architecture is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `13-production-ml/07-feature-store-architecture.md`.

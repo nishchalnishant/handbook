@@ -1,90 +1,139 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Step 5 — how to pick the ONE component from your Step 4 diagram worth a real deep dive, and how to produce a staff-level answer on it instead of a correct-but-shallow one.
->
-> **Key ideas:**
-> - Don't go deep on everything — you don't have time, and breadth-over-depth is the SDE-2 pattern. Pick one, based on where your own numbers say the stress actually is.
-> - The bottleneck is usually wherever Step 2's numbers are most extreme relative to a single machine/instance's realistic capacity — highest QPS, largest storage growth rate, or the component with the least slack.
-> - A deep dive is not "explain how the component works" — it's the [🎯 Staff signal](../../07-interview-templates/01-frameworks/05-staff-signal-convention.md) shape: mechanism, failure mode, quantified tradeoff, rejected alternative.
-> - If the interviewer picks the deep-dive target instead of you, that's fine — the same discipline applies, just applied to their chosen component instead of your own pick.
->
-> **Key takeaway:** The architecture diagram gets you to "competent." The one deep dive, done with real mechanism and tradeoffs, is what actually moves the needle to "hire at SDE-3."
-
 ---
-module: 05-hld-problems
-topic: Methodology
-status: unread
-tags: [05-hld-problems, methodology, deep-dive, staff-signal]
----
-# Step 5 — Identifying the Bottleneck, Go Deep
-
-You now have a diagram ([Step 4](04-deriving-the-architecture.md)) where every box is justified. Most candidates stop here and start narrating each box at the same shallow depth — that's the single biggest reason a technically-correct design still reads as SDE-2. This step is about spending your remaining time on exactly one component, in real depth.
-
+module: "System Design / HLD Problems"
+topic: "Step 5: Identifying the Bottleneck"
+subtopic: "Choosing one deep-dive target from your own numbers; mechanism, failure mode, quantified tradeoff, rejected alternative"
+prerequisites: ["04-deriving-the-architecture.md"]
+difficulty: "advanced"
+tags: ["hld", "methodology", "deep-dive", "bottleneck", "staff-signal"]
+status: "unread"
 ---
 
-## Picking the target
+# Step 5: Identifying the Bottleneck, Go Deep
 
-```
-[Bottleneck Selection]
-├── Look back at Step 2's numbers. Which component in your diagram
-│   is under the most relative stress?
-│   ├── Highest QPS hitting a single logical component
-│   ├── Fastest-growing storage (will need resharding/repartitioning soonest)
-│   ├── The component with a hard consistency requirement AND high
-│   │   write volume (these two together are where real systems break)
-│   └── The component you drew but are least sure would actually
-│       survive its own numbers — pick that one; hand-waving it is
-│       the biggest risk in your design
-└── If the interviewer names the target instead, drop your own pick —
-    answer theirs with the same depth
+```mermaid
+flowchart TD
+    D["Justified diagram (Step 4)"] --> P{"Which box is under most stress?"}
+    P --> H["Highest QPS"]
+    P --> G["Fastest storage growth"]
+    P --> X["Hard consistency plus high writes"]
+    P --> U["Least sure it survives its numbers"]
+    H --> DD["Deep dive: mechanism, failure, tradeoff, rejected alternative"]
+    G --> DD
+    X --> DD
+    U --> DD
 ```
 
-Do not pick the "impressive-sounding" component (e.g., consistent hashing) just because it's a good story — pick the one your own numbers actually stress. If you can't justify *why* this one over the others, you haven't actually found the bottleneck yet, you've picked a favorite topic.
+## 1. The Problem & Intuition
 
----
+You now have a diagram where every box is justified. Most candidates then narrate each box at the same shallow depth, and that is why a technically correct design still reads as mid-level: nothing in it shows judgment under pressure. You do not have time to go deep everywhere, so the skill is selecting the single component your own numbers stress most, and spending the remaining time on it in real depth. Picking the "impressive" topic (say, consistent hashing) because it makes a good story is the favorite-topic trap; interviewers notice when depth does not correlate with your stated bottleneck.
 
-## What "going deep" actually means
+## 2. First-Principles Mechanics
 
-Going deep is not re-explaining what the component is. It's answering, out loud, in order:
+### Picking the target
 
-1. **What exactly breaks, mechanically, under this system's specific load** (not a generic failure mode — this problem's numbers).
-2. **The specific mechanism you'd use to prevent or bound it** (name the actual technique — "single-flight," "consistent hashing with virtual nodes," "optimistic concurrency with a version column" — not the category).
-3. **The quantified tradeoff** — a cost this mechanism introduces, stated with a number or concrete consequence.
-4. **The alternative you rejected, and the condition that would flip your choice.**
+Look back at [Step 2](02-capacity-estimation.md). The target is usually one of: the component with highest QPS on a single logical unit; the fastest-growing storage (soonest to need repartitioning); the component with a hard consistency requirement and high write volume (where real systems break); or the one you drew but are least sure survives its own numbers. If the interviewer names the target, drop yours and apply the same depth to theirs.
 
-This is exactly the [🎯 Staff signal](../../07-interview-templates/01-frameworks/05-staff-signal-convention.md) shape — read that doc's "four ingredients" section before your next drill if this feels abstract.
+### What "deep" means
 
----
+Not re-explaining the component. In order:
 
-## Worked mini-example: continuing the read-it-later service
+1. **What breaks, mechanically, under this system's load** (not a generic failure).
+2. **The named mechanism** that bounds it ("single-flight", "consistent hashing with virtual nodes", "optimistic concurrency with a version column"), not the category.
+3. **The quantified tradeoff**: a cost the mechanism introduces, with a number or concrete consequence.
+4. **The rejected alternative and the condition that would flip your choice.**
 
-**Candidates from the Step 4 diagram:** Load balancer, cache, primary DB + replicas, object storage, message queue + workers.
+This is the shape defined in the [staff signal convention](../../07-interview-templates/01-frameworks/05-staff-signal-convention.md). A deep dive also ties its tradeoff back to a Step 1 requirement, which turns it from a guess into a judgment call.
 
-**Picking the target:** The fetch-and-clean worker pool is the least obviously-safe piece — it calls arbitrary external URLs (slow, sometimes-down, sometimes-malicious origin servers), at ~500 enqueues/sec average with bursts. That's more operationally hazardous than the cache or LB, which are well-trodden patterns. Pick the worker pool.
+## 3. Worked Numerical / Trace Example
 
-**Shallow answer (SDE-2 shape):** "We'll have a pool of workers that pull jobs off the queue, fetch the URL, clean the HTML, and store it."
+**Candidates in the read-it-later diagram:** load balancer, cache, sharded metadata DB, object storage, queue plus workers. The load balancer, cache, and object store are well-trodden. The worker pool calls arbitrary external URLs (slow, sometimes down, sometimes hostile) at about 500 jobs/s average and 1,500/s peak. That is the least obviously safe piece, so it is the target.
 
-**Deep answer (SDE-3 shape):**
-> "The risk here isn't throughput, it's that a single slow or hanging origin server can tie up a worker indefinitely — with no timeout, a few thousand saves pointing at slow sites could starve the whole pool. So: a hard per-fetch timeout (say 10s), and any job exceeding it gets retried with backoff, capped at 3 attempts, then moved to a dead-letter queue rather than retried forever. I'd also cap concurrent fetches *per origin domain*, not just globally — otherwise one viral link saved by thousands of users at once turns into a self-inflicted DoS against that one site, and possibly gets our fetcher IP-banned, which is worse than a slow job. The tradeoff: per-domain caps mean a burst of saves for one site queues up rather than processing in parallel, so worst-case latency-to-availability for that specific domain's articles goes up — acceptable here because 'saved instantly' isn't a requirement (Step 1 only requires eventual availability offline), but I'd flag it if this were a real-time requirement instead."
+**Sizing with Little's law (in-flight = arrival rate x time in system):** if a typical fetch takes 2 s, in-flight jobs are 500 x 2 = about 1,000 at average and 3,000 at peak. If every fetch hung to a 10 s timeout, peak in-flight would be 1,500 x 10 = 15,000. That is the mechanical danger: without a timeout, a few thousand slow origins can occupy every worker slot.
 
-Notice: mechanism (timeout + backoff + DLQ + per-domain concurrency cap), failure mode (hung worker, self-DoS on target domain), quantified tradeoff (queuing delay for bursty single-domain saves), and an explicit tie back to a Step 1 requirement (eventual availability, not real-time) justifying why the tradeoff is acceptable.
+**Shallow answer:** "Workers pull jobs, fetch the URL, clean the HTML, store it."
 
----
+**Deep answer:** "The risk is not throughput, it is that a slow or hanging origin ties up a worker indefinitely; with no timeout, a few thousand saves pointing at slow sites starve the pool. So: a hard per-fetch timeout of 10 s, retry with exponential backoff capped at 3 attempts, then a dead-letter queue instead of retrying forever. I also cap concurrent fetches per origin domain, not only globally: one viral link saved by thousands of users at once would otherwise be a self-inflicted DoS on that site, and could get our fetcher IPs banned, which is worse than a slow job. The tradeoff is that per-domain caps make a burst for one site queue instead of running in parallel, so latency-to-available for that domain rises. That is acceptable because Step 1 only requires eventual availability offline, not instant; I would revisit it if saves had to be real-time. The alternative I rejected is dedup-then-fetch only (fetch each URL once globally); I would add it as a cache keyed by URL hash if popular links dominate, since it cuts fetch volume but needs per-user content handling."
 
-## Common mistakes
+Notice the four ingredients: mechanism (timeout, backoff, DLQ, per-domain cap), failure mode (hung worker, self-DoS), quantified tradeoff (queuing delay for one domain), and a tie to a Step 1 requirement.
 
-- **Going deep on the component you know best, not the one your own numbers stress.** This is the "favorite topic" trap — interviewers notice when the depth doesn't correlate with your own stated bottleneck.
-- **Spreading the same shallow explanation across every box instead of concentrating time.** Five boxes explained at the same surface depth score lower than four boxes named quickly plus one real deep dive.
-- **Deep-diving on mechanism only, skipping the tradeoff.** "We'd use consistent hashing" without naming what it costs (rebalancing complexity, virtual node tuning) is still shallow, just wearing a fancier vocabulary.
-- **Not connecting the tradeoff back to a Step 1 requirement.** "I accept this tradeoff because [requirement X] said Y" is what makes the tradeoff a judgment call instead of a guess.
+## 4. Minimal Code / Config / Execution Pattern
 
----
+```python
+import time
+from collections import defaultdict
 
-## Interview Angles
+MAX_ATTEMPTS = 3
+FETCH_TIMEOUT_S = 10
+PER_DOMAIN_CAP = 5
 
-- Say your selection reasoning out loud before diving in: "given the numbers, I think the riskiest piece here is the worker pool, not the cache — let me go deep there" — this itself is a signal, independent of the deep dive's content.
-- Volunteer the weakness in your own chosen component before being asked — see the "meta-signal: self-critique" section of the [staff-signal convention doc](../../07-interview-templates/01-frameworks/05-staff-signal-convention.md).
-- If time allows a second, shorter deep dive, do it — but never at the cost of shortening the first one below real depth. One real deep dive beats two shallow ones.
 
-**Next:** [06-worked-example-end-to-end.md](06-worked-example-end-to-end.md) — all 5 steps run on one fresh prompt not solved elsewhere in this repo.
+class Limiter:
+    def __init__(self):
+        self.inflight = defaultdict(int)
+
+    def try_acquire(self, domain):
+        if self.inflight[domain] >= PER_DOMAIN_CAP:
+            return False
+        self.inflight[domain] += 1
+        return True
+
+    def release(self, domain):
+        self.inflight[domain] -= 1
+
+
+def handle(job, fetch, store, queue, dlq, limiter):
+    domain = job["domain"]
+    if not limiter.try_acquire(domain):
+        queue.requeue(job, delay_s=5)  # queue rather than burst one origin
+        return
+    try:
+        html = fetch(job["url"], timeout=FETCH_TIMEOUT_S)
+        store(job["id"], html)
+    except Exception:
+        job["attempts"] = job.get("attempts", 0) + 1
+        if job["attempts"] >= MAX_ATTEMPTS:
+            dlq.put(job)
+        else:
+            queue.requeue(job, delay_s=2 ** job["attempts"])
+    finally:
+        limiter.release(domain)
+```
+
+In production the per-domain counter lives in Redis (or the queue is partitioned by domain), since workers are many processes.
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Favorite-topic depth | Deep on a component the numbers never stressed | Choosing by comfort | Justify the pick from Step 2 aloud |
+| Uniform shallowness | Five boxes at the same surface level | Spreading time evenly | Name four quickly, dive one |
+| Mechanism without tradeoff | "Use consistent hashing" and stop | No cost stated | Name the cost (rebalancing, tuning) |
+| Tradeoff unanchored | Cost stated but not defended | No tie to Step 1 | "Acceptable because requirement X says Y" |
+| Retry storm | DLQ empty, origin banned | Unbounded retries, no per-domain cap | Cap attempts, DLQ, per-domain limit |
+
+What breaks first in practice is not the cache or the load balancer but the integration point with something you do not control: external origins, third-party APIs, slow consumers. That is why such a component is usually the right deep-dive target.
+
+## 6. Interview Angles
+
+**[Easy] How do you choose what to deep dive?**
+Model answer: pick the component your own numbers stress most or the one you are least sure survives them, and say that reasoning aloud.
+**Cross-questions to expect:** What if the interviewer picks a different one? What if two are tied?
+**Trap:** Picking what you know best.
+
+**[Medium] What is wrong with "workers pull from the queue"?**
+Model answer: it states no failure mode. Add timeout, bounded retries with backoff, dead-letter queue, and a per-domain concurrency cap, and size in-flight work with Little's law.
+**Cross-questions to expect:** How do you make workers idempotent? What do you do with DLQ contents? See [retry and idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md) and [bulkhead pattern](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md).
+**Trap:** Infinite retries.
+
+**[Hard] Your per-domain cap delays a viral link. Defend or change it.**
+Model answer: the cost is queuing delay for that domain only, bounded by cap and fetch time; Step 1 requires eventual availability, so it is acceptable. The flip condition is a real-time requirement, in which case dedupe by URL hash so thousands of saves trigger one fetch, then fan out the stored copy.
+**Cross-questions to expect:** Where does the dedupe table live? How do you handle personalized or paywalled pages?
+**Trap:** Removing the cap to cut latency and DoSing the origin.
+
+## 7. Takeaways & Connections
+
+- One deep dive beats five shallow ones; protect its time.
+- Four ingredients: mechanism, failure mode, quantified tradeoff, rejected alternative, tied to a requirement.
+- State your selection reasoning and volunteer the weakness before being asked.
+- Previous: [04-deriving-the-architecture.md](04-deriving-the-architecture.md). Next: [06-worked-example-end-to-end.md](06-worked-example-end-to-end.md).
+- Convention: [staff signal](../../07-interview-templates/01-frameworks/05-staff-signal-convention.md).

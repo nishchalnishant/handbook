@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design an Airline Management System"
+subtopic: "lld/problems/p43_airline_management_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design an Airline Management System
 
 > **Difficulty**: Medium  |  **Asked at**: Amazon, Google, Uber, Expedia
@@ -22,7 +31,7 @@ Design the core booking engine of an airline management system: search flights, 
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/06-additional-problems/43-design-airline-management.md`
+   `../../../../system-design/06-lld/06-problems/05-additional-problems/43-design-airline-management.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

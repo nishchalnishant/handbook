@@ -1,3 +1,12 @@
+---
+module: "dp-patterns"
+topic: "DP on Graphs"
+subtopic: "DP_on_Graphs"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 # DP on Graphs
 
 ## Introduction

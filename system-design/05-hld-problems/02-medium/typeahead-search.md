@@ -1,278 +1,262 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design the Google Search typeahead — returning ranked suggestions within 50ms as the user types, at internet scale with personalization and trending freshness.
->
-> **Key design decisions:**
-> - Latency budget: 50ms total → 10ms network (CDN/anycast) + 40ms compute; only pre-computed suggestions can hit this
-> - Pre-computation: offline Hadoop job aggregates search logs → frequency per query → Trie with top-K suggestions per prefix; refreshed hourly
-> - Serving: sharded Trie servers (shard by prefix); request routes to correct shard; top-10 suggestions returned in <10ms
-> - CDN acceleration: common short prefixes (2–3 chars) cached at CDN edge; covers 80% of queries without hitting Trie servers
-> - Trending freshness: Kafka stream of real-time searches → HyperLogLog frequency counter → inject trending queries (last 5min) into suggestions
-> - Personalization: user's recent searches + location blended with global scores; personalization layer after Trie lookup; stored in Redis per user
-> - Spell correction: Levenshtein distance fuzzy match for typos; secondary lookup if no Trie match
->
-> **Key takeaway:** Pre-compute suggestions offline (hourly batch), serve from CDN for common prefixes (covers 80%), inject real-time trending (Kafka stream) for freshness — all three layers together deliver sub-50ms with current results.
+---
+module: "System Design / HLD Problems"
+topic: "Design Typeahead Search at Search-Engine Scale"
+subtopic: "Ranking, personalization, position bias, trending overlay, sharding and typo tolerance"
+prerequisites: ["../01-easy/autocomplete.md", "../../02-building-blocks/02-performance/01-caching-layer.md"]
+difficulty: "advanced"
+tags: ["hld", "typeahead", "search", "ranking", "personalization", "trending", "flink", "elasticsearch"]
+status: "unread"
+---
 
----
-module: 05-hld-problems
-topic: Medium
-status: unread
-tags: [05-hld-problems, system-design, medium, typeahead, search, trie, elasticsearch, ranking]
----
 # Design Typeahead Search (Google Search Bar)
 
-> **Difficulty**: Medium | **Asked at**: Google, Amazon, LinkedIn, Microsoft
+```mermaid
+flowchart TD
+    B["Browser (debounce 80ms, local cache)"] --> CDN["CDN PoP (short prefixes, TTL 30s)"]
+    CDN -->|"miss"| LB["Load Balancer"]
+    LB --> TS["Typeahead Service (stateless)"]
+    TS --> TRIE["In-memory Trie (top-K per node)"]
+    TS --> TR["Redis Trending (ZSET per prefix)"]
+    TS --> UH["Redis User History (hash per user)"]
+    TS --> RR["Merge + Re-rank (global + trending + personal)"]
+    LOGS["Search Logs"] --> K["Kafka"]
+    K --> FL["Flink (5-min sliding window)"]
+    FL -->|"every 30s"| TR
+    K --> SP["Spark (hourly aggregate)"]
+    SP -->|"build and hot swap"| TRIE
+```
 
----
+**Asked at:** Google, Amazon, LinkedIn, Microsoft. Difficulty: Medium.
 
-## Problem Statement
+This lesson assumes the basics from [Autocomplete](../01-easy/autocomplete.md): a trie with top-K cached at every node, a hybrid batch plus streaming refresh, and CDN plus replication. Here we focus on what changes at search-engine scale: ranking quality, personalization, freshness guardrails, sharding, and typo tolerance.
 
-Design the typeahead / search suggestion system for a major search engine like Google. As a user types a query, the search bar shows real-time completion suggestions ranked by popularity, personalization, and context. The system must respond within 50ms to feel instantaneous.
+## 1. The Problem & Intuition
 
----
+As a user types, the search bar must show ranked completions within 50 ms end to end. At internet scale, the hard questions are no longer "how do I find completions for a prefix" but "which completions, for whom, and how fresh".
 
-## Functional Requirements
+### Requirements
 
-1. **Real-time suggestions**: Return top-5 search completions for each keystroke
-2. **Ranking**: Rank by global search frequency, recency, and user-specific history
-3. **Freshness**: New trending queries appear in suggestions within minutes
-4. **Personalization**: Weight suggestions by the user's own search history
-5. **Context-aware**: Location-specific suggestions (e.g., "pizza" → local pizza places)
-6. **Multiple languages**: Support non-Latin scripts, diacritics, Unicode
+**Functional**
+1. Top-5 completions per keystroke.
+2. Rank by global frequency, recency, and user-specific history.
+3. New trending queries visible within minutes.
+4. Location and context awareness ("pizza" favors nearby results).
+5. Multiple languages, non-Latin scripts, diacritics.
 
----
+**Non-functional**
+- Scale: 5B searches/day, each producing about 5 typeahead requests.
+- Latency: under 50 ms P99 from keystroke to rendered suggestions (about 10 ms network via CDN/anycast, about 40 ms for everything else).
+- Availability: 99.99%; degrade to cached or stale suggestions rather than none.
+- Freshness: trending within 5 minutes.
+- Storage: top 5M queries x about 50 B is about 250 MB of raw text.
 
-## Non-Functional Requirements
+### Why the naive design breaks
 
-- **Scale**: 5B searches/day → 58K searches/sec; each generates ~5 typeahead requests = 290K requests/sec
-- **Latency**: < 50ms P99 end-to-end (from keystroke to suggestions rendered)
-- **Availability**: 99.99% — degrade gracefully (serve cached/stale suggestions rather than no suggestions)
-- **Freshness**: Trending queries visible in suggestions within 5 minutes
-- **Storage**: Top 5M queries × ~50 bytes each = 250 MB — fits in memory per region
+Three things fail as you scale and personalize:
+1. Rebuilding the trie faster to get freshness is expensive and global; a full rebuild takes minutes.
+2. Ranking by observed clickthrough creates a feedback loop: whatever is #1 gets more clicks because it is #1.
+3. A single global ordering ignores the user, language, and region, so the same list serves everyone poorly.
 
----
+The design layers a slow authoritative base (the trie), a fast volatile overlay (trending), and a per-request personal re-rank, and it corrects its own training data for position bias.
 
-## Core Entities
+## 2. First-Principles Mechanics
 
-| Entity | Key Fields |
-|--------|-----------|
-| `Query` | query_string, global_frequency, last_7d_frequency, language, region |
-| `TrieNode` | prefix, top10_suggestions (cached), children |
-| `UserHistory` | user_id, query_string, last_searched, search_count |
-| `TrendingQuery` | query_string, region, velocity_score, window_start |
+### Trie versus Elasticsearch
 
----
+Precomputing top-K at every node makes the trie lookup O(prefix length) instead of O(subtree size), trading write amplification (a frequency change would propagate up ancestors, so we rebuild offline in batch) for read latency. Reads outnumber updates by orders of magnitude and the budget is 50 ms, so the trie owns the hot path. Elasticsearch with an edge n-gram analyzer (`"system"` becomes `s, sy, sys, ...`) costs about 20 ms plus network, too slow for the hot path, but it handles fuzzy matching and richer ranking, so it is the fallback for typo correction. A Patricia (radix) trie compresses single-child chains and cuts node count 3-5x. See [Index Structures](../../04-advanced-topics/03-internals/01-index-structures.md) and [Elasticsearch Internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md).
 
-## API Design
+### Ranking
+
+Base score is recency-weighted so a rising query beats a chronically popular but flat one:
+
+```text
+base_score = a * freq_1h + b * freq_24h + c * freq_7d        (for example a=4, b=2, c=1)
+personal_boost = sum over matching history entries of  count * exp(-lambda * days_since_last_search)
+final_score = base_score + personal_boost
+```
+
+User history is a Redis hash (`user_history:{user_id}`, top-50 recent queries). On each request the service filters that history by prefix, scores matches, and merges with the global list. This is a small in-memory merge, not an extra database trip per keystroke.
+
+**Position bias.** The suggestion at position 1 gets roughly 3x the clicks of position 3 regardless of quality. If you train on raw CTR, the current ordering reinforces itself and a better suggestion at position 3 can never overtake. Log the served rank with every click and apply inverse-propensity weighting so the model learns click-given-seen rather than click-given-position.
+
+### Freshness overlay
+
+Do not make the trie rebuild faster; add a separate tier. A Flink job counts (prefix, query) in 5-minute sliding windows and computes velocity (`count_this_window / count_prev_window`). If count exceeds a floor (for example 10,000) and velocity exceeds a threshold (for example 5.0), it writes `ZADD trending:{prefix} score query` with an expiry of 15 minutes. At serve time `ZREVRANGE trending:{prefix} 0 2` supplies up to 3 trending items merged into the trie list. Add a 10-minute minimum residence (cooldown) to stop badge flicker, and a blocklist plus a manual suppression endpoint (effective within about 60 s) because near-real-time promotion of user-generated text is an abuse surface.
+
+### Typos, locale, sharding
+
+- Typo tolerance: if the prefix finds few or no trie matches, fall back to a fuzzy lookup (edit distance 1-2, or Elasticsearch fuzzy match) so "sytem" still yields "system design".
+- Locale: build a trie per (language, region) rather than one giant multilingual trie; normalize Unicode (NFKC) and fold diacritics for matching while keeping display forms.
+- Sharding: at 250 MB raw (a few GB with node overhead), replicate the full trie on every server; any server can answer any request, with no routing or cross-shard fan-out. Shard by prefix range only if the multilingual, multi-region corpus outgrows RAM, and prefer sharding by (language, region) first. See [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md).
+
+| Layer | Update cadence | Role | Cost |
+|---|---|---|---|
+| Trie (top-K per node) | Hourly build, hot swap every ~15 min | Authoritative global ranking | Rebuild compute |
+| Trending overlay (Redis ZSET) | Every ~30 s | Last 5 minutes of change | Abuse surface, needs blocklist |
+| Personal history (Redis hash) | Per search | User-specific boost | Per-request merge, privacy |
+| CDN / client cache | TTL 30 s to minutes | Absorb hot short prefixes | Staleness |
+| Elasticsearch fallback | Near real time | Fuzzy and complex ranking | Higher latency |
+
+## 3. Worked Numerical / Trace Example
+
+**Request rate**
+- 5B / 86,400 = about 57,870, call it 58K searches/s.
+- x 5 requests per search = about 289K, call it 290K typeahead requests/s. Peak 2x = about 580K/s.
+
+**Trie memory**
+- Raw text: 5M x 50 B = 250 MB.
+- Node-level upper bound: 5M queries x 20 chars = 100M nodes before prefix sharing; at 50 B per node that is 5 GB. Prefix sharing and Patricia compression (3-5x fewer nodes) bring this down to roughly 1-2 GB, and storing suggestion IDs instead of strings keeps top-10 lists to about 40 B per node. Either way one server holds a full copy.
+
+**Server count**
+- Per server 50K requests/s (conservative). Without CDN: 580K / 50K = 11.6, so 12 servers.
+- If the CDN absorbs the top prefixes (about 30% of requests, since the top ~1,000 prefixes like "th", "wh", "how to" dominate): 580K x 0.7 = 406K/s, so 406K / 50K = 8.1, so 9 servers. In practice this is also a latency win.
+- Replicated memory: 12 x 250 MB = 3 GB at raw size (or 12 x 5 GB = 60 GB at the node-level upper bound), still trivial.
+
+**Rebuild economics**
+- A 2-minute build every 5 minutes would spend 2 / 5 = 40% of capacity just building, which is why freshness uses the overlay, not faster rebuilds.
+
+**Logs**
+- 5B x 100 B = 500 GB/day of query logs, aggregated into S3 for the hourly Spark job.
+
+**Trace: "sys" at 9:03 PM.**
+1. Browser debounces 80 ms, checks local cache (miss), CDN (miss).
+2. Typeahead server: trie node "sys" returns top-10 `[system design, system, syscall, ...]`.
+3. Redis `trending:sys` returns `system restore` (velocity 7.2).
+4. User history has `system design interview` (searched yesterday), so it gets a boost.
+5. Merge, re-rank, return 5, flagging the trending item. Server time under 10 ms.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+### API
 
 ```http
 GET /api/v1/suggestions?q=sys&limit=5&lang=en&region=us&user_id=u123
-Response 200: {
-  "suggestions": [
-    { "text": "system design interview", "type": "popular" },
-    { "text": "system design", "type": "popular" },
-    { "text": "syscall", "type": "popular" },
-    { "text": "system restore", "type": "trending" }
-  ]
-}
+  200 { "suggestions": [
+          { "text": "system design interview", "type": "personal" },
+          { "text": "system design", "type": "popular" },
+          { "text": "syscall", "type": "popular" },
+          { "text": "system restore", "type": "trending" } ] }
 ```
 
-**Client-side behavior**:
-- Debounce: send request 80ms after user stops typing (Google uses ~80ms, shorter than Instagram's 150ms)
-- Client cache: cache results for the last 10 prefixes in sessionStorage
-- Keyboard nav: up/down arrows navigate suggestions without new requests
+Client behavior: debounce (about 80 ms), keep the last 10 prefixes in a local cache, and let arrow keys navigate without new requests.
 
----
+### Trie with top-K and blended re-rank (sketch)
 
-## High-Level Design
+```python
+import heapq
+import math
+import time
 
-```
-User types "sys"
-  │ (debounced 80ms)
-  ▼
-Browser cache check → hit: return cached suggestions
-  │ miss:
-  ▼
-CDN PoP (cache: q=sys → suggestions, TTL=30s)
-  │ miss (~5% of requests):
-  ▼
-Load Balancer
-  │
-  ▼
-Typeahead Service (stateless, horizontally scaled)
-  │
-  ├── In-memory Trie (holds top-5M queries, loaded from S3 snapshot)
-  │    └── O(prefix_len) lookup → top-10 global suggestions
-  │
-  ├── Redis hot tier (trending queries, TTL=60s)
-  │    └── For prefix "sys": any trending query starting with "sys"?
-  │
-  └── User history (Redis hash, top-10 recent searches per user)
-       └── Filter user history by prefix "sys"
-  │
-  ▼
-Merge and re-rank: global + trending + personal → top 5
-  │
-  ▼
-Response < 10ms (after CDN miss)
-```
+K = 10
 
-**Query aggregation pipeline**:
-```
-Search logs → Kafka → Flink (sliding 5min window count per query)
-  → Batch job (hourly): recompute top-5M queries → rebuild trie → upload to S3
-  → Typeahead servers: hot-swap trie snapshot every 15 min
-  → Flink streaming: trending queries → Redis hot tier (updated every 30s)
-```
+class Node:
+    __slots__ = ("children", "top")
+    def __init__(self):
+        self.children = {}
+        self.top = []  # list of (score, query), kept as min-heap of size K
 
----
+def insert(root, query, score):
+    node = root
+    for ch in query:
+        node = node.children.setdefault(ch, Node())
+        if len(node.top) < K:
+            heapq.heappush(node.top, (score, query))
+        elif score > node.top[0][0]:
+            heapq.heapreplace(node.top, (score, query))
 
-## Deep Dive 1: Trie vs. Elasticsearch for Suggestions
+def lookup(root, prefix):
+    node = root
+    for ch in prefix:
+        node = node.children.get(ch)
+        if node is None:
+            return []
+    return sorted(node.top, reverse=True)
 
-**Trie approach** (Google's actual implementation):
-- In-memory trie with top-K cached at every node
-- O(prefix_length) lookup — traverse trie to prefix node, return cached top-K
-- Cold on startup (load from S3), warm after first request to each node
-- Memory: 5M queries × 20 chars avg = 100M nodes × 50 bytes = 5 GB per server (manageable)
-- Best for: latency-critical, high-throughput, prefix-only matching
+def personal_boost(history, prefix, lam=0.05, now=None):
+    now = now or time.time()
+    out = {}
+    for q, (count, last_ts) in history.items():
+        if q.startswith(prefix):
+            days = (now - last_ts) / 86400.0
+            out[q] = count * math.exp(-lam * days)
+    return out
 
-**Elasticsearch approach**:
-- Edge n-gram analyzer tokenizes "system" → ["s", "sy", "sys", "syst", ...]. Each prefix maps to the full query.
-- Query: `{ "match": { "title.edge_ngrams": "sys" } }` returns all queries starting with "sys"
-- Ranking: by `frequency` field
-- Best for: fuzzy matching, complex ranking, full-text
-- Latency: ~20ms per query (network + ES overhead) — too slow for < 50ms budget unless cached heavily
-
-**Recommendation**: Trie for the hot path (latency-critical prefix matching). Elasticsearch as fallback for fuzzy/typo correction.
-
-**Trie compression**: Patricia trie (Radix trie) — compress chains of single-child nodes. "sys→y→s→t→e→m" with no branches becomes "system" in one node. Reduces node count 3-5× for typical vocabularies.
-
-> 🎯 **Staff signal:** The real design decision isn't "trie vs. Elasticsearch" — it's *precomputing top-K at every node* so lookup is O(prefix_length) instead of O(subtree_size). A plain trie still requires a DFS of the entire subtree under the prefix to find the best K completions; caching top-K at each node collapses that to a single array read at the traversal endpoint. The tradeoff that names the mechanism: you trade write amplification (a frequency update must propagate top-K up the ancestor chain) for read latency — correct because reads outnumber writes ~10,000:1 and the latency budget is < 50ms. That same asymmetry is why Elasticsearch (edge-ngram, ~20ms + network) can't own the hot path but is the right home for fuzzy/typo correction, where the trie's exact-prefix model simply can't answer. E5 picks the data structure; E6 justifies it by the read/write ratio and puts each engine where its cost model fits.
-
----
-
-## Deep Dive 2: Ranking and Personalization
-
-**Base ranking signal** (global popularity):
-```
-base_score = α × freq_last_1h + β × freq_last_24h + γ × freq_last_7d
-```
-With `α=4, β=2, γ=1` — recency-weighted. A trending query (spike today) ranks above a chronically popular query with slower growth.
-
-**Personalization boost** (per-user):
-```
-personal_score = base_score + personal_boost
-
-personal_boost = Σ (user_history[query].count × recency_decay)
-recency_decay = e^(-λ × days_since_last_search)
-```
-A query the user searched yesterday gets a higher boost than one searched 6 months ago.
-
-**Personalization delivery**: User history is stored in Redis hash `user_history:{user_id}` → top-50 recent queries. On typeahead request, the service filters the user's history by prefix, computes personal_score for matching entries, merges with global suggestions.
-
-**Position bias correction**: The top suggestion position has a massive clickthrough advantage. A suggestion in position 1 gets 3× more clicks than position 3, regardless of quality. To train the ranking model correctly, log the suggestion rank at the time of click, then correct for position bias in the model training pipeline (propensity weighting).
-
-> 🎯 **Staff signal:** Naming *position bias* unprompted is the strongest senior tell in this problem. The naive feedback loop is fatal: rank by CTR → the #1 suggestion gets 3× the clicks purely from being #1 → it looks "better" → it stays #1 forever, and a genuinely superior suggestion at position 3 can never earn the clicks to overtake it. The fix is to log the *served rank* alongside each click and divide observed clicks by the position's propensity (inverse-propensity weighting) so the model learns click-given-seen, not click-given-position. The E5→E6 jump is recognizing that a ranking system trained on its own logged clicks is a closed loop that reinforces its current ordering, and that recency-weighting the base score (α·1h + β·24h + γ·7d) is the *other* half — it prevents a chronically popular query from permanently outranking a fast-rising one.
-
----
-
-## Deep Dive 3: Freshness — Trending Queries in < 5 Minutes
-
-**Problem**: "Taylor Swift Eras Tour" starts trending at 9:00 PM. Users should see it in suggestions by 9:05 PM, not after the next hourly trie rebuild.
-
-**Streaming detection**:
-```
-Flink job: 5-minute sliding window
-  → for each (prefix, query): count occurrences
-  → velocity = count_this_window / count_prev_window
-  → if count > 10,000 AND velocity > 5.0: classify as trending
-  → push to Redis: ZADD trending:{prefix} {score} {query} EXPIREAT <15min>
+def rerank(base, trending, boost, limit=5):
+    scores = {q: s for s, q in base}
+    for q in trending:
+        scores[q] = scores.get(q, 0) + 1e6  # trending floats to top within cap
+    for q, b in boost.items():
+        scores[q] = scores.get(q, 0) + b
+    return [q for q, _ in sorted(scores.items(), key=lambda kv: -kv[1])][:limit]
 ```
 
-**Serving trending queries**: Typeahead service looks up `ZREVRANGE trending:{prefix} 0 2` (top 3 trending for this prefix). Merge with trie results, flag trending suggestions with a "🔥" or "trending" badge.
+### Flink-style trending rule and Redis write
 
-**Cooldown**: A query promoted to trending gets a minimum TTL in the trending tier of 10 minutes, even if velocity drops. Prevents flickering.
+```text
+every 30 s, per (prefix, query) in the last 5-min sliding window:
+  velocity = count_this_window / max(count_prev_window, 1)
+  if count_this_window > 10000 and velocity > 5.0 and query not in blocklist:
+      ZADD trending:{prefix} <velocity * log(count)> <query>
+      EXPIRE trending:{prefix} 900
+```
 
-**Flash suppression**: Filter out potentially harmful trending queries (breaking news that's offensive, misinformation) via a blocklist of patterns. Manual override endpoint for the ops team to suppress specific queries within 60 seconds.
+### Click log for unbiased ranking
 
-> 🎯 **Staff signal:** Freshness is served by a *separate tier layered over the trie*, not by rebuilding the trie faster. The trie is rebuilt hourly (expensive, global); trending is a short-TTL Redis ZSET per prefix, populated by a Flink streaming job in ~5 min and merged in at query time. This is the read-path equivalent of a write-back cache: the slow, authoritative structure stays slow, and a fast volatile overlay absorbs the "what changed in the last 5 minutes" delta. Two details separate E5 from E6: (1) trending is a *velocity* signal (count_this_window / count_prev_window > 5), not a raw count, so a brand-new spike beats an already-large query — same derivative-vs-total insight as Twitter trends; and (2) once you promote user-generated queries in near-real-time, you've opened an abuse surface, so a suppression blocklist + 60s manual override isn't a nice-to-have, it's a required part of the freshness path. Naming the cooldown TTL (10 min minimum) to stop badge flicker is the polish that shows you've operated one of these.
+```sql
+CREATE TABLE suggestion_clicks (
+  ts          TIMESTAMPTZ NOT NULL,
+  user_id     BIGINT,
+  prefix      TEXT NOT NULL,
+  query       TEXT NOT NULL,
+  served_rank SMALLINT NOT NULL,   -- needed for position-bias correction
+  clicked     BOOLEAN NOT NULL
+);
+CREATE INDEX idx_clicks_prefix_ts ON suggestion_clicks (prefix, ts);
+```
 
----
+## 5. Failure Modes, Tradeoffs & Reality
 
-## Interviewer Questions by Level
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Rich-get-richer ranking | Suggestions never change; new good queries ignored | Training on CTR without position correction | Log served rank, inverse-propensity weighting, exploration slots |
+| Trending abuse | Offensive or manipulated query shown | Near-real-time promotion of user text | Blocklist, unique-user thresholds, 60 s manual suppression |
+| Badge flicker | Trending items appear and vanish | Velocity oscillates around threshold | 10-minute minimum residence |
+| Stale trie | Breaking news missing | Only hourly rebuild | Trending overlay in Redis |
+| Cache poisoning of personal results | One user's suggestions served to another | Personalized response cached at CDN | CDN caches only non-personalized prefix list; personalize after |
+| Hot swap pause | Latency spike during trie reload | Loading a new trie in-process | Build off-heap or swap by pointer; stagger replicas |
+| Typo dead-end | Empty suggestions for misspelled prefix | Exact-prefix only | Fuzzy fallback path |
+| Privacy leak | Sensitive history shown or logged | Personal history in shared caches | Per-user keys, opt-out, retention limits |
 
-**Junior**:
-- What is a trie? How does it support prefix-based lookups?
-- Why is debouncing important for the client? What's the right debounce delay?
-- How do CDN and browser caching help reduce latency?
+**What breaks first in practice:** the quality loop, not the latency. The system will hit 50 ms easily with a precomputed trie; what degrades over months is ranking, because the model trains on its own clicks, and the trending overlay, because it is the part attackers try to game. Instrument suggestion acceptance rate, keystrokes saved, and zero-result rate, and A/B test ranking changes against those rather than raw CTR.
 
-**Mid-level**:
-- How do you build and update the trie? What is the lag before a new trending query appears?
-- How do you personalize suggestions for different users without a per-user database lookup on every keystroke?
-- Compare trie vs. Elasticsearch for typeahead. When would you use each?
+## 6. Interview Angles
 
-**Senior**:
-- Design the streaming pipeline that detects trending queries and updates suggestions within 5 minutes.
-- How do you handle typos in the prefix — showing "system design" even when the user types "sytem"?
-- How would you shard typeahead servers by prefix region when the trie outgrows single-server memory?
-- How do you measure ranking quality for typeahead — what metrics do you use and how do you A/B test ranking changes?
+**[Easy] Why debounce on the client, and what delay?**
+Without debouncing every keystroke becomes a request; waiting about 80 ms after the last keystroke cuts requests sharply with little perceptible delay. Combine with a small client cache of recent prefixes.
+**Cross-questions to expect:** What about cancelling in-flight requests? Why not a longer delay?
+**Trap:** Debouncing so long that the UI feels laggy.
 
----
+**[Medium] How do you personalize without a per-user database lookup on every keystroke?**
+Keep the user's top-50 recent queries in a Redis hash (or even ship them to the client), filter by prefix and apply a recency-decayed boost, then merge with the global top-K from the trie. Cache only non-personalized results at the CDN so personal data never leaks across users.
+**Cross-questions to expect:** How large can history get? Privacy and opt-out? Cold-start users?
+**Trap:** Putting personalized responses behind a shared CDN key.
 
-## Back-of-Envelope Estimation
+**[Hard] Detect trending queries and surface them within 5 minutes.**
+Stream searches through Kafka into Flink, count in 5-minute sliding windows, compute velocity versus the previous window, and write qualifying queries into per-prefix Redis ZSETs with a TTL, merged at serve time. Add cooldown, blocklist, and manual suppression. Keep the trie hourly; the overlay carries the delta.
+**Cross-questions to expect:** Sliding versus tumbling windows? How do you avoid popular-but-flat queries dominating? Approximate counting with Count-Min Sketch?
+**Trap:** Ranking by raw count instead of velocity, or rebuilding the trie every 5 minutes (40% of capacity in builds).
 
-**Scale inputs (given in NFRs):**
-- 5B searches/day; 290K typeahead requests/sec; < 50ms P99 end-to-end; top 5M queries in memory
+**[Hard] How do you measure and improve typeahead ranking quality?**
+Offline: log served rank, clicked, and final query; compute MRR and keystrokes saved with position-bias-corrected labels. Online: A/B test on acceptance rate, time-to-search, and zero-result rate. Protect against feedback loops with exploration (occasionally promote lower-ranked candidates).
+**Cross-questions to expect:** Why is CTR misleading here? How do you pick exploration rate?
+**Trap:** Optimizing CTR alone.
 
-**Request throughput:**
-- 5B searches/day → 58K search requests/sec; each generates ~5 keystrokes = **290K typeahead requests/sec**
-- Each request: `{prefix, user_id, language, region}` ≈ 50 bytes
-- Peak: 2× = **~580K requests/sec**
+## 7. Takeaways & Connections
 
-**Trie storage for top suggestions:**
-- Top 5M queries × ~50 bytes each = **~250 MB** — fits in the RAM of a single server
-- Each trie node stores: character, frequency, top-10 suggestions (list of strings)
-- With top-10 suggestions cached at each prefix node: retrieval = one trie traversal, O(L) where L = prefix length (~5 chars) → sub-millisecond
-- At 580K requests/sec: 580K trie lookups × 5 levels = 2.9M trie node reads/sec → easily served from one in-memory trie per replica
+- Precompute top-K per node so lookups are O(prefix length); justify it by the read/write ratio.
+- Layer a slow authoritative base, a fast trending overlay, and a per-request personal re-rank.
+- Name position bias and fix it with logged rank and inverse-propensity weighting.
+- Replicate the trie before sharding; shard by language and region before prefix.
+- Any near-real-time promotion of user text needs abuse controls.
 
-**Replica sizing for 580K requests/sec:**
-- Each trie server handles 50K requests/sec (conservative, based on a Node.js/Go event loop)
-- Servers needed: 580K ÷ 50K = **~12 trie servers**
-- Each server holds a full copy of the 250 MB trie — total memory: 12 × 250 MB = **3 GB** replicated trie storage
-
-**Trie update frequency:**
-- Top 5M queries change as new trending queries emerge
-- Rebuild trie from fresh query logs: Spark batch job, runs every 1 hour
-- New trie: 250 MB, takes ~2 minutes to build; deploy to servers with blue-green swap (serve old trie during rebuild)
-- 5-minute trending freshness: trie rebuild every 5 minutes is too expensive (2 min rebuild every 5 min = 40% compute time on builds)
-- Solution: maintain a "trending delta" in Redis (`ZINCRBY trending {query}` per search); merge into trie at each hourly rebuild; for 5-minute trending, pre-bake top-50 trending queries separately and serve them with a boost at read time
-
-**Query log volume:**
-- 5B searches/day; each log entry: `{query, ts, user_id}` = 100 bytes
-- 5B × 100 bytes = **~500 GB/day** of query logs → aggregated daily in S3 for Spark batch processing
-
-**Architecture decisions driven by these numbers:**
-- **In-memory trie with full replication across 12 servers**: 250 MB per trie × 12 servers = 3 GB total. This is cheap enough to replicate fully (no sharding needed). Sharding a trie by prefix (A–G on server 1, H–N on server 2) would require knowing which server to query based on the first character — adds routing complexity for 0 benefit at 250 MB trie size. Full replication gives each server complete independence: any request can go to any server (no routing logic, no cross-shard fan-out).
-- **Hourly batch rebuild from query logs + Redis for trending delta**: Rebuilding the trie in real-time on every search (increment frequency, re-rank top-10 at every node) requires locking the trie during writes — blocks 580K reads/sec. Batch rebuild from yesterday's query logs (clean, stable frequencies) keeps the trie read-only. The Redis trending set (`ZINCRBY`) handles real-time frequency increments lock-free at 290K writes/sec → used to detect emerging trends and inject them at read time.
-- **CDN caching for top-1000 prefixes**: The top 1,000 prefixes (e.g., "th", "wh", "ho", "how to") account for ~30% of all requests. Their suggestions are static for hours. CDN caches these responses with a 5-minute TTL → 30% of 580K = **174K requests/sec** served from CDN edge without hitting trie servers. This reduces trie server load from 580K to **~406K requests/sec** — need only 9 servers instead of 12.
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [Elasticsearch Internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md)
-- [Index Structures](../../04-advanced-topics/03-internals/01-index-structures.md)
-- [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md)
-- [Bloom Filter](../../02-building-blocks/02-performance/04-bloom-filter.md)
-
-**Practice next**
-
-- [Autocomplete](../01-easy/autocomplete.md)
-- [Web Crawler](../01-easy/web-crawler.md)
-
-The crawler supplies the corpus this indexes.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [Autocomplete](../01-easy/autocomplete.md), [Elasticsearch Internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md), [Index Structures](../../04-advanced-topics/03-internals/01-index-structures.md), [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Bloom Filter](../../02-building-blocks/02-performance/04-bloom-filter.md), [Stream Processing](../../04-advanced-topics/01-distributed-architecture/05-stream-processing.md), [Search System](../03-hard/search-system.md), [Web Crawler](../01-easy/web-crawler.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

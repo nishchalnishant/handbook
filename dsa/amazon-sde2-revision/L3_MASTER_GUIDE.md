@@ -1,3 +1,12 @@
+---
+module: "amazon-sde2-revision"
+topic: "Amazon SDE-2 Master Prep Guide"
+subtopic: "L3_MASTER_GUIDE"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "amazon-sde2-revision"]
+status: "unread"
+---
 # Amazon SDE-2 Master Prep Guide
 
 # Amazon SDE-2 Interview Prep

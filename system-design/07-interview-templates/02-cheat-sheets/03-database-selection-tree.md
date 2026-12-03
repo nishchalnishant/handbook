@@ -1,130 +1,153 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** A simple cheat sheet to help you choose the right database in an interview, without sounding like you're just guessing. 
->
-> **Key concepts:**
-> - **Relational (SQL):** The accountant. Perfect for money, perfect for complex relationships, but bad at infinite scaling.
-> - **Document (MongoDB):** The flexible folder. Perfect when you don't know exactly what your data will look like (e.g., product catalogs).
-> - **Wide-Column (Cassandra):** The firehose. Perfect for writing millions of things per second (e.g., IoT sensors, chat messages).
-> - **Key-Value (Redis / DynamoDB):** The dictionary. Perfect when you just need to look up one specific thing instantly. 
-> - **Search (Elasticsearch):** The Google for your app. Perfect for typing "Red Shoes" and getting fuzzy matches.
->
-> **Key takeaway:** Saying "I chose MongoDB because it's fast" is a red flag. Saying "I chose MongoDB because our data doesn't have a strict schema, and we don't need complex JOINs" is a green flag.
+---
+module: "System Design / Interview Templates"
+topic: "Database Selection Decision Tree"
+subtopic: "Choosing relational, document, wide-column, key-value, search and graph stores from access patterns"
+prerequisites: ["../../01-foundations/03-database-foundations/01-databases.md"]
+difficulty: "intermediate"
+tags: ["system-design", "databases", "sql", "nosql", "cassandra", "dynamodb", "elasticsearch", "interview-templates"]
+status: "unread"
+---
 
----
-module: 07-interview-templates
-status: unread
-tags: [07-interview-templates, system-design, interview-templates, cheat-sheets]
----
 # Database Selection Decision Tree
 
-> **Choose the database that matches your data shape, not the one you used at your last job.**
+```mermaid
+flowchart TD
+    S["Start: what is the dominant access pattern?"] --> M{"Money or multi-row invariants?"}
+    M -->|"Yes"| SQL["Relational (PostgreSQL / MySQL)"]
+    M -->|"No"| H{"Heavy relationship traversal?"}
+    H -->|"Yes"| G["Graph (Neo4j)"]
+    H -->|"No"| T{"Text search with fuzzy match?"}
+    T -->|"Yes"| ES["Search (Elasticsearch) beside a primary DB"]
+    T -->|"No"| W{"Huge append-heavy writes, known query keys?"}
+    W -->|"Yes"| C["Wide-column (Cassandra)"]
+    W -->|"No"| K{"Only lookup by exact key?"}
+    K -->|"Yes"| KV["Key-value (DynamoDB / Redis)"]
+    K -->|"No"| D["Document (MongoDB) for variable shape"]
+```
 
----
+## 1. The Problem & Intuition
 
-## 🌳 The Decision Tree (Keep it Simple)
+The most common database mistake in interviews is choosing by familiarity or reputation ("MongoDB is fast") instead of by what the application does with its data. A database is a bundle of choices about layout on disk, index structure, consistency and what queries are cheap. If the bundle matches your reads and writes, everything is easy; if it does not, you rebuild the missing features in application code, badly.
 
-Start here when you get a System Design prompt.
+So the method is to start from the access pattern: what are the three or four queries the product runs most, how large is the write stream, and which invariants span multiple rows? The tree above encodes those questions in priority order. The first question is about correctness because a wrong store for money cannot be fixed with tuning; the later questions are about shape and scale. Most real systems end up polyglot: one system of record plus derived stores (cache, search index, analytics) fed from it.
 
-1. **Does this deal with Money, Billing, or absolute mathematical perfection?**
-   - **Yes** 👉 Use **SQL** (PostgreSQL).
-2. **Does the shape of the data change constantly? (e.g., A TV has a 'screen size' field, but a Shirt has a 'fabric' field)?**
-   - **Yes** 👉 Use **Document** (MongoDB).
-3. **Are you writing a massive, endless stream of data that you rarely update? (e.g., Temperature sensors logging data every 1 second, or Chat messages).**
-   - **Yes** 👉 Use **Wide-Column** (Cassandra).
-4. **Do you just need to look up one exact thing instantly? (e.g., "Give me User #123's Profile").**
-   - **Yes** 👉 Use **Key-Value** (DynamoDB or Redis).
-5. **Do you need to search for text, with spelling mistakes and filters? (e.g., Amazon Search bar).**
-   - **Yes** 👉 Use **Search** (Elasticsearch).
-6. **Is this a Social Network where you need to find "Friends of Friends of Friends"?**
-   - **Yes** 👉 Use **Graph** (Neo4j).
+## 2. First-Principles Mechanics
 
----
+### 2.1 The store families
 
-## 🏛️ SQL (PostgreSQL / MySQL)
+| Family | Example | Storage model | Cheap | Expensive or impossible | Typical use |
+|---|---|---|---|---|---|
+| Relational | PostgreSQL, MySQL | B-tree on normalized tables, ACID transactions | Joins, ad-hoc queries, multi-row transactions | Horizontal write scaling across nodes | Payments, orders, balances |
+| Document | MongoDB | JSON-like documents, flexible schema, secondary indexes | Reading one aggregate (an order with items) | Cross-document joins and transactions at scale | Profiles, product catalogs with varying attributes |
+| Wide-column | Cassandra | LSM tree, partition key + clustering columns | Sustained high write rates, range reads within a partition | Queries not planned in the table's key, ad-hoc filters | Time series, chat history, GPS pings |
+| Key-value | DynamoDB, Redis | Hash by key | Single-key get/put at sub-millisecond to low-ms | Anything except exact-key (and limited range) lookup | Carts, sessions, counters, caches |
+| Search | Elasticsearch | Inverted index over analyzed text | Full-text, fuzzy, faceted filter | Being the sole source of truth; frequent in-place updates | Product and site search |
+| Graph | Neo4j | Nodes and edges with adjacency pointers | Multi-hop traversal ("friends of friends") | Bulk scans and aggregates | Recommendations, fraud rings |
 
-> **Analogy:** The Strict Accountant. 
+Why write-heavy stores differ: an LSM tree (Cassandra) appends to a log and merges later, so writes are sequential and fast, but a read may touch several files. A B-tree (relational) updates pages in place, which makes point reads and range scans predictable but random writes costlier. This single difference explains why "millions of writes per second" points at LSM stores and "complex queries over consistent data" points at relational ones.
 
-Everything must be in a perfect row and column. If you try to hand the accountant a form with a missing field, they reject it entirely. 
+### 2.2 Wide-column query-first modelling
 
-- **Pros:** ACID compliance (mathematical perfection). You can do complex math (JOINs) to combine different tables.
-- **Cons:** It is very hard to scale horizontally. You can't just buy 100 cheap SQL servers and split the data easily. 
-- **Use for:** E-commerce checkouts, Bank balances, Uber payments.
+In Cassandra you design the table from the query. A table keyed by `user_id` answers "recent messages for this user" in one partition read; it cannot answer "all messages on this date" without scanning the cluster. If you need both queries you write the data twice, once per query shape. That is the cost of its write speed.
 
----
+### 2.3 Search is a derived index
 
-## 📄 Document (MongoDB)
+Elasticsearch buffers documents and refreshes segments periodically, and replicas can lose acknowledged writes in some failure modes, so it is a secondary store. The primary database holds the truth; a pipeline (dual write with outbox, or [change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md)) keeps the index current, and you must be able to rebuild it.
 
-> **Analogy:** The Flexible Filing Cabinet.
+## 3. Worked Numerical / Trace Example
 
-You can throw a piece of paper in here with 3 fields, and another piece of paper with 50 fields. It doesn't care.
+**Chat history at 1M writes per second.** Messages are about 200 bytes, partitioned by `conversation_id`, clustered by `sent_at`. Peak 1,000,000 writes/s. If one Cassandra node sustains about 20,000 writes/s (an order-of-magnitude figure, hardware dependent), you need 1,000,000 ÷ 20,000 = 50 nodes of write capacity; replication factor 3 triples the write work to 3,000,000 replica writes/s, so about 150 nodes of write capacity in total. Storage: 1M x 200 B = 200 MB/s = 17.3 TB/day raw, 51.8 TB/day with replication. A single Postgres primary at roughly 10,000 writes/s would need 100x sharding to match, and then you are operating a hand-built distributed database.
 
-- **Pros:** You don't have to define your schema upfront. Great for startups where the product changes every week.
-- **Cons:** No complex JOINs. If you want to link a User to an Order, you have to do the math yourself in your Python/Java code.
-- **Use for:** User Profiles, Product Catalogs (where a Laptop has different specs than a T-Shirt).
+**Product catalog with search.** 20M products, 2 KB each: 40 GB, which fits on one Postgres primary. Reads: 5,000 QPS of search at peak. Choose Postgres as truth for products and prices (ACID for price changes), Elasticsearch for the search bar fed through CDC, and Redis for product-page cache at 10 KB per hot page: 100,000 hot pages = 1 GB.
 
----
+**Choosing in 30 seconds.** "Payments ledger" hits question 1: relational. "Shopping cart by user id" fails 1 to 5 and hits key-value. "Typing 'red shoes' with typos" hits search. "Who among my friends' friends works at X" hits graph.
 
-## 🌊 Wide-Column (Cassandra)
+## 4. Minimal Code / Config / Execution Pattern
 
-> **Analogy:** The Firehose.
+Relational (system of record for payments), with the constraints that make it safe:
 
-It is designed to absorb massive amounts of water (writes) without ever slowing down. 
+```sql
+CREATE TABLE accounts (
+    id        BIGINT PRIMARY KEY,
+    balance   NUMERIC(18,2) NOT NULL CHECK (balance >= 0)
+);
 
-- **Pros:** Insane write speed. You can write 1 million things a second. It scales horizontally perfectly. 
-- **Cons:** You can only read data exactly how you wrote it. If you save data by `user_id`, you *cannot* search it by `date` without doing massive extra work. 
-- **Use for:** Uber driver GPS locations, Discord chat history, Netflix watch history.
+CREATE TABLE transfers (
+    id              BIGSERIAL PRIMARY KEY,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    from_acct       BIGINT NOT NULL REFERENCES accounts(id),
+    to_acct         BIGINT NOT NULL REFERENCES accounts(id),
+    amount          NUMERIC(18,2) NOT NULL CHECK (amount > 0),
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
----
+-- one atomic unit: both updates succeed or neither does
+BEGIN;
+UPDATE accounts SET balance = balance - 25.00 WHERE id = 1;
+UPDATE accounts SET balance = balance + 25.00 WHERE id = 2;
+INSERT INTO transfers (idempotency_key, from_acct, to_acct, amount)
+VALUES ('req-123', 1, 2, 25.00);
+COMMIT;
+```
 
-## 📖 Key-Value (DynamoDB / Redis)
+Wide-column (CQL), table designed for "latest messages in a conversation":
 
-> **Analogy:** A Dictionary.
+```sql
+CREATE TABLE messages_by_conversation (
+    conversation_id uuid,
+    sent_at         timeuuid,
+    sender_id       uuid,
+    body            text,
+    PRIMARY KEY ((conversation_id), sent_at)
+) WITH CLUSTERING ORDER BY (sent_at DESC);
 
-You have a word (The Key) and a definition (The Value). You can look up the word instantly, but you cannot search the dictionary by looking for "Words that have 4 vowels."
+SELECT * FROM messages_by_conversation WHERE conversation_id = ? LIMIT 50;
+```
 
-- **Pros:** Sub-millisecond speed. Scales infinitely. 
-- **Cons:** You can only look things up by their exact ID. 
-- **Use for:** Shopping Carts (Look up Cart by User_ID), Session tokens.
+Key-value (cart in Redis):
 
----
+```text
+HSET cart:user:42 sku:991 2
+HINCRBY cart:user:42 sku:991 1
+EXPIRE cart:user:42 604800
+```
 
-## 🔎 Search (Elasticsearch)
+## 5. Failure Modes, Tradeoffs & Reality
 
-> **Analogy:** The Librarian who read every book.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Document store used relationally | App code joins collections; N+1 queries | Data is highly relational | Relational DB, or embed what is read together |
+| Wide-column hot partition | One node saturated; p99 spikes | Low-cardinality or time-only partition key | Composite or bucketed partition key (`conversation_id, day`) |
+| Query not in the key | Full-cluster scans or `ALLOW FILTERING` | Model not designed from queries | Denormalized table per query |
+| Search as sole store | Missing documents after a failure | Treated as a database | Primary DB as truth; rebuild index from CDC |
+| Single primary saturated | Write latency climbs, replication lag grows | Write volume exceeds one node | Partition/shard, or move high-volume data to LSM store |
+| Eventual consistency surprise | Read after write returns old value | Replica or AP store | Read-your-writes routing, quorum reads, or stronger store |
+| Polyglot sprawl | Divergent copies, ops burden | Too many stores without a source of truth | One system of record; derived stores rebuildable |
 
-If you ask the librarian for a book with "a wizard named Harry," they instantly hand you Harry Potter, even if you spelled it wrong.
+**What breaks first in practice:** the secondary access pattern nobody listed. The product launches with lookup by id, then asks for "orders by date" or "search by name" and the chosen store has no cheap answer. Ask about the second and third query in the first five minutes.
 
-- **Pros:** Blazing fast text search, fuzzy matching, and filtering (e.g., "Show me red shoes under $50").
-- **Cons:** It is NOT a database. You should never use Elasticsearch as your *only* database, because it can lose data. 
-- **Use for:** The search bar on Airbnb, Amazon, or Twitter. Always pair it with a primary database (like PostgreSQL).
+## 6. Interview Angles
 
----
+**[Easy] Why use PostgreSQL for payments but not for chat history at massive scale?**
+Payments need ACID and multi-row invariants, which a relational store gives directly. Chat history is append-heavy with one dominant query (latest messages per conversation) and no cross-row invariants, so an LSM wide-column store gives far higher write throughput and easy horizontal scaling.
+**Cross-questions to expect:** "Can't you shard Postgres?" (yes, at the cost of cross-shard joins and operational effort); "What consistency does chat need?" (per-conversation ordering).
+**Trap:** claiming one database fits both because "it can do everything".
 
-## 🕸️ Graph (Neo4j)
+**[Medium] When is Elasticsearch the wrong choice?**
+As a primary store, for transactional data or when frequent updates dominate. It is an excellent derived index for text relevance, fuzzy matching and facets, kept in sync via CDC and rebuildable from the source of truth.
+**Cross-questions to expect:** "How do you keep it in sync?" (outbox or CDC, idempotent upserts); "How do you handle the lag?" (accept seconds; show primary data on the detail page).
+**Trap:** dual-writing from the app without a repair path.
 
-> **Analogy:** A Detective's Murder Board with red string connecting pictures.
+**[Hard] Design the storage for an e-commerce platform and defend each choice.**
+Orders, payments, inventory in relational with transactions (see [saga](../../09-patterns/01-data-consistency/03-saga-pattern.md) for cross-service flows); catalog in a document or relational store with varying attributes; search in Elasticsearch fed by CDC; carts and sessions in Redis or DynamoDB; events and analytics in a log plus warehouse. One system of record per entity, everything else derived.
+**Cross-questions to expect:** "What if inventory and orders are different services?" (saga/outbox, reservations with TTL); "How do you migrate stores?" (dual write, backfill, compare, cut over).
+**Trap:** giving every entity its own database technology with no source-of-truth story.
 
-It focuses entirely on the *relationships* between things, rather than the things themselves.
+## 7. Takeaways & Connections
 
-- **Pros:** You can ask crazy questions like: *"Find me all people who live in New York, who bought a Bike, whose friends ALSO bought a Bike."* In SQL, this would take 10 minutes to calculate. In Neo4j, it takes 10 milliseconds.
-- **Cons:** Terrible for everything else. 
-- **Use for:** LinkedIn connection recommendations, Credit Card Fraud rings.
+- Choose from access patterns and invariants, not reputation.
+- Relational for money and relationships; key-value for exact lookups; wide-column for huge append writes with known queries; document for variable aggregates; search and graph as specialized derived or specialist stores.
+- Model wide-column tables from the query; keep search rebuildable.
+- Quote real numbers: node throughput, replica multiplier, partition key cardinality.
 
----
-
-## 🎤 Phrase to use in an interview:
-
-> "I will use PostgreSQL for the Payments system, because we absolutely need ACID guarantees and cannot afford to lose a single dollar. However, for the Product Catalog, I will use MongoDB. A T-shirt has a 'size' attribute, while a Laptop has a 'RAM' attribute. MongoDB's flexible Document schema allows us to store both easily without creating 50 empty columns in a SQL database."
-
----
-
-## Applied In
-
-This concept is used by **1 problem** in this repo:
-
-**High-Level Design**
-
-- [Design a URL Shortener (Bitly)](../../05-hld-problems/01-easy/url-shortener.md)
-
+Related: [databases foundations](../../01-foundations/03-database-foundations/01-databases.md), [sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [replication](../../02-building-blocks/03-data-partitioning/02-replication.md), [trade-offs cheat sheet](01-trade-offs-cheat-sheet.md), [capacity estimation](02-capacity-estimation.md), [outbox pattern](../../09-patterns/01-data-consistency/01-outbox-pattern.md). Practice: [URL shortener](../../05-hld-problems/01-easy/url-shortener.md), [key-value store](../../05-hld-problems/01-easy/key-value-store.md), [search system](../../05-hld-problems/03-hard/search-system.md).

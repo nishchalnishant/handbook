@@ -1,3 +1,13 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Design Patterns"
+subtopic: "Structural"
+tags: ["06-lld", "system-design", "design-patterns"]
+status: "unread"
+---
+
+# Decorator Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,14 +22,6 @@
 >
 > **Key takeaway:** This is a very common LLD question (e.g., "Design a Pizza pricing system with toppings" or "Design a text formatting tool"). Decorator avoids subclass explosion by wrapping objects recursively.
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Structural
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
-# Decorator Pattern
 
 > 🔵 **Java idiom:** The decorator `implements` the same interface as the wrapped object *and* holds a reference to it, forwarding calls plus added behavior. **The archetypal JDK example is `java.io`:** `new BufferedReader(new InputStreamReader(new FileInputStream(f)))` — each wrapper adds one capability (buffering, char-decoding) over the same `Reader`/`InputStream` contract. Also `Collections.synchronizedList()`/`unmodifiableList()`. **Interview gotcha:** contrast with inheritance — decorators compose at *runtime* and stack in any order/count, avoiding the subclass explosion (`BufferedGzipEncryptedStream…`). Distinguish from Proxy (same interface, but Proxy *controls access* rather than *adding features*) and Adapter (*changes* the interface).
 

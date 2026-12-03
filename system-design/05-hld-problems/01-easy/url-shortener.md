@@ -1,3 +1,12 @@
+---
+module: "System Design / HLD Problems"
+topic: "Easy"
+tags: ["05-hld-problems", "system-design", "easy", "hashing", "base62", "caching"]
+status: "unread"
+---
+
+# Design a URL Shortener (Bitly)
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** The redirect layer is read-heavy (100:1 read-to-write); cache aggressively in Redis; use 302 (not 301) for accurate analytics.
 
----
-module: 05-hld-problems
-topic: Easy
-status: unread
-tags: [05-hld-problems, system-design, easy, hashing, base62, caching]
----
-# Design a URL Shortener (Bitly)
 
 > **Difficulty**: Easy | **Asked at**: Amazon, Google, Meta, Microsoft
 

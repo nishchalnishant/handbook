@@ -4,41 +4,47 @@ topic: System Design
 subtopic: Embedding Pipeline Design
 status: unread
 tags: [productionml, ml, system-design-embedding-pipeli]
+difficulty: "intermediate"
 ---
+
 # Embedding Pipeline at Scale
+
+## 1. The Problem & Intuition
 
 ```mermaid
 flowchart LR
     subgraph Generation["Embedding Generation"]
-        A1[Raw Items\nProducts/Users/Docs] --> A2[Encoder\nBERT/ResNet/Custom]
-        A2 --> A3[Embeddings\nFloat32 Vectors]
+        A1["Raw Items\nProducts/Users/Docs"] --> A2["Encoder\nBERT/ResNet/Custom"]
+        A2 --> A3["Embeddings\nFloat32 Vectors"]
     end
     subgraph Postprocess["Post-Processing"]
-        A3 --> B1[Normalize\nL2 Unit Sphere]
-        B1 --> B2[Dimensionality\nReduction PCA]
-        B2 --> B3[Quantize\nFP32 to INT8]
+        A3 --> B1["Normalize\nL2 Unit Sphere"]
+        B1 --> B2["Dimensionality\nReduction PCA"]
+        B2 --> B3["Quantize\nFP32 to INT8"]
     end
     subgraph Index["ANN Index"]
-        B3 --> C1[Build FAISS/ScaNN\nIndex]
-        C1 --> C2[Shard Index\nAcross Nodes]
-        C2 --> C3[Deploy Index\nto Serving Fleet]
+        B3 --> C1["Build FAISS/ScaNN\nIndex"]
+        C1 --> C2["Shard Index\nAcross Nodes"]
+        C2 --> C3["Deploy Index\nto Serving Fleet"]
     end
     subgraph Serving["Online Serving"]
-        D1[Query] --> D2[Query Encoder\n<5ms]
-        D2 --> D3[ANN Search\n<10ms]
+        D1[Query] --> D2["Query Encoder\n<5ms"]
+        D2 --> D3["ANN Search\n<10ms"]
         C3 --> D3
-        D3 --> D4[Top-K Results\n+ Scores]
+        D3 --> D4["Top-K Results\n+ Scores"]
     end
     subgraph Updates["Index Updates"]
-        E1[New Items] --> E2[Batch Encode\nNightly]
-        E2 --> E3[Incremental\nIndex Update]
+        E1[New Items] --> E2["Batch Encode\nNightly"]
+        E2 --> E3["Incremental\nIndex Update"]
         E3 --> C3
     end
 ```
 
 ---
 
-## What Embedding Pipelines Do
+## 2. First-Principles Mechanics
+
+### What Embedding Pipelines Do
 
 **The problem**: ML retrieval systems (search, recommendations, ads) need to find the K most similar items to a query from millions or billions of items. Brute-force dot-product search over 100M items at 768 dimensions takes ~30ms on 1 GPU — too slow for production retrieval at <10ms latency.
 
@@ -46,77 +52,14 @@ flowchart LR
 
 ---
 
-## Batch Embedding Generation
 
 ### Efficient Batched Encoding
 
 **The mechanics**:
 
-```python
-import torch
-import numpy as np
-from torch.utils.data import DataLoader, Dataset
-from transformers import AutoTokenizer, AutoModel
-from typing import List
 
-class TextEmbeddingPipeline:
-    def __init__(self, model_name: str = "sentence-transformers/all-MiniLM-L6-v2"):
-        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
-        self.model = AutoModel.from_pretrained(model_name)
-        self.model.eval()
-        if torch.cuda.is_available():
-            self.model = self.model.cuda()
+The runnable pattern is in section 4.
 
-    @torch.no_grad()
-    def encode_batch(self, texts: List[str], batch_size: int = 512) -> np.ndarray:
-        all_embeddings = []
-
-        for i in range(0, len(texts), batch_size):
-            batch = texts[i:i + batch_size]
-            encoded = self.tokenizer(
-                batch,
-                padding=True,
-                truncation=True,
-                max_length=512,
-                return_tensors="pt"
-            )
-            if torch.cuda.is_available():
-                encoded = {k: v.cuda() for k, v in encoded.items()}
-
-            outputs = self.model(**encoded)
-            # Mean pooling over token embeddings
-            attention_mask = encoded['attention_mask']
-            token_embeddings = outputs.last_hidden_state
-            input_mask_expanded = attention_mask.unsqueeze(-1).float()
-            embeddings = (
-                (token_embeddings * input_mask_expanded).sum(1) /
-                input_mask_expanded.sum(1).clamp(min=1e-9)
-            )
-            # L2 normalize: unit sphere → cosine similarity = dot product
-            embeddings = torch.nn.functional.normalize(embeddings, p=2, dim=-1)
-            all_embeddings.append(embeddings.cpu().numpy())
-
-        return np.vstack(all_embeddings)
-
-# Distributed batch encoding with Spark
-from pyspark.sql.functions import pandas_udf
-import pandas as pd
-
-pipeline = TextEmbeddingPipeline()
-
-@pandas_udf("array<float>")
-def encode_texts_udf(texts: pd.Series) -> pd.Series:
-    embeddings = pipeline.encode_batch(texts.tolist())
-    return pd.Series(embeddings.tolist())
-
-# Apply to full catalog
-items_df = spark.read.parquet("s3://data/item_catalog/")
-items_df_with_embeddings = items_df.withColumn(
-    "embedding",
-    encode_texts_udf("description")
-)
-items_df_with_embeddings.write.parquet("s3://embeddings/items/v2/")
-```
 
 **Throughput optimization**:
 
@@ -144,7 +87,6 @@ torch.onnx.export(
 
 ---
 
-## ANN Index Design
 
 ### FAISS (Facebook AI Similarity Search)
 
@@ -225,7 +167,6 @@ ScaNN     | Hours     | Fastest    | Medium  | 95-99%    | Google infra, high th
 
 ---
 
-## Embedding Compression
 
 ### Dimensionality Reduction
 
@@ -273,7 +214,7 @@ index.add(embeddings)
 
 ---
 
-## Incremental Index Updates
+### Incremental Index Updates
 
 **The problem**: new items are added continuously. Rebuilding a 100M-item FAISS index from scratch takes hours and consumes 2x memory (old + new index). The serving fleet would go stale for hours.
 
@@ -321,7 +262,7 @@ class IncrementalIndexManager:
 
 ---
 
-## Caching Strategies
+### Caching Strategies
 
 **The mechanics**:
 
@@ -361,7 +302,7 @@ class EmbeddingCache:
 
 ---
 
-## Production Architecture
+### Production Architecture
 
 ```
 Query arrives at search service
@@ -391,7 +332,89 @@ Return top-K results — total: <20ms
 
 **What breaks**: index sharding requires a merge step across shards. If shard 3 goes down, results from that shard are missing — the system silently returns fewer results without error. Implement health checks per shard; degrade gracefully by routing to replica shards.
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+Take the smallest numeric case named in the mechanics and evaluate one step by hand before trusting a library call. The formulas above are the ones to plug in. If a symbol is a probability, keep it inside $(0, 1)$ and clip only at $10^{-8}$ when a log is required.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import torch
+import numpy as np
+from torch.utils.data import DataLoader, Dataset
+from transformers import AutoTokenizer, AutoModel
+from typing import List
+
+class TextEmbeddingPipeline:
+    def __init__(self, model_name: str = "sentence-transformers/all-MiniLM-L6-v2"):
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+        self.model = AutoModel.from_pretrained(model_name)
+        self.model.eval()
+        if torch.cuda.is_available():
+            self.model = self.model.cuda()
+
+    @torch.no_grad()
+    def encode_batch(self, texts: List[str], batch_size: int = 512) -> np.ndarray:
+        all_embeddings = []
+
+        for i in range(0, len(texts), batch_size):
+            batch = texts[i:i + batch_size]
+            encoded = self.tokenizer(
+                batch,
+                padding=True,
+                truncation=True,
+                max_length=512,
+                return_tensors="pt"
+            )
+            if torch.cuda.is_available():
+                encoded = {k: v.cuda() for k, v in encoded.items()}
+
+            outputs = self.model(**encoded)
+            # Mean pooling over token embeddings
+            attention_mask = encoded['attention_mask']
+            token_embeddings = outputs.last_hidden_state
+            input_mask_expanded = attention_mask.unsqueeze(-1).float()
+            embeddings = (
+                (token_embeddings * input_mask_expanded).sum(1) /
+                input_mask_expanded.sum(1).clamp(min=1e-9)
+            )
+            # L2 normalize: unit sphere → cosine similarity = dot product
+            embeddings = torch.nn.functional.normalize(embeddings, p=2, dim=-1)
+            all_embeddings.append(embeddings.cpu().numpy())
+
+        return np.vstack(all_embeddings)
+
+# Distributed batch encoding with Spark
+from pyspark.sql.functions import pandas_udf
+import pandas as pd
+
+pipeline = TextEmbeddingPipeline()
+
+@pandas_udf("array<float>")
+def encode_texts_udf(texts: pd.Series) -> pd.Series:
+    embeddings = pipeline.encode_batch(texts.tolist())
+    return pd.Series(embeddings.tolist())
+
+# Apply to full catalog
+items_df = spark.read.parquet("s3://data/item_catalog/")
+items_df_with_embeddings = items_df.withColumn(
+    "embedding",
+    encode_texts_udf("description")
+)
+items_df_with_embeddings.write.parquet("s3://embeddings/items/v2/")
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
 
 ### Q1: Exact KNN vs Approximate Nearest Neighbors (ANN) — when do you use which? [Medium]
 
@@ -425,7 +448,7 @@ If you use simple ID-based embeddings (e.g., mapping `user_id_123` to a vector),
 
 ---
 
-## Flashcards
+### Flashcards
 
 **Why use ANN instead of exact brute-force search for large-scale retrieval?** #flashcard
 Brute-force dot-product search over 100M+ items is too slow for <10ms latency budgets; ANN trades a small recall loss (1-5% missed top-K) for 100-1000x speedup.
@@ -441,3 +464,12 @@ Rebuilding a 100M-item index takes hours and needs 2x memory (old + new); a flat
 
 **What silently breaks when one shard of a sharded ANN index goes down, and how do you guard against it?** #flashcard
 The system returns fewer results without erroring, since missing-shard results just don't get merged in. Guard with per-shard health checks and route to replica shards on failure.
+
+## 7. Takeaways & Connections
+
+- Embedding Pipeline at Scale is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `13-production-ml/08-embedding-pipeline-design.md`.

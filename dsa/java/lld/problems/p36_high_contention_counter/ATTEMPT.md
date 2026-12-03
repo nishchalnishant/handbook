@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design High-Contention Counter — my attempt"
+subtopic: "lld/problems/p36_high_contention_counter"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design High-Contention Counter — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

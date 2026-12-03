@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Version Control System — my attempt"
+subtopic: "lld/problems/p29_version_control_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Version Control System — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

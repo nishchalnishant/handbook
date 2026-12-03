@@ -1,228 +1,164 @@
 ---
-module: 01-data-structures
-topic: Hashing
-tags: [data-structures, hashing]
+module: "02 — Data Structures"
+topic: "Hashing & Canonical Keys"
+subtopic: "Hash Table Internals, Collision Resolution, Load Factor, Complement Lookup, Canonical Keys, Prefix-Sum Maps, and RandomizedSet"
+prerequisites: ["01-array.md", "../01-foundations/02-complexity-and-python.md"]
+difficulty: "beginner"
+tags: ["hashing", "hash-map", "hash-set", "collisions", "canonical-keys", "prefix-sum", "bloom-filter", "consistent-hashing"]
+status: "unread"
 ---
-# Hashing — L3 Core
+# Hashing & Canonical Keys
 
-← [Data structures index](README.md) · [Patterns master](../05-review/01-pattern-sheet.md)
-
-## What this covers
-
-> [!abstract] In this file
-> **Covers:** How hash maps/sets work (hashing, collisions, load factor), and the four interview uses: complement lookup, frequency count, prefix-sum + map, canonical-key grouping.
-> **You'll be able to:** Turn an O(N²) pair search into O(N) with a map; choose the right key (sorted tuple, count signature, prefix sum); state worst-case vs average costs.
-> **Prereqs:** Arrays · **Pair with:** [Hashing problems](../04-practice/data-structures/02-hashing.md) · **Time:** 1.5 h
-> **Tiers:** ⚡ T1 must master · 🎯 T2 build fluency · 💤 T3 skip at L3 ([details](../00-start-here/01-roadmap.md#tier-legend))
-
-**Sections:** [Core Idea](#core-idea) · [Theory & Mental Models](#theory--mental-models) · [1. Concept Overview](#1-concept-overview) · [2. Core Algorithms & Click Moments](#2-core-algorithms--click-moments) · [3. Common Interview Problems](#3-common-interview-problems) · [Interview Questions — Logic & Trickiness](#interview-questions--logic--trickiness) · [Quick Revision Triggers](#quick-revision-triggers) · [Flashcards](#flashcards)
-
----
-
-## Core Idea
-- **Root problem**: Need O(1) lookup for arbitrary key types (strings, objects) — arrays only handle integer indices in a known range.
-- **Core insight**: A good hash function uniformly distributes keys across buckets, making collision probability O(1/m) per pair — effectively O(1) lookup.
-- **Invariant**: Same key always hashes to the same bucket; the hash function is deterministic and stable during a session.
-- **Why it's fast**: With low load factor, expected chain length is ≈1 — lookup touches ~1 element regardless of table size.
-- **Where it breaks**: Adversarial inputs can force all keys to one bucket (hash DoS); ordering is lost; worst-case is O(n); non-hashable types (mutable lists) cannot be keys.
-
-### One-Page Map
-
-```
-[HASHING — MINDMAP]
-├── WHY IT EXISTS
-│   ├── Problem it solves: O(1) average lookup/insert/delete regardless of dataset size
-│   ├── Alternative (sorted array) gives O(log N) search but O(N) insert — too slow for frequent mutations
-│   └── Analogy: a hash table is a post-office with numbered boxes — hash function is the address formula
-├── WHAT IT IS (First Principles)
-│   ├── Core definition: map arbitrary keys → fixed-range indices via a hash function h(k) = k mod M
-│   ├── Hash function requirements: deterministic, uniform distribution, fast to compute
-│   ├── Load factor α = n/M: keep α < 0.7 for open addressing; < 1.0 for chaining
-│   └── Collision: two keys map to the same slot — unavoidable by pigeonhole; strategy determines performance
-├── HOW IT WORKS
-│   ├── Collision Resolution
-│   │   ├── Chaining: each slot holds a linked list; worst case O(N) if all keys collide
-│   │   ├── Open Addressing (Linear Probing): probe slot+1, +2, ... — cache friendly, clustering issue
-│   │   ├── Quadratic Probing: probe slot+1², +2², ... — reduces primary clustering
-│   │   └── Double Hashing: probe slot + i·h2(k) — best distribution, harder to implement
-│   ├── Resizing (Dynamic Array Analogy)
-│   │   ├── When α exceeds threshold: allocate new table (2× size), rehash all keys — O(N) amortized O(1)
-│   │   └── Shrink when α < 0.25 to reclaim memory
-│   ├── Hash Functions
-│   │   ├── Integer keys: multiply-shift (k * A mod 2^w >> (w-p)) or k mod prime
-│   │   ├── String keys: polynomial rolling hash h = Σ s[i] * base^i mod prime
-│   │   └── Cryptographic (SHA-256): not for hash tables — too slow; used for integrity checks
-│   ├── Consistent Hashing (Distributed Systems)
-│   │   ├── Map both nodes and keys onto a ring [0, 2^32)
-│   │   ├── Key goes to first node clockwise on ring — adding/removing node moves only K/N keys on average
-│   │   └── Virtual nodes: each physical node owns multiple ring positions → more uniform load
-├── COMPLEXITY SUMMARY
-│   ├── Insert / Lookup / Delete: O(1) average, O(N) worst (all collisions)
-│   ├── Resize: O(N) amortized O(1) per operation
-│   └── Bloom filter insert/query: O(k) — constant if k is fixed
-├── WHEN TO USE
-│   ├── Signal: "two-sum / find complement" → hash map for O(N) vs O(N log N) sort
-│   ├── Signal: "group by property / frequency count" → hash map / Counter
-│   ├── Signal: "seen before / deduplication" → hash set
-│   ├── Signal: "cache with O(1) eviction" → hash map + doubly linked list (LRU)
-│   ├── Signal: "distributed key-value / load balancing" → consistent hashing
-│   ├── Signal: "membership test with low memory, false positives ok" → bloom filter
-│   └── Avoid when: need sorted order (use TreeMap/SortedDict) or worst-case O(1) (use perfect hashing)
-└── COMMON MISTAKES / GOTCHAS
-    ├── Mutable keys: using list/dict as key → TypeError; use tuple or frozenset
-    ├── Default hash in Python: custom objects use id() — must implement __hash__ + __eq__ together
-    ├── Integer overflow in rolling hash: use mod prime; Python arbitrary ints hide this in other languages
-    ├── Load factor neglect: never pre-size a hash map too small in hot paths — triggers repeated rehash
-    └── Bloom filter: cannot remove elements; false positives increase as n grows beyond design capacity
+```mermaid
+flowchart TD
+    IN["Need O(1) Lookup by Key?"] --> Q1{"What Role Does the Map/Set Play?"}
+    Q1 -->|"Find Partner (target - x)"| COMP["Complement Map (Check Before Insert)"]
+    Q1 -->|"Group Equivalents / Count"| CAN["Canonical Key (tuple(sorted(s)) / 26-Count / gcd Slope)"]
+    Q1 -->|"Subarray Sum = K (Negatives)"| PRE["Prefix Sum Map (seen[0]=1 or first[0]=-1)"]
+    Q1 -->|"Sequence Start Guard"| SET["HashSet Guard (Only Expand if x-1 Not in Set)"]
+    Q1 -->|"O(1) Insert, Delete & Random"| RAND["HashMap (val -> idx) + Array Swap-with-Last"]
+    Q1 -->|"Approximate / Distributed Scale"| SYS["Bloom Filter (No False Negatives) / Consistent Hashing"]
 ```
 
-Map keys to indices via hash function for O(1) average lookup/insert/delete. L3: collision strategies, load factor tuning, consistent hashing for distributed systems, and bloom filters.
+## 1. The Problem & Intuition
+
+Arrays give $O(1)$ lookup only when keys are dense integers $0, 1, \dots, N - 1$. Balanced binary search trees accept arbitrary comparable keys—strings, dates, user IDs—but drop lookup and insertion to $O(\log N)$ pointer traversals. **Hash tables achieve $O(1)$ expected lookup, insertion, and deletion for arbitrary immutable keys** by compressing the entire key universe into a fixed array of $M$ buckets through a deterministic hash function:
+
+$$\text{bucket\_index} = \text{hash}(\text{key}) \bmod M$$
+
+In exchange, you surrender sorted key ordering and accept a theoretical $O(N)$ worst case if an adversarial workload collides every key into the same bucket. For a hash map to stay correct, two invariants must never break: first, **consistency** (`a == b` must always imply `hash(a) == hash(b)`, and a key's hash must never mutate while stored in the table); second, **collision resolution** must preserve every colliding entry so no key silently overwrites another.
 
 ---
 
-## Theory & Mental Models
+## 2. First-Principles Mechanics & Invariants
 
-**What it is:** A data structure that maps keys to array indices via a hash function, enabling O(1) average-case insert, lookup, and delete. Core invariant: `bucket_index = hash(key) % capacity`; collisions (two keys mapping to same bucket) are resolved by chaining or open addressing.
+### Table Internals, Load Factor & Collision Strategies
 
-**Why it exists:** Solves the problem of O(1) arbitrary-key lookup — something arrays (index-only) and BSTs (O(log N)) cannot match. Real-world analogy: a library index card system — look up a book by title (key), get the shelf location (value) instantly without scanning every shelf.
+By the pigeonhole principle, mapping an unbounded key space into $M$ slots guarantees collisions. How fast a table stays depends on its **load factor** $\alpha = n / M$ (stored items divided by bucket capacity) and its collision strategy:
 
-**Memory layout:** An array of buckets. Each bucket is a linked list (chaining) or a probe sequence (open addressing). Load factor α = n/m (n = stored items, m = capacity). Python dict rehashes when α > ~0.66, doubling capacity.
+- **Separate Chaining:** each bucket holds a linked list or dynamic bucket of `(key, value)` pairs. Chaining tolerates $\alpha \ge 1.0$, though tables typically resize around $\alpha > 0.75$. Java 8+ `HashMap` upgrades chains exceeding 8 nodes (when capacity $\ge 64$) into red-black trees to cap worst-case lookup at $O(\log N)$ instead of $O(N)$.
+- **Open Addressing:** all entries live directly inside the main array—eliminating pointer allocations and boosting CPU cache locality. On collision at index $h$, probe $h + 1, h + 2, \dots$ (**linear probing**—highest cache locality, suffers primary clustering), $h + 1^2, h + 2^2, \dots$ (**quadratic probing**), or $h_1(k) + i \cdot h_2(k)$ (**double hashing**). Because empty slots are required to terminate probe searches, open addressing degrades steeply past $\alpha \approx 0.7$ (Python `dict` uses compact open addressing with pseudo-random probing, resizes near $\alpha \approx 2/3$, and preserves insertion order since Python 3.7). Crucially, deleting from an open-addressed table **cannot leave a plain empty slot**—that would break probe chains for keys inserted earlier past that slot—so deletion must write a **tombstone** marker!
 
-**Key invariants:**
-- `hash(key) % capacity` must be deterministic and uniform across key space.
-- Load factor α must stay below a threshold (typically 0.7) to keep O(1) average.
-- Collision resolution must guarantee every key is findable — no silent overwrites.
-- In Python, only immutable (hashable) types can be keys: `int`, `str`, `tuple` (of hashables), `frozenset`. Lists and dicts cannot be keys.
+When $\alpha$ crosses the threshold, the table allocates a new array ($2\times$ capacity, ideally prime under simple `key % M` modulo chaining) and rehashes every entry in $O(N)$, amortizing to $O(1)$ per insertion. (Python also randomizes string/byte hashes per process via SipHash `PYTHONHASHSEED` to defeat Hash-DoS collision attacks.)
 
-**Complexity at a glance:**
+| Structure | Lookup (Avg / Worst) | Insert / Delete | Ordering | Space / Tradeoff |
+| :--- | :--- | :--- | :--- | :--- |
+| **Separate Chaining** | $O(1)$ / $O(N)$* | $O(1)$ / $O(1)$ | Unordered | Extra node pointers; tolerates $\alpha > 1$ (*$O(\log N)$ if treeified) |
+| **Open Addressing** | $O(1)$ / $O(N)$ | $O(1)$ / $O(1)$ | Insertion-ordered (compact Python `dict`) | Best cache locality; requires tombstones & $\alpha < 0.7$ |
+| **Balanced BST (`TreeMap`)** | $O(\log N)$ / $O(\log N)$ | $O(\log N)$ | Sorted keys | Supports range/floor/ceiling queries |
+| **Bloom Filter** | $O(k)$ / $O(k)$ | $O(k)$ / Not supported | None | Tiny bit-array; **false positives possible, zero false negatives** |
 
-| Operation | Average | Worst Case | Notes |
-| :--- | :--- | :--- | :--- |
-| Insert | O(1) | O(N) | Worst case: all keys collide |
-| Lookup | O(1) | O(N) | Worst case: all keys collide |
-| Delete | O(1) | O(N) | Worst case: all keys collide |
-| Rehash | O(N) | O(N) | Amortized over all inserts |
+### The Four Core Interview Patterns & Canonical Keys
 
-**When to reach for it:**
-- Frequency counting — `Counter` or `defaultdict(int)`.
-- Complement/pair lookups — two-sum: check if `target - x` already seen.
-- Grouping by property — anagram grouping, event bucketing.
-- O(1) membership test — set lookups vs linear scan.
-- Sliding window character counts — track window state with a frequency map.
+1. **Complement Lookup (`Two Sum`, `4Sum II`):**
+   Check `target - x in seen` **before** inserting `seen[x] = i` so an index never pairs with itself. For `4Sum Count` across four arrays $A, B, C, D$, store frequencies of all $a + b$ pairs in a map and query `-(c + d)` across $C \times D$, cutting $O(N^4)$ down to $O(N^2)$ time and space.
+2. **Canonical Keys & Bijection Validation:**
+   Grouping problems live or die by the **hashable canonical key**:
+   - **Anagrams:** `tuple(sorted(s))` costs $O(K \log K)$ per string and works on any Unicode text. For strictly lowercase ASCII `'a'..'z'`, a 26-integer frequency tuple runs in $O(K)$ time; for Unicode in $O(K + U \log U)$, use `tuple(sorted(Counter(s).items()))`.
+   - **Bijection (`Isomorphic Strings`, `Word Pattern`):** a single map `char -> word` catches `a -> dog, a -> cat` (one-to-many) but **misses** `a -> dog, b -> dog` (many-to-one). True bijection requires checking **both** `a -> b` and `b -> a` (or comparing `len(set(zip(a, b))) == len(set(a)) == len(set(b))`).
+   - **Geometry (`Max Points on a Line`):** floating-point slopes suffer precision loss (`0.1 + 0.2 != 0.3`). Normalize `(dy, dx)` by `g = math.gcd(dy, dx)`, enforce canonical sign (e.g., `dx > 0`, or `(1, 0)` for vertical and `(0, 1)` for horizontal), and count duplicate points separately.
+   - **Bucket Sort by Frequency (`Top K Frequent Elements`):** invert `num -> freq` into an array of buckets `buckets[freq]`, scanning from `n` down to `1` in $O(N)$ time instead of an $O(N \log K)$ heap.
+3. **Prefix Sum + Map (`Subarray Sum = K`, `Contiguous Array`):**
+   Initialize `seen = {0: 1}` (counting) or `first_seen = {0: -1}` (max length). To find the longest subarray with equal `0`s and `1`s, transform `0 -> -1` so the target becomes longest subarray with sum `0`.
+4. **Set Start-Guards & Composite $O(1)$ Structures:**
+   - **Longest Consecutive Sequence:** insert all values into a `set`, then loop over unique elements `x` and **only expand `x + 1, x + 2, ...` when `x - 1 not in s`**. Every number is visited at most twice total ($O(N)$ instead of $O(N^2)$).
+   - **`RandomizedSet` (`O(1)` Insert, Delete, GetRandom):** a hash map cannot sample uniformly in $O(1)$ because buckets are sparse; a dynamic array cannot delete an arbitrary value in $O(1)$ without shifting. Pair both: `_vals` holds values for $O(1)$ `random.choice`, and `_idx_map[val]` stores each value's array index. On deletion, overwrite the target slot with `_vals[-1]`, update `_idx_map[last] = idx` **before** deleting `val`, and `pop()` the tail in $O(1)$.
 
-> [!warning] Common mistakes
-> - Using mutable objects (lists, dicts) as keys — raises `TypeError`; convert to `tuple` first.
-> - Not initializing `seen = {0: 1}` or `first_seen = {0: -1}` in prefix-sum hash map patterns.
-> - Comparing floats as dict keys — floating point imprecision makes equality unreliable.
-> - Forgetting that Python `dict` preserves insertion order (3.7+) — can be an asset or a surprise.
+### System-Scale Extensions (L3/L4 Awareness)
 
----
-
-## 1. Concept Overview
-
-**Problem space**: Frequency count, existence check (set), two-sum (complement map), grouping by key (anagrams), subarray sum = K (prefix sum → count map), LRU cache (map + DLL), deduplication.
+- **Consistent Hashing:** plain `hash(key) % N` remaps nearly $100\%$ of keys whenever a server count $N$ changes. Mapping both servers (with virtual nodes for uniform balance) and keys onto a ring $[0, 2^{32})$ and routing clockwise means adding or removing one node moves only $\approx K / N$ keys.
+- **Bloom Filters:** a bit array of $m$ bits with $k$ independent hashes marks membership in $O(k)$ space/time without storing keys. A `0` bit guarantees absence (**zero false negatives**), while colliding `1` bits allow tunable **false positives**—and standard Bloom filters cannot delete items (clearing a bit could erase another key).
 
 ---
 
-## 2. Core Algorithms & Click Moments
+## 3. Worked Step-by-Step Trace
 
-### Complement Map — Two Sum Pattern
+### Trace A: `RandomizedSet` Swap-with-Last + Self-Delete Trap
 
-> [!IMPORTANT]
-> **The Click Moment**: "Find a **pair** with a given sum" — OR — "check if a **complement exists**" — OR — "**two sum / 3-sum / k-sum `⚡ T1`**". For each element, check if `target - element` is already in the map. This converts O(N²) brute force to O(N).
+Track `_vals` and `_idx_map` across `insert(10)`, `insert(20)`, `insert(30)`, `remove(10)`, `remove(20)`:
 
-```python
-def two_sum(nums: list[int], target: int) -> list[int]:
-    seen: dict[int, int] = {}
-    for i, x in enumerate(nums):
-        complement = target - x
-        if complement in seen:
-            return [seen[complement], i]
-        seen[x] = i
-    return []  # no pair found
+| Op | `_vals` Before | `_idx_map` Before | Internal Mechanics | `_vals` After | `_idx_map` After |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `insert(10)` | `[]` | `{}` | Append `10` at `0` | `[10]` | `{10: 0}` |
+| `insert(20)` | `[10]` | `{10: 0}` | Append `20` at `1` | `[10, 20]` | `{10: 0, 20: 1}` |
+| `insert(30)` | `[10, 20]` | `{10: 0, 20: 1}` | Append `30` at `2` | `[10, 20, 30]` | `{10: 0, 20: 1, 30: 2}` |
+| `remove(10)` | `[10, 20, 30]` | `{10: 0, 20: 1, 30: 2}` | `idx=0`, `last=30`: set `_vals[0]=30`, `_idx_map[30]=0`, pop tail, `del _idx_map[10]` | `[30, 20]` | `{20: 1, 30: 0}` |
+| `remove(20)` | `[30, 20]` | `{20: 1, 30: 0}` | **`val == last == 20`!** `idx=1`: set `_vals[1]=20`, `_idx_map[20]=1`, pop tail, **`del _idx_map[20]` LAST** | `[30]` | `{30: 0}` |
 
-def four_sum_count(A: list[int], B: list[int], C: list[int], D: list[int]) -> int:
-    ab_sums: dict[int, int] = {}
-    for a in A:
-        for b in B:
-            ab_sums[a + b] = ab_sums.get(a + b, 0) + 1
-    return sum(ab_sums.get(-(c + d), 0) for c in C for d in D)
-```
+Notice why deleting `val` **after** updating `_idx_map[last] = idx` is mandatory: when `val` already sits at the tail (`remove(20)`), updating `_idx_map[last]` *after* `del _idx_map[val]` would resurrect the deleted key inside `_idx_map`!
 
-#### Common Variants & Twists
-1. **3Sum / 4Sum `⚡ T1`**:
-   - **What (The Problem & Goal):** Find unique triplets (or quadruplets) that sum to zero (or a target).
-   - **How (Intuition & Mental Model):** Use the Two-Sum map logic as the inner loop, reducing the complexity by one degree of `N` compared to brute force. For 4Sum Count (where you just need the number of tuples from 4 different arrays), hash all sums of `A + B`, then for every `c` and `d`, look up `-(c + d)` in the hash map.
-2. **Max Number of K-Sum Pairs**:
-   - **What (The Problem & Goal):** Find the maximum number of pairs that sum to `k`. Each element can only be used in one pair.
-   - **How (Intuition & Mental Model):** A twist where each number can only be used once. Instead of just storing the index, store the *count* of available numbers in the hash map. When a pair is formed `(x, target - x)`, decrement the count of both numbers to "consume" them.
+### Trace B: `longest_consecutive` on `[100, 4, 200, 1, 3, 2]`
+
+Set $S = \{1, 2, 3, 4, 100, 200\}$. Iterating unique `x in S`:
+
+| `x` | Is `x - 1 in S`? | Action | Inner `while` Checks | Streak Found |
+| :--- | :--- | :--- | :--- | :--- |
+| `1` | `0 in S` -> **No** | Start chain! Check `2 (hit), 3 (hit), 4 (hit), 5 (miss)` | `4` | `4` |
+| `2` | `1 in S` -> Yes | **Skip** | `0` | — |
+| `3` | `2 in S` -> Yes | **Skip** | `0` | — |
+| `4` | `3 in S` -> Yes | **Skip** | `0` | — |
+| `100` | `99 in S` -> **No** | Start chain! Check `101 (miss)` | `1` | `1` |
+| `200` | `199 in S` -> **No** | Start chain! Check `201 (miss)` | `1` | `1` |
+
+Total lookups: `6` outer checks + `6` inner checks = `12` ($2N$), proving strict $O(N)$ linear work.
 
 ---
 
-### Frequency Map — Counting and Grouping
-
-> [!IMPORTANT]
-> **The Click Moment**: "**Anagram** detection" — OR — "group strings by pattern" — OR — "top-K frequent elements" — OR — "**at most K distinct** in a window". The hash map stores counts; the key design determines correctness.
+## 4. Minimal Code Pattern
 
 ```python
 from collections import Counter, defaultdict
+import random
+
+
+def two_sum(nums: list[int], target: int) -> list[int]:
+    seen: dict[int, int] = {}
+    for i, x in enumerate(nums):
+        comp = target - x
+        if comp in seen:
+            return [seen[comp], i]
+        seen[x] = i
+    return []
+
+
+def four_sum_count(A: list[int], B: list[int], C: list[int], D: list[int]) -> int:
+    ab_sums: dict[int, int] = defaultdict(int)
+    for a in A:
+        for b in B:
+            ab_sums[a + b] += 1
+    return sum(ab_sums.get(-(c + d), 0) for c in C for d in D)
+
 
 def group_anagrams(strs: list[str]) -> list[list[str]]:
-    groups: dict[tuple, list[str]] = defaultdict(list)
+    groups: dict[tuple[int, ...] | tuple[str, ...], list[str]] = defaultdict(list)
     for s in strs:
-        key = tuple(sorted(s))  # or tuple(Counter(s).items()) for stability
-        groups[key].append(s)
+        # Use 26-int count tuple for lowercase ASCII (O(K)); tuple(sorted(s)) for Unicode
+        if s.isascii() and s.islower():
+            counts = [0] * 26
+            for ch in s:
+                counts[ord(ch) - ord("a")] += 1
+            groups[tuple(counts)].append(s)
+        else:
+            groups[tuple(sorted(s))].append(s)
     return list(groups.values())
 
+
 def top_k_frequent(nums: list[int], k: int) -> list[int]:
-    count = Counter(nums)
-    # Bucket sort: index = frequency, O(N) time
+    freq_map = Counter(nums)
     buckets: list[list[int]] = [[] for _ in range(len(nums) + 1)]
-    for num, freq in count.items():
+    for num, freq in freq_map.items():
         buckets[freq].append(num)
-    result = []
+    res: list[int] = []
     for freq in range(len(buckets) - 1, 0, -1):
-        result.extend(buckets[freq])
-        if len(result) >= k:
-            return result[:k]
-    return result
-```
+        res.extend(buckets[freq])
+        if len(res) >= k:
+            return res[:k]
+    return res
 
-> [!TIP]
-> **Anagram key choice**: `tuple(sorted(s))` is O(K log K) per word where K is word length. For very long words, use a 26-integer count tuple: `tuple(Counter(s).get(c, 0) for c in 'abcdefghijklmnopqrstuvwxyz')`. For Unicode strings, the 26-array assumption fails — use `Counter` directly as the key (but `Counter` is not hashable; convert to `tuple(sorted(Counter(s).items()))`).
-
-#### Common Variants & Twists
-1. **Find All Anagrams in a String `⚡ T1`**:
-   - **What (The Problem & Goal):** Find all starting indices of substrings in `s` that are anagrams of `p`.
-   - **How (Intuition & Mental Model):** Sliding window + frequency map. Maintain a frequency map of the target string `p`. Slide a window of size `len(p)` across `s`, maintaining a running frequency map of the window. If the window's map equals `p`'s map, record the start index.
-2. **Sort Characters By Frequency**:
-   - **What (The Problem & Goal):** Sort a string in decreasing order based on the frequency of its characters.
-   - **How (Intuition & Mental Model):** Count characters into a frequency map, then sort the characters based on their count (or use bucket sort where the index is the frequency). Rebuild the result string by appending `char * count`.
-3. **Minimum Window Substring `⚡ T1`**:
-   - **What (The Problem & Goal):** Find the shortest substring containing all characters of a target string.
-   - **How (Intuition & Mental Model):** You need a frequency map of the target string, and a running frequency map of the current sliding window. The critical condition is maintaining a `have` counter vs `required_unique_chars`. Only increment `have` when the window's count for a char matches the target's exact requirement.
-
----
-
-### Prefix Sum + Map — Subarray Sum Queries
-
-> [!IMPORTANT]
-> **The Click Moment**: "Count subarrays with **sum equal to K**" — OR — "longest subarray with **sum 0**" — OR — "subarray sum **divisible by K**". Combine a running prefix sum with a hash map to find all valid `[l, r]` pairs in O(N) — without a nested loop.
-
-```python
-def subarray_sum_equals_k(nums: list[int], k: int) -> int:
-    count = 0
-    prefix = 0
-    seen: dict[int, int] = {0: 1}  # empty subarray has sum 0
-    for x in nums:
-        prefix += x
-        count += seen.get(prefix - k, 0)
-        seen[prefix] = seen.get(prefix, 0) + 1
-    return count
 
 def longest_subarray_sum_zero(nums: list[int]) -> int:
     first_seen: dict[int, int] = {0: -1}
-    prefix, best = 0, 0
+    prefix = best = 0
     for i, x in enumerate(nums):
         prefix += x
         if prefix in first_seen:
@@ -230,73 +166,22 @@ def longest_subarray_sum_zero(nums: list[int]) -> int:
         else:
             first_seen[prefix] = i
     return best
-```
 
-> [!CAUTION]
-> Always initialize `seen = {0: 1}` (for counting) or `first_seen = {0: -1}` (for length). This accounts for subarrays starting from index 0. Missing this initialization causes wrong answers when the entire prefix is the valid subarray.
 
-#### Common Variants & Twists
-1. **Contiguous Array**:
-   - **What (The Problem & Goal):** Find the maximum length of a contiguous subarray with an equal number of 0s and 1s.
-   - **How (Intuition & Mental Model):** Replace all `0`s with `-1`. The problem then exactly transforms into finding the longest subarray with a sum of `0`. Store the `first_seen` index of each prefix sum in the hash map.
-2. **Make Sum Divisible by P**:
-   - **What (The Problem & Goal):** Remove the shortest subarray so that the sum of the remaining elements is divisible by `P`.
-   - **How (Intuition & Mental Model):** Find the remainder of the total sum: `rem = sum(nums) % P`. The problem reduces to finding the shortest subarray with `sum % P == rem`. As you iterate, calculate `current_prefix % P` and use `(current_prefix - rem) % P` for the map lookup.
-3. **Subarray Sums Divisible by K**:
-   - **What (The Problem & Goal):** Count the number of subarrays whose sum is divisible by `K`.
-   - **How (Intuition & Mental Model):** Store `running_sum % K` in the map instead of the raw sum. A valid subarray exists ending at the current index if you have seen the exact same remainder before (because `(prefix_j - prefix_i) % K == 0` implies `prefix_j % K == prefix_i % K`).
+def longest_consecutive(nums: list[int]) -> int:
+    num_set = set(nums)
+    best = 0
+    for x in num_set:
+        if x - 1 not in num_set:
+            cur = x
+            while cur + 1 in num_set:
+                cur += 1
+            best = max(best, cur - x + 1)
+    return best
 
----
-
-### Design: Hash Table Internals
-
-> [!IMPORTANT]
-> **The Click Moment**: "Design a **hash map from scratch**" — OR — "explain collision handling". Two strategies: **chaining** (linked list per bucket) and **open addressing** (probe for next slot). Know the trade-offs.
-
-> [!TIP]
-> If two students are assigned the same locker (collision), they need a rule — either wait in a chain outside the locker (chaining) or look for the next free locker (open addressing). Chaining tolerates high load factors because each bucket can hold an unlimited chain; open addressing requires free slots in the array so its load factor must stay below ~0.7 before rehashing.
-
-```python
-class HashMap:
-    def __init__(self, capacity: int = 1009):  # prime capacity reduces clustering
-        self._capacity = capacity
-        self._buckets: list[list] = [[] for _ in range(capacity)]
-
-    def _hash(self, key: int) -> int:
-        return key % self._capacity
-
-    def put(self, key: int, value: int) -> None:
-        bucket = self._buckets[self._hash(key)]
-        for i, (k, _) in enumerate(bucket):
-            if k == key:
-                bucket[i] = (key, value)
-                return
-        bucket.append((key, value))
-
-    def get(self, key: int) -> int:
-        bucket = self._buckets[self._hash(key)]
-        for k, v in bucket:
-            if k == key:
-                return v
-        return -1
-
-    def remove(self, key: int) -> None:
-        bucket = self._buckets[self._hash(key)]
-        self._buckets[self._hash(key)] = [(k, v) for k, v in bucket if k != key]
-```
-
----
-
-### Insert-Delete-GetRandom O(1)
-
-> [!IMPORTANT]
-> **The Click Moment**: "Design a set supporting **insert, delete, and getRandom** all in O(1)". The trick: hash map stores `value → index` in a dynamic array. Delete swaps the target with the last element (to avoid gaps) then pops.
-
-```python
-import random
 
 class RandomizedSet:
-    def __init__(self):
+    def __init__(self) -> None:
         self._vals: list[int] = []
         self._idx_map: dict[int, int] = {}
 
@@ -313,107 +198,139 @@ class RandomizedSet:
         idx = self._idx_map[val]
         last = self._vals[-1]
         self._vals[idx] = last
-        self._idx_map[last] = idx
+        self._idx_map[last] = idx  # must happen BEFORE del when val == last
         self._vals.pop()
         del self._idx_map[val]
         return True
 
     def get_random(self) -> int:
         return random.choice(self._vals)
+
+
+class ChainingHashMap:
+    def __init__(self, capacity: int = 16) -> None:
+        self._cap = max(8, capacity)
+        self._size = 0
+        self._buckets: list[list[list[int]]] = [[] for _ in range(self._cap)]
+
+    def _bucket(self, key: int) -> list[list[int]]:
+        return self._buckets[hash(key) % self._cap]
+
+    def _rehash(self) -> None:
+        old_buckets = self._buckets
+        self._cap *= 2
+        self._buckets = [[] for _ in range(self._cap)]
+        for bucket in old_buckets:
+            for k, v in bucket:
+                self._bucket(k).append([k, v])
+
+    def put(self, key: int, value: int) -> None:
+        bucket = self._bucket(key)
+        for pair in bucket:
+            if pair[0] == key:
+                pair[1] = value
+                return
+        bucket.append([key, value])
+        self._size += 1
+        if self._size / self._cap > 0.75:
+            self._rehash()
+
+    def get(self, key: int) -> int:
+        for k, v in self._bucket(key):
+            if k == key:
+                return v
+        return -1
+
+    def remove(self, key: int) -> None:
+        bucket = self._bucket(key)
+        for i, (k, _) in enumerate(bucket):
+            if k == key:
+                bucket[i] = bucket[-1]
+                bucket.pop()
+                self._size -= 1
+                return
 ```
 
----
-
-## 3. Common Interview Problems
-
-### Easy
-- **[Two Sum](../04-practice/data-structures/02-hashing.md#two-sum--t1) `⚡ T1`** — Complement map; single pass.
-- **[Valid Anagram](../04-practice/data-structures/03-string.md#valid-anagram--t2) `🎯 T2`** — `Counter(s) == Counter(t)`.
-- **[First Unique Character](../04-practice/data-structures/02-hashing.md#frequency-map) `🎯 T2`** — `Counter`; find first with count 1.
-
-### Medium
-- **[Insert Delete GetRandom O(1)](../04-practice/data-structures/02-hashing.md#insert-delete-getrandom-o1--t1) `⚡ T1`** — Map + array; swap-with-last on delete.
-- **[Group Anagrams](../04-practice/data-structures/03-string.md#group-anagrams--t1) `⚡ T1`** — `sorted(word)` or count-tuple as key.
-- **[Subarray Sum Equals K](../04-practice/data-structures/02-hashing.md#subarray-sum-equals-k--t1) `⚡ T1`** — Prefix sum + count map; `seen = {0:1}`.
-- **[Longest Consecutive Sequence](../04-practice/data-structures/02-hashing.md#longest-consecutive-sequence--t1) `⚡ T1`** — Set lookup; only start chain from `x` if `x-1` not in set.
-- **[Contiguous Array (equal 0/1)](../04-practice/data-structures/02-hashing.md#contiguous-array-lc-525--t1) `⚡ T1`** — Map `0→-1`; prefix sum + first-seen map.
-- **[LRU Cache](../04-practice/data-structures/07-linked-list.md#lru-cache--t2) `🎯 T2`** — Map + DLL; dummy head/tail.
-
-### Hard
-- **[Minimum Window Substring](../04-practice/algorithms/03-sliding-window.md#minimum-window-substring-lc-76--t1) `⚡ T1`** — Sliding window + need/have count maps.
-- **[Design HashMap](../04-practice/data-structures/02-hashing.md#design-hashmap--t1) `⚡ T1`** — Chaining with prime-sized bucket array; handle resize.
-- **[Substring with Concatenation of All Words](../04-practice/data-structures/02-hashing.md#frequency-map) `💤 T3`** — Fixed word-length window; multiset comparison.
-- **[Max Points on a Line](../04-practice/data-structures/02-hashing.md#frequency-map) `💤 T3`** — Slope map with `gcd` normalization; handle vertical lines.
+Practice these patterns end-to-end in [Hashing Practice Walkthroughs](../04-practice/data-structures/02-hashing.md), run [Lab 01: Arrays, Sliding Window & Prefix Sum](../labs/01_arrays_window_prefix.py), and review sibling implementations in [Solved Python Problem Archive](../solutions/readme.md).
 
 ---
 
-## Interview Questions — Logic & Trickiness
+## 5. Failure Modes, Edge Cases & Complexity Traps
 
-| Question | Pattern | Click Moment | Core Logic | Trickiness / Gotchas |
-| :--- | :--- | :--- | :--- | :--- |
-| **Group Anagrams `⚡ T1`** | Hash by Canonical Key | "Same letters, group together" | Key = `sorted(s)` or 26-count tuple | 26-array fails for Unicode; `sorted` is O(K log K) vs O(K) count. |
-| **Longest Consecutive `⚡ T1`** | "Longest streak, unsorted" | Set; only start chain if `x-1` not in set | Without the "start only" guard: O(N²); with it: amortized O(N). |
-| **LRU Cache `🎯 T2`** | "O(1) get/put with eviction" | Map `key→DLL node`; move on access; evict tail | Dummy head/tail eliminate all null-check edge cases in `_remove`. |
-| **Subarray Sum = K** | "Count subarrays with exact sum" | `seen={0:1}`; `count += seen[prefix-K]` | Works with negatives; sliding window doesn't. `seen[0]=1` is critical. |
-| **Contiguous Array** | "Equal 0s and 1s in subarray" | Map `0→-1`; find longest zero-sum subarray | Reduces to "longest subarray with sum 0" — recognize the transformation. |
-| **Minimum Window `⚡ T1`** | "Smallest window containing all of T" | Expand right until valid; shrink left while valid | `have == required` condition based on frequency saturation, not total count. |
-| **Insert Delete GetRandom `⚡ T1`** | "O(1) all three operations" | Map + array; swap-with-last on delete | Update `_idx_map[last] = idx` before deleting the target's entry. |
-| **Design HashMap** | "Hash map from scratch" | Array of buckets; chaining with linear scan | Prime capacity; handle `equals` by value; tombstone for open addressing delete. |
-| **4Sum Count `⚡ T1`** | "Count quadruples summing to 0" | Hash sums of `A+B`; count complements in `C+D` | O(N²) space and time — better than O(N⁴) brute force. |
-| **Max Points on a Line** | "Max collinear points" | Slope map per anchor; `gcd` normalize slope fraction | Vertical line (`dx=0`); same point (`dy=dx=0`); negative slopes in fraction. |
-| **Two Sum `⚡ T1`** [E] | "Find two indices summing to target" | Complement map: store `val → index`; look up `target - val` | Return indices, not values — clarify. Handle same index: check before inserting. |
-| **Valid Anagram `🎯 T2`** [E] | "Do two strings use same characters?" | Frequency count: increment for s, decrement for t; all zeros = anagram | `Counter(s) == Counter(t)` is clean; for follow-up (Unicode), same approach applies. |
-| **Word Pattern** [E] | "Bijection between pattern chars and words" | Two maps: `char→word` and `word→char`; check both directions | Bijection requires both maps — `a→dog` and `b→dog` is invalid even if one map is fine. |
-| **Longest Subarray with At Most K Distinct** [M] | "Sliding window, count distinct ≤ K" | Sliding window; map counts elements in window; shrink left when distinct > K | Decrement count and delete key only when count reaches 0 — not just on any shrink. |
-| **Top K Frequent Words `⚡ T1`** [M] | "K most frequent strings, ties alphabetical" | Count frequencies; sort by `(-freq, word)`; take first K | Heap alternative: `heapq.nsmallest(k, ...)` with `(-freq, word)` avoids full sort. |
-| **Ransom Note** [E] | "Can you build ransom string from magazine?" | Count magazine letters; check ransom has no unsatisfied letter | `Counter(ransomNote) - Counter(magazine)` — if any key remains, return False. |
-| **Find Duplicate File in System** [M] | "Group files by content" | Map `content → [path/file]`; collect groups with ≥ 2 | Parse path+content from each entry; content is key, list of full paths is value. |
-| **Longest Palindrome** [M] | "Longest palindrome buildable from letters" | Count frequencies; all even-count chars contribute fully; one odd-count char can be center | Add 1 if any odd-frequency char exists (it becomes the center). |
-| **Isomorphic Strings** [E] | "Bijection between characters of s and t" | Map `s[i]→t[i]` and `t[i]→s[i]`; conflict = not isomorphic | Same structure as Word Pattern bijection — need both maps for correctness. |
-| **Subarray Sum Equals K `⚡ T1`** [M] | "Count subarrays with exact sum K" | Prefix sum + map; `count += prefix_map[running_sum - K]`; init `prefix_map[0] = 1` | Sliding window fails with negatives — prefix map handles all cases. |
-| **Longest Increasing Subsequence (via hash) `⚡ T1`** [M] | "LIS via patience sort + bisect" | Maintain `tails` list; `bisect_left` for replacement index | `tails` is not the LIS itself — only its length. Reconstruct via parent tracking if sequence needed. |
+| Failure Mode | Symptom | Root Cause | Fix |
+| :--- | :--- | :--- | :--- |
+| **Mutable dict/set key** | `TypeError: unhashable type: 'list'` | Lists/dicts/sets have no `__hash__` because mutating them corrupts bucket placement | Convert to `tuple` or `frozenset` |
+| **Overriding `__eq__` without `__hash__`** | Object becomes unhashable in Python (`__hash__ = None`) | Python blocks default `id()` hashing if equality changes to prevent broken invariants | Implement `__hash__` using the same immutable fields as `__eq__` |
+| **Deleting `val` before updating `last` in `RandomizedSet`** | Deleted tail element stays in `_idx_map` | Self-swap case `val == last` resurrects the key | Always execute `_idx_map[last] = idx` before `del _idx_map[val]` |
+| **Zero-count keys left in window map** | `len(window) > k` triggers false shrink | Decremented `window[lc] -= 1` without removing key at `0` | `if window[lc] == 0: del window[lc]` |
+| **Missing `x - 1 not in num_set` guard** | `Longest Consecutive` times out on large input | Re-walks every suffix of every chain ($O(N^2)$) | Only start chains at true sequence heads (`x - 1 not in num_set`) |
+| **Float or un-normalized slope keys** | Collinear points split across different buckets | IEEE-754 rounding errors or `(-2, 4)` vs `(2, -4)` sign mismatch | Reduce `(dy, dx)` with `math.gcd` and normalize sign |
+| **Iterating `nums` instead of `num_set`** | Redundant chain walks on duplicate inputs | Input contains many identical copies of a sequence head | Always iterate `for x in num_set:` |
+| **Bloom filter deletion / capacity overflow** | Silent false negatives or high false-positive rate | Clearing bits deletes overlapping keys; saturating $m$ bits fills array with `1`s | Never delete from standard Bloom filters; size $m, k$ for peak $n$ |
+
+### What Breaks First in Interviews
+
+1. **Duplicate-element assumption in `Two Sum` vs `Longest Consecutive`:** Checking `target - x in seen` *after* inserting `seen[x] = i` pairs `[3]` with itself for `target = 6`. Conversely, iterating `nums` with duplicates in `Longest Consecutive` wastes work on identical heads—iterate `num_set`.
+2. **One-directional bijection checks:** Writing `Isomorphic Strings` with only `s_to_t` fails `"ab"` vs `"aa"`; always enforce inverse uniqueness too.
+3. **Treating `O(1)` as worst-case:** Confusing expected $O(1)$ with worst-case $O(1)$—in Java/C++, a hash-collision test with fixed hash seeds degrades unordered maps to $O(N)$ per op unless treeified or randomized.
 
 ---
 
-## Quick Revision Triggers
+## 6. Interview Angles
 
-- If the problem says "find pair summing to target" → think Complement Map; store `x → index` and look up `target - x`.
-- If the problem says "count subarrays with sum = K" (with negatives) → think Prefix Sum + Hash Map; initialize `seen = {0: 1}` before the loop.
-- If the problem says "group strings by pattern" or "anagrams" → think Frequency-Key Map; key = `tuple(sorted(s))` or 26-count tuple.
-- If the problem says "O(1) insert, delete, getRandom" → think Hash Map + Array; swap-with-last on delete to preserve O(1) random access.
-- If the problem says "longest consecutive sequence" → think Hash Set; only start a chain from `x` if `x-1` is not in the set.
-- If the problem says "sliding window with at most K distinct" → think Frequency Map as window state; delete key only when its count drops to 0.
-- If the problem involves custom hash map design → think Prime-sized bucket array + chaining; rehash when load factor exceeds 0.7.
+### Q1 [Easy]: Why can't a Python `list` or `dict` be a dictionary key, and what invariant breaks if a custom object overrides `__eq__` carelessly?
+**Answer:** Hash tables place a key in bucket `hash(key) % M` at insertion time and later search that exact same bucket. If a mutable `list` were allowed as a key and later appended to, its hash would change—leaving it stranded in the old bucket and unreachable on lookup. Similarly, hash tables enforce the invariant $a == b \implies \text{hash}(a) == \text{hash}(b)$. In Python, defining `__eq__` automatically sets `__hash__ = None` unless you define `__hash__` over the exact same **immutable** attributes used in equality—otherwise equal objects could hash to different buckets and create duplicate keys in sets or dicts.
 
-## See also
+**Cross-questions to expect:**
+- *If `hash(a) == hash(b)`, must `a == b`?* -> No; distinct objects can collide in hash value, which is why the bucket scan compares equality `==`.
+- *How do you cleanly check string isomorphism or Word Pattern bijection?* -> Maintain both `a -> b` and `b -> a` maps (or check equal cardinalities `len(set(zip(a, b))) == len(set(a)) == len(set(b))`).
 
-- [Array](01-array.md) — prefix sum + map for subarray problems
-- [String](03-string.md) — anagram key design; rolling hash (Rabin-Karp)
-- [Linked List](07-linked-list.md) — LRU cache DLL component
-- [Patterns Master](../05-review/01-pattern-sheet.md) — complement map and frequency map triggers
+**Trap:** Thinking `a != b` implies `hash(a) != hash(b)`—collisions happen constantly; only equality guarantees equal hashes.
 
-## Flashcards
+---
 
-**Explain the Swap-with-Last optimization used to support O(1) getRandom alongside O(1) insert and delete.** #flashcard
-Combine a dynamic array `list` and a hash map `val_to_idx` mapping values to their array index:
-- **Insert**: Append value to `list`, record its index in `val_to_idx`.
-- **Delete**: Retrieve the target index `idx` from `val_to_idx`. Swap the element at `idx` with the last element of `list` in $O(1)$. Update the index of the swapped element in `val_to_idx`, delete the target from the map, and pop the last element from `list`.
-- **GetRandom**: Return a random element from `list` in $O(1)$ by generating an index in range.
+### Q2 [Medium]: Explain how `RandomizedSet` supports `insert`, `remove`, and `getRandom` in $O(1)$ time, and how you extend it if duplicate values are allowed (`RandomizedCollection`).
+**Answer:** Store elements densely in a dynamic array `_vals` (enabling $O(1)$ uniform `random.choice`) and track positions in a dict `_idx_map[val] = idx`. Deletion swaps the target element at `idx` with `_vals[-1]`, updates `_idx_map[last] = idx` *before* deleting `val`, and pops the tail—avoiding the $O(N)$ array shift. If duplicates are allowed, one value maps to multiple positions, so replace `_idx_map` with `defaultdict(set)` storing all indices of `val`; on `remove(val)`, pop an arbitrary index `idx` from `_idx_map[val]`, swap with `last = _vals[-1]`, add `idx` to `_idx_map[last]`, and discard `len(_vals) - 1` from `_idx_map[last]` carefully in case `val == last`.
 
-**Why must we initialize the prefix sum hash map with `{0: 1}` for the "Subarray Sum Equals K" problem?** #flashcard
-The key `0` with value `1` represents an empty prefix subarray. If a subarray starting at index 0 sums to exactly $K$, its prefix sum is $K$. The check `prefix_sum - K` evaluates to `0`. Without `{0: 1}` in the map, this subarray would be missed.
+**Cross-questions to expect:**
+- *Why do you need the array if Python's `dict` already exists?* -> A hash table has gaps between buckets and linked/probed slots, so picking a uniformly random live entry directly from buckets cannot run in strict $O(1)$ without extra structure.
+- *What happens in `remove(val)` when `val` is already the last element of `_vals`?* -> Updating `_idx_map[last] = idx` before `del _idx_map[val]` ensures `val` is cleanly removed instead of re-inserted into the map.
 
-**How does the "Longest Consecutive Sequence" algorithm achieve O(N) time using a HashSet?** #flashcard
-Push all numbers into a HashSet. Iterate through each number $X$:
-1. Check if $X - 1$ is in the set. If yes, skip (since $X$ is not the start of a sequence).
-2. If no, start counting a sequence: check $X + 1, X + 2, \dots$ in the set until a mismatch occurs.
-Each number is visited at most twice (once in the outer loop, and once as part of a sequence), resulting in $O(N)$ time.
+**Trap:** Calling `random.choice(list(my_set))` inside `get_random()` silently degrades every query to $O(N)$ time and space!
 
-**What is a load factor in Hash Maps, and how is rehashing implemented?** #flashcard
-The load factor is the ratio $\alpha = \frac{\text{number of elements}}{\text{number of buckets}}$. When $\alpha$ exceeds a threshold (typically 0.7 or 0.75), rehashing is triggered:
-1. Allocate a new bucket array (typically $2\times$ size, ideally a prime number).
-2. Iterate through all key-value pairs in the old table.
-3. Compute their new bucket indices (`hash(key) % new_size`) and insert them into the new table.
+---
 
-- **Trade-off**: It can yield false positives (stating an element is present when it is not) but never false negatives.
-- **Limitation**: Elements cannot be easily deleted, and the actual values are not stored.
+### Q3 [Medium]: Compare Separate Chaining vs Open Addressing under high load, and explain how Python `dict` and Java `HashMap` avoid worst-case $O(N)$ lookups.
+**Answer:** Separate chaining links colliding entries per bucket, staying functional even past $\alpha = 1.0$, at the cost of extra pointer chasing and cache misses. Open addressing packs entries flat inside one contiguous array (probing linearly, quadratically, or via double hashing), delivering superior CPU cache hits—but because probes must find empty slots to stop, it requires tombstones on deletion and must rehash around $\alpha \approx 0.66\text{–}0.7$ before clustering explodes probe lengths. To defend against adversarial worst-case $O(N)$ chains, Python randomizes hashes per process (`SipHash`), while Java 8+ `HashMap` converts any bucket exceeding 8 nodes into a balanced red-black tree ($O(\log N)$ worst case).
+
+**Cross-questions to expect:**
+- *Why can't you just set deleted slots to `None`/`EMPTY` in linear probing?* -> Later keys that collided with the deleted slot during insertion live further down the probe sequence; clearing the slot prematurely terminates searches for those keys with false misses.
+- *Why is `Longest Consecutive Sequence` $O(N)$ despite its nested `while` loop?* -> The guard `if x - 1 not in num_set` ensures each sequence is traversed strictly once from its minimum element, bounding total `while` iterations across all loops to $N$.
+
+**Trap:** Saying open addressing uses "less memory and is always faster." Above $\alpha > 0.7$, open-addressed probe chains suffer severe clustering and cache-line spills unless resized early.
+
+---
+
+### Q4 [Hard]: In a distributed cache or deduplication pipeline, when do you reach for Consistent Hashing or a Bloom Filter instead of a standard HashMap?
+**Answer:** A standard `hash(key) % N` table fails horizontally across $N$ cache nodes because adding or removing one node alters the modulus and invalidates nearly every key's shard placement, causing a cache-miss stampede to the backing database. **Consistent hashing** places both nodes (with multiple virtual nodes to smooth skew) and keys onto a circular ring $[0, 2^{32})$ and routes clockwise, keeping key movement to roughly $K / N$. When memory is tight and you must filter billions of unseen keys before hitting disk or network (e.g., SSTable lookups or crawler URL dedup), a **Bloom filter** packs membership into a bit array with $k$ hashes: it guarantees **zero false negatives** (never skips a present key) while bounding false positives cleanly, though it cannot return values or support standard deletions.
+
+**Cross-questions to expect:**
+- *How do virtual nodes fix hot spots in consistent hashing?* -> Giving each physical machine 100–200 points around the ring prevents a skewed ring gap from overloading one server and lets heterogeneous machines carry proportional virtual-node counts.
+- *How do you support deletes in a Bloom-like filter?* -> Replace each bit with a small counter (**Counting Bloom Filter**) and decrement on delete, accepting $3\text{–}4\times$ higher memory.
+
+**Trap:** Claiming a Bloom filter can tell you "definitely present" or has "zero false positives." It can only prove **definitely absent** (`0` bit); a `1` bit means **probably present**.
+
+---
+
+## 7. Takeaways & Connections
+
+- **Key Takeaways:**
+  - Hash tables buy $O(1)$ **expected** lookup/insert/delete at the cost of unordered storage and $O(N)$ worst-case collisions; keep $\alpha < 0.7$ for open addressing and use tombstones on delete.
+  - Only **immutable** types (`int`, `str`, `tuple`, `frozenset`) are valid keys; `__eq__` and `__hash__` must agree.
+  - The four interview levers are **complement maps** (check before insert), **canonical keys** (count tuple / sorted tuple / `gcd` slope), **prefix-sum maps** (`{0: 1}` / `{0: -1}`), and **composite structures** (`HashMap + array` in `RandomizedSet`).
+  - Use `if x - 1 not in num_set` to keep set chain walks strictly $O(N)$.
+- **Next & Related Topics:**
+  - Subarray patterns and two pointers: [Arrays](01-array.md)
+  - Canonical keys for Unicode, sliding windows, and rolling hashes: [Strings & Memory Layout](03-string.md) · [String Matching & Rolling Hash](../03-algorithms/12-string-algorithms.md)
+  - Doubly linked list + HashMap composition: [Linked Lists & Pointer Manipulation](07-linked-list.md) · [Design a Data Structure](12-design-a-data-structure.md)
+  - Practice & Lab: [Hashing Practice Walkthroughs](../04-practice/data-structures/02-hashing.md) · [Lab 01: Arrays, Sliding Window & Prefix Sum](../labs/01_arrays_window_prefix.py) · [Pattern Sheet](../05-review/01-pattern-sheet.md)

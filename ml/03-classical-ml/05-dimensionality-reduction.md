@@ -4,12 +4,16 @@ topic: Dimensionality Reduction
 subtopic: ""
 status: unread
 tags: [classicalml, ml, dimensionality-reduction]
+difficulty: "intermediate"
 ---
+
 # Dimensionality Reduction
 
+## 1. The Problem & Intuition
+
 ---
 
-## TL;DR
+### TL;DR
 
 | Method | Type | Linear | Supervised | Scalable | Preserves |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -26,7 +30,6 @@ tags: [classicalml, ml, dimensionality-reduction]
 
 ---
 
-## Why Dimensionality Reduction
 
 ### The Curse of Dimensionality
 
@@ -56,7 +59,9 @@ This means nearest-neighbor search becomes meaningless — all points are approx
 
 ---
 
-## PCA (Principal Component Analysis)
+## 2. First-Principles Mechanics
+
+### PCA (Principal Component Analysis)
 
 **The problem**: you have $n$ points in $\mathbb{R}^d$. You want to project them onto a $k$-dimensional subspace $(k \ll d)$ while losing as little information as possible.
 
@@ -92,20 +97,9 @@ $$\text{EVR}_k = \frac{\sum_{i=1}^k \lambda_i}{\sum_{i=1}^d \lambda_i}$$
 
 Typical practice: choose $k$ to explain 90-95% of variance. The **scree plot** shows eigenvalues in decreasing order; look for an "elbow" where the curve flattens. Below the elbow, components capture noise.
 
-```python
-from sklearn.decomposition import PCA
-import numpy as np
 
-pca = PCA().fit(X)
+The runnable pattern is in section 4.
 
-# Explained variance ratio
-evr = pca.explained_variance_ratio_
-cumulative = np.cumsum(evr)
-k = np.searchsorted(cumulative, 0.95) + 1  # components for 95% variance
-
-# Scree plot values
-eigenvalues = pca.explained_variance_  # λ_i values
-```
 
 ### PCA Whitening
 
@@ -125,55 +119,7 @@ Whitening decorrelates features and equalizes their scales. Used as preprocessin
 
 ---
 
-## Kernel PCA *(niche — research/theory interviews only)*
-
-**The problem**: PCA is linear — it can only find structure in the span of the original features. Data with non-linear manifold structure (concentric circles, Swiss rolls) cannot be separated by any linear projection.
-
-**The core insight**: map data to a high-dimensional feature space via a kernel trick (as in SVMs) so it becomes linearly separable there, then run PCA in that space — without ever computing the mapping explicitly.
-
-**Common kernels**: RBF (local non-linear structure), polynomial (interactions up to degree $p$), sigmoid.
-
-**Limitations**: $O(n^2)$ memory / $O(n^3)$ to decompose — impractical past $n \approx 10^4$. No direct out-of-sample projection (needs Nyström approximation). Results are sensitive to kernel choice with no universal guidance.
-
-```python
-from sklearn.decomposition import KernelPCA
-
-kpca = KernelPCA(n_components=2, kernel='rbf', gamma=0.1, fit_inverse_transform=True)
-X_kpca = kpca.fit_transform(X)
-```
-
----
-
-## ICA (Independent Component Analysis) *(niche — research/theory interviews only)*
-
-**The problem**: PCA finds uncorrelated components (zero covariance), which is weaker than statistical independence. Audio mixed from multiple microphones or EEG signals from multiple brain sources are independent, not just uncorrelated.
-
-**The core insight**: by the Central Limit Theorem, a mixture of independent non-Gaussian sources looks more Gaussian than any individual source. So recovering the sources means finding the unmixing matrix that makes the outputs *least* Gaussian (measured via kurtosis or negentropy). **FastICA** is the standard algorithm, converging cubically via a fixed-point iteration on a non-Gaussianity measure.
-
-### PCA vs ICA
-
-| Property | PCA | ICA |
-| :--- | :--- | :--- |
-| **Components** | Uncorrelated | Independent |
-| **Uses second-order stats** | Yes | No (higher-order) |
-| **Unique up to** | Rotation | Sign + permutation |
-| **Handles Gaussian sources** | Yes | No (Gaussian has no unique ICA solution) |
-| **Primary use** | Variance compression | Source separation |
-
-**Blind source separation**: ICA recovers original audio tracks from a mixture of microphones — the "cocktail party problem". Also used for EEG artifact removal (isolate eye-blink components).
-
-**Preprocessing**: whiten data with PCA first (reduces ICA to finding an orthogonal rotation), then apply FastICA.
-
-```python
-from sklearn.decomposition import FastICA
-
-ica = FastICA(n_components=3, random_state=42, max_iter=200)
-S_estimated = ica.fit_transform(X_mixed)  # recovered sources
-```
-
----
-
-## LDA (Linear Discriminant Analysis)
+### LDA (Linear Discriminant Analysis)
 
 **The problem**: PCA ignores class labels. The directions of maximum variance in the full dataset may be orthogonal to the directions that best separate classes. You need supervised dimensionality reduction.
 
@@ -226,7 +172,7 @@ X_lda = lda.fit_transform(X, y)
 
 ---
 
-## t-SNE (t-Distributed Stochastic Neighbor Embedding)
+### t-SNE (t-Distributed Stochastic Neighbor Embedding)
 
 **The problem**: PCA is linear and cannot unroll non-linear manifolds for visualization. You want a 2D map where nearby points in the original space remain nearby.
 
@@ -281,7 +227,7 @@ X_tsne = tsne.fit_transform(X)
 
 ---
 
-## UMAP (Uniform Manifold Approximation and Projection)
+### UMAP (Uniform Manifold Approximation and Projection)
 
 **The problem**: t-SNE is slow ($O(n^2)$ naively, $O(n \log n)$ with Barnes-Hut), has no out-of-sample extension, and discards global structure. You want a faster visualization method that is also usable as a general-purpose embedding.
 
@@ -337,36 +283,7 @@ X_new_embedded = reducer.transform(X_new)
 
 ---
 
-## NMF (Non-negative Matrix Factorization) *(niche — research/theory interviews only)*
-
-**The problem**: PCA components can have negative values, making them hard to interpret as "parts". For data that is inherently additive (images, documents, audio spectra), you want a parts-based decomposition where each component is a non-negative building block.
-
-**The core insight**: constrain both the basis vectors and their coefficients to be non-negative ($X \approx WH$, all non-negative). Data becomes a non-negative combination of parts — additive, not subtractive — which yields sparse, localized, interpretable representations. Solved via multiplicative update rules (Lee & Seung) that guarantee non-negativity and monotonic convergence to a local minimum (the problem is non-convex jointly in $W, H$). A KL-divergence variant of the loss works better for count data (text, genomics).
-
-### Applications
-
-**Topic modeling**: $X$ is a term-document matrix. $H$ rows are "topics" (word distributions); $W$ columns indicate topic mixtures per document. Unlike LDA (Bayesian topic model), NMF has no probabilistic interpretation but often gives comparable results faster.
-
-**Image decomposition**: faces decompose into parts (eyes, nose, mouth) rather than the holistic eigenfaces from PCA. The non-negativity prevents cancellation.
-
-**Audio source separation**: NMF on spectrograms separates instruments. Each component is a spectral pattern (basis) combined with a temporal activation (coefficient).
-
-**Genomics**: gene expression data; components correspond to cell subtypes or biological processes.
-
-```python
-from sklearn.decomposition import NMF
-
-nmf = NMF(n_components=10, init='nndsvda', max_iter=400, random_state=42)
-W = nmf.fit_transform(X)   # n x k: sample loadings
-H = nmf.components_         # k x d: topic/part definitions
-X_approx = W @ H
-```
-
-**Choosing $k$**: no equivalent to PCA's explained variance ratio; use reconstruction error vs $k$ plot or domain knowledge. Regularization ($\ell_1$ on $H$ for sparsity) helps interpretability.
-
----
-
-## Autoencoders for Dimensionality Reduction
+### Autoencoders for Dimensionality Reduction
 
 **The problem**: all methods above are either linear or have limited capacity for complex manifolds. Deep non-linear transformations can capture structure that no linear or kernel method can.
 
@@ -405,7 +322,7 @@ PCA is the special case of a linear autoencoder with no activation functions (th
 
 ---
 
-## Choosing the Right Method
+### Choosing the Right Method
 
 | Criterion | Recommendation |
 | :--- | :--- |
@@ -449,7 +366,116 @@ Has labels?
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+Two classifiers with uncorrelated errors of $0.1$ each, combined by majority vote of three independent copies, err only when at least two are wrong: $3(0.1)^2(0.9) + (0.1)^3 = 0.028$. The ensemble error is under a third of the single-model error. Correlation between the copies eats that gain.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+from sklearn.decomposition import PCA
+import numpy as np
+
+pca = PCA().fit(X)
+
+# Explained variance ratio
+evr = pca.explained_variance_ratio_
+cumulative = np.cumsum(evr)
+k = np.searchsorted(cumulative, 0.95) + 1  # components for 95% variance
+
+# Scree plot values
+eigenvalues = pca.explained_variance_  # λ_i values
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### Kernel PCA *(niche — research/theory interviews only)*
+
+**The problem**: PCA is linear — it can only find structure in the span of the original features. Data with non-linear manifold structure (concentric circles, Swiss rolls) cannot be separated by any linear projection.
+
+**The core insight**: map data to a high-dimensional feature space via a kernel trick (as in SVMs) so it becomes linearly separable there, then run PCA in that space — without ever computing the mapping explicitly.
+
+**Common kernels**: RBF (local non-linear structure), polynomial (interactions up to degree $p$), sigmoid.
+
+**Limitations**: $O(n^2)$ memory / $O(n^3)$ to decompose — impractical past $n \approx 10^4$. No direct out-of-sample projection (needs Nyström approximation). Results are sensitive to kernel choice with no universal guidance.
+
+```python
+from sklearn.decomposition import KernelPCA
+
+kpca = KernelPCA(n_components=2, kernel='rbf', gamma=0.1, fit_inverse_transform=True)
+X_kpca = kpca.fit_transform(X)
+```
+
+---
+
+### ICA (Independent Component Analysis) *(niche — research/theory interviews only)*
+
+**The problem**: PCA finds uncorrelated components (zero covariance), which is weaker than statistical independence. Audio mixed from multiple microphones or EEG signals from multiple brain sources are independent, not just uncorrelated.
+
+**The core insight**: by the Central Limit Theorem, a mixture of independent non-Gaussian sources looks more Gaussian than any individual source. So recovering the sources means finding the unmixing matrix that makes the outputs *least* Gaussian (measured via kurtosis or negentropy). **FastICA** is the standard algorithm, converging cubically via a fixed-point iteration on a non-Gaussianity measure.
+
+### PCA vs ICA
+
+| Property | PCA | ICA |
+| :--- | :--- | :--- |
+| **Components** | Uncorrelated | Independent |
+| **Uses second-order stats** | Yes | No (higher-order) |
+| **Unique up to** | Rotation | Sign + permutation |
+| **Handles Gaussian sources** | Yes | No (Gaussian has no unique ICA solution) |
+| **Primary use** | Variance compression | Source separation |
+
+**Blind source separation**: ICA recovers original audio tracks from a mixture of microphones — the "cocktail party problem". Also used for EEG artifact removal (isolate eye-blink components).
+
+**Preprocessing**: whiten data with PCA first (reduces ICA to finding an orthogonal rotation), then apply FastICA.
+
+```python
+from sklearn.decomposition import FastICA
+
+ica = FastICA(n_components=3, random_state=42, max_iter=200)
+S_estimated = ica.fit_transform(X_mixed)  # recovered sources
+```
+
+---
+
+### NMF (Non-negative Matrix Factorization) *(niche — research/theory interviews only)*
+
+**The problem**: PCA components can have negative values, making them hard to interpret as "parts". For data that is inherently additive (images, documents, audio spectra), you want a parts-based decomposition where each component is a non-negative building block.
+
+**The core insight**: constrain both the basis vectors and their coefficients to be non-negative ($X \approx WH$, all non-negative). Data becomes a non-negative combination of parts — additive, not subtractive — which yields sparse, localized, interpretable representations. Solved via multiplicative update rules (Lee & Seung) that guarantee non-negativity and monotonic convergence to a local minimum (the problem is non-convex jointly in $W, H$). A KL-divergence variant of the loss works better for count data (text, genomics).
+
+### Applications
+
+**Topic modeling**: $X$ is a term-document matrix. $H$ rows are "topics" (word distributions); $W$ columns indicate topic mixtures per document. Unlike LDA (Bayesian topic model), NMF has no probabilistic interpretation but often gives comparable results faster.
+
+**Image decomposition**: faces decompose into parts (eyes, nose, mouth) rather than the holistic eigenfaces from PCA. The non-negativity prevents cancellation.
+
+**Audio source separation**: NMF on spectrograms separates instruments. Each component is a spectral pattern (basis) combined with a temporal activation (coefficient).
+
+**Genomics**: gene expression data; components correspond to cell subtypes or biological processes.
+
+```python
+from sklearn.decomposition import NMF
+
+nmf = NMF(n_components=10, init='nndsvda', max_iter=400, random_state=42)
+W = nmf.fit_transform(X)   # n x k: sample loadings
+H = nmf.components_         # k x d: topic/part definitions
+X_approx = W @ H
+```
+
+**Choosing $k$**: no equivalent to PCA's explained variance ratio; use reconstruction error vs $k$ plot or domain knowledge. Regularization ($\ell_1$ on $H$ for sparsity) helps interpretability.
+
+---
+
+### Interview Angles
 
 **Q1: Why does PCA fail on non-linear manifolds, and how would you detect this?**
 
@@ -509,3 +535,12 @@ For active-recall drilling on these terms, see [classical-ml-flashcards.md](_fla
 - *The colleague says "fine, but at least the gaps prove the three groups don't overlap." Why is even that weaker claim unsafe?* -> Because t-SNE's repulsive forces manufacture gaps between components regardless of their true separation -- empty space in the plot is an optimization outcome, not a measured margin. Two groups that overlap substantially in the original space can still be pushed into visually distinct blobs. The gap encodes "the algorithm separated them on screen," which is nearly tautological, not "they are separable in the data."
 
 **Trap:** reading inter-cluster *distance* off a t-SNE at all. The method preserves local neighbor relations and explicitly does not preserve global distances, so how far apart two blobs sit -- and how big each blob is -- carries essentially no information about the original geometry. Cluster *membership* may be meaningful; cluster *spacing and size* are not.
+
+## 7. Takeaways & Connections
+
+- Dimensionality Reduction is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `03-classical-ml/05-dimensionality-reduction.md`.

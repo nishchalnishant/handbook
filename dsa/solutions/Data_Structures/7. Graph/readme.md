@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Graph Overview"
+subtopic: "Data_Structures/7. Graph"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Graph Overview
 
 A Graph consists of vertices (nodes) and edges. It can be Directed/Undirected and Weighted/Unweighted.

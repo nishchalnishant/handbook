@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "DevOps Learning Path"
+subtopic: "ci-cd-lifecycle"
+status: unread
+---
 # Complete CI/CD Lifecycle
 
 ```
@@ -66,24 +72,24 @@ Most enterprises land on **Continuous Delivery** for production and **Continuous
 ```mermaid
 flowchart LR
     subgraph CI["Continuous Integration"]
-        A[Commit / PR] --> B[Trigger Pipeline]
-        B --> C[Build]
-        C --> D[Test]
-        D --> E[Security Scan]
-        E --> F[Package Artifact]
-        F --> G[Publish to Registry]
+        A["Commit / PR"] --> B["Trigger Pipeline"]
+        B --> C["Build"]
+        C --> D["Test"]
+        D --> E["Security Scan"]
+        E --> F["Package Artifact"]
+        F --> G["Publish to Registry"]
     end
 
     subgraph CD["Continuous Delivery / Deployment"]
-        G --> H[Pre-Deploy Checks]
-        H --> I{Approval Gate?}
-        I -->|Yes| J[Manual Approve]
-        I -->|No| K[Deploy]
+        G --> H["Pre-Deploy Checks"]
+        H --> I{"Approval Gate?"}
+        I -->|"Yes"| J["Manual Approve"]
+        I -->|"No"| K["Deploy"]
         J --> K
-        K --> L[Post-Deploy Verify]
-        L --> M[Observe & Monitor]
-        M -->|Failure| N[Rollback]
-        M -->|Success| O[Feedback Loop]
+        K --> L["Post-Deploy Verify"]
+        L --> M["Observe & Monitor"]
+        M -->|"Failure"| N["Rollback"]
+        M -->|"Success"| O["Feedback Loop"]
         O --> A
     end
 ```

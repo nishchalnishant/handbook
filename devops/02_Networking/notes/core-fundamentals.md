@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Networking"
+subtopic: "Core Fundamentals"
+status: unread
+---
 # Core Networking Fundamentals
 
 ```

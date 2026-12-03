@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design a Stock Brokerage System — my attempt"
+subtopic: "lld/problems/p39_stock_brokerage_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design a Stock Brokerage System — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

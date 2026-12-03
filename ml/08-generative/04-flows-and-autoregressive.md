@@ -5,8 +5,12 @@ subtopic: Exact Likelihood Models
 status: unread
 tags: [generative, normalizing-flows, autoregressive, realnvp, pixelcnn, exact-likelihood]
 prerequisites: [probability, neural-networks, autoencoders]
+difficulty: "intermediate"
 ---
+
 # Normalizing Flows and Autoregressive Models
+
+## 1. The Problem & Intuition
 
 **The problem**: VAEs optimize a *lower bound* on the likelihood. GANs abandon likelihood
 entirely. Diffusion models optimize a bound too. If you actually need $\log p_\theta(x)$ — for
@@ -19,7 +23,8 @@ make the model *invertible* so the change-of-variables formula applies. Autoregr
 
 ---
 
-## 1. Normalizing Flows
+## 2. First-Principles Mechanics
+
 
 ### The mechanics
 
@@ -49,19 +54,9 @@ because they only ever see the half that passes through unchanged.
 Stack many coupling layers, permuting which half is frozen each time, and expressiveness
 accumulates.
 
-```python
-def coupling_forward(x, s_net, t_net, k):
-    x1, x2 = x[:, :k], x[:, k:]
-    s, t = s_net(x1), t_net(x1)
-    y2 = x2 * torch.exp(s) + t
-    return torch.cat([x1, y2], dim=1), s.sum(dim=1)   # output, log|det J|
 
-def coupling_inverse(y, s_net, t_net, k):
-    y1, y2 = y[:, :k], y[:, k:]
-    s, t = s_net(y1), t_net(y1)                        # same nets, no inversion needed
-    x2 = (y2 - t) * torch.exp(-s)
-    return torch.cat([y1, x2], dim=1)
-```
+The runnable pattern is in section 4.
+
 
 ### When it breaks
 
@@ -76,7 +71,6 @@ detector" — likelihood is dominated by low-level statistics like local smoothn
 
 ---
 
-## 2. Autoregressive Models
 
 ### The mechanics
 
@@ -105,7 +99,7 @@ described here — it's not a Transformer quirk.
 
 ---
 
-## Comparison
+### Comparison
 
 | Family | Likelihood | Sampling | Latent | Main weakness |
 | :--- | :--- | :--- | :--- | :--- |
@@ -117,7 +111,37 @@ described here — it's not a Transformer quirk.
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+A 4-d input reconstructed with MSE $(0.0, 0.1, 0.0, 0.3)$ has loss $(0 + 0.01 + 0 + 0.09)/4 = 0.025$. A VAE adds KL between $q(z\mid x) = \mathcal{N}(0, 1)$ and the unit normal, which is $0$ when the encoder already matches the prior, so the ELBO penalty does not fight the reconstruction.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+def coupling_forward(x, s_net, t_net, k):
+    x1, x2 = x[:, :k], x[:, k:]
+    s, t = s_net(x1), t_net(x1)
+    y2 = x2 * torch.exp(s) + t
+    return torch.cat([x1, y2], dim=1), s.sum(dim=1)   # output, log|det J|
+
+def coupling_inverse(y, s_net, t_net, k):
+    y1, y2 = y[:, :k], y[:, k:]
+    s, t = s_net(y1), t_net(y1)                        # same nets, no inversion needed
+    x2 = (y2 - t) * torch.exp(-s)
+    return torch.cat([y1, x2], dim=1)
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
 
 ### Q: Why would you pick a flow over a VAE? [Easy]
 
@@ -168,10 +192,12 @@ anomaly score, so scaling the likelihood model does not address it.
 
 ---
 
-## Connections
+## 7. Takeaways & Connections
+
+### Connections
 
 - [01-autoencoders.md](01-autoencoders.md) — the bound-based alternative, and where blurriness comes from
 - [02-gans.md](02-gans.md) — the likelihood-free alternative
 - [03-diffusion.md](03-diffusion.md) — what beat flows on image synthesis despite optimizing only a bound
 - [../03-classical-ml/10-anomaly-detection.md](../03-classical-ml/10-anomaly-detection.md) — isolation-based scoring, which sidesteps the likelihood pathology above
-- [../10-llms/01-training-process.md](../10-llms/01-training-process.md) — autoregressive factorization at LLM scale
+- [../10-llms/01-training-process.md](../10-llms/README.md) — autoregressive factorization at LLM scale

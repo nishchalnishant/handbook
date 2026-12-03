@@ -1,3 +1,12 @@
+---
+module: "Practical"
+topic: "README"
+subtopic: "Reference notes"
+difficulty: "intermediate"
+tags: [ml]
+status: "unread"
+---
+
 # EA SDE 2 (AI Engineer) — Round 3 Prep
 
 **Brief from HR:** "Solve a real production problem end to end (with coding). Make and justify tradeoffs."

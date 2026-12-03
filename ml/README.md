@@ -26,8 +26,8 @@ This repo is your **two-track studio album**: fast interview-ready takes, and de
 07-domains/                 NLP, computer vision, time series (domain-specific applications)
 08-generative/              Autoencoders, GANs, diffusion, flows, frontier generative models
 09-reinforcement-learning/  MDPs, bandits, value/policy methods, offline & deep RL
-10-llms/                    Architecture, training, scaling, evaluation, interview notes
-11-llm-applications/        RAG, agents, prompt optimization, inference optimization, MCP
+10-llms/                    Pointer to ../ai-engineering/ for architecture and training
+11-llm-applications/        Pointer to ../ai-engineering/ for RAG, agents, tools, and serving
 12-systems-and-scale/       Compression, quantization, serving, distributed training, cost
 13-production-ml/           MLOps, deployment, feature stores, model registry, monitoring
 14-responsible-ai/          Privacy, fairness, adversarial robustness, LLM safety/governance
@@ -35,6 +35,10 @@ This repo is your **two-track studio album**: fast interview-ready takes, and de
 16-interview-prep/          Communication, playbooks, tradeoffs, coding, EA mock interviews
 17-projects/                Runnable end-to-end projects: tabular ML, RAG, LoRA, MCP agent system
 18-resources/               Reading lists, glossaries, external references
+19-revision-guide/          One-page revision sheets for the modules above
+20-ai-infrastructure/       Pointer to ../ai-engineering/ inference serving
+21-practice/                Coding drills, system-design mocks, Go inference exercises
+22-ai-engineering/          Pointer to ../ai-engineering/
 MIND-MAP.md                 Full topic mind map + gap analysis
 FLOWCHARTS.md               Decision flowcharts across topics
 SUMMARY.md                  Complete file-by-file table of contents
@@ -49,8 +53,8 @@ SUMMARY.md                  Complete file-by-file table of contents
 - **[AI/ML systems & application](00-meta/01-ai-ml-systems-and-application.md)** — Golden rules, architectures, infra patterns, gotchas.
 - **[Interview hub](16-interview-prep/README.md)** — canonical entry point for interview prep.
 - **[Math derivations hub](01-math-foundations/03-math-derivations.md)** — Chain rule to attention, with your pen.
-- **[LLM interview notes](16-interview-prep/llm-interview-notes/README.md)** — RAG, agents, alignment, serving.
-- **[LLM applications](11-llm-applications/README.md)** — retrieval, prompting, agents, tuning, inference optimization.
+- **[AI engineering handbook](../ai-engineering/README.md)** — transformers, RAG, agents, fine-tuning, serving, and evals.
+- **[LLM interview bank](../ai-engineering/17-interview-prep/README.md)** — question bank for those systems.
 - **[Systems and scale](12-systems-and-scale/README.md)** — distributed training, serving, compression, cost.
 - **[Pre-interview checklist](16-interview-prep/03-pre-interview-checklist.md)** — 48h → 24h → morning-of: what to review, verify, and do before walking in.
 - **[EA mock interview handbook](16-interview-prep/ea/sde2-handbook/README.md)** — 30 structured SDE-2 AI engineer scenarios.
@@ -62,7 +66,7 @@ SUMMARY.md                  Complete file-by-file table of contents
 | Math Foundations | [_flashcards.md](01-math-foundations/_flashcards.md) · [_rapid-fire.md](01-math-foundations/_rapid-fire.md) |
 | Classical ML | [_flashcards.md](03-classical-ml/_flashcards.md) · [_comparison.md](03-classical-ml/_comparison.md) |
 | Deep Learning | [_cheatsheet.md](05-deep-learning-core/_cheatsheet.md) · [_flashcards.md](05-deep-learning-core/_flashcards.md) |
-| LLMs | [_revision.md](10-llms/_revision.md) · [_comparison.md](10-llms/_comparison.md) |
+| LLMs | [AI engineering cheatsheet](../ai-engineering/CHEATSHEET.md) |
 | Production ML | [_revision.md](13-production-ml/_revision.md) · [_comparison.md](13-production-ml/_comparison.md) |
 | Interview Prep | [_revision-cheatsheet.md](16-interview-prep/_revision-cheatsheet.md) |
 
@@ -83,8 +87,8 @@ SUMMARY.md                  Complete file-by-file table of contents
 | [Domains](07-domains/README.md) | NLP, computer vision, time series applications |
 | [Generative Models](08-generative/README.md) | Autoencoders, GANs, diffusion, flow matching, consistency models |
 | [Reinforcement Learning](09-reinforcement-learning/README.md) | MDPs, bandits, policy gradients, offline/deep RL |
-| [LLMs](10-llms/README.md) | Architecture, training, scaling, evaluation, interview notes |
-| [LLM Applications](11-llm-applications/README.md) | RAG, agents, tuning, inference optimization, MCP |
+| [LLMs](10-llms/README.md) | Pointer into `../ai-engineering/` for architecture, training, and adaptation |
+| [LLM Applications](11-llm-applications/README.md) | Pointer into `../ai-engineering/` for RAG, agents, tools, and serving |
 | [Systems & Scale](12-systems-and-scale/README.md) | Compression, serving, distributed training, cost optimization |
 | [Production ML](13-production-ml/README.md) | MLOps, deployment, feature stores, registry, monitoring |
 | [Responsible AI](14-responsible-ai/README.md) | Privacy, fairness, robustness, safety, governance |

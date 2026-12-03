@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Searching Overview"
+subtopic: "Algorithms/1. Searching"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Searching Overview
 
 Searching algorithms retrieve elements from data structures. Efficiency depends on data organization (e.g., sorted vs. unsorted).

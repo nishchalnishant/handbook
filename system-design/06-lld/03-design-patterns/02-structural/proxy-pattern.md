@@ -1,3 +1,13 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Design Patterns"
+subtopic: "Structural"
+tags: ["06-lld", "system-design", "design-patterns"]
+status: "unread"
+---
+
+# Proxy Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,14 +22,6 @@
 >
 > **Key takeaway:** Proxy is heavily used under the hood in modern frameworks (e.g., Spring AOP, Hibernate lazy-loading). If an interview asks you to add caching or auth to an existing service without modifying it, use a Proxy.
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Structural
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
-# Proxy Pattern
 
 > 🔵 **Java idiom:** The proxy `implements` the subject interface and holds the real subject, interposing on each call. Java has first-class **dynamic proxies** (`java.lang.reflect.Proxy` + `InvocationHandler`) and CGLIB, which is exactly how **Spring AOP** implements `@Transactional`, `@Cacheable`, and security checks — the "bean" you inject is a generated proxy. **JDK equivalent:** RMI stubs, `Collections.unmodifiableXxx` (protection proxy), Hibernate lazy-loading proxies (virtual proxy). **Interview gotcha:** name the proxy *variant* — virtual (lazy/expensive init), protection (access control), remote (network stub), caching. Distinguish from Decorator: same structure, but Proxy *controls/manages access* to an object it may create itself, whereas Decorator *adds behavior* to an object handed in from outside.
 

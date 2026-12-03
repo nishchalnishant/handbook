@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Linux and Scripting"
+subtopic: "Processes And Memory"
+status: unread
+---
 # Linux Processes and Memory Management
 
 ```

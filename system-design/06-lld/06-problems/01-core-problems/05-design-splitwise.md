@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "splitwise", "expense-splitting", "graph", "strategy"]
+status: "unread"
+---
+
+# Design Splitwise
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** The OOP part requires the Strategy pattern for different split types. The algorithmic part requires the "Minimize Cash Flow" greedy graph algorithm. Both are equally important for passing this interview.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, splitwise, expense-splitting, graph, strategy]
----
-# Design Splitwise
 
 > **Difficulty**: Medium-Hard  
 > **Asked at**: Amazon, Uber, Flipkart  

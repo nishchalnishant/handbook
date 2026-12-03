@@ -4,12 +4,16 @@ topic: Feature Selection
 subtopic: ""
 status: unread
 tags: [classicalml, ml, feature-selection]
+difficulty: "intermediate"
 ---
+
 # Feature Selection
 
+## 1. The Problem & Intuition
+
 ---
 
-## The Problem Feature Selection Solves
+### The Problem Feature Selection Solves
 
 **The problem**: You have 500 features. Some are causal. Some are correlated with the target by coincidence in this dataset but won't generalize. Some are redundant copies of each other. Some are pure noise. A model trained on all 500 will fit noise, overfit, and generalize worse than a model trained on the 30 features that actually matter. It will also be slower, harder to debug, and impossible to explain.
 
@@ -19,7 +23,9 @@ tags: [classicalml, ml, feature-selection]
 
 ---
 
-## Filter Methods
+## 2. First-Principles Mechanics
+
+### Filter Methods
 
 **The problem they solve**: You have thousands of features and need to quickly prune the obvious dead weight before spending compute on model training.
 
@@ -33,12 +39,9 @@ tags: [classicalml, ml, feature-selection]
 
 **The mechanics**: Compute the variance of each feature across the training set. Drop any feature whose variance falls below a threshold.
 
-```python
-from sklearn.feature_selection import VarianceThreshold
 
-sel = VarianceThreshold(threshold=0.01)
-X_sel = sel.fit_transform(X)
-```
+The runnable pattern is in section 4.
+
 
 **What breaks**: Binary features with 99% of samples in one class have variance = 0.01 × 0.99 ≈ 0.01 — they might be dropped even if that 1% is highly predictive. Set the threshold conservatively for binary features.
 
@@ -126,7 +129,7 @@ X_sel = X_train[:, mask]
 
 ---
 
-## Wrapper Methods
+### Wrapper Methods
 
 **The problem filter methods ignore**: A feature that is individually useless might be highly informative in combination with another feature. Filter methods evaluate features in isolation — they can't detect this.
 
@@ -181,7 +184,7 @@ X_sel = sfs.transform(X_train)
 
 ---
 
-## Embedded Methods
+### Embedded Methods
 
 **The problem**: Wrapper methods separate feature selection from model training — they train the model many times on different subsets. Embedded methods bake selection into training itself, selecting features as a byproduct of fitting the model — one pass, no extra cost.
 
@@ -263,7 +266,7 @@ X_sel = sel.transform(X_train)
 
 ---
 
-## SHAP-Based Selection
+### SHAP-Based Selection
 
 **The problem**: MDI importance is biased. Permutation importance is better but misses redundancy. You want feature importances that are consistent with the model's actual predictions, account for feature interactions, and are not biased by cardinality.
 
@@ -285,7 +288,7 @@ top_features = np.argsort(mean_shap)[-20:]
 
 ---
 
-## Feature Selection vs Dimensionality Reduction
+### Feature Selection vs Dimensionality Reduction
 
 These solve related but different problems:
 
@@ -299,7 +302,7 @@ These solve related but different problems:
 
 ---
 
-## Pipeline Integration
+### Pipeline Integration
 
 **The problem**: Feature selection must be fit on training data only. If you fit a selector on the full dataset before cross-validation, the validation fold's information has influenced which features were selected — information leakage.
 
@@ -320,3 +323,60 @@ scores = cross_val_score(pipe, X, y, cv=5, scoring='roc_auc')
 ```
 
 **What breaks**: Not using a pipeline — fitting the feature selector outside CV, then passing pre-selected features into the CV loop. The selector has seen all folds; its selection is biased toward features that look good in the validation set.
+
+## 3. Worked Numerical / Trace Example
+
+A set of 1,000 rows and 50 features with 5 truly useful columns. Mutual information keeps those 5. A wrapper that tries all pairs would score $\binom{50}{2} = 1225$ models. At 2 seconds per cross-validated fit that is about 40 minutes, which is why the filter runs first.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+from sklearn.feature_selection import VarianceThreshold
+
+sel = VarianceThreshold(threshold=0.01)
+X_sel = sel.fit_transform(X)
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### [Easy] What problem does Feature Selection exist to solve?
+
+State the failure of the naive approach in one sentence, then the invariant this method restores.
+
+**Cross-questions to expect:** What would you measure to show the failure is gone?
+
+**Trap:** Defining the method by its library name and skipping the failure it removes.
+
+### [Medium] Where does this break on data you would actually ship?
+
+Name one assumption (independence, stationarity, overlap, calibration, or capacity) and the production symptom when it fails.
+
+**Cross-questions to expect:** How would you detect that failure within a day of deploy?
+
+**Trap:** Listing algorithms with no decision rule for when you would refuse this one.
+
+### [Hard] What would you change first if the metric and the user outcome disagree?
+
+Separate ranking quality, probability quality, and the product decision. Change the decision or the data before you change the model class.
+
+**Cross-questions to expect:** Which plot or table would you bring to that argument?
+
+**Trap:** Proposing a larger model when the label or the split is the defect.
+
+## 7. Takeaways & Connections
+
+- Feature Selection is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `02-data/05-feature-selection.md`.

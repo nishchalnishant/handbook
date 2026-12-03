@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "lru-cache", "doubly-linked-list", "hashmap", "data-structure"]
+status: "unread"
+---
+
+# Design an LRU Cache
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** Memorize the exact wiring of the `DoublyLinkedList` with dummy head and tail nodes. This question is so common that any hesitation on the pointer wiring is heavily penalized.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, lru-cache, doubly-linked-list, hashmap, data-structure]
----
-# Design an LRU Cache
 
 > **Difficulty**: Medium  
 > **Asked at**: Amazon, Google, Meta, Microsoft  

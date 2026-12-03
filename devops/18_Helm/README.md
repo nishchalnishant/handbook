@@ -1,173 +1,128 @@
-# Helm — Kubernetes Package Manager
+---
+module: "DevOps"
+topic: "Helm Package Manager"
+subtopic: "Module overview"
+prerequisites: ["../17_MLOps/README.md"]
+difficulty: "intermediate"
+tags: [helm, kubernetes, charts, templates, values, releases, helmfile, oci]
+status: "unread"
+---
 
-```
-Helm — Kubernetes Package Manager
-├── Core Concepts
-│   ├── Chart: versioned package (Chart.yaml + values.yaml + templates/ + charts/)
-│   ├── Release: deployed instance of a chart tracked as K8s Secret
-│   ├── Revision: increments on each upgrade; rollback restores previous revision
-│   ├── Values: default in values.yaml; overridden by --values file or --set flag
-│   ├── Repository: classic (index.yaml + tarballs) or OCI (registry protocol)
-│   ├── Hook: lifecycle Job (pre-install, post-upgrade, pre-rollback, test)
-│   └── Subchart: dependency chart inside parent; values namespaced by chart name
-├── Chart Structure
-│   ├── Chart.yaml: name, version (SemVer), appVersion, dependencies list
-│   ├── values.yaml: default values; merged with user overrides at render time
-│   ├── templates/: Go templates + Sprig functions; accessed via .Values, .Release
-│   ├── templates/_helpers.tpl: named templates (define/include/template)
-│   ├── crds/: raw CRD manifests installed before templates; not upgraded by Helm
-│   └── charts/: vendored subchart directories (or pulled via helm dependency update)
-├── Values Merging Order (lowest to highest precedence)
-│   ├── 1. values.yaml (chart defaults)
-│   ├── 2. subchart values (parent.subchart-name.key)
-│   ├── 3. --values / -f flags (left to right)
-│   └── 4. --set flags (highest precedence; dot-path syntax)
-├── Lifecycle Hooks
-│   ├── pre-install / post-install: before/after first creation of resources
-│   ├── pre-upgrade / post-upgrade: before/after resource updates
-│   ├── pre-rollback / post-rollback: before/after rollback to previous revision
-│   ├── pre-delete / post-delete: before/after helm uninstall
-│   ├── test: run with helm test; validates release health
-│   ├── Hook weight: execution order within same phase (ascending integer)
-│   └── hook-delete-policy: before-hook-creation, hook-succeeded, hook-failed
-├── Templating Engine
-│   ├── Go text/template: {{ }}, {{- }} (trim whitespace), range, if/else, with
-│   ├── Sprig functions: quote, toYaml, indent, required, default, tpl
-│   ├── Named templates: define in _helpers.tpl; include with indent; template without
-│   ├── .Values: user/chart values; .Release: name/namespace/revision; .Chart: metadata
-│   └── Library charts: type: library in Chart.yaml; no rendered templates, only helpers
-├── Repository & OCI
-│   ├── Classic: helm repo add + index.yaml; Artifact Hub for discovery
-│   ├── OCI: helm push/pull to container registry; no index.yaml needed
-│   └── Private: Harbor, AWS ECR, GCR, Azure ACR all support OCI Helm charts
-├── GitOps Integration
-│   ├── ArgoCD: uses helm template (not helm install); manages release state externally
-│   ├── ArgoCD hooks: Argo PreSync/Sync/PostSync replaces Helm hooks in GitOps mode
-│   ├── Flux HelmRelease: CRD-driven; values from ConfigMap or Secret
-│   └── Helmfile: orchestrate multiple releases with ordering (needs:) and env layering
-└── Key CLI Commands
-    ├── helm install <name> <chart> --values env.yaml
-    ├── helm upgrade --install <name> <chart> --set image.tag=v1.2.3
-    ├── helm rollback <name> <revision>
-    ├── helm diff upgrade (helm-diff plugin; shows what will change)
-    ├── helm template: render locally without cluster; used by ArgoCD
-    └── helm test <name>: runs test hooks against deployed release
+# Helm Package Manager
+
+Helm packages complex Kubernetes applications into parameterized, versioned bundles (**Charts**) while tracking release state as immutable Kubernetes Secrets so teams can execute atomic multi-manifest installs, diffs, upgrades, and one-command rollbacks (`helm rollback`) cleanly across environments.
+
+```mermaid
+flowchart TD
+    CMD["helm upgrade --install --atomic"] --> MERGE["Values Merge (Chart -> -f env -> --set)"]
+    MERGE --> RENDER["Go Templates + Sprig + _helpers.tpl"]
+    RENDER --> HOOK1["Pre-Upgrade Hook (e.g. DB Expand Job)"]
+    HOOK1 --> APPLY["Apply Manifests to K8s API"]
+    APPLY --> WAIT{"Pods Ready Within --timeout?"}
+    WAIT -->|"Yes"| REV["Write Compressed Release Secret (Rev N+1)"]
+    WAIT -->|"No (--atomic)"| RB["Automatic Rollback to Rev N"]
 ```
 
-## First Principles
+## 1. The Problem & Intuition
 
-- Kubernetes YAML is repetitive across environments. Helm = templating engine + package manager for K8s. Without Helm, teams copy-paste manifests and manually diff environments — this creates configuration drift.
-- Chart = versioned package. Values = environment-specific overrides. Release = deployed instance of a chart. These three concepts map directly to: what (chart), how (values), where (release in a namespace).
-- Hooks = lifecycle actions. Hooks enable database migrations, smoke tests, and secret rotation as part of the upgrade — they are Jobs with annotations, not sidecar containers.
-- ArgoCD uses `helm template`, not `helm install`. ArgoCD owns the release state; Helm is just the renderer. Helm hooks are ignored — use ArgoCD sync waves and hooks instead.
-- OCI is the future of chart distribution. Classic `index.yaml`-based repos are being replaced by OCI registries, which reuse the existing container registry infrastructure.
+Maintaining raw copied YAML directories (`dev/`, `staging/`, `prod/`) across dozens of microservices explodes quickly into drift: a security context patch applied to production never gets backported to staging, rolling back a failed 14-object deploy (`Deployment + ConfigMap + Service + HPA + RBAC`) misses two changed resources by hand, and CI breaks when partial applies leave half a release broken in `Pending`. Helm turns a loose folder of YAML manifests into an atomic, versioned release unit (`release revision N`).
 
-Helm is the de facto package manager for Kubernetes. It bundles Kubernetes manifests into "charts" — versioned, distributable packages with templating and lifecycle management. Every Kubernetes engineer needs to understand Helm to deploy and manage production workloads.
+## 2. First-Principles Mechanics
 
-***
+- **Chart Anatomy & `values` Merge Precedence:** Every chart carries `Chart.yaml` (chart `version` vs packaged `appVersion`, subchart `dependencies`), `values.yaml` (sane defaults), `templates/` (Go `text/template` + Sprig helpers rendering K8s objects + `_helpers.tpl` partials), `charts/` (packaged dependency `.tgz`), and optional `crds/` (installed once on initial install — **Helm intentionally skips upgrading CRDs automatically during `helm upgrade` to prevent deleting cluster custom resources!**). Precedence resolves strictly lowest $\to$ highest: `chart values.yaml` < `subchart parent override` < `-f base.yaml` < `-f env.yaml` < `--set key=val`.
+- **Releases, Secrets & `--history-max`:** Each install/upgrade creates a compressed gzip release object stored by default as a Kubernetes `Secret` (`sh.helm.release.v1.<name>.v<N>`) in the target namespace containing the full rendered manifest set. Setting `--history-max 10` avoids bloating `etcd` across hundreds of CI deploys.
+- **Lifecycle Hooks (`pre-upgrade`, `post-install`, `hook-delete-policy`):** Annotated `Jobs` execute pre/post rollout tasks (schema expand migrations, smoke tests). Always attach `"helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded` — otherwise upgrading a chart crashes immediately with `jobs.batch "db-migrate" already exists`!
+- **Helm vs. Kustomize & GitOps (`ArgoCD` + `Helmfile`):** Helm shines for reusable third-party software & cross-team platform golden-path charts (`templates` + OCI chart registries `oci://`); Kustomize excels at template-free last-mile patching without Go syntax. Paired inside ArgoCD or **Helmfile**, Helm renders deterministically into Git-driven reconciliation.
 
-## What Is in This Module
+| Mechanism | Common Pitfall | Production Rule | Reason |
+|---|---|---|---|
+| **Atomic Upgrade** | `helm upgrade` exits `0` while pods CrashLoop | Always pass **`--wait --timeout 5m --atomic`** (outside GitOps) | Reverts entire broken revision cleanly if readiness fails |
+| **Hook Job Cleanup** | Second deploy crashes on existing hook Job name | Add **`hook-delete-policy: before-hook-creation,hook-succeeded`** | Prevents immutable `Job.spec` collisions across revisions |
+| **CRD Upgrades** | Chart bumped major CRDs; `helm upgrade` didn't apply | Apply CRDs deliberately via GitOps/Kustomize prior to app sync | Protects production custom resources from unintended deletions |
+| **Release History** | `etcd` fills with 500 old Secrets (`1 MB+` limit risk) | Enforce **`--history-max 10`** + clean stuck `pending-upgrade` locks | Keeps cluster control plane healthy during frequent CD |
 
-| File | Purpose |
-|:---|:---|
-| `notes/helm-fundamentals.md` | Charts, templates, values, releases, repositories |
-| `cheatsheet.md` | CLI reference, template functions, value override patterns |
-| `interview.md` | Consolidated Interview Questions: Easy, Medium, and Hard levels |
-| `scenarios.md` | Real-world troubleshooting and chart design scenarios |
+## 3. Worked Numerical / Trace Example
 
-***
-
-## The Core Mental Model
-
+Trace a **Helm Values Override Precedence & `--atomic` Rollback Crash Recovery**:
+Suppose base chart `values.yaml` sets `replicaCount: 1`, `image.tag: "dev"`, `resources.limits.memory: "256Mi"`. Team runs:
+```bash
+helm upgrade --install api oci://reg.acme/charts/svc --version 2.1.0 \
+  -f values-common.yaml \     # sets replicaCount: 3, limits.memory: "512Mi"
+  -f values-prod.yaml \       # sets replicaCount: 6, image.tag: "v1.9.0"
+  --set image.tag=v1.9.1 \
+  --wait --timeout 3m --atomic --history-max 10
 ```
-Helm Chart (blueprint)
-    ├── Chart.yaml          ← Metadata (name, version, description)
-    ├── values.yaml         ← Default configuration values
-    ├── templates/          ← Go-templated Kubernetes YAML
-    │   ├── deployment.yaml
-    │   ├── service.yaml
-    │   ├── ingress.yaml
-    │   └── _helpers.tpl    ← Reusable template snippets
-    └── charts/             ← Subcharts (dependencies)
+1. **Effective Rendered Merge:** `replicaCount = 6` (`values-prod` beats `values-common`), `limits.memory = "512Mi"`, **`image.tag = "v1.9.1"`** (`--set` wins over all `-f` files!).
+2. **Mid-Rollout Interruption Scenario (`pending-upgrade`):** Suppose CI runner dies on `SIGKILL` during `--wait` at Revision `14`! When the next pipeline retries `helm upgrade`, Helm blocks immediately: **`Error: UPGRADE FAILED: another operation (install/upgrade/rollback) is in progress`**. Checking `helm history api -n prod` confirms Revision `14` holds status `pending-upgrade`; running **`helm rollback api 13 -n prod`** cleanly unblocks the release state machine (never blindly delete active release Secrets without understanding live resource drift!).
 
-         +   values.yaml overrides (per-environment)
+## 4. Minimal Configuration Pattern
 
-         ↓   helm install / helm upgrade
+Production `values-production.yaml` + atomic CI deployment / lint checks:
 
-Kubernetes Release (running instance)
-    ├── Deployment (3 replicas)
-    ├── Service
-    └── Ingress
-    
-    Helm tracks this in a Secret in the namespace (release history)
-```
-
-***
-
-## Key Concepts
-
-| Concept | Definition |
-|:---|:---|
-| **Chart** | Package containing templates + default values |
-| **Release** | A chart installed into a cluster (has a name and namespace) |
-| **Revision** | Version of a release (increments on each upgrade) |
-| **Values** | Configuration injected into templates at render time |
-| **Repository** | Collection of charts (artifact hub, OCI registry) |
-| **Hook** | Kubernetes Job running at specific lifecycle events (pre-install, post-upgrade) |
-| **Subchart** | A dependency chart bundled inside a parent chart |
-
-***
-
-## Interview Focus Areas
-
-| Difficulty | Key Topics |
-|:---|:---|
-| **Easy** | Charts vs releases, `helm install/upgrade/rollback`, values override, `--dry-run` |
-| **Medium** | Hooks and their use cases, subchart dependencies, OCI chart registries, `helm test` |
-| **Hard** | Helmfile for multi-chart orchestration, chart library patterns, ArgoCD + Helm integration, Helm vs Operators |
-
-***
-
-## Helm vs Kustomize — Decision Guide
-
-| Aspect | Helm | Kustomize |
-|:---|:---|:---|
-| **Paradigm** | Templating (Go templates) | Patching (YAML overlays) |
-| **Packaging** | Yes — versioned, distributable charts | No — directory-based, not a registry concept |
-| **Lifecycle** | Full (install, upgrade, rollback, test) | None (apply only; ArgoCD handles lifecycle) |
-| **Learning curve** | Moderate (Go templates, values merging) | Low (pure YAML patches) |
-| **Best for** | Distributing apps as packages; many config options | Simple env-specific customization; thin wrapper over raw YAML |
-| **ArgoCD support** | Yes (renders with `helm template`) | Yes (native support) |
-
-**Rule of thumb:** Use Helm when distributing a complex application with many configurable parameters. Use Kustomize when applying minor per-environment patches to a base set of manifests you own.
-
-***
-
-## System Design Perspective
-
-**Multi-Environment Helm Architecture**
-- One chart, three value files: `values-dev.yaml`, `values-staging.yaml`, `values-prod.yaml`. CI renders each with `helm template` and applies via `kubectl apply` or ArgoCD Application.
-- Secrets: never store in values files. Use External Secrets Operator to inject from Vault/AWS Secrets Manager into K8s Secrets that the chart references by name.
-- Release naming convention: `<service>-<env>` (e.g., `payments-prod`) — prevents collision when the same chart is deployed to multiple environments in the same cluster.
-
-**Helmfile for Multi-Chart Platform**
 ```yaml
-# helmfile.yaml — order-controlled multi-release orchestration
-releases:
-  - name: cert-manager
-    chart: jetstack/cert-manager
-    namespace: cert-manager
-  - name: ingress-nginx
-    chart: ingress-nginx/ingress-nginx
-    needs: [cert-manager/cert-manager]   # waits for cert-manager to be ready
-  - name: my-app
-    chart: ./charts/my-app
-    needs: [ingress-nginx/ingress-nginx]
-    values:
-      - values/{{ .Environment.Name }}.yaml
+# values-production.yaml
+replicaCount: 3
+
+image:
+  repository: registry.company.com/myapp
+  tag: "v1.2.3"   # Immutable release tag or digest — never 'latest'
+  pullPolicy: IfNotPresent
+
+resources:
+  requests: { cpu: "200m", memory: "256Mi" }
+  limits:   { memory: "512Mi" }
+
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 12
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 2
 ```
 
-**Helm in GitOps (ArgoCD)**
-- ArgoCD Application points to a chart + values file in Git. On every commit, ArgoCD runs `helm template` and applies the diff — Helm's release Secret is not used.
-- Helm hooks are silently ignored by ArgoCD. Database migrations must be moved to ArgoCD PreSync hooks (a separate Job Sync Wave -1) or init containers.
-- CRD upgrade limitation: Helm only installs CRDs on `helm install`, never on `helm upgrade`. For CRD updates, use a separate Job or Flux `HelmRelease` with `crds: CreateReplace`.
+CI chart verification & atomic upgrade:
+
+```bash
+helm lint ./charts/myapp -f values-production.yaml
+helm template myapp ./charts/myapp -f values-production.yaml | kubeconform -strict -
+
+helm upgrade --install myapp oci://registry.company.com/charts/myapp \
+  --version 2.4.0 \
+  --namespace production --create-namespace \
+  -f values-production.yaml \
+  --set image.tag="$RELEASE_TAG" \
+  --history-max 10 --wait --timeout 5m --atomic
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **YAML indentation syntax break** | `Error: YAML parse error` on nested block rendering | Used `indent N` instead of **`nindent N`** (forgot leading newline) or leaked empty block | Always format maps via `{{- toYaml .Values.foo \| nindent 8 }}` and verify with `helm template` |
+| **Stuck `pending-upgrade` / `pending-install`** | All subsequent CI deploys reject with `another operation in progress` | Previous Helm runner crashed mid-wait leaving pending Secret | Inspect `helm history`, cleanly run `helm rollback <rel> <last-good-rev>` (never run manual secret delete blindly) |
+| **Hooks crash on second deploy** | `jobs.batch "pre-migrate" already exists` | Missing `hook-delete-policy: before-hook-creation` annotation on hook Job | Annotate every Helm hook with `before-hook-creation` so old Job cleans before rerun |
+| **ArgoCD + Helm `lookup` silently blank** | Templates calling Helm `lookup()` work locally yet emit empty values in Argo | `argo` executes offline `helm template` (zero live API access during manifest gen) | Avoid `lookup()` inside GitOps-deployed charts; inject via External Secrets / ConfigMaps |
+| **Integer coerced into scientific notation** | `port` or numeric ID renders `"1e+06"` or fails integer schema check | Go template stringifies large numbers or missing `\| quote` mismatches YAML string fields | Always `\| quote` string env vars explicitly (`value: {{ .Values.id \| quote }}`) |
+
+*What breaks first in practice:* **Stuck `pending-upgrade` releases after timed-out CI jobs**, **`lookup()` incompatibility under ArgoCD GitOps**, and **forgetting `| nindent` or `| quote`** in shared `_helpers.tpl` chart macros.
+
+## 6. Interview Angles
+
+- **[Easy]** How do `Chart.yaml`, `values.yaml`, `templates/`, and release Secrets work together in Helm?
+  - *Answer:* `Chart.yaml` defines package metadata and chart dependencies; `values.yaml` provides default parameters merged cleanly with caller `-f` and `--set` overrides; `templates/` renders Kubernetes YAML via Go templates; and Helm persists each deployed revision snapshot as a compressed `Secret` inside the target namespace for deterministic upgrades and `helm rollback`.
+- **[Medium]** Explain Helm upgrade atomicity (`--atomic`) AND explain why Helm intentionally does **not** automatically upgrade CRDs inside `crds/`.
+  - *Answer:* `--atomic` turns on `--wait` and automatically triggers `helm rollback` to the prior healthy revision if any workload fails readiness within `--timeout`, preventing half-upgraded outages. Helm refuses to upgrade or delete `crds/` automatically during `helm upgrade` because removing or incompatibly mutating a CRD cascades immediate cluster-wide deletion of every live Custom Resource belonging to other teams (`Kafka`, `Certificate`, `Application`). CRDs belong in dedicated out-of-band chart upgrades or explicit Server-Side Apply workflows.
+- **[Hard]** You manage **60 microservices sharing 1 standardized Golden Path Helm chart** across 3 clusters with **ArgoCD**, plus 8 third-party charts (`Ingress`, `Cert-Manager`, `Prometheus`). Design clean governance and breaking-change rollouts.
+  - *Answer:* Publish the golden-path **Library / Base Chart** as semantic-versioned **OCI artifacts (`oci://...`)** completely decoupled from microservice app repositories; pair per-service overrides (`values-staging.yaml`, `values-prod.yaml`) cleanly in GitOps (**ApplicationSet + Helm** or **Helmfile** for imperative diff validation). Keep third-party CRDs split into a dedicated `platform-crds` sync wave (`sync-wave: "-1"`) with `ServerSideApply=true`. When introducing a breaking major chart `v3.0.0`, keep `v2.x` published simultaneously, let **Renovate/Dependabot** open batched opt-in upgrade PRs verified against `helm template | kubeconform` + schema `values.schema.json` validation in CI, and advance team by team through staging canary before retiring `v2.x`.
+- **Cross-questions to expect:** When does **Helm** beat **Kustomize**, and when do teams combine both (`helm template` piped into Kustomize post-renderer)? How does `helm test` verify post-deploy runtime correctness?
+- **Trap:** Using Helm **`lookup()`** or **`genSelfSignedCert`** functions inside charts reconciled by **ArgoCD / Flux** — `lookup()` returns empty dicts during offline `helm template`, and random cert generators re-create Secrets forcing endless `OutOfSync` restarts on every sync cycle!
+
+## 7. Takeaways & Connections
+
+- Always pin **`--history-max 10`**, validate schemas with **`values.schema.json` + `kubeconform`**, annotate hook jobs cleanly (`before-hook-creation`), and wrap imperative CD deploys with `--wait --atomic`.
+- Keep CRDs separated cleanly from app upgrades, avoid `lookup()` / random Secret generation in GitOps-rendered Helm charts, and distribute versioned golden charts over **OCI registries**.
+- **Deepen:** [Helm fundamentals](notes/helm-fundamentals.md) · [Helm advanced patterns & Helmfile](notes/helm-advanced-patterns.md) · [Troubleshooting scenarios](scenarios.md) · [Interview Q&A](interview.md)
+- **Next module:** [19 — Kong API Gateway](../19_Kong/README.md)

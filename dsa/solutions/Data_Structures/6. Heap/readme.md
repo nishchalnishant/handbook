@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Heap (Priority Queue) Overview"
+subtopic: "Data_Structures/6. Heap"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Heap (Priority Queue) Overview
 
 A Heap is a specialized tree-based data structure (usually a complete binary tree) that satisfies the heap property.

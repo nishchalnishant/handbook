@@ -1,82 +1,68 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Open/Closed Principle (OCP) — software entities should be open for extension but closed for modification.
->
-> **Key concepts:**
-> - The problem: massive `switch` or `if/else` statements. Adding a new case (e.g., a new shape to an area calculator) requires modifying existing, tested code.
-> - The risk: modifying existing code risks introducing regressions into already working features.
-> - The fix: polymorphism. Define an interface (`Shape` with `area()`). The calculator calls the interface. Add new shapes by creating new classes that implement `Shape`.
-> - "Closed for modification": the `AreaCalculator` class never changes when new shapes are added.
-> - "Open for extension": the system's behavior is extended by adding new shape classes.
-> - Strategy Pattern: OCP is the foundation of the Strategy Pattern (swapping algorithms at runtime without changing the caller).
->
-> **Key takeaway:** If you have to open an existing file to add a new feature (like a new payment method or a new notification type), you are violating OCP. Use interfaces and polymorphism instead.
+---
+module: "System Design / Low-Level Design"
+topic: "Open/Closed Principle"
+subtopic: "Polymorphism over type switches, Strategy, extension points, premature abstraction"
+prerequisites: ["01-single-responsibility.md"]
+difficulty: "intermediate"
+tags: ["lld", "solid", "ocp", "polymorphism", "strategy"]
+status: "unread"
+---
 
----
-module: 06-lld
-topic: Solid Principles
-status: unread
-tags: [06-lld, system-design, solid-principles]
----
 # Open/Closed Principle (OCP)
 
-**Question**: Your `AreaCalculator` class works perfectly for circles and rectangles. Product adds a triangle. You open the class, add another `else if`. Three months later, product adds a hexagon. You open it again. What is the risk each time you do this?
-
-**Problem without OCP**: Every new shape requires modifying `AreaCalculator`. That class already has working, tested code. Every modification risks introducing a regression. If ten places depend on `AreaCalculator`, they all need to be retested. The class that handles the "calculate total area" logic should never need to know about individual shape formulas.
-
-**Minimal fix**: Make each shape responsible for its own area calculation. `AreaCalculator` calls `shape.area()` — it never knows whether it is calling a circle, rectangle, or hexagon. Add a new shape by creating a new class. `AreaCalculator` never changes.
-
-**Full principle**: OCP — Software entities should be **open for extension** (add new behavior by adding new code), but **closed for modification** (adding new behavior should not require changing existing, working code). The mechanism is polymorphism: abstract the varying part into an interface, and new variations implement that interface.
-
-> **Analogy**: A vending machine. You can add new product slots (extension) without rewiring the internal dispensing mechanism (modification). Add new snacks, don't rewrite the machine.
-
----
-
-## Topic Mindmap
-
-```
-[Open/Closed Principle]
-├── Problem It Solves
-│   ├── AreaCalculator with instanceof chain — add shape = modify class
-│   ├── Every modification risks regression in working, tested code
-│   └── Classes that depend on AreaCalculator must all be retested
-├── Core Rule
-│   ├── Open for extension: add new behavior by adding new code
-│   ├── Closed for modification: existing working code is untouched
-│   └── Mechanism: polymorphism — abstract the varying part into an interface
-├── The Fix Pattern
-│   ├── Shape interface with area() method
-│   ├── Circle, Rectangle, Triangle, Hexagon each implement Shape
-│   ├── AreaCalculator calls shape.area() — never knows the concrete type
-│   └── Add Triangle: new class only, AreaCalculator unchanged
-├── NotificationSender Example
-│   ├── if/else on notification type = OCP violation
-│   ├── NotificationSender interface with send()
-│   └── EmailNotification, SMSNotification, PushNotification implement it
-├── When OCP Applies
-│   ├── Behavior varies across types (payment methods, shapes, exporters)
-│   ├── The variation point is known and stable
-│   └── New variants are expected over time
-├── When NOT to Over-Apply
-│   ├── Don't abstract until you have two concrete cases (YAGNI)
-│   ├── Premature abstraction = wrong interface that blocks real extension
-│   └── Bug fixes do require modifying existing code — that is fine
-├── Trade-offs
-│   ├── More interfaces/classes — more indirection to trace
-│   ├── First extension is expensive (create interface + first impl)
-│   └── Second and all subsequent extensions are cheap
-└── Interview Angles
-    ├── How does OCP relate to polymorphism?
-    ├── Can you achieve OCP without interfaces? (composition, function objects)
-    └── What breaks when you violate OCP at scale?
+```mermaid
+flowchart LR
+    A["AreaCalculator (closed)"] -->|"calls area()"| B["Shape (stable interface)"]
+    B --> C["Rectangle"]
+    B --> D["Circle"]
+    B --> E["Triangle (new)"]
+    B --> F["Hexagon (new)"]
 ```
 
-## The Problem
+## 1. The Problem & Intuition
 
-If you have to change existing code every time you add new functionality, you risk introducing bugs into previously working code. The existing logic becomes fragile — every addition is a potential regression.
+Your `AreaCalculator` handles circles and rectangles with an `instanceof` chain and works perfectly. Product asks for a triangle, so you open the class and add an `else if`. Three months later comes a hexagon, and you open it again. Each visit edits code that is already tested and in production, so each visit risks breaking the rectangle branch. Every class that depends on `AreaCalculator` must be retested too. The class that sums areas should never need to know individual shape formulas, yet it grows forever.
 
-### Bad Example (Violates OCP)
+The mental model is a vending machine: you add new product slots (extension) without rewiring the dispensing mechanism (modification). Put differently, find the part of the system that varies, hide it behind a stable interface, and let new variants arrive as new classes.
+
+## 2. First-Principles Mechanics
+
+**Statement.** Software entities should be **open for extension** (new behavior is added by writing new code) and **closed for modification** (adding that behavior does not require editing existing, working code).
+
+**Mechanism.** Polymorphism. The caller depends on an abstraction (`Shape`, `NotificationChannel`); each variation implements it. Dispatch moves from a conditional the caller owns to a virtual call the runtime owns, so the set of variants can grow without the caller's source changing. Practical tools: interfaces and abstract classes, dependency injection of the implementation, and patterns that enforce OCP naturally: [Strategy](../03-design-patterns/03-behavioral/strategy-pattern.md) (swap algorithms), [Decorator](../03-design-patterns/02-structural/decorator-pattern.md) (add behavior), [Factory](../03-design-patterns/01-creational/factory-pattern.md) (create without coupling to concrete types). Function objects and composition also achieve OCP without inheritance.
+
+OCP has limits. It is only closed against the changes you anticipated: if the interface itself must change (for instance `calculateArea` needs a parameter), existing code must change. OCP minimizes modification; it never eliminates it. Bug fixes legitimately modify existing code.
+
+| Aspect | Violation (type switch) | Compliant (polymorphism) |
+|---|---|---|
+| Add a variant | Edit the central class | Add a new class |
+| Regression risk | Touches working branches | Existing classes untouched |
+| Caller knowledge | Knows every concrete type | Knows only the interface |
+| Cost profile | Cheap first, rising per variant | Costly first (interface plus first impl), cheap after |
+| Risk | Never "done", growing chain | Wrong abstraction chosen too early |
+
+When to apply: behavior varies across types (payment providers, shapes, exporters, discount rules), the variation point is known, and new variants are expected. When not to: do not abstract before you have two concrete cases (YAGNI); a premature interface is often the wrong one and blocks real extension.
+
+## 3. Worked Numerical / Trace Example
+
+Add three shapes over time to each design and count edits.
+
+| Step | Shapes supported | Violating design: classes edited | Compliant design: classes edited, added |
+|---|---|---|---|
+| Initial | Rectangle, Circle | 1 created | 3 created (`Shape`, 2 impls) plus `AreaCalculator` |
+| Add Triangle | 3 | 1 edited (`AreaCalculator`) | 0 edited, 1 added |
+| Add Hexagon | 4 | 1 edited | 0 edited, 1 added |
+| Add Ellipse | 5 | 1 edited | 0 edited, 1 added |
+
+After 3 additions the violating design re-opened tested code 3 times and its chain has 5 branches, each of which must be regression tested on every change (3 edits touching up to 5 branches). The compliant design edited 0 existing classes. The first extension was the expensive one (introducing the interface); additions 2 and later cost one class each.
+
+Dispatch trace for `calculateTotalArea([Rectangle(2,3), Circle(1), Triangle(4,5)])`: the stream calls `Shape::calculateArea` on each element. Rectangle returns 6, Circle returns pi (about 3.1416), Triangle returns 0.5 x 4 x 5 = 10. Total is about 19.1416. `AreaCalculator` never saw a concrete type.
+
+Notification example: the `if/else` on `"email"`, `"sms"`, `"push"` needs one edit per new channel. With `NotificationChannel`, adding `SlackChannel` is 1 new class and 0 edits to `NotificationSender`.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Violation:
 
 ```java
 class AreaCalculator {
@@ -94,19 +80,12 @@ class AreaCalculator {
 }
 ```
 
-**Problems:**
-- Every new shape requires modifying `AreaCalculator`.
-- Risk of breaking Rectangle logic when adding Triangle.
-- The class is never "done" — it grows forever with if/else chains.
-
----
-
-### Good Example (Follows OCP)
+Compliant:
 
 ```java
 import java.util.List;
 
-// 1. Define an interface (Contract) — this is the stable abstraction
+// 1. Define an interface (Contract) - this is the stable abstraction
 interface Shape {
     double calculateArea();
 }
@@ -168,16 +147,7 @@ class AreaCalculator {
 }
 ```
 
-**Benefits:**
-- Add `Hexagon`, `Polygon`, `Ellipse` without touching `AreaCalculator`.
-- `AreaCalculator` is **Closed for Modification**.
-- `Shape` hierarchy is **Open for Extension**.
-
----
-
-## Real-World Example: Notification Service
-
-### Bad
+Notification service, violation then compliant:
 
 ```java
 class NotificationSender {
@@ -187,14 +157,12 @@ class NotificationSender {
         } else if (type.equals("sms")) {
             // Twilio logic
         } else if (type.equals("push")) {
-            // FCM logic — had to modify this class to add push!
+            // FCM logic - had to modify this class to add push!
         }
         // Slack? Webhook? Modify again...
     }
 }
 ```
-
-### Good
 
 ```java
 interface NotificationChannel {
@@ -248,75 +216,81 @@ class NotificationSender {
 }
 ```
 
----
+Python equivalent using a registry so even the factory is closed:
 
-## How to Apply OCP
+```python
+import math
+from abc import ABC, abstractmethod
 
-1. **Use Interfaces / Abstract Classes**: Define a stable contract.
-2. **Use Polymorphism**: Let subclasses handle specific behavior.
-3. **Dependency Injection**: Inject implementations at runtime.
-4. **Design Patterns that naturally enforce OCP**:
-   - **Strategy Pattern**: Swap algorithms without modifying the context.
-   - **Decorator Pattern**: Add behavior dynamically without modifying the component.
-   - **Factory Pattern**: Create objects without coupling to concrete types.
 
----
+class Shape(ABC):
+    @abstractmethod
+    def area(self) -> float: ...
 
-## When to Use in Interviews
 
-- When designing a payment system: "We'd define a `PaymentProcessor` interface. Each provider (Stripe, PayPal, Razorpay) implements it. Adding a new provider = new class, no modifications."
-- When designing a discount/pricing engine: Don't write `if (type == "SUMMER") ... else if (type == "STUDENT") ...`. Use a `DiscountStrategy` interface.
-- Plugin architectures are the ultimate OCP example: VS Code is closed for modification but open for extension via its extensions API.
+class Circle(Shape):
+    def __init__(self, r: float):
+        self.r = r
 
----
+    def area(self) -> float:
+        return math.pi * self.r ** 2
 
-## Common Violations
 
-| Violation | Symptom | Fix |
-|---|---|---|
-| Long if/else or switch on type | `if (type == "X") ... else if (type == "Y")` | Use polymorphism + interface |
-| Modify existing class to add new feature | PR changes core class for every new case | Extract abstract type, add new implementor |
-| Strategy embedded in client | Business rule logic inside the caller | Extract to Strategy interface |
+class Triangle(Shape):
+    def __init__(self, b: float, h: float):
+        self.b, self.h = b, h
 
----
+    def area(self) -> float:
+        return 0.5 * self.b * self.h
 
-## Pros & Cons
 
-**Pros:**
-- Stable, tested code stays untouched when adding features
-- Reduces regression risk
-- Forces clean abstraction design upfront
+def total_area(shapes: list[Shape]) -> float:
+    return sum(s.area() for s in shapes)
+```
 
-**Cons:**
-- Requires predicting the right abstraction points (hard to get right the first time)
-- Can over-abstract too early (YAGNI conflict)
-- Can't be 100% closed — if the core interface changes, you must modify code
+## 5. Failure Modes, Tradeoffs & Reality
 
----
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Long if/else or switch on type | `if (type == "X") ... else if (type == "Y")` | Caller owns variant knowledge | Interface plus polymorphism |
+| Edit core class per feature | Every PR touches the same central class | No extension point | Extract abstract type, add implementors |
+| Strategy embedded in client | Business rule logic inside the caller | Variation not isolated | Extract a Strategy interface |
+| Premature abstraction | Interface with one impl, awkward signature | Guessed the variation point | Wait for the second concrete case |
+| Interface churn | Changing the interface edits every implementor | Wrong abstraction level | Keep interface minimal; see [ISP](04-interface-segregation.md) |
+| Indirection overload | Hard to trace what runs | Too many layers | Limit abstraction to real variation points |
 
-## Interview Tips
+What breaks first in practice is the guessed abstraction: the team builds an extension point for variation that never arrives, and the variation that does arrive does not fit the interface, forcing the very modification OCP was supposed to avoid. Prefer a rule of three: tolerate a conditional for the first or second case, and refactor to polymorphism when the pattern is clear.
 
-**Q: "Can you be 100% closed for modification?"**
-- "No. If the core logic or interface changes (e.g., `calculateArea` needs a parameter), you have to modify code. OCP minimizes modification, it doesn't eliminate it."
+## 6. Interview Angles
 
-**Q: "How does OCP relate to plugins?"**
-- "Plugins are the ultimate OCP example. An IDE (like VS Code) is closed for modification but open for extension via its extensions API."
+**[Easy] State OCP and show a violation.**
+Open for extension, closed for modification. An `instanceof` chain in `AreaCalculator` forces an edit per new shape; the fix is a `Shape` interface with `calculateArea()` so the calculator just sums polymorphic calls.
 
----
+**Cross-questions to expect:** How is OCP related to polymorphism? Can you achieve it without interfaces? Where would the shape instances be created?
 
-## Applied In
+**Trap:** Claiming OCP forbids all edits. Bug fixes and interface evolution are legitimate.
 
-This concept is used by **22 problems** in this repo — a representative selection:
+**[Medium] Design a discount engine so a new promotion does not change existing code.**
+Define `DiscountStrategy.apply(cart)`; each promotion (summer, student, coupon) is a class; the checkout holds a list or is injected a strategy. A new promotion is a new class; selection can come from a registry or DI container so the factory is not a growing switch either.
 
-**Low-Level Design**
+**Cross-questions to expect:** How do you combine multiple discounts? Where does ordering live? How do you stop the registry from becoming the new switch?
 
-- [Design a Parking Lot](../06-problems/01-core-problems/01-design-parking-lot.md)
-- [Design a Rate Limiter](../06-problems/01-core-problems/02-design-rate-limiter.md)
-- [Design Tic-Tac-Toe](../06-problems/01-core-problems/03-design-tic-tac-toe.md)
-- [Design a Vending Machine](../06-problems/01-core-problems/04-design-vending-machine.md)
-- [Design Splitwise](../06-problems/01-core-problems/05-design-splitwise.md)
-- [Design Chess](../06-problems/02-frequent-problems/07-design-chess.md)
-- [Design Snake and Ladder](../06-problems/02-frequent-problems/08-design-snake-and-ladder.md)
-- [Design Elevator System](../06-problems/02-frequent-problems/09-design-elevator-system.md)
-- …and 14 more
+**Trap:** Moving the `if/else` into a factory and calling it done; that relocates the modification point.
 
+**[Hard] Can you ever be 100% closed, and when is OCP harmful?**
+No. Closure is relative to anticipated changes; if the contract changes (a new parameter), all callers and implementors change. OCP is harmful when applied speculatively: a one-implementation interface adds indirection and often the wrong seam. Apply it at proven axes of change (payment providers, exporters), keep the interface small, and rely on tests for everything else.
+
+**Cross-questions to expect:** How do plugin systems such as IDE extensions embody OCP? How do you version an extension interface? How does OCP interact with LSP?
+
+**Trap:** Forgetting LSP: if a new subtype breaks the contract, polymorphic extension corrupts the caller; see [Liskov Substitution](03-liskov-substitution.md).
+
+## 7. Takeaways & Connections
+
+- Isolate what varies behind a stable interface; add variants as new classes.
+- The first extension is costly, later ones are cheap; do not abstract before the second concrete case.
+- OCP minimizes modification, it does not eliminate it.
+- Previous: [Single Responsibility](01-single-responsibility.md). Next: [Liskov Substitution](03-liskov-substitution.md), then [Interface Segregation](04-interface-segregation.md) and [Dependency Inversion](05-dependency-inversion.md).
+- Foundations: [Four pillars (polymorphism)](../01-oop-fundamentals/four-pillars.md).
+- Patterns: [Strategy](../03-design-patterns/03-behavioral/strategy-pattern.md), [Decorator](../03-design-patterns/02-structural/decorator-pattern.md), [Factory](../03-design-patterns/01-creational/factory-pattern.md).
+- Method: [Spotting the pattern](../00-methodology/05-spotting-the-pattern.md); framework: [LLD template](../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Applied in: [Parking Lot](../06-problems/01-core-problems/01-design-parking-lot.md), [Rate Limiter](../06-problems/01-core-problems/02-design-rate-limiter.md), [Tic-Tac-Toe](../06-problems/01-core-problems/03-design-tic-tac-toe.md), [Chess](../06-problems/02-frequent-problems/07-design-chess.md).

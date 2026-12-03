@@ -1,8 +1,10 @@
 ---
-module: 06-lld
-status: unread
-tags: [06-lld, system-design, lld]
+module: "System Design / Low-Level Design"
+topic: "UML Diagrams"
+tags: ["06-lld", "system-design", "lld"]
+status: "unread"
 ---
+
 # UML Diagrams
 
 Unified modeling language, there are multiple places where this is used.
@@ -135,7 +137,7 @@ Here’s a comprehensive UML Class Diagram Cheat Sheet with definitions, symbols
 
 "Links-To" Relationship
 
-* Association is a structural relationship where <mark style="color:$success;">objects of one class are connected to objects of another class.</mark>&#x20;
+* Association is a structural relationship where <mark style="color:$success;">objects of one class are connected to objects of another class.</mark> 
 * It <mark style="color:$success;">indicates that one object knows about or navigates to another.</mark> It can be uni-directional (A knows B) or bi-directional (A and B know each other).
   * Strength: Weak to Medium.
   * Lifecycle: The objects have their own independent lifecycles. There is no ownership involved.
@@ -179,8 +181,8 @@ class Employee {
 
 <mark style="color:$success;">"Has-A" (Weak) Relationship</mark>
 
-* Aggregation is a specialised form of Association.&#x20;
-* It <mark style="color:$success;">r</mark><mark style="color:$success;">epresents a "Whole-Part" relationship where the part can exist independently of the whole.</mark>&#x20;
+* Aggregation is a specialised form of Association. 
+* It <mark style="color:$success;">r</mark><mark style="color:$success;">epresents a "Whole-Part" relationship where the part can exist independently of the whole.</mark> 
 * If the <mark style="color:$success;">container (parent) is destroyed, the parts (children) are</mark> <mark style="color:$success;"></mark>_<mark style="color:$success;">not</mark>_ <mark style="color:$success;"></mark><mark style="color:$success;">destroyed.</mark>
   * Strength: Medium.
   * Lifecycle: Independent. The <mark style="color:$success;">Child is created outside and passed into the Parent.</mark>
@@ -232,10 +234,10 @@ public class Main {
   * Lifecycle: Dependent. <mark style="color:$success;">The Child's lifecycle is managed strictly by the Parent.</mark>
   * UML Representation: A solid line with a filled diamond (`♦`) on the side of the "Whole" (Container).
 * Java Implementation:
-  * Mechanism:&#x20;
-    * <mark style="color:$success;">Instantiation inside the Constructor.</mark>&#x20;
+  * Mechanism: 
+    * <mark style="color:$success;">Instantiation inside the Constructor.</mark> 
     * The <mark style="color:$success;">parent class uses the</mark> <mark style="color:$success;"></mark><mark style="color:$success;">`new`</mark> <mark style="color:$success;"></mark><mark style="color:$success;">keyword to create the child object.</mark>
-  * Best Practice:&#x20;
+  * Best Practice: 
     * <mark style="color:$success;">Make the field</mark> <mark style="color:$success;"></mark><mark style="color:$success;">`final`</mark> <mark style="color:$success;"></mark><mark style="color:$success;">to enforce that the relationship</mark> <mark style="color:$success;">cannot be changed.</mark>
 
 Java
@@ -305,8 +307,8 @@ class SavingsAccount extends BankAccount {
 
 "Can-Do" Relationship
 
-* Realisation is the <mark style="color:$success;">relationship between a class and an interface.</mark>&#x20;
-* The <mark style="color:$success;">class "realizes" (makes real) the behavior defined by the interface.</mark>&#x20;
+* Realisation is the <mark style="color:$success;">relationship between a class and an interface.</mark> 
+* The <mark style="color:$success;">class "realizes" (makes real) the behavior defined by the interface.</mark> 
 * It is about capability, not state.
   * Strength: Strong (Contractual).
   * Lifecycle: N/A (Interfaces have no state).
@@ -387,7 +389,7 @@ class Calculator {
 
 ### <mark style="color:red;">1. Abstraction (The Concept)</mark>
 
-* Abstraction involves <mark style="color:$success;">hiding the implementation details and showing only the functionality to the user.</mark>&#x20;
+* Abstraction involves <mark style="color:$success;">hiding the implementation details and showing only the functionality to the user.</mark> 
 * It lets you focus on _what_ an object does instead of _how_ it does it.
 * Goal: <mark style="color:$success;">Reduce complexity and isolate impact of changes.</mark>
 * UML Representation:
@@ -446,7 +448,7 @@ class TV implements RemoteControl {
 
 "The Shield"
 
-* Encapsulation is the <mark style="color:$success;">practice of bundling data</mark> <mark style="color:$success;">(variables) and methods (functions) into a single unit (class)</mark> and restricting direct access to some of an object's components.&#x20;
+* Encapsulation is the <mark style="color:$success;">practice of bundling data</mark> <mark style="color:$success;">(variables) and methods (functions) into a single unit (class)</mark> and restricting direct access to some of an object's components. 
 * It is <mark style="color:$success;">often called "Data Hiding."</mark>
 * Goal: Protect data from unauthorised or invalid modification.
 * UML Representation:
@@ -492,7 +494,7 @@ class BankAccount {
 
 ### <mark style="color:red;">3. Inheritance (Blueprint Copy)</mark>
 
-* Inheritance <mark style="color:$success;">a</mark><mark style="color:$success;">llows a new class (Subclass/Child) to acquire the properties and behaviours of an existing class (Superclass/Parent).</mark>&#x20;
+* Inheritance <mark style="color:$success;">a</mark><mark style="color:$success;">llows a new class (Subclass/Child) to acquire the properties and behaviours of an existing class (Superclass/Parent).</mark> 
 
 It promotes code reusability and <mark style="color:$success;">establishes an "Is-A" relationship.</mark>
 
@@ -502,7 +504,7 @@ It promotes code reusability and <mark style="color:$success;">establishes an "I
 Java Implementation:
 
 * Keyword<mark style="color:$success;">:</mark> <mark style="color:$success;"></mark><mark style="color:$success;">`extends`</mark><mark style="color:$success;">.</mark>
-* Mechanism: The <mark style="color:$success;">child class automatically gets all</mark> <mark style="color:$success;"></mark><mark style="color:$success;">`public`</mark> <mark style="color:$success;"></mark><mark style="color:$success;">and</mark> <mark style="color:$success;"></mark><mark style="color:$success;">`protected`</mark> <mark style="color:$success;"></mark><mark style="color:$success;">fields/methods of the parent.</mark>&#x20;
+* Mechanism: The <mark style="color:$success;">child class automatically gets all</mark> <mark style="color:$success;"></mark><mark style="color:$success;">`public`</mark> <mark style="color:$success;"></mark><mark style="color:$success;">and</mark> <mark style="color:$success;"></mark><mark style="color:$success;">`protected`</mark> <mark style="color:$success;"></mark><mark style="color:$success;">fields/methods of the parent.</mark> 
 * It can also add its own.
 
 Java
@@ -540,7 +542,7 @@ public class Main {
 
 ### <mark style="color:$danger;">4. Polymorphism (Many Forms)</mark>
 
-* Polymorphism <mark style="color:$success;">allows objects to be treated as instances of their parent class rather than their actual class.</mark>&#x20;
+* Polymorphism <mark style="color:$success;">allows objects to be treated as instances of their parent class rather than their actual class.</mark> 
 * It enables a single interface to control different underlying forms <mark style="color:blue;">(</mark>data types).
   * Goal: Flexibility. One method call can behave differently depending on the object it is called on.
   * UML Representation: Often depicted via Inheritance (`extends`) or Realization (`implements`) arrows, showing multiple children overriding a parent method.

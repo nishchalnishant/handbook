@@ -1,4 +1,7 @@
 ---
+module: "Platform Engineering & FinOps"
+topic: "Internal Developer Platforms & Golden Paths"
+status: "unread"
 description: Internal Developer Platforms (IDP), Backstage, self-service infrastructure, and golden paths for senior platform engineers.
 ---
 

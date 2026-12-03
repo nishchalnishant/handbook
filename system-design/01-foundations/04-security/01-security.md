@@ -1,111 +1,54 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Security fundamentals for distributed systems — the mechanisms that go beyond passwords: mTLS, encryption at rest/in transit, secrets management, and defense-in-depth patterns.
->
-> **Key topics:**
-> - **Authentication vs Authorization** — AuthN (who) vs AuthZ (what)
-> - **HTTPS/TLS** — how the handshake works, certificate chains, pinning
-> - **mTLS** — mutual authentication between services, zero-trust networking
-> - **Encryption at rest** — AES-256, envelope encryption, KMS
-> - **Secrets management** — why `.env` files are wrong at scale, Vault/KMS patterns
-> - **RBAC vs ABAC** — role-based vs attribute-based access control
-> - **OWASP Top 10** — the attack surfaces you must design against
->
-> **Key takeaway:** The goal is defense in depth — assume any perimeter will be breached. Encrypt everything, authenticate every service-to-service call, and never store a secret in a repo or config file.
+---
+module: "System Design / Foundations"
+topic: "Security in Distributed Systems"
+subtopic: "TLS, mTLS, envelope encryption, secrets management, RBAC vs ABAC, OWASP, defense in depth"
+prerequisites: ["../01-system-design-basics/01-fundamentals.md"]
+difficulty: "intermediate"
+tags: ["security", "tls", "mtls", "kms", "secrets", "rbac", "abac", "owasp"]
+status: "unread"
+---
 
----
-module: 01-foundations
-status: unread
-tags: [01-foundations, system-design, security]
----
 # Security in Distributed Systems
 
-For JWT, OAuth 2.0, and token management depth, see `02-oauth-jwt.md`.
-
----
-
-## Authentication vs Authorization
-
-| Term | Question | Mechanism |
-|---|---|---|
-| **Authentication (AuthN)** | Who are you? | Password + MFA, JWT, mTLS certificates |
-| **Authorization (AuthZ)** | What are you allowed to do? | RBAC, ABAC, IAM policies, OPA |
-
-These are always separate layers. Authentication happens first (at the API gateway/LB); authorization happens per-request in the service logic.
-
----
-
-## Encryption in Transit: TLS
-
-All data moving across a network — between client and server, between microservices — must be encrypted. TLS (Transport Layer Security, colloquially "HTTPS") is the standard.
-
-### TLS Handshake (Simplified)
-
-```
-Client                          Server
-  |                               |
-  |-- ClientHello (TLS version, cipher suites) →
-  |                               |
-  |← ServerHello (chosen cipher) + Certificate (public key)
-  |                               |
-  | [Client verifies cert against trusted CA]
-  |                               |
-  |-- Key Exchange (client random, encrypted with server's public key) →
-  |                               |
-  | [Both sides derive symmetric session key]
-  |                               |
-  |── Encrypted data (AES-256-GCM) ──────────── |
+```mermaid
+flowchart TD
+    I["Internet"] --> W["WAF (OWASP, DDoS)"]
+    W --> G["API gateway (AuthN, rate limit)"]
+    G --> M["Service mesh (mTLS east-west)"]
+    M --> A["Application AuthZ (RBAC / ABAC)"]
+    A --> D["Encrypted DB (AES-256 at rest)"]
+    D --> K["Secrets and keys in Vault / KMS"]
 ```
 
-After the handshake, all data is encrypted with a **symmetric key** (AES-256-GCM). Public-key crypto is only used for the handshake (too slow for bulk data).
+## 1. The Problem & Intuition
 
-### Certificate Chains
+Classic security assumed a hard perimeter: a firewall outside, a trusted network inside. In a microservice system that model collapses. Hundreds of services call each other over a shared network; one compromised pod, one leaked `.env` file, or one stolen disk snapshot and the attacker walks laterally through everything. The design response is **defense in depth**: assume any single layer will be breached, so encrypt data in transit and at rest, authenticate every service-to-service call, keep secrets out of code and repos, and enforce authorization on every request. Each layer below answers the question "what if the layer above failed?" (Token mechanics are in the [OAuth and JWT lesson](02-oauth-jwt.md).)
 
-A server certificate is signed by an intermediate CA, which is signed by a root CA. Clients trust root CAs (pre-installed in OS/browser). The chain allows verification without directly trusting every leaf certificate.
+Two questions must never be conflated: **authentication (AuthN)** asks who you are (password plus MFA, JWT, mTLS certificate); **authorization (AuthZ)** asks what you may do (RBAC, ABAC, IAM policy, OPA). AuthN happens first, typically at the gateway; AuthZ happens per request in service logic.
 
-```
-Root CA (self-signed, trusted by OS)
-  └─ Intermediate CA (signed by root)
-      └─ Server cert for api.example.com (signed by intermediate)
-```
+## 2. First-Principles Mechanics
 
-**Let's Encrypt** automates free certificate issuance via ACME protocol. Certificates expire every 90 days; automate renewal with cert-manager (Kubernetes) or certbot.
+### TLS (encryption in transit)
 
-### TLS Termination
+The handshake uses slow public-key crypto only to agree on a fast symmetric session key, then bulk data flows under AES-256-GCM (confidentiality plus integrity).
 
-In a microservices setup, TLS is typically terminated at the edge (API gateway / load balancer). Traffic between internal services may be plain HTTP (not ideal) or re-encrypted (better).
-
----
-
-## Mutual TLS (mTLS)
-
-Standard TLS is one-directional: the client verifies the server's identity (via certificate). The server doesn't verify the client.
-
-**mTLS** is bidirectional: **both** sides present certificates. Each service has a certificate signed by an internal CA. Before any data flows, both sides verify the other's identity.
-
-```
-Service A                            Service B
-  |                                      |
-  |── "Here's my cert (signed by internal CA)" ──→
-  |                                      |
-  |← "Here's MY cert (signed by internal CA)"
-  |                                      |
-  | [Both verify via internal CA]
-  |                                      |
-  |─────── Encrypted, mutually authenticated data ──────|
+```text
+Client                                   Server
+  | ClientHello (TLS version, ciphers) --->|
+  |<-- ServerHello + Certificate (pubkey) -|
+  | verify cert chain against trusted CA   |
+  | key exchange (derive shared secret) -->|
+  | both derive symmetric session key      |
+  |<====== AES-256-GCM encrypted data =====|
 ```
 
-### Why mTLS Matters: Zero-Trust Networking
+A server certificate is signed by an intermediate CA, itself signed by a root CA pre-installed in the OS or browser, so clients verify the chain without trusting every leaf. Let's Encrypt issues free certificates through ACME with 90-day lifetimes, so renewal must be automated (certbot, cert-manager on Kubernetes). TLS is usually terminated at the gateway or load balancer; plain HTTP behind it is a weakness, re-encrypting to backends is better, and mTLS inside is best.
 
-Traditional network security assumes "internal network = trusted." If an attacker compromises one internal service, they can call any other service freely.
+### mTLS and zero trust
 
-Zero-trust: **no implicit trust based on network location**. Every service must authenticate to every other service. mTLS enforces this — a service can only call another if it has a valid certificate.
-
-**Practical implementation:** Service meshes (Istio, Linkerd) automatically issue and rotate certificates for every service pod. The application doesn't implement mTLS; the sidecar proxy handles it.
+Standard TLS authenticates only the server. In **mTLS** both sides present certificates signed by an internal CA and verify each other before any byte flows. This implements zero trust: no implicit trust from network location, so a compromised service cannot call peers without a valid identity. In practice a service mesh (Istio, Linkerd) sidecar issues and rotates certificates; the application is unaware. Identities follow SPIFFE (workload identity standard), and Istio rotates certificates every 24 hours by default; manual rotation across thousands of pods is infeasible.
 
 ```yaml
-# Istio: enforce strict mTLS across the entire namespace
 apiVersion: security.istio.io/v1beta1
 kind: PeerAuthentication
 metadata:
@@ -113,109 +56,25 @@ metadata:
   namespace: production
 spec:
   mtls:
-    mode: STRICT  # reject any non-mTLS traffic
+    mode: STRICT   # reject any non-mTLS traffic
 ```
 
-### Certificate Rotation
+### Encryption at rest and envelope encryption
 
-Certificates expire. Rotation must be automatic — manual rotation at scale (thousands of pods) is infeasible and error-prone.
+Encrypted disks make stolen volumes and misconfigured buckets unreadable. Support is broad: RDS (AES-256 chosen at creation), S3 (SSE-S3, SSE-KMS, SSE-C), PostgreSQL via OS-level dm-crypt/LUKS, Kafka via disk encryption plus application-level payload encryption. The key problem: the key cannot sit on the same disk. **Envelope encryption** uses two levels: a per-object **Data Encryption Key (DEK)** encrypts the data and is stored next to it, encrypted; a **Key Encryption Key (KEK)** lives in KMS hardware, never leaves it, and encrypts DEKs. Rotating the KEK re-wraps tiny DEKs rather than re-encrypting terabytes, and a leaked DEK exposes one object only. Tools: AWS KMS, Google Cloud KMS, Azure Key Vault, HashiCorp Vault.
 
-In Istio, certificates are rotated every 24 hours by default using SPIFFE (Secure Production Identity Framework for Everyone) — a standard for workload identity.
-
----
-
-## Encryption at Rest
-
-Data stored on disk must be encrypted. If a disk is stolen or a cloud storage bucket is misconfigured, the data is unreadable.
-
-### AES-256
-
-The standard symmetric cipher for bulk data encryption. AES-256 in GCM mode provides both confidentiality and integrity.
-
-All major databases and cloud storage services support transparent encryption at rest:
-- **PostgreSQL:** Tablespace encryption (or OS-level with dm-crypt/LUKS)
-- **AWS RDS:** AES-256, enabled at instance creation
-- **S3:** Server-side encryption (SSE-S3, SSE-KMS, SSE-C)
-- **Kafka:** Disk encryption via OS layer; payload encryption in the application
-
-### Envelope Encryption
-
-The key management problem: if you encrypt data with a key, where do you store the key? Not on the same disk.
-
-Envelope encryption solves this with two-level key hierarchy:
-
-```
-[Data Encryption Key (DEK)]
-  → Encrypts the actual data (AES-256)
-  → Generated per-object or per-field
-  → Stored alongside the encrypted data, but itself encrypted
-
-[Key Encryption Key (KEK)] — stored in KMS
-  → Encrypts the DEK
-  → Never leaves the KMS (all crypto happens in KMS hardware)
-```
-
-```
-Encrypt:
-  1. Generate DEK (random 256-bit key)
-  2. Encrypt data with DEK
-  3. Call KMS: Encrypt(DEK) → encrypted_DEK
-  4. Store: {encrypted_data, encrypted_DEK}
-
-Decrypt:
-  1. Load: {encrypted_data, encrypted_DEK}
-  2. Call KMS: Decrypt(encrypted_DEK) → DEK
-  3. Decrypt data with DEK
-```
-
-**Why:** Key rotation only requires re-encrypting the DEK (tiny), not re-encrypting all data (massive). Compromise of the KEK is controlled by the KMS hardware.
-
-**Tools:** AWS KMS, Google Cloud KMS, HashiCorp Vault, Azure Key Vault.
-
----
-
-## Secrets Management
-
-Secrets are credentials that must be kept confidential: database passwords, API keys, TLS private keys, OAuth client secrets.
-
-### What Not to Do
+### Secrets management
 
 | Anti-pattern | Risk |
 |---|---|
-| Store in git repo | Any repo clone = credential exposure; git history is permanent |
-| Store in environment variables on disk | Visible to all processes, logged by accident |
-| Hardcode in source code | Inevitably committed, audited, and rotated painfully |
-| Store in config files | Config files end up in S3, backups, CI artifacts |
+| Secret in git | Every clone exposes it; history is permanent |
+| Plain env vars / files on disk | Visible to all processes, logged by accident |
+| Hardcoded in source | Gets committed, audited, painful to rotate |
+| Config files | End up in S3, backups, CI artifacts |
 
-### Secrets Management with HashiCorp Vault
-
-Vault is the industry standard for dynamic secrets:
-
-```
-Application → Vault API → Vault Server → [encrypted secret store]
-
-Dynamic secrets:
-  App requests: "give me Postgres credentials"
-  Vault creates: a temporary DB user valid for 1 hour
-  App uses it, it expires automatically
-  No long-lived static credentials
-```
-
-**Key capabilities:**
-- **Dynamic secrets:** Generate short-lived credentials per-request (Postgres, AWS IAM, SSH).
-- **Leases and renewal:** Credentials expire; services must renew or they're automatically revoked.
-- **Audit log:** Every secret access is logged.
-- **Encryption as a service:** Encrypt/decrypt without exposing keys to the caller.
-
-### Kubernetes Secrets + External Secrets Operator
-
-In Kubernetes, secrets are stored in etcd (base64-encoded, not encrypted by default — enable etcd encryption at rest). For production:
-- Encrypt etcd at rest.
-- Use **External Secrets Operator** to sync from AWS Secrets Manager, Vault, or GCP Secret Manager into Kubernetes Secrets.
-- Mount as files or environment variables into pods.
+Vault issues **dynamic secrets**: the app asks for Postgres credentials, Vault creates a temporary DB user valid for one hour that expires automatically, with leases and renewal, a full audit log, and encryption-as-a-service so callers never see keys. In Kubernetes, Secrets are only base64 in etcd, so enable etcd encryption at rest and sync from a real secret store with the External Secrets Operator.
 
 ```yaml
-# External Secrets Operator: sync from AWS Secrets Manager
 apiVersion: external-secrets.io/v1beta1
 kind: ExternalSecret
 metadata:
@@ -225,121 +84,131 @@ spec:
     name: aws-secrets-manager
     kind: SecretStore
   target:
-    name: db-credentials  # Kubernetes Secret name
+    name: db-credentials
   data:
-  - secretKey: password
-    remoteRef:
-      key: prod/postgres/credentials
-      property: password
+    - secretKey: password
+      remoteRef:
+        key: prod/postgres/credentials
+        property: password
 ```
 
----
+### Access control: RBAC vs ABAC
 
-## Access Control: RBAC vs ABAC
+| | RBAC | ABAC |
+|---|---|---|
+| Model | User to role to permissions | Policy over user, resource and environment attributes |
+| Strength | Simple, fast, auditable | Fine-grained, contextual |
+| Weakness | Role explosion (admin-for-region-X) | Harder to reason about and test |
+| Used by | Kubernetes, AWS IAM, most apps | OPA, Cedar, AWS Verified Permissions |
 
-### Role-Based Access Control (RBAC)
+An ABAC rule: allow if `user.department == resource.department` and `user.clearance >= resource.classification` and the request is within business hours.
 
-Users are assigned roles. Roles have permissions. Simple and fast.
-
-```
-User Alice → role: admin → permissions: [read, write, delete]
-User Bob   → role: viewer → permissions: [read]
-```
-
-Used by: Kubernetes (`ClusterRole`, `RoleBinding`), AWS IAM, most web applications.
-
-**Limitation:** Roles become numerous when fine-grained control is needed (admin-for-region-X, viewer-for-resource-type-Y). Role explosion.
-
-### Attribute-Based Access Control (ABAC)
-
-Policies evaluated against attributes of the user, resource, and environment. Much more expressive.
-
-```
-Allow access if:
-  user.department == resource.department
-  AND user.clearance_level >= resource.classification
-  AND request.time BETWEEN 09:00 AND 18:00
-```
-
-**Tools:** Open Policy Agent (OPA), AWS Verified Permissions, Cedar (Amazon).
-
-Used by: Google, AWS at the policy engine level, enterprise compliance-heavy systems.
-
----
-
-## OWASP Top 10 — Design-Level Defenses
-
-These are the most common attack classes. Each has a design-level mitigation.
+### OWASP Top 10 design-level defenses
 
 | Attack | Mitigation |
 |---|---|
-| **Injection (SQL, command)** | Parameterized queries, ORM; never interpolate user input into SQL |
-| **Broken Authentication** | Short-lived JWTs, MFA, rate-limit login attempts |
-| **Sensitive Data Exposure** | Encrypt at rest (AES-256) + in transit (TLS); no PII in logs |
-| **Broken Access Control** | Enforce authZ on every endpoint; deny by default; validate on server |
-| **Security Misconfiguration** | Disable debug endpoints in prod; remove default credentials; least-privilege IAM |
-| **XSS** | Content-Security-Policy headers; sanitize and escape all user-generated output |
-| **Insecure Deserialization** | Never deserialize untrusted data into objects; use schema validation |
-| **Using Components with Known Vulnerabilities** | SCA (Snyk, Dependabot); pin dependency versions; regular audits |
-| **Insufficient Logging** | Log all auth events, access denials; structured logs with trace IDs; alert on anomalies |
-| **SSRF** | Validate and allowlist outbound URLs; block metadata endpoints (169.254.169.254) |
+| Injection (SQL, command) | Parameterized queries or ORM, least-privilege DB role |
+| Broken authentication | Short-lived tokens, MFA, rate-limit logins |
+| Sensitive data exposure | AES-256 at rest, TLS in transit, no PII in logs |
+| Broken access control | AuthZ on every endpoint, deny by default, server-side checks |
+| Security misconfiguration | No debug endpoints or default credentials in prod, least-privilege IAM |
+| XSS | Content-Security-Policy, output escaping |
+| Insecure deserialization | Never deserialize untrusted data into objects; schema validation |
+| Vulnerable components | SCA (Snyk, Dependabot), pinned versions |
+| Insufficient logging | Log auth events and denials, structured logs with trace IDs, alert on anomalies |
+| SSRF | Allowlist outbound URLs; block metadata endpoint 169.254.169.254 |
 
----
+## 3. Worked Numerical / Trace Example
 
-## Defense in Depth
+**Envelope encryption of one object, step by step.**
 
-No single security control is sufficient. Layer them:
+1. Generate a random 256-bit DEK.
+2. Encrypt the 5 GB object with the DEK (AES-256-GCM); store ciphertext.
+3. Call KMS `Encrypt(DEK)`; get a roughly 200-byte wrapped DEK; store it beside the ciphertext.
+4. Read: fetch both, call KMS `Decrypt(wrapped_DEK)`, decrypt locally.
 
+**Rotation cost.** A bucket holds 10 million objects of 5 GB average, about 50 PB. Re-encrypting data under a new key means moving 50 PB. Rotating the KEK instead re-wraps 10 million DEKs of about 200 bytes, about 2 GB of metadata and 10 million KMS calls. At a 5,000 calls/s KMS quota that is 2,000 s, about 33 minutes, versus months of bandwidth.
+
+**Dynamic secret lifetime.** A leaked Vault-issued database credential with a 1-hour lease is useful to an attacker for at most 60 minutes, while a leaked static password is useful until someone notices and rotates it, often months.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Parameterized query, the single most important injection defense:
+
+```python
+import sqlite3
+
+def get_user(conn: sqlite3.Connection, user_id: int):
+    cur = conn.execute("SELECT id, email FROM users WHERE id = ?", (user_id,))
+    return cur.fetchone()
+
+# Never: conn.execute(f"SELECT * FROM users WHERE id = {user_id}")
 ```
-Internet
-  │
-  ▼
-WAF (Web Application Firewall)  ← blocks OWASP attacks, DDoS
-  │
-  ▼
-API Gateway + Rate Limiter       ← AuthN, rate limiting
-  │
-  ▼
-Service Mesh (mTLS)              ← zero-trust east-west
-  │
-  ▼
-Application AuthZ                ← RBAC / ABAC per endpoint
-  │
-  ▼
-Encrypted DB (AES-256 at rest)   ← data protection
-  │
-  ▼
-Secrets in Vault / KMS           ← no static credentials anywhere
+
+Envelope encryption pattern (KMS call abstracted):
+
+```python
+import os
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+def encrypt(plaintext: bytes, kms_wrap) -> dict:
+    dek = AESGCM.generate_key(bit_length=256)
+    nonce = os.urandom(12)
+    ct = AESGCM(dek).encrypt(nonce, plaintext, None)
+    return {"ct": ct, "nonce": nonce, "wrapped_dek": kms_wrap(dek)}
+
+def decrypt(blob: dict, kms_unwrap) -> bytes:
+    dek = kms_unwrap(blob["wrapped_dek"])
+    return AESGCM(dek).decrypt(blob["nonce"], blob["ct"], None)
 ```
 
-Breach any one layer → the others still protect the data.
+Inspect a certificate chain:
 
----
+```bash
+openssl s_client -connect api.example.com:443 -showcerts </dev/null
+```
 
-## Interview Questions to Practice
+## 5. Failure Modes, Tradeoffs & Reality
 
-1. **"What is the difference between encryption in transit and encryption at rest? When do you need each?"**
-   *Encryption in transit (TLS) protects data moving over the network — prevents eavesdropping on public or internal networks. Encryption at rest (AES-256) protects data stored on disk — if a disk is stolen or a DB dump is leaked, data is unreadable. You need both: TLS for all HTTP traffic (and between internal services via mTLS), AES-256 for all persistent storage (DB, S3, Kafka topics with sensitive data).*
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Expired certificate | Sudden outage, TLS handshake errors | Manual renewal forgotten | cert-manager, short-lived auto-rotated certs, expiry alerts |
+| Lateral movement | One pod breach reaches the whole cluster | Implicit internal trust, plaintext east-west | mTLS STRICT, network policies, least privilege |
+| Leaked secret | Credentials found in git history or CI logs | Static secrets in repo or config | Vault dynamic secrets, secret scanning, rotate immediately |
+| Unencrypted Kubernetes Secrets | etcd backup exposes passwords | base64 is not encryption | etcd encryption at rest, External Secrets |
+| Role explosion | Hundreds of unmaintainable roles | RBAC for fine-grained rules | ABAC or policy engine (OPA, Cedar) |
+| KMS dependency outage | Cannot decrypt anything | KMS call on hot path | Cache unwrapped DEKs briefly, multi-region keys |
+| SSRF to metadata service | Cloud credentials stolen | Server fetches user-supplied URLs | URL allowlist, IMDSv2, block link-local ranges |
 
-2. **"What is mTLS and when would you use it?"**
-   *Mutual TLS means both client and server present certificates; both verify the other's identity before any data flows. Standard TLS only verifies the server. Use mTLS for internal service-to-service communication in a zero-trust network — it prevents a compromised service from calling other services without a valid certificate. Service meshes (Istio, Linkerd) implement mTLS transparently via sidecars.*
+**What breaks first in practice** is certificate expiry, followed by leaked static secrets. Both are operational failures, not cryptographic ones, which is why automation (cert-manager, dynamic secrets) matters more than algorithm choice.
 
-3. **"How do you manage database credentials in a production Kubernetes cluster?"**
-   *Never put credentials in code or unencrypted config. Use Vault (HashiCorp) or AWS Secrets Manager with dynamic credentials: the app requests Postgres credentials from Vault at runtime; Vault creates a temporary DB user valid for 1 hour and returns the credentials; they expire automatically. In Kubernetes, use External Secrets Operator to sync secrets into Kubernetes Secret objects and mount them as files into pods. Enable etcd encryption at rest so secrets are encrypted in the cluster's data store.*
+## 6. Interview Angles
 
-4. **"Describe envelope encryption and why it's used."**
-   *Envelope encryption uses two-level key hierarchy: a Data Encryption Key (DEK) encrypts the data, and a Key Encryption Key (KEK) encrypts the DEK. The KEK never leaves the KMS hardware. This lets you rotate keys efficiently — rotating the KEK only requires re-encrypting the (small) DEK, not re-encrypting all data. Compromise of the DEK exposes only that one object; the KEK is protected by KMS hardware. AWS KMS, GCP KMS, and Vault all use this pattern.*
+**[Easy] Encryption in transit vs at rest: when do you need each?**
+In transit (TLS, mTLS internally) stops eavesdropping on the network; at rest (AES-256 on DB, S3, Kafka disks) makes stolen disks or leaked dumps unreadable. They protect different threats, so you need both.
 
-5. **"How would you prevent SQL injection in a system that takes user input and queries a database?"**
-   *Never interpolate user input into SQL strings. Always use parameterized queries (prepared statements) or an ORM that handles parameterization. Example: `cursor.execute("SELECT * FROM users WHERE id = %s", (user_id,))` — the DB driver handles escaping. At design level: apply least-privilege DB roles (the app user has only SELECT/INSERT, not DROP TABLE), use an ORM with input validation, and add WAF rules to detect common injection patterns at the edge.*
+**Cross-questions to expect:** Who holds the key for at-rest encryption? (KMS.) Does TLS protect against a compromised endpoint? (No.)
 
----
+**Trap:** Saying TLS at the load balancer is enough while internal traffic is plain HTTP.
 
-## Applied In
+**[Medium] How do you manage database credentials in production Kubernetes?**
+Never in code or plaintext config. Use Vault or a cloud secret manager with dynamic short-lived credentials, sync into Kubernetes Secrets with External Secrets Operator, mount as files, and enable etcd encryption at rest. Rotate automatically and audit access.
 
-This concept is used by **1 problem** in this repo:
+**Cross-questions to expect:** What if Vault is down? (Leases and caching, HA Vault.) Env vars vs mounted files? (Files avoid leaking via process listings and crash dumps.)
 
-**High-Level Design**
+**Trap:** Believing base64-encoded Kubernetes Secrets are encrypted.
 
-- [Design a Payment System](../../05-hld-problems/03-hard/payment-system.md)
+**[Hard] Explain envelope encryption, mTLS rollout in a mesh, and how you would prevent lateral movement after a pod compromise.**
+Envelope: a per-object DEK encrypts data, a KMS-held KEK wraps the DEK, so rotation re-wraps small keys and a DEK leak is scoped to one object. For lateral movement: mesh-issued SPIFFE identities with mTLS STRICT, AuthorizationPolicies allowing only specific caller to callee pairs, Kubernetes NetworkPolicies, least-privilege service accounts, short-lived dynamic secrets, and audit logging. Roll out mTLS with PERMISSIVE mode first, then flip to STRICT once metrics show all traffic is mutual.
 
+**Cross-questions to expect:** How do you rotate a compromised KEK? (Create a new key version, re-wrap DEKs lazily.) How do you authorize beyond identity? (OPA/ABAC policies.)
+
+**Trap:** Treating mTLS as authorization; it proves identity, but policy must still limit what each identity may call.
+
+## 7. Takeaways & Connections
+
+- Layer controls so no single breach exposes data: WAF, gateway AuthN, mTLS, app AuthZ, encrypted storage, managed secrets.
+- Automate certificate and secret rotation; operational lapses cause most real incidents.
+- Envelope encryption makes key rotation cheap; dynamic secrets shrink the blast radius of leaks.
+- Use RBAC until role explosion, then ABAC or a policy engine.
+- Next: [OAuth 2.0 and JWT](02-oauth-jwt.md). Related: [Design a payment system](../../05-hld-problems/03-hard/payment-system.md), [Retry and idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).

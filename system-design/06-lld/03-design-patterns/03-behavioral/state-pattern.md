@@ -1,3 +1,13 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Design Patterns"
+subtopic: "Behavioral"
+tags: ["06-lld", "system-design", "design-patterns"]
+status: "unread"
+---
+
+# State Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,14 +22,6 @@
 >
 > **Key takeaway:** State is the only acceptable answer for "Design a Vending Machine" or "Design an Elevator". It transforms a spaghetti mess of `if/else` state checks into clean, polymorphic classes.
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Behavioral
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
-# State Pattern
 
 > 🔵 **Java idiom:** A `State` interface with the context's operations; each concrete state handles the request *and* decides the next state, and the context delegates to its current `State` field. In Java, states are often **enums with abstract methods** (`enum OrderState { NEW { ... }, PAID { ... }; abstract OrderState next(); }`) — compact and exhaustive. **Interview gotcha:** State replaces sprawling `if (status == …)` conditionals scattered across methods; the transition table becomes explicit. Distinguish from Strategy (identical structure!) by *intent*: State objects **transition to each other automatically** based on internal events and know about sibling states; Strategy objects are **injected by the client**, are independent, and don't self-replace. Name where transitions live (in the states vs a central table) as a design choice.
 

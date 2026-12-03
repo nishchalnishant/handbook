@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Azure"
+subtopic: "Azure Networking"
+status: unread
+---
 # Azure Networking — Deep Dive
 
 ```
@@ -112,30 +118,30 @@ Spoke VNet B (Non-Prod): 10.2.0.0/16
 graph TD
     subgraph OnPrem["On-Premises Network"]
         direction LR
-        Corp[Corp Office] <--> ER[ExpressRoute / VPN]
+        Corp["Corp Office"] <--> ER["ExpressRoute / VPN"]
     end
 
     subgraph Azure["Azure Enterprise Landing Zone"]
         subgraph Hub["Hub VNet (10.0.0.0/16)"]
             direction TB
-            GW[GatewaySubnet 10.0.4.0/24]
-            FW[AzureFirewallSubnet 10.0.1.0/24]
-            BST[AzureBastionSubnet 10.0.2.0/24]
+            GW["GatewaySubnet 10.0.4.0/24"]
+            FW["AzureFirewallSubnet 10.0.1.0/24"]
+            BST["AzureBastionSubnet 10.0.2.0/24"]
             GW <--> FW
             BST <--> FW
         end
 
         subgraph SpokeA["Spoke VNet A - Production (10.1.0.0/16)"]
             direction TB
-            AKS_Sys[AKS System Pool 10.1.1.0/24]
-            AKS_Usr[AKS User Pool 10.1.2.0/24]
-            PE_Prod[Private Endpoints 10.1.3.0/24]
+            AKS_Sys["AKS System Pool 10.1.1.0/24"]
+            AKS_Usr["AKS User Pool 10.1.2.0/24"]
+            PE_Prod["Private Endpoints 10.1.3.0/24"]
         end
 
         subgraph SpokeB["Spoke VNet B - Non-Prod (10.2.0.0/16)"]
             direction TB
-            VM_NP[VMs 10.2.2.0/24]
-            PE_NP[Private Endpoints 10.2.3.0/24]
+            VM_NP["VMs 10.2.2.0/24"]
+            PE_NP["Private Endpoints 10.2.3.0/24"]
         end
     end
 

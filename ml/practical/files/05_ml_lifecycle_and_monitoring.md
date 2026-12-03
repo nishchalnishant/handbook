@@ -1,3 +1,12 @@
+---
+module: "Practical"
+topic: "05 ml lifecycle and monitoring"
+subtopic: "Reference notes"
+difficulty: "intermediate"
+tags: [ml]
+status: "unread"
+---
+
 # End-to-End ML Lifecycle for the Moderation Model
 
 If they zoom out from the service to the full lifecycle, this is the map.

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Kubernetes"
+subtopic: "Interview"
+status: unread
+---
 # Kubernetes — Interview Prep
 
 ```

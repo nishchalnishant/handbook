@@ -1,251 +1,219 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The full database scaling staircase — from indexing to sharding — plus the production-grade details on shard-key selection, replication lag, and read-after-write consistency that distinguish a senior answer.
->
-> **Key topics:**
-> - **The staircase:** Index → Cache → Read Replicas → Sharding (reach for each in order)
-> - **Replication lag** — the gap between primary and replica, and when it bites you
-> - **Read-after-write consistency** — how to prevent "I just saved my post but it disappeared"
-> - **Sharding strategies** — range vs hash vs directory-based, and how to choose
-> - **Shard-key selection** — the most consequential architectural decision in a sharded system
-> - **Hot partitions** — when one shard gets all the traffic
-> - **Resharding** — how to split shards without downtime
->
-> **Key takeaway:** Reach for sharding last. But when you do shard, the shard-key decision is permanent and painful to change — get it right the first time.
+---
+module: "System Design / Scaling"
+topic: "Database Scaling"
+subtopic: "Indexing, caching, read replicas, replication lag, sharding strategies, shard keys, hot partitions, resharding"
+prerequisites: ["02-database-internals.md", "../02-building-blocks/03-data-partitioning/01-sharding.md"]
+difficulty: "advanced"
+tags: ["database-scaling", "sharding", "replication-lag", "read-after-write", "hot-partition", "resharding"]
+status: "unread"
+---
 
----
-module: 03-scaling
-status: unread
-tags: [03-scaling, system-design, databases]
----
 # Database Scaling
 
----
-
-## The Staircase
-
-Treat database scaling as a staircase. Each step adds complexity and operational burden. Only climb when the step below is genuinely insufficient.
-
-```
-Step 4: Sharding       ← last resort; write volume exceeds single primary
-Step 3: Read Replicas  ← read:write ratio > 10:1
-Step 2: Caching        ← same data read repeatedly
-Step 1: Indexing       ← slow queries on existing data
+```mermaid
+flowchart TD
+    S1["Step 1: Indexing (slow queries)"] --> S2["Step 2: Caching (repeated reads)"]
+    S2 --> S3["Step 3: Read Replicas (read:write above 10:1)"]
+    S3 --> S4["Step 4: Sharding (writes or storage exceed one primary)"]
+    S4 --> G["Global: regional shards"]
 ```
 
-If your first answer in an interview is "I'll shard it," the interviewer hears "I don't know how to solve problems incrementally." Reach for sharding last; interviewers want to see you exhaust indexing, caching, and replication first.
+## 1. The Problem & Intuition
 
----
+A single PostgreSQL box works until it does not: a query starts scanning 100 M rows, reads saturate CPU, or writes exceed what one primary can fsync. The tempting reflex, "shard it", is the most expensive answer available, so scale as a staircase and climb only when the step below is genuinely insufficient. An interviewer who hears "I'll shard" as the first answer concludes you cannot solve problems incrementally.
 
-## Step 1: Indexing
+The staircase: **index, cache, read replicas, shard**. Each step trades capacity for operational complexity, and each introduces a consistency problem you must be able to explain: replicas lag, caches go stale, and shards break joins. The one irreversible decision is the shard key.
 
-A missing index causes a full table scan — O(N) instead of O(log N). On a 100M-row table, this is the difference between 1ms and 30 seconds.
+## 2. First-Principles Mechanics
 
-**When to add an index:**
-- Column appears in `WHERE`, `JOIN ON`, or `ORDER BY`
-- Query planner shows `Seq Scan` in `EXPLAIN ANALYZE`
+### Step 1: Indexing
 
-**Trade-off:** Each index slows writes (must update B-tree on insert/update/delete) and consumes disk space. Don't index columns that are never queried.
+A missing index forces a full table scan, O(N) instead of O(log N); on 100 M rows that is roughly 1 ms versus 30 seconds. Index columns used in `WHERE`, `JOIN ON`, `ORDER BY`, and look for `Seq Scan` in `EXPLAIN ANALYZE`. Every index slows writes (the B-tree must be updated) and uses disk, so do not index unqueried columns. Composite order matters: `(user_id, created_at)` serves `WHERE user_id = X ORDER BY created_at` but not `WHERE created_at > Y` alone; put the equality filter first.
 
-**Composite index column order matters:** `(user_id, created_at)` accelerates `WHERE user_id = X ORDER BY created_at` but not `WHERE created_at > Y` alone. Put the highest-cardinality equality filter first.
+### Step 2: Caching
 
----
+Put Redis or Memcached in front for read-heavy workloads; strategies (cache-aside, write-through, stampede prevention) are in [caching layer](../02-building-blocks/02-performance/01-caching-layer.md).
 
-## Step 2: Caching
+### Step 3: Read replicas and replication lag
 
-Add Redis or Memcached in front of the DB for read-heavy workloads. See `02-building-blocks/02-performance/01-caching-layer.md` for full strategy (cache-aside, write-through, stampede prevention).
+A primary ships its WAL to N replicas; writes go to the primary, reads are load-balanced over replicas. Add replicas when read:write exceeds about 10:1; each replica roughly adds one replica's worth of read capacity. See [replication](../02-building-blocks/03-data-partitioning/02-replication.md).
 
----
+Replication is asynchronous by default, so replicas lag, typically under a second, but seconds to minutes under load or network trouble. A user saves a profile picture, refreshes, reads from a lagging replica and sees the old one. Detect lag with `now() - pg_last_xact_replay_timestamp()` (PostgreSQL) or `Seconds_Behind_Source` from `SHOW REPLICA STATUS` (MySQL; older `SHOW SLAVE STATUS`). **Semi-synchronous replication** makes the primary wait for at least one replica to acknowledge receipt of the WAL; the replica has the log though not yet applied it, shrinking the loss window to near zero.
 
-## Step 3: Read Replicas
+**Read-after-write consistency** fixes:
 
-A primary-replica setup replicates writes from primary to N replicas. Route reads to replicas, writes to primary.
+1. **Read from primary after writes:** set a `last_write_at` session flag and route that user's reads to the primary for a short window.
+2. **Sticky reads:** pin a user to one replica (consistent hash on `user_id`). It may lag, but it is monotonic: the user never sees data go backward.
+3. **LSN token:** the primary returns a log sequence number on write; the app passes it on later reads and the replica serves only if its applied LSN is at least the token, otherwise it waits or redirects to the primary.
 
-```
-All writes → Primary
-All reads  → Replica 1, Replica 2, Replica 3 (load-balanced)
-```
+### Step 4: Sharding
 
-**Typical ratio:** Add replicas when read:write ratio exceeds 10:1. Each replica roughly doubles read capacity.
+Sharding partitions data across independent nodes, each owning a subset and having no cross-shard joins. Shard when write throughput exceeds a single primary (typically on the order of 50 to 100 K writes/s), the dataset exceeds one machine, or replication lag is too high even with semi-sync.
 
-### Replication Lag
+| Strategy | Mechanism | Pros | Cons |
+|---|---|---|---|
+| Range | Contiguous key ranges per shard | Efficient range scans | Hot partitions on sequential keys |
+| Hash | `hash(key) % N` | Uniform distribution | Range queries scatter-gather; changing N remaps almost everything |
+| Consistent hashing | Keys and shards on a ring; clockwise to nearest | Adding a shard moves about 1/N of data | More machinery; used by DynamoDB, Cassandra, Riak |
+| Directory | Lookup service maps key to shard | Maximum flexibility, easy moves | Directory is a SPOF and extra hop; cache it |
 
-Replication is almost always **asynchronous** by default. The primary commits a write, then ships the WAL (write-ahead log) to replicas in the background. Replicas apply the changes with a delay — typically <1 second in a healthy cluster, but can spike to seconds or minutes under load or network issues.
+See [consistent hashing](../02-building-blocks/03-data-partitioning/03-consistent-hashing.md).
 
-**Why it matters:** A user writes data and then immediately reads it from a replica. If the replica hasn't caught up yet, the read returns the old value. The user sees their own change disappear.
+### Shard-key selection
 
-**How to detect lag:**
-```sql
--- PostgreSQL
-SELECT now() - pg_last_xact_replay_timestamp() AS replication_lag;
-
--- MySQL
-SHOW SLAVE STATUS\G  -- Seconds_Behind_Master
-```
-
-**Semi-synchronous replication (MySQL/PostgreSQL):** The primary waits for at least one replica to acknowledge receipt of the WAL before committing. Not full durability (replica has the log, not yet applied), but reduces the loss window to near-zero.
-
-### Read-After-Write Consistency
-
-Problem: user writes to primary, then reads from replica before replication catches up — sees stale data.
-
-**Fix 1 — Read from primary after writes:** For the user who just wrote, route their next read to the primary. Use a session flag (`last_write_at`) and compare to replica lag.
-
-**Fix 2 — Sticky reads:** Route a user's session to a specific replica via consistent hashing on `user_id`. The replica may still lag, but at least it's monotonic (the user never sees data go backward).
-
-**Fix 3 — Read your own writes token:** On write, the primary returns a token (e.g., LSN — log sequence number). The app includes this token in subsequent reads. The replica checks if its applied LSN ≥ the token; if not, it waits or redirects to primary.
-
-```python
-# Django example: force primary read after recent writes
-from django.db import connections
-
-def get_user_profile(user_id, use_primary=False):
-    db = 'default' if use_primary else 'replica'
-    return User.objects.using(db).get(id=user_id)
-```
-
----
-
-## Step 4: Sharding
-
-Sharding horizontally partitions data across multiple independent database nodes (shards). Each shard owns a subset of the data and is fully independent — no cross-shard joins.
-
-**When to shard:**
-- Write throughput exceeds what a single primary can handle (typically >50-100K writes/sec)
-- Dataset size exceeds the storage of a single machine
-- Replication lag is too high even with semi-sync
-
-### Sharding Strategies
-
-#### Range-Based Sharding
-
-Divide the key space into contiguous ranges. Assign each range to a shard.
-
-```
-Shard 0: user_id  0 –  999,999
-Shard 1: user_id  1M –  1,999,999
-Shard 2: user_id  2M –  2,999,999
-```
-
-- **Pro:** Range queries work efficiently (scan one shard).
-- **Con:** Hot partitions — if new user_ids are always at the high end, Shard 2 gets all writes while others sit idle. New users also land on the last shard until resharding.
-
-#### Hash-Based Sharding
-
-Apply a hash function to the key; assign the result modulo N to a shard.
-
-```
-shard = hash(user_id) % num_shards
-```
-
-- **Pro:** Uniform distribution; eliminates hot partitions from sequential IDs.
-- **Con:** Range queries touch all shards (must scatter-gather). Resharding requires rehashing all data (changing N invalidates all assignments).
-
-#### Consistent Hashing
-
-A variant of hash sharding that minimizes data movement when adding/removing shards. Keys and shards are placed on a virtual ring; a key routes to the nearest shard clockwise. Adding a shard only moves ~1/N of the data.
-
-Used by: Amazon DynamoDB, Apache Cassandra, Riak. Standard for systems that need frequent elastic scaling.
-
-#### Directory-Based Sharding
-
-A lookup service (shard map) stores the mapping from key to shard. Clients query the directory to find the correct shard.
-
-```
-Client → Directory Service → "user 12345 is on Shard 3"
-Client → Shard 3 → data
-```
-
-- **Pro:** Maximum flexibility — move any record to any shard by updating the directory. Easy resharding.
-- **Con:** Directory service is a SPOF and a latency hop. Must cache aggressively.
-
-### Shard-Key Selection
-
-The shard key is the most consequential architectural decision in a sharded system. It's hard to change without a full rewrite.
-
-**Good shard key properties:**
-1. **High cardinality** — enough distinct values to spread data across all shards.
-2. **Uniform distribution** — no single value or range dominates.
-3. **Access-pattern aligned** — queries should touch one shard, not all.
-4. **Stable** — the key shouldn't change after the record is created.
-
-**Common anti-patterns:**
+The shard key is the most consequential and least reversible decision. Good keys have high cardinality, uniform distribution, alignment with access patterns (queries touch one shard) and stability (never changes after creation).
 
 | Anti-pattern | Problem |
 |---|---|
-| Timestamp as shard key | All writes go to the "current" shard (hot partition) |
-| Status field (low cardinality) | Only 3 statuses = only 3 shards, can't scale past 3 |
-| User geographic region | Uneven user distribution (US >> all other regions) |
-| Auto-increment ID without hashing | Sequential IDs cluster on the last shard |
+| Timestamp | All writes land on the "current" shard |
+| Low-cardinality status | 3 statuses cap you at 3 shards |
+| Geographic region | Uneven (US far exceeds others) |
+| Raw auto-increment ID | Sequential IDs cluster on the last shard |
 
-**Typical good choices:**
-- `hash(user_id)` for user-centric systems
-- `hash(tenant_id)` for multi-tenant SaaS
-- `hash(order_id)` for order processing
-- Compound: `(region, hash(user_id))` for geo-partitioned systems
+Good choices: `hash(user_id)` for user-centric systems, `hash(tenant_id)` for multi-tenant SaaS, `hash(order_id)` for orders, `(region, hash(user_id))` for geo-partitioned systems.
 
-### Hot Partitions
+### Hot partitions
 
-A hot partition occurs when one shard receives disproportionately more traffic than others (write amplification on a celebrity user, a trending item, etc.).
-
-**Detection:** Monitor per-shard write/read throughput. A shard handling 10x average traffic is hot.
-
-**Fixes:**
-1. **Add a random suffix to the key:** `celebrity_post_id` → `celebrity_post_id:0`, `:1`, `:2`, `:3`. Spread writes across 4 shards; read from all and merge.
-2. **Sub-shard:** Split the hot shard into multiple smaller shards.
-3. **Cache hot keys:** Put the hottest keys (Beyoncé's profile) in Redis; bypass the DB entirely.
+One shard receives disproportionate traffic (celebrity, trending item). Detect by per-shard throughput; a shard at 10x average is hot. Fixes: add a random suffix (`post_id:0..3`) to spread writes and merge on read; sub-shard the hot shard; cache the hottest keys in Redis.
 
 ### Resharding
 
-When you outgrow the current shard count, you need to split shards. The challenge: you can't simply double the shard count without moving data, and you can't take the system offline.
+Use a double-write and backfill migration: write to both old and new layouts, backfill existing data, verify, cut reads over, stop writing to the old layout, clean up. Vitess (MySQL) and Citus (PostgreSQL) automate shard maps and online moves.
 
-**Double-write / backfill pattern:**
-1. Start writing new data to both old and new shard layout.
-2. Run a backfill job to copy existing data to new layout.
-3. Once backfill is complete and verified, cut reads over to new layout.
-4. Stop writing to old layout. Clean up.
+### Cross-shard queries
 
-**Vitess (MySQL) and Citus (PostgreSQL)** automate resharding by managing the shard map and performing online migrations.
+Options: scatter-gather (parallel query to all shards, merge in the app; fine for aggregations, costly at large N); denormalization to keep related data in one shard; global secondary indexes mapping non-shard-key fields to shard locations (DynamoDB GSIs). Cross-shard transactions need [saga](../09-patterns/01-data-consistency/03-saga-pattern.md) or [2PC](../09-patterns/01-data-consistency/02-two-phase-commit.md).
 
-### Cross-Shard Queries
-
-Sharding eliminates cross-shard JOINs. Your query layer must handle this explicitly:
-
-- **Scatter-gather:** Send the query to all N shards in parallel; merge results in the application layer. Works for aggregations; expensive for large N.
-- **Denormalization:** Duplicate related data into the same shard so queries can stay local. Increases storage; eliminates scatter-gather.
-- **Global secondary indexes:** A separate index structure (separate shard or external store) that maps non-shard-key fields to shard locations. DynamoDB's GSIs work this way.
-
----
-
-## Comparison: Replication vs Sharding
+### Replication vs sharding
 
 | | Replication | Sharding |
 |---|---|---|
-| Solves | Read throughput | Write throughput + storage capacity |
-| Data model | Full copy on each node | Partial data on each node |
-| Cross-node queries | Easy (any replica has all data) | Requires scatter-gather or denormalization |
-| Failure isolation | Replicas are redundant (HA) | Each shard is a SPOF (needs its own replicas) |
-| Operational complexity | Low-medium | High |
-| When to reach for it | Read:write > 10:1 | Write bottleneck or storage full |
+| Solves | Read throughput, HA | Write throughput and storage |
+| Data per node | Full copy | Subset |
+| Cross-node queries | Easy | Scatter-gather or denormalize |
+| Failure isolation | Replicas redundant | Each shard a SPOF, needs its own replicas |
+| Complexity | Low to medium | High |
 
-In production, you use **both**: each shard has its own primary and replicas.
+In production you use both: each shard has a primary and replicas.
 
----
+## 3. Worked Numerical / Trace Example
 
-## Interview Questions to Practice
+**Stage 1: 10 M DAU, 50 reads and 2 writes per user per day.**
 
-1. **"Walk me through how you'd scale a database from 0 to 1B users."**
-   *Start: single PostgreSQL with good indexes. At 10K DAU: add Redis cache for hot reads. At 100K DAU: add 2–3 read replicas, route reads to replicas. At 10M DAU: introduce sharding by user_id (consistent hashing), each shard gets its own primary + 2 replicas. At 1B: regional sharding (shard by region first, then user_id within region) + global secondary indexes for cross-region lookups.*
+```text
+reads/day  = 10M x 50 = 500M   -> avg 5,787 QPS, peak (3x) ~ 17,361 QPS
+writes/day = 10M x 2  = 20M    -> avg 231 QPS,   peak (3x) ~ 694 QPS
+90% cache hit: DB reads = 17,361 x 0.10 ~ 1,736 QPS
+```
 
-2. **"A user updates their profile picture, then refreshes the page and sees the old one. What happened and how do you fix it?"**
-   *Replication lag. The write went to the primary, but the read hit a replica that hasn't caught up. Fix: after a write, set a session cookie indicating a recent write. For the next 1–2 seconds, route that user's reads to the primary. Alternatively, use a read-your-writes token (LSN from the primary) that the replica must apply before serving the read.*
+One primary easily handles 694 writes/s and about 1.7 K cache-miss reads/s, so 2 to 3 replicas suffice. No sharding needed.
 
-3. **"How do you handle a celebrity user with 100M followers causing a hot partition?"**
-   *Two approaches: (1) Cache-first — the celebrity's post goes to Redis/CDN and never hits the DB shard directly for reads. (2) Key splitting — append a random suffix (0–9) to the post key on write, fan out to 10 shards; on read, query all 10 and merge. The first approach is simpler and the right default; key splitting is for write hot-spots.*
+**Stage 2: 1 B users, peak 100,000 writes/s, 2 KB per user.**
 
-4. **"Why is timestamp a bad shard key?"**
-   *All inserts go to the shard that owns the latest timestamp range. That shard absorbs 100% of write load while all older shards sit idle. Only the most recent shard is hot; you can't use the other shards to absorb write traffic. This is the classic range-based hot partition. Hash the timestamp or use a different key.*
+```text
+write capacity per primary ~ 10,000 writes/s
+shards = 100,000 / 10,000 = 10 ; with 2x headroom -> 20 shards
+storage = 1B x 2 KB = 2 TB ; at ~1 TB per shard cap, 2 TB fits in 2, so writes (20) decide
+```
 
-5. **"You need to double your shard count from 4 to 8. How do you do it without downtime?"**
-   *Use a double-write / backfill migration: (1) Deploy code that writes to both old (4-shard) and new (8-shard) layout. (2) Run backfill: copy all existing data to new layout, track progress. (3) Once backfill catches up and lag is zero, switch reads to new layout (behind a feature flag). (4) Verify for 24h. (5) Stop writing to old layout. Clean up. Vitess/Citus can automate steps 2–4.*
+**Resharding cost.** Modulo hashing 4 to 8 shards: a key stays only if `h % 8 == h % 4`, which is half the keys, so 50% of data moves. Consistent hashing from 4 to 5 shards moves about `1/5 = 20%`.
+
+**Replication-lag trace.** Write at t=0 hits primary; replica applies at t=200 ms. A read at t=50 ms from the replica returns stale data. With a 2 s "recent write" flag the read goes to the primary and is correct; after t=2 s, replica reads resume.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```sql
+-- PostgreSQL: replication lag and LSN-based read-your-writes
+SELECT now() - pg_last_xact_replay_timestamp() AS replication_lag;   -- on replica
+SELECT pg_current_wal_lsn();                                         -- on primary after write
+SELECT pg_wal_lsn_diff(pg_last_wal_replay_lsn(), '0/3000060') >= 0 AS caught_up;  -- on replica
+-- MySQL
+SHOW REPLICA STATUS\G   -- Seconds_Behind_Source
+```
+
+```python
+import hashlib, time
+
+class Router:
+    """Hash shard router plus read-your-writes window."""
+    def __init__(self, shards, replicas, window_s=2.0):
+        self.shards, self.replicas, self.window = shards, replicas, window_s
+        self.last_write = {}
+
+    def shard_for(self, user_id):
+        h = int(hashlib.md5(str(user_id).encode()).hexdigest(), 16)
+        return h % len(self.shards)
+
+    def write(self, user_id, sql, args):
+        self.last_write[user_id] = time.monotonic()
+        return self.shards[self.shard_for(user_id)].execute(sql, args)
+
+    def read(self, user_id, sql, args):
+        i = self.shard_for(user_id)
+        recent = time.monotonic() - self.last_write.get(user_id, -1e9) < self.window
+        node = self.shards[i] if recent else self.replicas[i]
+        return node.query(sql, args)
+
+def salted_key(post_id, n=4):
+    """Spread a hot key over n sub-keys; readers merge all n."""
+    return f"{post_id}:{hash(time.monotonic()) % n}"
+```
+
+```text
+# Double-write resharding runbook
+1. deploy dual-write (old 4-shard + new 8-shard layout)
+2. backfill existing rows, track progress
+3. verify counts/checksums, lag = 0
+4. flip reads to new layout behind a feature flag
+5. soak 24h, then stop old writes and clean up
+```
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Stale read after write | User sees old data | Replica lag | Primary-after-write window, LSN token, sticky reads |
+| Hot shard | One shard at 10x average | Skewed key, celebrity, sequential keys | Hash keys, salting, sub-shard, cache |
+| Resharding downtime | Outage or data loss at split | Modulo remap, no migration plan | Consistent hashing, double-write and backfill |
+| Cross-shard query slow | Latency scales with N | Scatter-gather on non-shard-key | Denormalize, global secondary index |
+| Directory outage | All routing fails | Shard map SPOF | Replicate and cache the map |
+| Over-indexing | Slow inserts, disk growth | Index on every column | Index by query plan only |
+| Failover data loss | Last writes missing | Async replication | Semi-sync, accept RPO knowingly |
+
+**What breaks first in practice:** replication lag (read-your-writes bugs) appears at the replica step, long before sharding is needed; after sharding, the wrong shard key and hot partitions are the dominant, nearly irreversible failures.
+
+## 6. Interview Angles
+
+**[Easy] Why is a timestamp a bad shard key?**
+All inserts go to the shard owning the latest range, which absorbs 100% of writes while older shards idle. Hash the key or choose a different one.
+**Cross-questions to expect:** What about a compound key? Time-series databases? How do you spread across shards yet query by time?
+**Trap:** Proposing timestamp-range sharding for logs without addressing the hot "now" shard.
+
+**[Medium] A user updates their profile picture, refreshes, and sees the old one. Fix?**
+Replication lag. Route the user's reads to the primary for 1 to 2 seconds after a write (session flag), or use an LSN token the replica must reach before serving.
+**Cross-questions to expect:** What about multiple devices? What happens under heavy primary load? Why sticky reads?
+**Trap:** Making all reads go to the primary, which defeats the replicas.
+
+**[Hard] Walk me through scaling a database from 0 to 1 B users.**
+Single Postgres with proper indexes; add Redis for hot reads; add 2 to 3 read replicas; shard by `hash(user_id)` with consistent hashing once writes exceed one primary, each shard with its own primary and replicas; at global scale, shard by region first then user, with global secondary indexes for cross-region lookups.
+**Cross-questions to expect:** When exactly do you shard? How do you size shard count? What breaks about joins and transactions?
+**Trap:** Jumping straight to sharding.
+
+**[Hard] Double the shard count from 4 to 8 without downtime.**
+Dual-write to both layouts, backfill existing data, verify and reach zero lag, flip reads behind a flag, soak, then stop old writes. Vitess or Citus automate this.
+**Cross-questions to expect:** How do you verify consistency? What about writes during the backfill? Rollback plan?
+**Trap:** Doing modulo remapping in place, which moves 50% of keys under live traffic.
+
+**[Hard] A celebrity with 100 M followers creates a hot partition.**
+Default to cache-first: serve the celebrity's content from Redis or CDN so reads never hit the shard. For write hotspots, use key salting across several sub-keys and merge on read.
+**Cross-questions to expect:** How many salts? How do you read consistently? Fan-out on write vs read for feeds?
+**Trap:** Salting reads that were never the problem.
+
+## 7. Takeaways & Connections
+
+- Climb the staircase: index, cache, replicas, shard; each step adds a consistency problem.
+- Replication lag demands a read-your-writes strategy; semi-sync narrows the loss window.
+- Shard key: high cardinality, uniform, access-aligned, stable; it is nearly permanent.
+- Consistent hashing and double-write backfill make growth survivable.
+- Related: [sharding](../02-building-blocks/03-data-partitioning/01-sharding.md), [replication](../02-building-blocks/03-data-partitioning/02-replication.md), [consistent hashing](../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [CDC](../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md), [saga](../09-patterns/01-data-consistency/03-saga-pattern.md).
+- Previous: [database internals](02-database-internals.md); next: [global distribution](04-global-distribution.md); capacity method: [capacity estimation](../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md).

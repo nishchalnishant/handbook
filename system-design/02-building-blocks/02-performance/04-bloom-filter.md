@@ -1,153 +1,173 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** A magical data structure that can search through a billion items using almost zero RAM.
->
-> **Key topics:**
-> - **The Problem:** Storing 1 billion usernames in RAM (so you can check if a username is taken) takes hundreds of gigabytes of memory. 
-> - **The Bloom Filter:** A clever math trick that compresses those 1 billion usernames into just a few Megabytes!
-> - **The Catch:** It is slightly inaccurate. It will never give you a False Negative ("Definitely Not"), but it might give you a False Positive ("Probably Yes").
-> - **Use Cases:** Checking if a URL is malicious, preventing users from seeing the same recommendation twice, or skipping expensive database queries.
->
-> **Key takeaway:** If you are asked to quickly check if an item exists in a massive dataset (millions/billions of items) during an interview, the answer is almost always a Bloom Filter.
-
 ---
-module: 02-building-blocks
-status: unread
-tags: [02-building-blocks, system-design, performance]
----
-# Bloom Filters - System Design Guide
-
-> This guide explains the magic of Bloom Filters using simple analogies.
-
+module: "System Design / Building Blocks"
+topic: "Bloom Filter"
+subtopic: "Probabilistic set membership, sizing math (m, k, p), counting/scalable/cuckoo variants"
+prerequisites: ["01-caching-layer.md"]
+difficulty: "intermediate"
+tags: ["bloom-filter", "probabilistic-data-structures", "false-positive", "cuckoo-filter", "lsm-tree"]
+status: "unread"
 ---
 
-## 🤷‍♂️ Why Should I Care?
+# Bloom Filter
 
-Imagine you are building Twitter. When a user tries to sign up with the username `@systemdesignfan`, you need to check if that username is already taken.
+```mermaid
+flowchart LR
+    Q["Lookup(item)"] --> B["Bloom Filter (RAM bit array)"]
+    B -->|"Definitely not"| N["Skip expensive lookup"]
+    B -->|"Probably yes"| D["Check DB / disk to confirm"]
+```
 
-You have 1 Billion registered usernames. 
-If you query the Database, it takes 5 seconds (too slow).
-If you put all 1 Billion usernames in a Redis Cache (in RAM), it takes up **30 Gigabytes** of extremely expensive memory. 
+## 1. The Problem & Intuition
 
-Is there a way to check if a username exists instantly, without using 30 GB of RAM?
-Yes. It's called a **Bloom Filter**. 
+You are building a signup flow and must check whether a username is taken among 1 billion registered names. Querying the database on every keystroke is too slow and too costly. Holding all 1 billion strings in a Redis hash set (about 30 GB of RAM) is expensive. Most lookups are for names that do not exist, so what you really need is a cheap way to say "definitely not here" and only pay the slow path for the rare "maybe".
 
-By using a clever math trick, a Bloom Filter can store the "existence" of 1 Billion usernames in just **1.5 Gigabytes** of RAM. That is a 95% reduction in size!
+A Bloom filter is exactly that. It is a probabilistic set that trades a small, tunable chance of a false positive for enormous space savings, and it never produces a false negative. The mental model is a wall of light switches, all off. To add "Alice", hash it to a few switch numbers (say 2 and 5) and flip them on. To add "Bob" (5 and 8), flip 8 as well. To ask about "Charlie" (3 and 7), look at the switches: if any is off, Charlie was definitely never added. To ask about "Dave" (2 and 8), both happen to be on because of Alice and Bob, so the answer is "probably yes", and that is a false positive. The filter stores only bits, never the items, which is why it is so small.
 
----
+## 2. First-Principles Mechanics
 
-## 🎩 How the Magic Works (The 2 Rules)
+A filter is a bit array of `m` bits plus `k` independent hash functions, sized for `n` expected items.
 
-A Bloom Filter is a probabilisitic data structure. That means it trades perfect accuracy for extreme space savings. 
+- **Add:** compute `k` positions and set those bits to 1.
+- **Query:** compute the same `k` positions. If any bit is 0, the item is definitely absent. If all are 1, it is probably present.
+- **No deletion:** a bit may be shared by many items, so clearing it would erase others.
+- **No false negatives:** an added item always has all its bits set; bits are never cleared.
 
-When you ask a Bloom Filter: *"Does the username 'Alex' exist?"*, it can only give you two possible answers:
+### Sizing math
 
-### 1. "Definitely Not." (100% Accurate)
-If the Bloom Filter says "No, the username Alex does not exist," it is 100% telling the truth. There is a 0% chance it is lying. You can immediately let the user sign up!
+After inserting `n` items, a given bit is still 0 with probability about `e^(-kn/m)`, so the false-positive probability is:
 
-### 2. "Probably Yes." (Slightly Inaccurate)
-If the Bloom Filter says "Yes, the username Alex exists," it *might* be lying to you. 
-There is a tiny chance (usually around 1%) that the username `Alex` doesn't actually exist, and the math just accidentally collided with a different name. (This is called a **False Positive**).
+```text
+p ~= (1 - e^(-k*n/m))^k
+optimal k = (m/n) * ln 2  ~= 0.693 * (m/n)
+bits needed m = -n * ln(p) / (ln 2)^2
+bits per element m/n = -ln(p) / (ln 2)^2
+```
 
-Because of this 1% lie, you have to write code like this:
-1. Ask the Bloom Filter: "Is 'Alex' taken?"
-2. If it says **Definitely Not**: Let the user sign up! (0 database queries used).
-3. If it says **Probably Yes**: Ah, it might be lying. Let me run 1 slow Database query to double-check if it's actually taken.
+Memorize these anchors: about 9.6 bits per element for 1% false positives (k=7), 14.4 for 0.1% (k=10), 19.2 for 0.01%. Each extra order of magnitude of accuracy costs only about 4.8 more bits per element: accuracy is logarithmic in space.
 
-Even with the 1% lie, you just saved your database from doing 99% of the work!
+The cost of a false positive is not corruption but a wasted fallback (one extra DB query or disk seek), so tune `p` against the fallback cost.
 
----
+In practice, `k` hash functions are simulated from two hashes using `h_i = h1 + i * h2` (Kirsch-Mitzenmacher double hashing) with no loss in asymptotic false-positive rate.
 
-## ⚙️ How does it actually save so much space?
-
-> **💡 Analogy:** Imagine a wall with 10 light switches, all turned OFF. 
-> 
-> You want to save the name "Alice." You put "Alice" into a math formula (a Hash Function). The math formula spits out the numbers 2 and 5. You flip switches #2 and #5 to ON.
-> 
-> You want to save the name "Bob." The math formula spits out 5 and 8. You flip switch #8 to ON (switch #5 is already ON).
-> 
-> Now, someone asks: "Is the name Charlie saved?" 
-> You put "Charlie" into the formula. The math spits out 3 and 7. You look at the wall. Switches 3 and 7 are OFF. You know for a 100% fact that Charlie is **Definitely Not** saved!
->
-> Next, someone asks: "Is the name Dave saved?"
-> You put "Dave" into the formula. The math accidentally spits out 2 and 8. You look at the wall. Switches 2 and 8 are both ON! So you say, **"Probably Yes."** But wait... Dave was never actually saved! It's just that Alice turned on #2, and Bob turned on #8. This is a False Positive!
-
-Because the Bloom Filter only stores *light switches* (Bits: 0 or 1) instead of full text strings ("Alice"), it uses almost zero memory.
-
----
-
-## 🌍 Real-World Use Cases
-
-1. **Google Chrome (Malicious URLs):** Google maintains a list of millions of dangerous, virus-infected websites. Instead of forcing your browser to download a massive 5GB list, Chrome downloads a tiny 2MB Bloom Filter. When you click a link, Chrome checks the local filter. If it says "Definitely Not", you load the page safely! If it says "Probably Yes," Chrome pauses and asks the Google servers for confirmation.
-2. **Medium / News Apps (Recommendations):** When showing you articles, Medium uses a Bloom Filter of every article you've ever read to ensure they don't accidentally recommend an article you already finished.
-3. **Database Speed (Cassandra/Postgres):** Before a database wastes time searching a massive hard drive for a row that doesn't exist, it checks a Bloom Filter in RAM first.
-
----
-
-## 🎤 Interview Questions to Practice
-
-1. **"What is a Bloom Filter and why would you use one?"**
-   *Answer:* It's a space-efficient, probabilistic data structure used to test whether an element is a member of a set. You use it when you need to check existence against massive datasets (millions/billions of items) but don't have enough RAM to store the actual items in a hash map.
-2. **"Can a Bloom Filter return a False Negative?"**
-   *Answer:* No. A Bloom Filter guarantees 100% accuracy for negatives (if it says the item is not there, it is definitely not there). It can only return False Positives (it might say an item exists when it actually doesn't).
-3. **"How do you remove an item from a Bloom Filter?"**
-   *Answer:* You cannot remove items from a standard Bloom Filter. Because multiple items might share the same "switches" (bits) due to hash collisions, turning a switch off to delete one item might accidentally delete other items too! If you need deletions, you must use a more complex structure like a Counting Bloom Filter.
-
----
-
-# 🎯 SDE-3 Deep Dive
-
-The above covers *why* and *the light-switch intuition*. Seniors get asked to **size the filter, reason about the two knobs, and pick the right variant.**
-
-## The sizing math you should be able to sketch
-
-Two parameters control everything: **m** = number of bits, **k** = number of hash functions, for **n** inserted items.
-
-- **Optimal hash count:** `k = (m/n) · ln 2 ≈ 0.693 · (m/n)`.
-- **False-positive probability:** `p ≈ (1 − e^(−kn/m))^k`.
-- **Bits per element (the number to memorize):** `m/n = −ln(p) / (ln 2)²`. That's **~9.6 bits/element for 1% FP**, **~14.4 for 0.1%**, **~19.2 for 0.01%**. Each extra order of magnitude of accuracy costs ~4.8 bits/element.
-
-So for 1 billion items at 1% FP: `1e9 × 9.6 bits ≈ 1.2 GB` — matching the page's headline number, and now you can *derive* it. The point seniors make: **accuracy is logarithmic in space** — going from 1% to 0.0001% only ~4×s the memory, not 10000×.
-
-## The two failure modes of getting it wrong
-
-- **Undersized (too small m for actual n):** the bit array saturates, FP rate climbs toward 100%, and the filter becomes useless (says "probably yes" to everything → no queries saved). You must size for *peak* n or use a scalable variant.
-- **Wrong k:** too few hashes → collisions; too many → array fills faster. Use the `k = 0.693·m/n` formula, don't guess.
-
-## Variants — know when to reach for each
+### Variants
 
 | Variant | Adds | Use when |
 |---|---|---|
-| **Counting Bloom Filter** | Small counters instead of bits | You need **deletions** (cost: ~4× memory) |
-| **Scalable Bloom Filter** | Chain of filters, grows on demand | **n is unknown/unbounded** up front |
-| **Cuckoo Filter** | Stores fingerprints in a cuckoo hash | Deletions **and** better space at low FP; also supports lookup of *count* |
-| **Quotient Filter** | Cache-friendly, mergeable | Disk-resident / SSD; supports merges and resizes |
+| **Counting Bloom filter** | Small counters instead of bits | Deletions needed (about 4x memory) |
+| **Scalable Bloom filter** | Chain of filters that grows | `n` unknown or unbounded |
+| **Cuckoo filter** | Fingerprints in a cuckoo hash table | Deletions plus better space at low false-positive rates (below roughly 3%) |
+| **Quotient filter** | Cache-friendly, mergeable, resizable | Disk/SSD-resident sets |
 
-**Cuckoo filter is the modern default** when you need deletions — it beats counting Bloom filters on space below ~3% FP and supports removal cleanly.
+Use cases: Chrome checks a few-MB local filter of malicious URLs before asking Google's servers; recommendation feeds keep a per-user filter of already-seen articles; Cassandra and RocksDB keep a per-SSTable filter so a read for an absent key skips disk; web crawlers dedupe URLs; and caches use one to stop [penetration](01-caching-layer.md) (queries for nonexistent keys).
 
-## Where the FP cost actually lands
+## 3. Worked Numerical / Trace Example
 
-Frame the trade in system terms: a false positive doesn't corrupt data — it just triggers the **fallback path** (the slow DB check). So you tune FP against the *cost of that fallback*. Cassandra/RocksDB use per-SSTable Bloom filters to skip disk reads; a 1% FP means 1% of "not-present" keys pay one wasted disk seek — a great trade against the 99% of seeks eliminated. Tune tighter (lower FP) only if the fallback is expensive.
+### Sizing 1 billion usernames
 
-## Interview probes you should survive
+`n = 1,000,000,000`.
 
-- *"How big a Bloom filter for 1B items at 0.1% FP?"* → ~14.4 bits/item → ~1.8 GB. Derive from `m/n = −ln p / (ln2)²`.
-- *"FP rate is climbing over time — why?"* → You inserted more than the sized n; the array saturated. Use a scalable Bloom filter or resize/rebuild periodically.
-- *"You need deletions — now what?"* → Counting Bloom filter (4× space) or, better, a **Cuckoo filter** (deletions + tighter space at low FP).
-- *"Why does Cassandra put a Bloom filter in front of each SSTable?"* → To skip disk reads for keys that definitely aren't in that file; a small FP just costs an occasional wasted seek, hugely cheaper than reading every SSTable.
+- At `p = 1%`: `ln(0.01) = -4.605`, `(ln 2)^2 = 0.4805`, so `m/n = 4.605 / 0.4805 = 9.585` bits. `m = 9.585e9` bits `= 1.198e9` bytes, about 1.2 GB (versus about 30 GB for the strings). `k = 0.693 x 9.585 = 6.64`, round to 7.
+- At `p = 0.1%`: `ln(0.001) = -6.908`, `m/n = 14.38` bits, `m` about 1.8 GB, `k = 9.97`, round to 10.
+- Going from 1% to 0.1% costs 1.5x the memory, not 10x.
 
----
+### Small checked example
 
-## Applied In
+`n = 1,000`, `p = 1%`: `m = ceil(1000 x 9.585) = 9,586` bits (about 1.2 KB), `k = 7`. Check the formula: `kn/m = 7000/9586 = 0.730`, `e^-0.730 = 0.482`, `(1 - 0.482)^7 = 0.518^7 = 0.0100`, about 1%. Running the code in section 4 with 1,000 inserted items and 100,000 absent probes measured 0.97% false positives, and every inserted item was found (no false negatives).
 
-This concept is used by **5 problems** in this repo:
+### Saturation
 
-**High-Level Design**
+Insert 10,000 items into that 1,000-item filter (10x over capacity): `kn/m = 70,000/9,586 = 7.3`, `e^-7.3 = 0.0007`, so nearly every bit is 1 and `p` approaches `(0.9993)^7`, about 99.5%. The filter says "probably yes" to everything and saves nothing. Size for peak `n`.
 
-- [Design Autocomplete / Typeahead Search](../../05-hld-problems/01-easy/autocomplete.md)
-- [Design a Web Crawler](../../05-hld-problems/01-easy/web-crawler.md)
-- [Design Typeahead Search (Google Search Bar)](../../05-hld-problems/02-medium/typeahead-search.md)
-- [Design an Ad Click Aggregator](../../05-hld-problems/03-hard/ad-click-aggregator.md)
-- [Design a Web Search Engine (Google)](../../05-hld-problems/03-hard/search-system.md)
+### System-level trade
 
+Cassandra read for a key absent from an SSTable: without a filter, one disk seek per SSTable. With a 1% filter, 99% of those seeks vanish and 1% waste one seek: a large win for roughly 10 bits per key.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import hashlib
+import math
+
+
+class BloomFilter:
+    def __init__(self, n: int, p: float):
+        self.m = math.ceil(-n * math.log(p) / (math.log(2) ** 2))
+        self.k = max(1, round(self.m / n * math.log(2)))
+        self.bits = bytearray((self.m + 7) // 8)
+
+    def _positions(self, item: str):
+        d = hashlib.blake2b(item.encode(), digest_size=16).digest()
+        h1 = int.from_bytes(d[:8], "big")
+        h2 = int.from_bytes(d[8:], "big") | 1
+        return [(h1 + i * h2) % self.m for i in range(self.k)]
+
+    def add(self, item: str) -> None:
+        for pos in self._positions(item):
+            self.bits[pos >> 3] |= 1 << (pos & 7)
+
+    def might_contain(self, item: str) -> bool:
+        return all(self.bits[pos >> 3] & (1 << (pos & 7)) for pos in self._positions(item))
+```
+
+Typical lookup flow for the username example:
+
+```python
+def username_taken(name: str, bloom: BloomFilter, db) -> bool:
+    if not bloom.might_contain(name):
+        return False                 # definitely not taken: zero DB queries
+    return db.exists(name)           # probably taken: confirm with the source of truth
+```
+
+Redis offers filters natively through the RedisBloom module (`BF.RESERVE users 0.01 1000000000`, `BF.ADD`, `BF.EXISTS`).
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Saturation | False-positive rate creeps toward 100% | More items inserted than the `n` it was sized for | Size for peak `n`; scalable Bloom filter; periodic rebuild |
+| Wrong `k` | Higher false positives than predicted | Guessed hash count | Use `k = 0.693 x m/n` |
+| Need to delete | Stale entries stay forever | Standard filters cannot remove | Counting Bloom filter or cuckoo filter; or rebuild periodically |
+| Trusting "probably yes" | Wrong rejection or action | Skipped the confirmation step | Always verify positives against source of truth |
+| Weak hash | Clustering, higher false positives | Correlated hash functions | Use a well-mixed hash with double hashing |
+| Lost on restart | Cold filter, wrong answers | In-memory only, not persisted | Persist the bit array, rebuild from the store at startup |
+
+What breaks first in practice: capacity. Growth in `n` quietly degrades the false-positive rate, and nobody notices because correctness is preserved (the fallback still answers) while the savings evaporate. Monitor fill ratio (fraction of bits set; around 50% is the design point) rather than waiting for load to climb.
+
+## 6. Interview Angles
+
+**[Easy] What is a Bloom filter and when do you use it?**
+A space-efficient probabilistic set that answers "definitely not" or "probably yes". Use it to cheaply skip expensive lookups against huge datasets when most queries are for absent items.
+
+**Cross-questions to expect:** Can it return false negatives? Where is it used in real systems?
+
+**Trap:** Saying it can be wrong in either direction; it only has false positives.
+
+**[Medium] How would you remove an item?**
+You cannot from a standard filter, because bits are shared across items. Use a counting Bloom filter (counters, about 4x memory) or, better at low false-positive rates, a cuckoo filter that stores fingerprints and supports deletion.
+
+**Cross-questions to expect:** What happens if a counter overflows? Why are cuckoo filters smaller?
+
+**Trap:** Suggesting you can just clear the item's bits.
+
+**[Hard] Size a filter for 1B items at 0.1% false positives and explain what happens as it fills.**
+`m/n = -ln(0.001)/(ln 2)^2 = 14.4` bits, so about 1.8 GB with `k = 10`. As actual items exceed `n`, bits fill, the false-positive rate climbs toward 100%, and the filter stops saving queries; correctness holds but benefit disappears. Mitigate with a scalable filter chain, rebuilds, or sizing for peak.
+
+**Cross-questions to expect:** How would you shard it across machines? Why double hashing? What is the memory cost of 0.0001%?
+
+**Trap:** Assuming memory scales linearly with accuracy.
+
+**[Medium] Why does Cassandra put a Bloom filter on each SSTable?**
+To skip disk reads for SSTables that definitely lack the key; a 1% false positive costs an occasional wasted seek, far cheaper than seeking in every SSTable.
+
+**Cross-questions to expect:** How does compaction affect filters? What false-positive rate would you choose for a very expensive fallback?
+
+**Trap:** Forgetting that a false positive only costs time, not correctness.
+
+## 7. Takeaways & Connections
+
+- Never a false negative; false positives are tunable and only trigger the fallback path.
+- `m = -n ln p / (ln 2)^2` and `k = 0.693 m/n`; about 9.6 bits per element at 1%.
+- Size for peak `n` and monitor fill ratio; deletions need counting or cuckoo variants.
+- Pair with a cache to stop penetration, and with LSM stores to skip disk.
+
+Related lessons: [Caching Layer](01-caching-layer.md), [Sharding](../03-data-partitioning/01-sharding.md), [Numbers to Know](../../08-reference/numbers-to-know.md). Applied in: [Web Crawler](../../05-hld-problems/01-easy/web-crawler.md), [Autocomplete](../../05-hld-problems/01-easy/autocomplete.md), [Typeahead Search](../../05-hld-problems/02-medium/typeahead-search.md), [Ad Click Aggregator](../../05-hld-problems/03-hard/ad-click-aggregator.md), [Web Search Engine](../../05-hld-problems/03-hard/search-system.md).

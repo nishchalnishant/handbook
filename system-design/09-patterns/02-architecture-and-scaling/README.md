@@ -1,3 +1,10 @@
+---
+module: "System Design / Patterns"
+topic: "Architecture and Scaling Patterns"
+tags: ["system-design", "09-patterns"]
+status: "unread"
+---
+
 # Architecture and Scaling Patterns
 
 Structural patterns that change how a system reads, writes, and isolates failure.

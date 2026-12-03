@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Inventory Management System"
+subtopic: "lld/problems/p24_inventory_management_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Inventory Management System
 
 > **Difficulty**: Medium  |  **Asked at**: Amazon, Walmart, Shopify
@@ -20,7 +29,7 @@ Design an inventory management system that tracks stock levels for products acro
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/03-domain-specific/24-design-inventory-management.md`
+   `../../../../system-design/06-lld/06-problems/03-domain-specific/24-design-inventory-management.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

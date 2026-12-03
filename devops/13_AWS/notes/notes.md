@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "AWS"
+subtopic: "Notes"
+status: unread
+---
 # AWS — Deep Dive Notes
 
 ```

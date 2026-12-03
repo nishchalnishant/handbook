@@ -4,12 +4,16 @@ topic: Calibration And Uncertainty
 subtopic: ""
 status: unread
 tags: [classicalml, ml, calibration-and-uncertainty]
+difficulty: "intermediate"
 ---
+
 # Calibration and Uncertainty Quantification
 
+## 1. The Problem & Intuition
+
 ---
 
-## The Problem Calibration Solves
+### The Problem Calibration Solves
 
 **The problem**: A credit model outputs `P(default) = 0.85` for an applicant. The underwriter approves or rejects based on this number. If the model is correct, about 85 out of every 100 applicants scored at 0.85 will default. But if the model is systematically overconfident, applicants scored at 0.85 might only default 40% of the time — and every downstream decision based on that score is wrong in a predictable, systematic direction.
 
@@ -35,7 +39,9 @@ Among all predictions where the model outputs probability $p$, the fraction of a
 
 ---
 
-## Reliability Diagrams
+## 2. First-Principles Mechanics
+
+### Reliability Diagrams
 
 **The problem**: You need to see whether a model is calibrated without reducing everything to a single number — calibration can be wrong in different ways in different probability ranges.
 
@@ -47,18 +53,9 @@ Among all predictions where the model outputs probability $p$, the fraction of a
 - Points below the diagonal: model is overconfident — the true positive rate is lower than the predicted probability. The model is more wrong than it thinks.
 - S-shaped curve (above for low $p$, below for high $p$): classic random forest pattern.
 
-```python
-from sklearn.calibration import calibration_curve
-import matplotlib.pyplot as plt
 
-prob_true, prob_pred = calibration_curve(y_test, y_scores, n_bins=10, strategy='uniform')
+The runnable pattern is in section 4.
 
-plt.plot(prob_pred, prob_true, marker='o', label='Model')
-plt.plot([0, 1], [0, 1], linestyle='--', label='Perfect calibration')
-plt.xlabel('Mean predicted probability')
-plt.ylabel('Fraction of positives')
-plt.title('Reliability Diagram')
-```
 
 Two bin strategies:
 - `strategy='uniform'`: equal-width bins in probability space. Can have sparse bins at extremes.
@@ -68,7 +65,7 @@ Two bin strategies:
 
 ---
 
-## ECE and MCE: Scalar Calibration Metrics
+### ECE and MCE: Scalar Calibration Metrics
 
 **The problem**: You want a single number to compare calibration between models, track calibration over time in production, and set alert thresholds.
 
@@ -119,7 +116,7 @@ def compute_mce(y_true, y_prob, n_bins=10):
 
 ---
 
-## Platt Scaling
+### Platt Scaling
 
 **The problem**: An SVM or XGBoost model outputs scores (decision values or raw boosting scores) that are not probabilities. You need to convert them to probabilities that can be trusted as calibrated.
 
@@ -149,7 +146,7 @@ calibrated_probs = platt.predict_proba(svm.decision_function(X_test).reshape(-1,
 
 ---
 
-## Isotonic Regression Calibration
+### Isotonic Regression Calibration
 
 **The problem**: Platt scaling imposes a specific functional form (sigmoid) on the calibration mapping. When the true mapping is non-linear or the model has a complex, non-monotone miscalibration pattern, the parametric assumption is violated.
 
@@ -181,7 +178,7 @@ calibrated.fit(X_train, y_train)
 
 ---
 
-## Temperature Scaling
+### Temperature Scaling
 
 **The problem**: Neural networks trained with modern techniques (batch normalization, weight decay, deep architectures) are systematically overconfident. They produce high-confidence softmax probabilities even on examples near the decision boundary. This is one of the most consistent findings in deep learning calibration (Guo et al., ICML 2017).
 
@@ -227,7 +224,7 @@ calibrated_probs = torch.softmax(ts(test_logits), dim=-1)
 
 ---
 
-## Aleatoric vs Epistemic Uncertainty
+### Aleatoric vs Epistemic Uncertainty
 
 **The problem**: A model outputs `P(positive) = 0.6`. That uncertainty could mean two very different things. The model might be uncertain because this input type is genuinely ambiguous — no amount of additional data will make it clearer. Or the model might be uncertain because it has never seen this type of input before — with more data from this region, it would become confident.
 
@@ -244,7 +241,7 @@ In practice: run multiple stochastic forward passes (MC Dropout or deep ensemble
 
 ---
 
-## Monte Carlo Dropout
+### Monte Carlo Dropout
 
 **The problem**: You have a single deterministic neural network. You want an estimate of how uncertain the network is about each prediction, without retraining an ensemble.
 
@@ -282,7 +279,7 @@ def mc_dropout_predict(model, x, n_samples=50):
 
 ---
 
-## Conformal Prediction (Overview)
+### Conformal Prediction (Overview)
 
 **The problem**: You want a coverage guarantee — not just a well-calibrated probability, but a provable statement: "The true label is in this prediction set with at least 90% probability." No distributional assumptions. Works with any model.
 
@@ -312,7 +309,7 @@ def predict_set(probs, q_hat):
 
 ---
 
-## When Calibration Is Non-Negotiable
+### When Calibration Is Non-Negotiable
 
 **Medical diagnosis**: A radiologist using an AI tool to triage chest X-rays needs `P(malignancy) = 0.73` to mean 73% of similar cases are malignant — not 40%. Calibration errors translate directly to over- or under-triage decisions.
 
@@ -326,7 +323,37 @@ In all these cases: monitor ECE on rolling windows of scored-then-resolved cases
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+Ten predictions of $0.9$ contain 6 positives. The bin confidence is $0.9$ and the observed frequency is $6/10 = 0.6$. That bin contributes $|0.9 - 0.6| = 0.3$ to ECE. With equal bin weight the one-bin ECE is $0.3$, which is a large miscalibration even though ranking inside the bin can still be useful.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+from sklearn.calibration import calibration_curve
+import matplotlib.pyplot as plt
+
+prob_true, prob_pred = calibration_curve(y_test, y_scores, n_bins=10, strategy='uniform')
+
+plt.plot(prob_pred, prob_true, marker='o', label='Model')
+plt.plot([0, 1], [0, 1], linestyle='--', label='Perfect calibration')
+plt.xlabel('Mean predicted probability')
+plt.ylabel('Fraction of positives')
+plt.title('Reliability Diagram')
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### Interview Angles
 
 **Q: What is calibration and how do you measure and fix it in a classifier?**
 A: A calibrated classifier outputs probabilities that match empirical frequencies: if the model says p=0.7 for 1000 samples, ~700 of them should actually be positive. Miscalibration types: (1) overconfident — predicted probabilities cluster near 0 and 1, but accuracy at those confidence levels is lower; (2) underconfident — probabilities cluster near 0.5 regardless of true uncertainty. Measurement: reliability diagram (plot mean predicted probability vs empirical accuracy in buckets) and Expected Calibration Error (ECE) = Σ_b (|b|/n) · |acc(b) - conf(b)|. ECE < 0.05 is generally acceptable. Root causes: neural networks are overconfident due to training with hard cross-entropy targets; tree ensembles are often poorly calibrated because leaf values come from small sample counts. Fixes: Platt scaling — fit a logistic regression on a validation set mapping raw scores to probabilities; temperature scaling — a single parameter T: p_calibrated = softmax(logits/T); T > 1 softens the distribution (reduces overconfidence). Temperature scaling is preferred for neural networks because it has one parameter and doesn't overfit.
@@ -351,3 +378,12 @@ For active-recall drilling on these terms, see [classical-ml-flashcards.md](../0
 - *You recalibrate and ECE drops to 0.02. The product team is still unhappy. What did calibration never address?* -> Calibration makes the probabilities honest; it does nothing about whether the RANKING or the operating threshold serves the product's cost structure. A perfectly calibrated model can still put the threshold in the wrong place for a 10:1 FN:FP cost, or rank the specific cases the team cares about poorly while being well-calibrated on average. Calibration is orthogonal to discrimination and to decision cost -- fixing it can leave the actual complaint (too many false alarms on important cases) fully intact.
 
 **Trap:** conflating "high AUC" with "good product." AUC is a threshold-free ranking summary averaged over all operating points; the product lives at one threshold, on one cost asymmetry, often on one high-stakes subgroup. A model can be excellent by AUC and useless in deployment, and no amount of recalibration changes the ranking that AUC already rewarded.
+
+## 7. Takeaways & Connections
+
+- Calibration and Uncertainty Quantification is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `04-evaluation/04-calibration-and-uncertainty.md`.

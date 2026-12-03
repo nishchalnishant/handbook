@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Greedy Algorithms 💰"
+subtopic: "Coding patterns/Greedy"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Greedy Algorithms 💰
 
 ## Description

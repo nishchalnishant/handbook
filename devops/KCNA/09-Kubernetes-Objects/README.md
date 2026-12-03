@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Kubernetes Objects"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 09 — Kubernetes Objects
 
 ## 1. Learning Objectives

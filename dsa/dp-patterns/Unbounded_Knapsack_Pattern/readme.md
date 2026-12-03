@@ -1,3 +1,12 @@
+---
+module: "dp-patterns"
+topic: "Unbounded Knapsack Pattern"
+subtopic: "Unbounded_Knapsack_Pattern"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 # Unbounded Knapsack Pattern
 
 ## Introduction

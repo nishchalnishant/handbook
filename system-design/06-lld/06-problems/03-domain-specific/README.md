@@ -1,3 +1,10 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Domain-Specific Problems"
+tags: ["system-design", "06-lld"]
+status: "unread"
+---
+
 # Domain-Specific Problems
 
 Business-domain modelling. Read for the entity design and lifecycle reasoning rather than a single pattern.

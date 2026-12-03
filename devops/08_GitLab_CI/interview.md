@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "GitLab CI"
+subtopic: "Interview"
+status: unread
+---
 # GitLab CI — Interview Prep
 
 ---

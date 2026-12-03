@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Backtracking Overview"
+subtopic: "Algorithms/6. Backtracking"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Backtracking Overview
 
 Build solution candidates incrementally and abandon ("backtrack") as soon as it determines the candidate cannot possibly be a valid solution.
@@ -20,7 +29,7 @@ Build solution candidates incrementally and abandon ("backtrack") as soon as it 
    - Find combinations summing to target.
 4. **[Word Search](Medium/word_search.py)**
    - Exist in 2D grid?
-5. **[Generate Parentheses](../3.%20Stack%20and%20queue/Medium/generate_parentheses.py)**
+5. **[Generate Parentheses](../../Data_Structures/3.%20Stack%20and%20queue/Medium/generate_parentheses.py)**
    - Valid parenthesis combinations.
 
 ### Hard

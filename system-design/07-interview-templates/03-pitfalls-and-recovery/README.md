@@ -1,3 +1,10 @@
+---
+module: "System Design / Interview Templates"
+topic: "Pitfalls and Recovery"
+tags: ["system-design", "07-interview-templates"]
+status: "unread"
+---
+
 # Pitfalls and Recovery
 
 How candidates fail, and how to recover mid-interview when something goes wrong.

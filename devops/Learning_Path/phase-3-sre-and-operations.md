@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "DevOps Learning Path"
+subtopic: "phase-3-sre-and-operations"
+status: unread
+---
 # Phase 3 - SRE And Operations
 
 ```
@@ -68,13 +74,13 @@ By the end of this phase, you should be able to detect issues early, troubleshoo
 
 ## Study Order
 
-1. `../15_Observability_and_SRE/README.md`
-2. `../07_Interview_Preparation/devops-interview-playbook.md`
-3. `../07_Interview_Preparation/general-interview-questions.md`
-4. `../07_Interview_Preparation/interview-questions-medium.md`
-5. `../07_Interview_Preparation/interview-questions-hard.md`
-6. `../12_Azure/interview.md`
-7. `../12_Azure/interview.md`
+1. [Observability & SRE](../15_Observability_and_SRE/README.md)
+2. [DevOps Interview Playbook](../Interview_Prep/devops-interview-playbook.md)
+3. [Scenario-Based Interview Drills](../Interview_Prep/scenario-drills.md)
+4. [Observability & SRE Interview Q&A](../15_Observability_and_SRE/interview.md)
+5. [Kubernetes Troubleshooting Runbooks](../05_Kubernetes/troubleshooting.md)
+6. [Azure Interview Q&A](../12_Azure/interview.md)
+7. [AWS Interview Q&A](../13_AWS/interview.md)
 
 ## What To Master
 
@@ -146,8 +152,8 @@ Move to Phase 4 only when you can:
 - [Monitoring and Observability](../15_Observability_and_SRE/README.md)
 - [Kubernetes Runbook](../05_Kubernetes/troubleshooting.md)
 - [Incident Response Runbook](../15_Observability_and_SRE/notes/troubleshooting_guide.md)
-- [DevOps Interview Playbook](../07_Interview_Preparation/devops-interview-playbook.md)
-- [Hard Interview Questions](../07_Interview_Preparation/interview-questions-hard.md)
+- [DevOps Interview Playbook](../Interview_Prep/devops-interview-playbook.md)
+- [Scenario-Based Interview Drills](../Interview_Prep/scenario-drills.md)
 - [Azure Troubleshooting](../12_Azure/scenarios.md) (Azure-specific)
 
 ***

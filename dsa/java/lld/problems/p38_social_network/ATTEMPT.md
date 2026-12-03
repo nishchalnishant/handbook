@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design a Social Network (LinkedIn / Facebook) — my attempt"
+subtopic: "lld/problems/p38_social_network"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design a Social Network (LinkedIn / Facebook) — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

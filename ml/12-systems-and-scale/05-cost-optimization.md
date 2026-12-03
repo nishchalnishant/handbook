@@ -4,39 +4,43 @@ topic: System Design
 subtopic: Cost Optimization
 status: unread
 tags: [productionml, ml, system-design-cost-optimizatio]
+difficulty: "intermediate"
 ---
+
 # Cost Optimization in ML Systems
+
+## 1. The Problem & Intuition
 
 ```mermaid
 flowchart TD
     A[ML Cost Audit] --> B{Where is\nthe cost?}
-    B -->|Training| C[Training\nOptimization]
-    B -->|Inference| D[Inference\nOptimization]
-    B -->|Storage| E[Storage\nOptimization]
-    B -->|Data Pipeline| F[Pipeline\nOptimization]
+    B -->|Training| C["Training\nOptimization"]
+    B -->|Inference| D["Inference\nOptimization"]
+    B -->|Storage| E["Storage\nOptimization"]
+    B -->|Data Pipeline| F["Pipeline\nOptimization"]
 
-    C --> C1[Spot Instances\n70-90% savings]
-    C --> C2[Mixed Precision\nBF16/FP16]
-    C --> C3[Gradient Checkpointing\nMemory vs Compute]
-    C --> C4[Smaller Batch sizes\nwith Accumulation]
+    C --> C1["Spot Instances\n70-90% savings"]
+    C --> C2["Mixed Precision\nBF16/FP16"]
+    C --> C3["Gradient Checkpointing\nMemory vs Compute"]
+    C --> C4["Smaller Batch sizes\nwith Accumulation"]
 
-    D --> D1[Quantization\nINT8/INT4]
-    D --> D2[Distillation\nSmaller Models]
-    D --> D3[Cascade Serving\nCheap then Expensive]
-    D --> D4[Result Caching\nRedis TTL]
-    D --> D5[Dynamic Batching\nGroup Requests]
+    D --> D1["Quantization\nINT8/INT4"]
+    D --> D2["Distillation\nSmaller Models"]
+    D --> D3["Cascade Serving\nCheap then Expensive"]
+    D --> D4["Result Caching\nRedis TTL"]
+    D --> D5["Dynamic Batching\nGroup Requests"]
 
-    E --> E1[Tiered Storage\nHot/Warm/Cold]
-    E --> E2[Compression\nParquet + Snappy]
-    E --> E3[Data Retention\nPolicies]
+    E --> E1["Tiered Storage\nHot/Warm/Cold"]
+    E --> E2["Compression\nParquet + Snappy"]
+    E --> E3["Data Retention\nPolicies"]
 
-    F --> F1[Sampling\nNot All Data]
-    F --> F2[Incremental\nProcessing]
+    F --> F1["Sampling\nNot All Data"]
+    F --> F2["Incremental\nProcessing"]
 ```
 
 ---
 
-## Why ML Cost Optimization Matters
+### Why ML Cost Optimization Matters
 
 **The problem**: ML systems have unique cost drivers that compound quickly. A model that runs 50K inferences per second at 100ms each requires 5,000 concurrent inference workers. At $0.002 per GPU-second, that's $864,000/day just for inference. Training a large model costs $1-10M in compute. Unoptimized ML systems routinely waste 40-70% of their compute budget.
 
@@ -44,7 +48,8 @@ flowchart TD
 
 ---
 
-## Training Cost Optimization
+## 2. First-Principles Mechanics
+
 
 ### Spot Instances
 
@@ -54,64 +59,9 @@ flowchart TD
 
 **The mechanics**:
 
-```python
-import torch
-import os
 
-class FaultTolerantTrainer:
-    def __init__(self, checkpoint_dir: str, checkpoint_interval_steps: int = 500):
-        self.checkpoint_dir = checkpoint_dir
-        self.interval = checkpoint_interval_steps
-        os.makedirs(checkpoint_dir, exist_ok=True)
+The runnable pattern is in section 4.
 
-    def save_checkpoint(self, model, optimizer, scheduler, step: int, metrics: dict):
-        checkpoint = {
-            'step': step,
-            'model_state_dict': model.state_dict(),
-            'optimizer_state_dict': optimizer.state_dict(),
-            'scheduler_state_dict': scheduler.state_dict() if scheduler else None,
-            'metrics': metrics,
-        }
-        path = os.path.join(self.checkpoint_dir, f'checkpoint_step_{step}.pt')
-        torch.save(checkpoint, path)
-
-        # Keep only last 3 checkpoints (save storage)
-        checkpoints = sorted(
-            [f for f in os.listdir(self.checkpoint_dir) if f.endswith('.pt')]
-        )
-        for old_ckpt in checkpoints[:-3]:
-            os.remove(os.path.join(self.checkpoint_dir, old_ckpt))
-
-    def load_latest_checkpoint(self, model, optimizer, scheduler=None) -> int:
-        checkpoints = sorted(
-            [f for f in os.listdir(self.checkpoint_dir) if f.endswith('.pt')]
-        )
-        if not checkpoints:
-            return 0  # no checkpoint: start from scratch
-
-        latest = os.path.join(self.checkpoint_dir, checkpoints[-1])
-        checkpoint = torch.load(latest, map_location='cpu')
-
-        model.load_state_dict(checkpoint['model_state_dict'])
-        optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
-        if scheduler and checkpoint['scheduler_state_dict']:
-            scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
-
-        print(f"Resumed from step {checkpoint['step']}")
-        return checkpoint['step']
-
-    def train(self, model, optimizer, dataloader, scheduler=None):
-        start_step = self.load_latest_checkpoint(model, optimizer, scheduler)
-
-        for step, batch in enumerate(dataloader):
-            if step < start_step:
-                continue
-
-            loss = train_step(model, optimizer, batch)
-
-            if step % self.interval == 0:
-                self.save_checkpoint(model, optimizer, scheduler, step, {'loss': loss})
-```
 
 **AWS Spot with automatic retry**:
 
@@ -184,7 +134,6 @@ with autocast(dtype=torch.bfloat16):
 
 ---
 
-## Inference Cost Optimization
 
 ### Quantization
 
@@ -376,7 +325,6 @@ class InferenceCacheLayer:
 
 ---
 
-## Storage Cost Optimization
 
 ### Tiered Storage
 
@@ -442,7 +390,7 @@ df.to_parquet(
 
 ---
 
-## Cost Monitoring and Attribution
+### Cost Monitoring and Attribution
 
 **The mechanics**:
 
@@ -490,7 +438,83 @@ cheapest_viable = min(viable, key=lambda r: r['cost'])
 
 **What breaks**: optimizing cost without quality guardrails. Quantizing a model to INT4 reduces cost by 8x but increases errors by 5% — if that 5% represents $2M in fraud missed or 5% more user churn, the cost optimization was counterproductive. Always measure cost per quality unit (cost per AUC point, cost per BLEU point), not absolute cost.
 
-## Flashcards
+## 3. Worked Numerical / Trace Example
+
+An FP16 7B model stores about $7\times 10^9 \times 2$ bytes $\approx 14$ GB of weights. INT8 halves that to about $7$ GB. A 100-step decode with batch 1 is dominated by reading those weights once per token, so halving the bytes roughly halves the memory-bandwidth time if the kernel stays bandwidth-bound.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import torch
+import os
+
+class FaultTolerantTrainer:
+    def __init__(self, checkpoint_dir: str, checkpoint_interval_steps: int = 500):
+        self.checkpoint_dir = checkpoint_dir
+        self.interval = checkpoint_interval_steps
+        os.makedirs(checkpoint_dir, exist_ok=True)
+
+    def save_checkpoint(self, model, optimizer, scheduler, step: int, metrics: dict):
+        checkpoint = {
+            'step': step,
+            'model_state_dict': model.state_dict(),
+            'optimizer_state_dict': optimizer.state_dict(),
+            'scheduler_state_dict': scheduler.state_dict() if scheduler else None,
+            'metrics': metrics,
+        }
+        path = os.path.join(self.checkpoint_dir, f'checkpoint_step_{step}.pt')
+        torch.save(checkpoint, path)
+
+        # Keep only last 3 checkpoints (save storage)
+        checkpoints = sorted(
+            [f for f in os.listdir(self.checkpoint_dir) if f.endswith('.pt')]
+        )
+        for old_ckpt in checkpoints[:-3]:
+            os.remove(os.path.join(self.checkpoint_dir, old_ckpt))
+
+    def load_latest_checkpoint(self, model, optimizer, scheduler=None) -> int:
+        checkpoints = sorted(
+            [f for f in os.listdir(self.checkpoint_dir) if f.endswith('.pt')]
+        )
+        if not checkpoints:
+            return 0  # no checkpoint: start from scratch
+
+        latest = os.path.join(self.checkpoint_dir, checkpoints[-1])
+        checkpoint = torch.load(latest, map_location='cpu')
+
+        model.load_state_dict(checkpoint['model_state_dict'])
+        optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+        if scheduler and checkpoint['scheduler_state_dict']:
+            scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
+
+        print(f"Resumed from step {checkpoint['step']}")
+        return checkpoint['step']
+
+    def train(self, model, optimizer, dataloader, scheduler=None):
+        start_step = self.load_latest_checkpoint(model, optimizer, scheduler)
+
+        for step, batch in enumerate(dataloader):
+            if step < start_step:
+                continue
+
+            loss = train_step(model, optimizer, batch)
+
+            if step % self.interval == 0:
+                self.save_checkpoint(model, optimizer, scheduler, step, {'loss': loss})
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### Flashcards
 
 **Why are spot/preemptible instances viable for training but not for serving production traffic?** #flashcard
 Training can checkpoint and resume, tolerating interruption for a 60-90% discount; serving must stay available to users, so interruption risk directly costs uptime — spot is reserved for fault-tolerant batch/training workloads.
@@ -506,3 +530,12 @@ Fraud scores must reflect the latest signal for a real-time decision; a cached s
 
 **Why compare models on "cost per quality unit" rather than absolute cost when choosing a serving model size?** #flashcard
 The cheapest model is worthless if it falls below the quality threshold the product needs; picking on cost-per-AUC-point (or cost-per-BLEU-point) finds the cheapest model that still clears the bar, rather than the cheapest model period.
+
+## 7. Takeaways & Connections
+
+- Cost Optimization in ML Systems is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `12-systems-and-scale/05-cost-optimization.md`.

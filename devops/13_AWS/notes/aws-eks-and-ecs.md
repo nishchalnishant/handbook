@@ -1,4 +1,7 @@
 ---
+module: "AWS Cloud & DevOps"
+topic: "EKS, ECS & Container Orchestration"
+status: "unread"
 description: AWS EKS architecture, ECS vs EKS decision framework, Fargate, node groups, and container orchestration patterns.
 ---
 

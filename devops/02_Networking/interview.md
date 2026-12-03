@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Networking"
+subtopic: "Interview"
+status: unread
+---
 # Networking — Interview Prep
 
 # Networking Interview Questions — Easy

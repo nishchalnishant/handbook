@@ -4,12 +4,16 @@ topic: Hyperparameter Optimization
 subtopic: ""
 status: unread
 tags: [classicalml, ml, hyperparameter-optimization]
+difficulty: "intermediate"
 ---
+
 # Hyperparameter Optimization
 
+## 1. The Problem & Intuition
+
 ---
 
-## The Problem HPO Solves
+### The Problem HPO Solves
 
 **The problem**: You have a model with a learning rate, a tree depth, a regularization strength, and a dropout rate. None of these can be learned from the training data — they control how the model learns, not what it learns. Setting them poorly produces a model that either underfits (too constrained) or overfits (too free). The question is: how do you find good values without manually trying every combination, which would take weeks?
 
@@ -17,7 +21,9 @@ tags: [classicalml, ml, hyperparameter-optimization]
 
 ---
 
-## Grid Search
+## 2. First-Principles Mechanics
+
+### Grid Search
 
 **The problem**: You want to exhaustively evaluate every combination of a small, well-defined set of hyperparameter choices.
 
@@ -25,19 +31,9 @@ tags: [classicalml, ml, hyperparameter-optimization]
 
 **The mechanics**: Define a grid of discrete values for each hyperparameter. Evaluate the cross-validated score for every combination. Return the configuration with the best score.
 
-```python
-from sklearn.model_selection import GridSearchCV
-import xgboost as xgb
 
-param_grid = {
-    'n_estimators':  [100, 300, 500],
-    'max_depth':     [3, 5, 7],
-    'learning_rate': [0.01, 0.1, 0.3],
-}
-gs = GridSearchCV(xgb.XGBClassifier(), param_grid, cv=5, scoring='roc_auc', n_jobs=-1)
-gs.fit(X_train, y_train)
-print(gs.best_params_, gs.best_score_)
-```
+The runnable pattern is in section 4.
+
 
 Cost: $\prod_i |\text{grid}_i|$ evaluations. With 3 hyperparameters each having 3 values: 27 evaluations. With 5 hyperparameters each having 5 values: 3125 evaluations. Scales exponentially.
 
@@ -45,7 +41,7 @@ Cost: $\prod_i |\text{grid}_i|$ evaluations. With 3 hyperparameters each having 
 
 ---
 
-## Random Search
+### Random Search
 
 **The problem**: Not all hyperparameters matter equally. If learning rate dominates and tree depth is irrelevant, grid search gives you only 3 distinct learning rate values regardless of how many depth values you tried. You want more exploration of the important dimensions.
 
@@ -76,7 +72,7 @@ Use log-uniform distributions for learning rates and regularization strengths �
 
 ---
 
-## Bayesian Optimization
+### Bayesian Optimization
 
 **The problem**: You have a limited budget of expensive evaluations (training a deep model takes hours). Random search wastes budget on configurations that nearby evaluations have already shown are poor. You want to use information from past evaluations to guide future ones.
 
@@ -115,7 +111,7 @@ print(study.best_params)
 
 ---
 
-## Hyperband and ASHA
+### Hyperband and ASHA
 
 **The problem**: Training a deep neural network to full convergence to evaluate one hyperparameter configuration takes hours. With a budget of 100 configurations, that's hundreds of hours. But most bad configurations are already obviously bad after a few epochs — you're wasting compute on them.
 
@@ -148,7 +144,7 @@ analysis = tune.run(train_fn, config=search_space, scheduler=scheduler, num_samp
 
 ---
 
-## BOHB — Bayesian Optimization with Hyperband
+### BOHB — Bayesian Optimization with Hyperband
 
 **The problem**: Hyperband's configuration selection is random — it explores many configurations cheaply but doesn't use past results to guide which configurations to try next. Bayesian optimization guides selection but doesn't use multi-fidelity early stopping.
 
@@ -158,7 +154,7 @@ analysis = tune.run(train_fn, config=search_space, scheduler=scheduler, num_samp
 
 ---
 
-## Population-Based Training (PBT)
+### Population-Based Training (PBT)
 
 **The problem**: You fixed the hyperparameters before training started. But the optimal learning rate at epoch 1 may differ from the optimal learning rate at epoch 100. HPO methods that treat hyperparameters as fixed miss schedules and dynamic adaptations that improve training.
 
@@ -175,13 +171,13 @@ analysis = tune.run(train_fn, config=search_space, scheduler=scheduler, num_samp
 
 ---
 
-## Cross-Validation for HPO
+### Cross-Validation for HPO
 
 For unbiased performance estimation after HP tuning, see [Nested Cross-Validation](../04-evaluation/03-cross-validation.md#nested-cross-validation) in the cross-validation module.
 
 ---
 
-## Practical Guidelines
+### Practical Guidelines
 
 **Search scale for learning rate and regularization**: These vary over orders of magnitude. Always search in log space — a log-uniform distribution gives equal probability mass per decade.
 ```python
@@ -213,3 +209,67 @@ Focus the remaining budget on the top 2–3 most important hyperparameters. Fixi
 | PBT | Population size × training cost | Hyperparameter schedules, RL-style training |
 
 For active-recall drilling on these terms, see [classical-ml-flashcards.md](_flashcards.md).
+
+## 3. Worked Numerical / Trace Example
+
+Two classifiers with uncorrelated errors of $0.1$ each, combined by majority vote of three independent copies, err only when at least two are wrong: $3(0.1)^2(0.9) + (0.1)^3 = 0.028$. The ensemble error is under a third of the single-model error. Correlation between the copies eats that gain.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+from sklearn.model_selection import GridSearchCV
+import xgboost as xgb
+
+param_grid = {
+    'n_estimators':  [100, 300, 500],
+    'max_depth':     [3, 5, 7],
+    'learning_rate': [0.01, 0.1, 0.3],
+}
+gs = GridSearchCV(xgb.XGBClassifier(), param_grid, cv=5, scoring='roc_auc', n_jobs=-1)
+gs.fit(X_train, y_train)
+print(gs.best_params_, gs.best_score_)
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### [Easy] What problem does Hyperparameter Optimization exist to solve?
+
+State the failure of the naive approach in one sentence, then the invariant this method restores.
+
+**Cross-questions to expect:** What would you measure to show the failure is gone?
+
+**Trap:** Defining the method by its library name and skipping the failure it removes.
+
+### [Medium] Where does this break on data you would actually ship?
+
+Name one assumption (independence, stationarity, overlap, calibration, or capacity) and the production symptom when it fails.
+
+**Cross-questions to expect:** How would you detect that failure within a day of deploy?
+
+**Trap:** Listing algorithms with no decision rule for when you would refuse this one.
+
+### [Hard] What would you change first if the metric and the user outcome disagree?
+
+Separate ranking quality, probability quality, and the product decision. Change the decision or the data before you change the model class.
+
+**Cross-questions to expect:** Which plot or table would you bring to that argument?
+
+**Trap:** Proposing a larger model when the label or the split is the defect.
+
+## 7. Takeaways & Connections
+
+- Hyperparameter Optimization is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `03-classical-ml/08-hyperparameter-optimization.md`.

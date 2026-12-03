@@ -1,212 +1,137 @@
+---
+module: "DevOps"
+topic: "GitLab CI/CD"
+subtopic: "Module overview"
+prerequisites: ["../07_GitHub_Actions/README.md"]
+difficulty: "intermediate"
+tags: [gitlab, ci-cd, pipelines, runners, merge-requests, security, dast, auto-devops]
+status: "unread"
+---
+
 # GitLab CI/CD
 
-```
-GitLab CI/CD
-├── Core Platform
-│   ├── Single platform: code, CI/CD, registry, deployments in one system
-│   ├── .gitlab-ci.yml: pipeline defined as code at repo root
-│   ├── GitLab Server: coordinator — stores jobs, artifacts, variables, state
-│   └── Runners: decoupled executors — poll server for jobs via long-polling
-│
-├── Pipeline Structure
-│   ├── stages: ordered execution phases (build → test → security → deploy)
-│   ├── jobs: units of work assigned to a stage; parallel within same stage
-│   ├── workflow: controls which events create a pipeline at all
-│   ├── default: global defaults applied to all jobs
-│   └── DAG (needs:): bypasses stage order — job starts when deps are ready
-│
-├── Job Keywords
-│   ├── rules: conditional execution (if, changes, when) — top-down match
-│   ├── only/except: legacy; cannot mix with rules
-│   ├── artifacts: files passed between jobs in same pipeline (stored on server)
-│   ├── cache: deps persisted across pipeline runs (stored on runner or S3)
-│   ├── services: sidecar containers (postgres, redis)
-│   ├── needs: DAG dependency list — skip stage ordering
-│   ├── when: always | on_success | on_failure | manual | never
-│   ├── retry: max retries + trigger conditions
-│   ├── timeout: per-job override
-│   └── interruptible: allow newer pipeline to cancel this one
-│
-├── Runners
-│   ├── Types: shared (GitLab-managed) | group | project-specific
-│   ├── Executors
-│   │   ├── docker: fresh container per job — most common
-│   │   ├── kubernetes: pod per job — ephemeral, cloud-native
-│   │   ├── shell: runs on host — fast but no isolation
-│   │   └── custom: user-defined provisioning
-│   ├── config.toml: concurrent, image, privileged, cache settings
-│   ├── Tags: route jobs to specific runners
-│   └── Autoscaling: K8s executor (node autoscaler) or EC2 autoscale
-│
-├── Variables & Secrets
-│   ├── Predefined: CI_COMMIT_SHA, CI_PIPELINE_SOURCE, CI_REGISTRY_IMAGE, …
-│   ├── Scopes: instance → group → project → environment-scoped
-│   ├── Protected: only on protected branches/tags
-│   ├── Masked: redacted from logs (≥8 chars, no whitespace)
-│   ├── File-type: content written to temp file; var = path
-│   └── Precedence: trigger > job-level > pipeline-level > project > group > instance
-│
-├── Templates & Reuse
-│   ├── include: local | project | template | remote
-│   ├── extends: inherit job config within same file
-│   ├── CI Components (GitLab 16.x): versioned, typed-input, catalogued
-│   └── Parent-child pipelines: trigger:include: + strategy:depend
-│
-├── Environments & Deployments
-│   ├── environment: tracks deployments, DORA metrics, deploy history
-│   ├── Protected environments: require approvers for production
-│   ├── when:manual: human gate before deploy proceeds
-│   ├── on_stop: cleanup job when environment is stopped
-│   └── Review Apps: ephemeral env per MR, auto_stop_in
-│
-├── Security Scanning (Auto DevOps)
-│   ├── SAST: source code static analysis (Semgrep, Bandit, …)
-│   ├── Secret Detection: Gitleaks on every diff
-│   ├── Dependency Scanning: SCA — known CVEs in libraries
-│   ├── Container Scanning: Trivy/Grype against built image
-│   └── DAST: runtime scan against deployed staging URL
-│
-├── Multi-Project & Monorepo
-│   ├── trigger:project: kick off pipeline in another repo
-│   ├── rules:changes: run job only when specific paths change
-│   ├── Dynamic child pipelines: generate YAML at runtime via artifact
-│   └── strategy:depend: parent waits for child pipeline result
-│
-├── Container Registry (Built-in)
-│   ├── CI_REGISTRY_IMAGE: auto-set to full image path
-│   ├── CI_JOB_TOKEN: no-rotation auth for same-project registry
-│   └── Dependency Proxy: pull-through cache for Docker Hub (rate limit fix)
-│
-└── Enterprise Patterns
-    ├── Compliance Pipelines: enforce mandatory stages across all projects
-    ├── DORA metrics: deployment frequency, lead time, CFR, MTTR
-    ├── Merge Trains: ordered MR queue — prevents green-then-broken merges
-    └── GitLab CI Components Catalog: discoverable, versioned shared components
+GitLab CI/CD treats the entire software delivery lifecycle — source control, container registry, environment dashboards, security scanners, and DAG-driven pipelines (`.gitlab-ci.yml`) — inside one unified platform. Its core architectural levers are **DAG scheduling (`needs:`)** to bypass slow stage barriers, **`workflow: rules:`** to kill duplicate branch/MR pipelines cleanly, and **ephemeral Kubernetes/Docker executors** scaled by runner tags.
+
+```mermaid
+flowchart TD
+    A["git push / Merge Request"] -->|"workflow: rules"| B["GitLab Coordinator"]
+    B --> C["build-app (needs: [])"]
+    B --> D["lint-iac (needs: [])"]
+    B --> E["unit-test (needs: [])"]
+    C -->|"needs: build-app"| F["container-scan & deploy-staging"]
+    E --> F
+    F -->|"when: manual (protected env)"| G["deploy-production"]
 ```
 
-## First Principles
+## 1. The Problem & Intuition
 
-- Code, CI, registry, and deployment tracking in one platform removes tool sprawl — no Jenkins + external registry + separate secret manager wiring.
-- Pipelines defined as `.gitlab-ci.yml` give code-first pipeline management: pipeline changes go through review like any other code change.
-- Runners are decoupled executors — they poll for jobs over long-polling. This means you scale runners independently of GitLab and can place them anywhere (on-prem, cloud, K8s).
-- Stage ordering is sequential by default; `needs:` breaks this into a DAG so unrelated work runs in parallel — directly cuts pipeline duration.
-- `rules:` evaluates top-down, first match wins. `only/except` cannot express the same logic without combining multiple jobs — `rules:` replaces it entirely.
-- `artifacts` are correctness guarantees (files passed between jobs in one pipeline); `cache` is a speed optimization (dependencies reused across runs). Never confuse them.
-- Environment-scoped variables mean the same pipeline YAML can target staging vs. production secrets without branching logic.
-- Parent-child pipelines with `strategy: depend` let monorepos trigger per-service pipelines conditionally — only what changed gets built.
+Naive `.gitlab-ci.yml` pipelines waste 50–70% of engineer wait time for two structural reasons: stage-level synchronization forces a fast Python microservice to stall behind a 12-minute C++ monorepo build before starting its tests, and mixed `only:/except:` triggers launch *two* identical pipelines simultaneously (`branch` pipeline plus `merge_request` pipeline) on every commit push! Switching to explicit `workflow: rules:` plus fine-grained `needs:` DAG links recovers both speed and predictability.
 
-Comprehensive reference for GitLab CI/CD pipelines, runner management, security scanning,
-and enterprise-scale pipeline governance.
+## 2. First-Principles Mechanics
 
-***
+- **Stages vs. `needs:` DAG Pipelines:** Traditional `stages: [build, test, deploy]` impose strict global barriers (every job in stage $N$ finishes before stage $N+1$ begins). Declaring `needs: [compile_api]` lets independent downstream jobs start the instant their true upstream dependency succeeds (including `needs: []` to start immediately in parallel with earlier stages).
+- **`workflow: rules:` vs. Legacy `only:/except:`:** Legacy `only:` causes duplicate branch+MR pipeline storms and subtle regex bugs. Modern `rules:` evaluates conditions strictly top-to-bottom per job, while top-level `workflow: rules:` controls whether GitLab even spawns a pipeline (`if: $CI_PIPELINE_SOURCE == "merge_request_event"` vs commit on default branch).
+- **Runners & Executor Trade-Offs:** The GitLab coordinator schedules jobs onto registered runners matched by `tags:`. Always prefer **`kubernetes`** or **`docker` (ephemeral)** executors over shared stateful `shell` executors that leak build artifacts and credentials across repos. Container builds inside Docker/K8s avoid unsafe privileged `--privileged` `dind` sockets by pairing **Kaniko** or rootless **BuildKit**.
+- **First-Class Protected Environments & Parent-Child Pipelines:** Setting `environment: { name: production }` exposes built-in deployment history, rollbacks, and protected-branch approval locks directly in GitLab, while `trigger: include:` generates dynamic child pipelines cleanly for monorepos based on changed paths.
 
-## What Is in This Module
+| Feature | Legacy Approach | Modern Production Pattern | Payoff |
+|---|---|---|---|
+| **Scheduling** | Strict sequential `stages` barrier | **`needs:` DAG** (`needs: [svc-a-build]`) | Cuts monorepo CI wall time by 30–60% |
+| **Trigger Logic** | `only:` / `except:` per job | Top-level **`workflow: rules:`** + job `rules:` | Zero duplicate branch/MR pipelines |
+| **Container Builds** | Privileged `docker:dind` everywhere | **Kaniko** / rootless BuildKit on K8s Runner | Removes privileged root escape risk on cluster nodes |
+| **Monorepo Scale** | One giant 1,500-line `.gitlab-ci.yml` | **Dynamic Parent-Child pipelines** (`changes:`) | Builds/deploys strictly modified services |
 
-| File | Purpose |
-|:---|:---|
-| `cheatsheet.md` | `.gitlab-ci.yml` syntax reference, CLI commands, API |
-| `interview.md` | Consolidated Interview Questions: Easy, Medium, and Hard levels |
-| `scenarios.md` | Real-world troubleshooting scenarios |
-| `notes/gitlab-pipeline-architecture.md` | Deep dive into GitLab CI architecture |
+## 3. Worked Numerical / Trace Example
 
-***
+Calculate **critical-path CI wall-time reduction** comparing Stage barriers vs `needs:` DAG on a 2-service repo (`api` + `frontend`):
+- Stage 1 (`build`): `build-api` (`4 min`), `build-fe` (`11 min`).
+- Stage 2 (`test`): `test-api` (`3 min`), `test-fe` (`2 min`).
+- Stage 3 (`deploy-staging`): `deploy-api` (`2 min`, depends on `test-api`), `deploy-fe` (`2 min`, depends on `test-fe`).
 
-## Core Concepts Map
+1. **Strict stage barriers:** `max(4, 11) + max(3, 2) + max(2, 2) = 11 + 3 + 2 = 16 min` minimum before `api` reaches staging (blocked 7 extra minutes waiting on `build-fe`!).
+2. **With `needs:` DAG edges:** `api` critical path runs `build-api (4) -> test-api (3) -> deploy-api (2) = 9 min` concurrently alongside `build-fe (11) -> test-fe (2) -> deploy-fe (2) = 15 min` — `api` reaches staging **44% faster (`9 min` vs `16 min`)** with zero added runner cost!
 
-```
-GitLab Repository
-    │
-    ├── .gitlab-ci.yml ──────────────────────► Pipeline
-    │                                              │
-    ├── include: templates ──────────────────►    ├── Stage 1 (build)
-    │                                              │       ├── job-a (runner A)
-    └── CI/CD Variables ──────────────────────►    │       └── job-b (runner B)
-                                                   │
-                                                   ├── Stage 2 (test)
-                                                   │       └── unit-test
-                                                   │
-                                                   └── Stage 3 (deploy)
-                                                           └── deploy-staging (environment)
-```
+## 4. Minimal Configuration Pattern
 
-***
-
-## Interview Focus Areas
-
-| Difficulty | Key Topics |
-|:---|:---|
-| **Easy** | `.gitlab-ci.yml` structure, runners, stages vs jobs, artifacts vs cache, environments |
-| **Medium** | DAG with `needs:`, rules vs only/except, includes, multi-project pipelines, secrets |
-| **Hard** | Runner autoscaling (K8s/EC2), compliance governance (500+ teams), Jenkins migration, monorepo selective CI, CI Components |
-
-***
-
-## Key Differentiators from GitHub Actions
-
-| Feature | GitLab CI | GitHub Actions |
-|:---|:---|:---|
-| **Built-in Container Registry** | Yes — free, included | GitHub Packages (free with limits) |
-| **Built-in security scanning** | SAST, DAST, SCA, secret detection built-in | 3rd-party actions required |
-| **Self-hosted control** | Full control with GitLab self-managed | GitHub Enterprise |
-| **DAG pipelines** | `needs:` keyword | No native DAG — stage-based only |
-| **Merge request integration** | Deep (security findings in MR widget) | Check runs only |
-| **Compliance frameworks** | GitLab Compliance Pipelines | Required Workflows (Enterprise only) |
-
-***
-
-## Quick Reference — Most Useful Keywords
+Clean `.gitlab-ci.yml` using `workflow: rules:` deduplication, `needs:` DAG shortcuts, `rules:`, `interruptible`, and JUnit artifacts:
 
 ```yaml
-# Conditional execution (modern, preferred)
-rules:
-  - if: $CI_COMMIT_BRANCH == "main"
-  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-  - changes: [src/**/*]
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
 
-# Skip stage ordering — run as soon as dependencies are ready
-needs: [build-frontend]
+default:
+  interruptible: true   # Auto-cancel outdated MR pipelines when a new commit pushes
 
-# Control retry behavior
-retry:
-  max: 2
-  when: [runner_system_failure, stuck_or_timeout_failure]
+stages: [build, test, deploy]
 
-# Manual deployment gate
-when: manual
-environment: production
+build-api:
+  stage: build
+  image: gcr.io/kaniko-project/executor:debug
+  script:
+    - /kaniko/executor --context "$CI_PROJECT_DIR" --destination "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
 
-# Import shared templates (DRY pipelines)
-include:
-  - project: 'platform/ci-templates'
-    ref: 'v1.0'
-    file: '/templates/docker-build.yml'
-  - template: 'Security/SAST.gitlab-ci.yml'
+unit-tests:
+  stage: test
+  image: python:3.12-slim
+  needs: []             # Starts immediately without waiting for image build
+  script:
+    - pip install -r requirements-dev.txt && pytest --junitxml=report.xml
+  artifacts:
+    reports:
+      junit: report.xml
+
+deploy-staging:
+  stage: deploy
+  needs: [build-api, unit-tests]
+  environment:
+    name: staging
+    url: https://staging.example.com
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - kubectl set image deployment/api api="$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA" -n staging
+
+deploy-production:
+  stage: deploy
+  needs: [deploy-staging]
+  environment:
+    name: production
+    url: https://app.example.com
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+  script:
+    - kubectl set image deployment/api api="$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA" -n production
 ```
 
-***
+## 5. Failure Modes, Edge Cases & Reality
 
-## System Design Perspective
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Two pipelines spawned per commit** | Every push fires duplicate branch + MR runner pools | Mixed `merge_requests` + branch triggers without `workflow:` dedup | Define mutually exclusive top-level `workflow: rules:` |
+| **`needs:` breaks artifact handoff** | Downstream job lacks expected build binary or dist folder | Job sets `needs: [other]` defaulting without upstream `artifacts: paths:` | Declare `artifacts: paths:` on producer and confirm `needs: [{job: build, artifacts: true}]` |
+| **MR fails solely for one developer** | Works for peers, fails env lookup for external/junior author | **Protected CI/CD variables** only inject on protected branches/tags (`main`) | Verify branch protection scope & `CI_RUNNER_TAGS`; don't assume prod secrets exist on un-protected feature MRs |
+| **Runner disk fills via leftover layers** | Runner node alerts `No space left on device` (`ENOSPC`) | Self-managed Docker runner retains unpruned layers/volumes | Schedule `docker system prune` / Kaniko cache TTL or auto-scale ephemeral K8s runners |
 
-**Runner autoscaling architecture**
+*What breaks first in practice:* **Protected CI variables returning empty string on feature/MR branches** — causing deploy/registry logins to fail silently until engineers recognize protected secrets are scoped intentionally away from untrusted branches.
 
-For spiky CI workloads: the Kubernetes executor is the modern approach — a runner manager pod schedules one pod per CI job, and cluster node autoscaling (Karpenter or Cluster Autoscaler) handles capacity. For EC2-based runners, a small always-on manager instance orchestrates spot fleet expansion via `[runners.autoscale]` in `config.toml`. Key tuning knobs: `concurrent` (max parallel jobs per runner), `IdleCount` (0 = no idle capacity, lowest cost but cold-start latency), `IdleScaleFactor` (keep N% of recent peak warm).
+## 6. Interview Angles
 
-**Pipeline caching architecture**
+- **[Easy]** Why should modern `.gitlab-ci.yml` pipelines replace legacy `only:`/`except:` blocks with `workflow: rules:`?
+  - *Answer:* `only:`/`except:` lack ordered condition evaluation, cannot mix file-change globs cleanly with variables, and frequently cause duplicate MR + branch pipelines on push. `workflow: rules:` evaluates sequentially top-to-bottom (`if`, `changes`, `exists`, `when`) at the pipeline creation gate, guaranteeing predictable single-pipeline dispatch.
+- **[Medium]** Explain `needs:` DAG scheduling and its effect on artifacts and failure blast radius.
+  - *Answer:* `needs:` links jobs directly across stage boundaries so ready pipelines start immediately once explicit upstream jobs succeed, shrinking critical-path build duration in multi-service repos. Note two caveats: `needs:` only downloads artifacts from listed dependencies (ignoring prior stage artifacts automatically), and complex tangled DAG graphs become harder to audit than clean stage boundaries unless organized cleanly into child pipelines.
+- **[Hard]** Your platform runs self-managed Kubernetes GitLab Runners. A team asks for Docker socket access (`docker:dind` privileged) across shared multi-tenant cluster runners. Why push back, and what architecture do you offer instead?
+  - *Answer:* Mounting `/var/run/docker.sock` or running privileged `docker:dind` containers gives any malicious or accidental build script root container-escape capability on the underlying Kubernetes worker node — compromising neighbor tenants' jobs and node IAM/secrets. Instead, offer rootless **Kaniko** or rootless **BuildKit** with remote registry layer caching (`--cache=true`), isolated inside dedicated non-privileged build namespaces with strict `NetworkPolicy` and ephemeral pod limits.
+- **Cross-questions to expect:** How do dynamic Parent-Child pipelines solve 50-service monorepo scaling cleanly? How does GitLab OIDC (`id_tokens:`) eliminate static AWS credentials just like GitHub Actions?
+- **Trap:** Forgetting that **Protected Variables** in GitLab are empty (`""`) on unprotected feature branches/MRs — leading teams to mistake security isolation for runner flakiness.
 
-Cache is a distributed systems problem: runner-local cache breaks when jobs land on different runners; distributed cache (S3 backend via `[runners.cache]` in config.toml) solves this at the cost of network round-trips. Key-based invalidation (`key.files: [package-lock.json]`) ensures cache busts only on dependency changes. `policy: pull` on test jobs (read-only) reduces write contention; only build jobs use `pull-push`.
+## 7. Takeaways & Connections
 
-**Multi-project pipeline topology**
-
-Three patterns compose to handle any org structure: (1) trigger-by-project kicks a pipeline in a separate repo; (2) parent-child with `trigger:include:local` runs sibling pipelines within the same repo; (3) dynamic child pipelines generate YAML at runtime (a script reads changed paths, emits a YAML artifact, `trigger:include:artifact` executes it). `strategy: depend` makes all three synchronous from the parent's perspective — parent status reflects child outcome.
-
-**Compliance pipeline enforcement**
-
-At 500+ teams, push-based template adoption fails. GitLab Compliance Pipelines (configured at the group level) inject mandatory stages into every project's pipeline unconditionally — teams cannot opt out or override compliance jobs. Combined with protected environments (required approvers list, prevent pushes from unprotected branches), this creates a two-layer gate: policy enforced at the pipeline level, approval enforced at the deployment level.
-
-**Security scanning pipeline design**
-
-Layer scans by speed and blocking severity: SAST and Secret Detection run first (fast, no infra required, block on new critical findings); Dependency Scanning runs in parallel (SCA, blocks on CVSS ≥ 9.0); Container Scanning runs after image build (Trivy, blocks on OS package CVEs); DAST runs last against a live staging environment (slowest, no block by default — findings go to MR widget for review). GitLab Security Policies (MR approval policies) require security team sign-off when new critical findings appear — this is enforced even if the CI job itself passes.
-
-**Merge Train mechanics**
-
-A Merge Train queues MRs in order and tests each one combined with all queued MRs ahead of it. If MR-A and MR-B are both queued, the train tests [main+A] then [main+A+B] simultaneously. If [main+A] fails, MR-A is dropped and MR-B is retested against main alone. This eliminates the "passes in isolation, breaks main" problem but increases pipeline consumption proportionally to queue depth. Suitable for high-volume teams on a shared main branch.
+- Enforce top-level **`workflow: rules:`** + `interruptible: true` to stop duplicate runner waste cleanly.
+- Use **`needs:` DAGs**, **`changes:` / dynamic child pipelines**, and rootless **Kaniko / BuildKit** on ephemeral Kubernetes runners rather than privileged `dind` hosts.
+- **Deepen:** [Pipeline architecture & runners](notes/gitlab-pipeline-architecture.md) · [Interview Q&A](interview.md)
+- **Next module:** [09 — ArgoCD and GitOps](../09_ArgoCD_and_GitOps/README.md)

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "03 Rate Limiter — THE SCRIPT, run end to end"
+subtopic: "lld/03_rate_limiter"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # 03 Rate Limiter — THE SCRIPT, run end to end
 
 Procedure: `notes/THE_SCRIPT.md`. Decision tree: `notes/TEXT_TO_CODE.md`.

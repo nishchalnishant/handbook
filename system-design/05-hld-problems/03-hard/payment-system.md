@@ -1,3 +1,12 @@
+---
+module: "System Design / HLD Problems"
+topic: "Hard"
+tags: ["05-hld-problems", "system-design", "hard", "payment", "idempotency", "double-charge", "reconciliation", "pci"]
+status: "unread"
+---
+
+# Design a Payment System
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** Idempotency key + double-entry ledger are the two non-negotiable foundations — timeout does not mean failure, so always query status before retrying a payment.
 
----
-module: 05-hld-problems
-topic: Hard
-status: unread
-tags: [05-hld-problems, system-design, hard, payment, idempotency, double-charge, reconciliation, pci]
----
-# Design a Payment System
 
 > **Difficulty**: Hard | **Asked at**: Stripe, PayPal, Square, Uber, Amazon
 

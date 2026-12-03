@@ -1,111 +1,132 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** All 5 methodology steps run back-to-back on one prompt — "Design a read-it-later bookmarking service" (Pocket/Instapaper-like) — a problem not solved elsewhere in `05-hld-problems/`, so the reasoning can be followed without recalling a memorized answer.
->
-> **Key ideas:**
-> - This doc collects the same worked example threaded through Steps 1-5 into one continuous read — it's not new content, it's proof the process composes into a full design.
-> - Every artifact shown (requirements list, capacity numbers, API/schema, architecture diagram, deep dive) is the literal deliverable each step doc says to produce.
-> - Cover the final diagram and try to redo Steps 2-5 yourself from just the Step 1 requirements list before reading further — that's the actual practice rep.
->
-> **Key takeaway:** Nothing in this design was pattern-matched from memory. Every decision traces back to one line in the Step 1 requirements list — that traceability is what makes the process work on a prompt you've genuinely never seen.
-
 ---
-module: 05-hld-problems
-topic: Methodology
-status: unread
-tags: [05-hld-problems, methodology, worked-example, architecture]
----
-# Step 6 — Worked Example, End to End
-
-**Prompt:** "Design a Pocket/Instapaper-like service — users save article URLs to read later, with offline access."
-
-Try Steps 2-5 yourself from the requirements list below before reading further.
-
+module: "System Design / HLD Problems"
+topic: "Step 6: Worked Example End to End"
+subtopic: "Steps 1-5 run in sequence on the read-it-later prompt with consistent numbers"
+prerequisites: ["05-identifying-the-bottleneck.md"]
+difficulty: "intermediate"
+tags: ["hld", "methodology", "worked-example", "read-it-later"]
+status: "unread"
 ---
 
-## Step 1 — Requirements & Scope
+# Step 6: Worked Example, End to End
 
-1. User saves a URL; system fetches and stores a cleaned, readable copy of the content.
-2. User lists their saved articles (paginated, most-recent-first).
-3. User marks an article as read/unread; state syncs across the user's devices within a few seconds (eventual consistency acceptable).
-4. User can view article content offline-first (from the stored copy, not a live fetch of the original site).
-5. Scale: 10M users, ~50M saves/day, ~200 KB average stored size per article.
-6. Out of scope: sharing, comments, full-text search across articles (v1).
-7. Multi-region: not specified — assume single-region for v1, note the extension in the deep dive.
+```mermaid
+sequenceDiagram
+    participant C as "Client"
+    participant A as "API tier"
+    participant D as "Metadata DB"
+    participant Q as "Queue"
+    participant W as "Worker"
+    participant O as "Object Storage"
+    C->>A: "POST /articles {url}"
+    A->>D: "insert (status=processing)"
+    A->>Q: "enqueue job"
+    A-->>C: "202 {articleId}"
+    W->>Q: "pull job"
+    W->>O: "store cleaned copy"
+    W->>D: "status=ready"
+    C->>A: "GET /articles/{id}/content"
+    A-->>C: "cleaned content (via CDN)"
+```
 
-Full reasoning: [01-requirements-and-scope.md](01-requirements-and-scope.md).
+## 1. The Problem & Intuition
 
----
+Five separate lessons can each feel obvious and still fail together, because the skill is the chain: each step consuming the previous step's output. Candidates who have only seen finished designs reproduce a memorized shape; this lesson shows the chain on a prompt solved nowhere else in this repo, so you can see that nothing came from recall. Try Steps 2-5 yourself from the requirements below before reading on; that is where the learning is.
 
-## Step 2 — Capacity Estimation
+**Prompt:** "Design a Pocket/Instapaper-like service: users save article URLs to read later, with offline access."
 
-- **Write QPS:** 50M saves/day ÷ 100,000 sec/day ≈ 500 writes/sec average, ~1,500 peak.
-- **Read QPS:** ~3x write volume (browsing + read-state updates) ≈ 1,500 avg, ~4,500 peak.
-- **Storage:** 50M saves/day × 200 KB ≈ 10 TB/day of article content — large enough that object storage, not a relational blob column, is required.
-- **Bandwidth:** ~100 MB/sec sustained ingest, ~300 MB/sec sustained read.
-- **Tier reading:** Load-balanced horizontally-scaled app tier + object storage + cache/CDN for reads — not yet at a scale requiring sharding of the metadata DB or a queue for the metadata write path itself (though the fetch-and-clean step is a different story — see Step 4).
+## 2. First-Principles Mechanics
 
-Full reasoning: [02-capacity-estimation.md](02-capacity-estimation.md).
+The whole method is a dependency chain, each arrow naming what is passed forward:
 
----
+| Step | Consumes | Produces | Full lesson |
+|---|---|---|---|
+| 1 Requirements | The prompt | Numbered list with scale, non-goals, consistency | [01](01-requirements-and-scope.md) |
+| 2 Capacity | Scale numbers | QPS, storage, bandwidth, cache size, tier | [02](02-capacity-estimation.md) |
+| 3 API and data | Requirements, volumes | Endpoints, entities, storage choice | [03](03-api-and-data-model.md) |
+| 4 Architecture | Symptoms from 1-3 | Justified diagram | [04](04-deriving-the-architecture.md) |
+| 5 Bottleneck | Numbers and diagram | One deep dive | [05](05-identifying-the-bottleneck.md) |
 
-## Step 3 — API & Data Model
+The test of correctness is traceability: every box, field, and deep-dive sentence cites a line from Step 1 or a figure from Step 2.
 
-| Requirement | Endpoint |
+## 3. Worked Numerical / Trace Example
+
+**Step 1: requirements.** (1) Save URL, fetch and store cleaned copy. (2) List, paginated, newest first. (3) Mark read/unread, synced across devices in seconds (eventual). (4) View content offline from the stored copy. (5) 10M users, about 50M saves/day, about 200 KB per article. (6) Out of scope: sharing, comments, full-text search. (7) Single-region v1.
+
+**Step 2: capacity.**
+- Write QPS 50M / 100,000 = 500 avg, 1,500 peak; read QPS 1,500 avg, 4,500 peak (3x writes).
+- Content 50M x 200 KB = 10 TB/day (3.65 PB/year); metadata 50M x 500 B = 25 GB/day (9.1 TB/year).
+- Bandwidth 100 MB/s ingest average (300 MB/s peak); read upper bound 300 MB/s average.
+- Cache: 2 days of metadata, about 50 GB.
+- Tier: LB + scaled app tier + cache + CDN + object storage; metadata partitioned by storage volume, not QPS.
+
+**Step 3: API and data.**
+
+| Req | Endpoint |
 |---|---|
-| 1 | `POST /articles {url}` → `202 {articleId, status: "processing"}` |
-| 2 | `GET /articles?cursor=&limit=20` → `[{id, title, url, savedAt, readState}]` |
+| 1 | `POST /articles {url}` returns `202 {articleId, status: "processing"}` |
+| 2 | `GET /articles?cursor=&limit=20` |
 | 3 | `PATCH /articles/{id} {readState}` |
-| 4 | `GET /articles/{id}/content` → cleaned HTML/text |
+| 4 | `GET /articles/{id}/content` |
 
-Data model: `User {id, email}`, `Article {id, userId, url, title, savedAt, readState, contentRef}`, `ArticleContent` in object storage keyed by `contentRef`. `POST` returning `202` is the first signal that fetch-and-clean is async work, not inline request handling.
+Entities: `User`, `Article {id, userId, url, title, savedAt, readState, status, contentRef}`, `ArticleContent` in object storage. The `202` is the first signal that fetch-and-clean is async.
 
-Full reasoning: [03-api-and-data-model.md](03-api-and-data-model.md).
-
----
-
-## Step 4 — Deriving the Architecture
+**Step 4: architecture.**
 
 | Symptom | Component |
 |---|---|
-| ~4,500 QPS peak | Load balancer + horizontally scaled app tier |
-| Reads >> writes, content immutable once cleaned | Cache in front of metadata DB; CDN for serving cleaned content |
-| 10 TB/day of content | Object storage for `ArticleContent` |
-| Fetch-and-clean is slow/unreliable, shouldn't block the API response | Message queue + worker pool |
-| Read-state sync tolerates eventual consistency | No synchronous cross-replica consistency machinery needed |
-| Metadata volume doesn't yet demand it | No DB sharding yet — explicit decision, not an oversight |
+| 4,500 peak QPS | Load balancer + scaled app tier |
+| Reads exceed writes; content immutable | Metadata cache; CDN for content |
+| 10 TB/day | Object storage |
+| Slow, unreliable fetch | Queue + worker pool |
+| Seconds of lag tolerated | Async replication only |
+| 9.1 TB/year metadata | Partition by `userId` (explicit decision) |
 
+**Step 5: deep dive.** The fetch-and-clean worker pool. At 500 jobs/s and 2 s per fetch, about 1,000 are in flight; hung origins at a 10 s timeout could pin up to 15,000 at peak. Mechanism: per-fetch timeout, backoff capped at 3 attempts, dead-letter queue, per-domain concurrency cap. Tradeoff: bursts to one domain queue, raising latency for that domain, acceptable because Step 1 needs only eventual availability. Detail in [05](05-identifying-the-bottleneck.md).
+
+## 4. Minimal Code / Config / Execution Pattern
+
+A one-screen checklist you can reproduce on a whiteboard for any prompt:
+
+```text
+1. Requirements : 4 categories -> numbered list (5-8 functional, non-goals, consistency)
+2. Capacity     : QPS avg/peak -> storage/yr -> bandwidth -> cache -> tier
+3. API + data   : requirement -> endpoint -> entity -> storage (access pattern first)
+4. Architecture : symptom -> component, request path left to right, async last
+5. Deep dive    : pick by numbers -> mechanism, failure, tradeoff, rejected alternative
 ```
-Client → CDN (cached article content)
-       → Load Balancer → App/API tier
-              │                 │
-              ▼                 ▼
-       [Cache] ⇄ [Primary DB + read replicas]   (Article/User metadata)
-              │
-              ▼
-       [Message Queue] → [Worker Pool] → [Object Storage] (cleaned content)
-                                       → [DB] (status update: processing → ready)
-```
 
-Full reasoning: [04-deriving-the-architecture.md](04-deriving-the-architecture.md).
+## 5. Failure Modes, Tradeoffs & Reality
 
----
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Skipping a step | Diagram with no numbers behind it | Time pressure | Cut scope earlier, never skip Step 2 |
+| Broken chain | Component unrelated to any requirement | Recall of a similar problem | Cite a Step 1/2 line for every box |
+| Inconsistent numbers | Step 4 contradicts Step 2 | Re-guessing instead of reusing | Carry one numbers table forward |
+| Uniform depth | No clear bottleneck | No Step 5 selection | Choose one target from the numbers |
 
-## Step 5 — Identifying the Bottleneck, Go Deep
+What breaks first in practice is consistency across steps: a number changes between Step 2 and Step 4, and the justification quietly stops holding. Keep one visible numbers table.
 
-**Target chosen:** the fetch-and-clean worker pool — the least obviously-safe component, since it calls arbitrary, sometimes-slow or hostile external URLs.
+## 6. Interview Angles
 
-> "The risk isn't throughput, it's that a hung origin server can tie up a worker indefinitely. I'd put a hard per-fetch timeout (~10s), retry with backoff up to 3 attempts, then dead-letter. I'd also cap concurrent fetches per origin domain — otherwise a viral link saved by thousands of users at once turns into a self-inflicted DoS against that site and risks our fetcher's IP getting banned, which is worse than a slow job. The tradeoff: per-domain caps mean bursty saves for one popular site queue up rather than parallelize, which is acceptable because Step 1 only requires eventual offline availability, not real-time save confirmation — I'd revisit this if 'instant save confirmation' became a hard requirement."
+**[Easy] Why does this process transfer to an unseen prompt?**
+Model answer: nothing in it depends on having seen the problem; each step consumes the previous output through a fixed checklist.
+**Cross-questions to expect:** Which step do you shorten if time is tight? (Requirements and API detail, never the deep dive.)
+**Trap:** Answering "I have seen this before".
 
-This is the [🎯 Staff signal](../../07-interview-templates/01-frameworks/05-staff-signal-convention.md) shape: mechanism (timeout + backoff + DLQ + per-domain cap), failure mode (hung worker, self-DoS), quantified tradeoff (queuing delay for one domain), and an explicit tie back to a Step 1 requirement.
+**[Medium] Where did the worker pool and the metadata partitioning come from?**
+Model answer: the pool from the `202` plus a slow, unreliable fetch; the partitioning from 9.1 TB/year of metadata in Step 2, not from QPS.
+**Cross-questions to expect:** What would remove the queue? What would remove partitioning?
+**Trap:** Citing "scale" without a number.
 
-Full reasoning: [05-identifying-the-bottleneck.md](05-identifying-the-bottleneck.md).
+**[Hard] The interviewer adds "and full-text search across saved articles." What changes?**
+Model answer: it was a stated non-goal, so first acknowledge it expands scope. Then re-derive: a search index fed from the worker (index on clean), partitioned by `userId`; storage of an inverted index roughly proportional to cleaned text; and eventual indexing lag is acceptable per consistency.
+**Cross-questions to expect:** How do you keep the index consistent with deletes? Per-user or global index?
+**Trap:** Bolting Elasticsearch on without recomputing storage.
 
----
+## 7. Takeaways & Connections
 
-## What made this work
-
-Every box, every field, every deep-dive sentence traces to something written down in Step 1 or Step 2 — none of it required having seen a "bookmarking service" HLD solution before. That's the whole point: the process is what transfers to an unfamiliar prompt, not the memorized shape of this particular answer.
-
-**Next:** [07-interview-playbook.md](07-interview-playbook.md) — running this under a 45-60 minute clock.
+- The chain, not any single step, is the skill; every output is the next input.
+- Traceability to Step 1 and Step 2 is the quality bar.
+- Previous: [05-identifying-the-bottleneck.md](05-identifying-the-bottleneck.md). Next: [07-interview-playbook.md](07-interview-playbook.md).
+- LLD counterpart: [LLD worked example](../../06-lld/00-methodology/06-worked-example-end-to-end.md).

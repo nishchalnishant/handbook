@@ -1,3 +1,13 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Design Patterns"
+subtopic: "Structural"
+tags: ["06-lld", "system-design", "design-patterns"]
+status: "unread"
+---
+
+# Bridge Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,14 +22,6 @@
 >
 > **Key takeaway:** Bridge is the ultimate application of "prefer composition over inheritance." Whenever you see an inheritance tree growing multiplicatively on two different dimensions, use a Bridge to split them.
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Structural
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
-# Bridge Pattern
 
 > 🔵 **Java idiom:** The abstraction holds a reference to an implementor `interface` (composition), and both hierarchies vary independently — `abstract class Shape { protected Renderer renderer; }` with `Renderer` implemented by `VectorRenderer`/`RasterRenderer`. **JDK equivalent:** JDBC — your code targets the `java.sql` interfaces (abstraction) while each vendor ships a `Driver` (implementor); AWT's peer architecture. **Interview gotcha:** the giveaway is a **Cartesian-product explosion** (`Shape × Renderer` → don't create `VectorCircle`, `RasterCircle`, `VectorSquare`…). Bridge = "prefer composition over inheritance" applied to two independent dimensions of change. Structurally similar to Strategy but Bridge is about *structure* (both sides are hierarchies) vs Strategy's swappable *behavior*.
 

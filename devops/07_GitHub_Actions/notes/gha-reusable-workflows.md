@@ -1,4 +1,7 @@
 ---
+module: "GitHub Actions"
+topic: "Reusable Workflows & Matrix Strategy"
+status: "unread"
 description: GitHub Actions reusable workflows, composite actions, and matrix strategy patterns for enterprise CI/CD.
 ---
 

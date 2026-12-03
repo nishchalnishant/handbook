@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Linux and Scripting"
+subtopic: "Shell Scripting"
+status: unread
+---
 # Shell Scripting for DevOps
 
 ```

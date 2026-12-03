@@ -1,3 +1,12 @@
+---
+module: "amazon-sde2-revision"
+topic: "DFS — All Variations"
+subtopic: "dfs"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "amazon-sde2-revision"]
+status: "unread"
+---
 # DFS — All Variations
 
 ---

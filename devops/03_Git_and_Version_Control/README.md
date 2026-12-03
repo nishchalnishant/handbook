@@ -1,131 +1,97 @@
-# Git & Version Control
+---
+module: "DevOps"
+topic: "Git and Version Control"
+subtopic: "Module overview"
+prerequisites: ["../02_Networking/README.md"]
+difficulty: "beginner"
+tags: [git, branching, merge, rebase, monorepo, github, gitflow, trunk-based]
+status: "unread"
+---
 
-```
-Git & Version Control
-├── Core Model
-│   ├── Content-addressable filesystem (SHA-1 keyed object store)
-│   ├── DAG (Directed Acyclic Graph) — commits point to parents
-│   └── Three areas: working directory → staging (index) → repository (.git)
-├── Four Object Types
-│   ├── Blob — raw file content
-│   ├── Tree — directory snapshot (maps names → blobs/trees)
-│   ├── Commit — tree + parent SHA + author + message
-│   └── Tag — annotated pointer to a commit
-├── Branching & Merging
-│   ├── Branch = 40-byte file containing a commit SHA (cheap!)
-│   ├── Merge — joins two histories (preserves full graph)
-│   ├── Rebase — re-applies commits on new base (linear, rewrites SHAs)
-│   └── Fast-forward — pointer moves, no new commit created
-├── Git at Scale
-│   ├── Monorepo vs Polyrepo — trade-offs of co-location vs autonomy
-│   ├── Trunk-Based Development — merge to main daily + feature flags
-│   ├── GitFlow — develop/release/hotfix branches for versioned releases
-│   └── Partial clone, sparse checkout — scale for large repos
-├── Power User Commands
-│   ├── git bisect — binary search for regression
-│   ├── git reflog — safety net for all HEAD movements
-│   ├── git stash — temporary work save
-│   └── git worktree — multiple working dirs from one repo
-├── Troubleshooting
-│   ├── Detached HEAD recovery
-│   ├── Force-push disaster recovery
-│   └── Large file removal (filter-repo / BFG)
-└── Best Practices
-    ├── Conventional Commits format
-    ├── Signed commits (GPG / SSH) for supply chain
-    └── Hooks (pre-commit, commit-msg, pre-push)
+# Git and Version Control
+
+Git is not a folder-sync tool; it is an immutable content-addressable object graph (`blobs`, `trees`, `commits`) with mutable pointers (`branches`, `HEAD`) draped over it. Once you see branches as 41-byte SHA pointers, `merge` vs `rebase`, `--force-with-lease`, `reflog`, and `bisect` stop feeling magical and become completely predictable.
+
+```mermaid
+flowchart LR
+    A["commit A (main)"] --> B["commit B (main)"]
+    B --> C["commit C (feature)"]
+    B --> D["merge commit M (two parents)"]
+    C --> D
+    B --> E["commit C' (new SHA on rebase)"]
+    E --> F["linear tip (feature)"]
 ```
 
-## First Principles
+## 1. The Problem & Intuition
 
-- **Why track changes at all?** Software evolves — you need to know what changed, when, and why. Without history, bugs are impossible to bisect and rollbacks require guesswork.
-- **Why content-addressing?** Hash the content, not the filename. If two files are identical, they produce the same SHA — zero duplication. If anything changes, the hash changes — tamper-evident by construction.
-- **Why a DAG, not a linear list?** Multiple people work in parallel on branches. A DAG naturally models concurrent histories that later merge back together. Linear lists cannot represent divergence.
-- **Why three areas (working/staging/repo)?** Granular control. You want to commit only part of your edits, or review a "draft" before making it permanent. The staging area is the draft.
-- **Why branches are cheap?** A branch is a 41-byte file. Creating a branch costs O(1). In older VCS (SVN), branching copied the entire directory — O(n). Git's model enables feature-branch workflows at no cost.
-- **Why rebase is dangerous on shared branches?** Rebase rewrites commit SHAs. If a teammate already has commit D and you rebase it to D', their branch diverges from yours. The fix is force-push, which risks data loss for them.
+Unstructured Git habits impose a massive silent tax on delivery pipelines: long-lived branches trigger painful multi-day merge conflicts, `--force` pushes overwrite teammates' commits on shared PRs, and tangled merge commits break automated `git bisect` during outage investigations. Worse, engineers treat leaked secrets removed via a later `git rm` commit as "deleted," leaving credentials intact inside reachable commit history forever.
 
-Git is not just a tool for saving code; it is a **Directed Acyclic Graph (DAG)** that serves as the "ledger" of all engineering decisions. In DevOps, Git is the trigger for every CI/CD pipeline.
+## 2. First-Principles Mechanics
 
-#### 1. The Core Philosophy
-Git is a **content-addressable filesystem**. Every file and every change is stored as an object identified by its SHA-1 hash. If you change a single comma, the hash changes, ensuring perfect data integrity.
+- **Four immutable objects (`.git/objects/`):** Every file revision hashes to a **blob**; every directory snapshot hashes a list of mode/name/SHA entries into a **tree**; every snapshot plus parent SHA(s), author, timestamp, and message forms a **commit**; annotated **tags** attach immutable metadata to a commit. Identical files anywhere across branches share one single deduplicated blob object.
+- **Mutable refs (`.git/refs/`):** A branch is literally a file holding one 40-char SHA (`41` bytes with newline). Checking out or branching is $O(1)$ pointer assignment.
+- **`merge` vs. `rebase`:** `git merge` joins two DAG paths with a two-parent merge commit (preserving chronological ancestry). `git rebase` computes diffs from common ancestor `B`, detaches them, and replays brand-new commits (`C'`) atop target `B` (`new SHAs`, strictly linear history — **never rebase shared public branches others build on**).
+- **Trunk-based development vs. GitFlow:** High-velocity DevOps teams ship daily off short-lived branches (`< 48h`) gated behind feature flags and CI checks rather than maintaining parallel `develop`/`release` branches that drift out of parity.
 
-#### 2. The Three States
-Understanding Git requires mastering the movement of data between these three areas:
-*   **Working Directory:** Where you edit your files physically.
-*   **Staging Area (Index):** A "draft" area where you prepare the next snapshot.
-*   **Repository (.git):** Where Git stores the compressed snapshots (commits) permanently.
+| Operation | Mutates Existing SHAs? | Recoverable via `git reflog`? | Safe on Shared Branch? |
+|---|---|---|---|
+| **`git merge`** | No (creates 1 merge commit) | Yes | Yes |
+| **`git revert <sha>`** | No (creates inverse commit) | Yes | **Yes (standard prod undo)** |
+| **`git rebase`** | Yes (recreates commits with new SHAs) | Yes (until 90d GC) | **No** (personal branches only) |
+| **`git push --force-with-lease`** | Overwrites remote ref *only if* remote matches last fetched SHA | N/A (guards teammates) | Safe on solo feature PRs |
 
-#### 3. Branching & Merging
-Branches in Git are incredibly "cheap"—they are just 40-character files containing a pointer to a commit.
-*   **Merge:** Combines two histories. It's safe but can create messy "railroad tracks" in your history.
-*   **Rebase:** Rewrites history to make it linear. It looks cleaner but can be dangerous if used on shared branches.
+## 3. Worked Numerical / Trace Example
 
-#### 4. Git Internals (The Objects)
-Every `.git` folder contains four types of objects:
-1.  **Blobs:** The raw data of your files.
-2.  **Trees:** The "folders" that link filenames to Blobs.
-3.  **Commits:** The snapshots that point to a Tree and a Parent commit.
-4.  **Tags:** Pointers to specific commits (usually for releases).
+Trace **recovering a botched rebase + finding a regression commit** in a 4,096-commit repository:
+1. **Binary-search regression (`git bisect`):** Production latency jumped sometime after tag `v2.1.0` (`4,096` commits behind `HEAD`). Linear scanning checks would take up to `4,096` CI test builds. With `git bisect start HEAD v2.1.0`, Git jumps across tree depth $\log_2(4096) = \mathbf{12}$ midpoint builds — pinpointing the exact offending commit in `~12` automated runs instead of days.
+2. **Recovering an overwritten branch:** Suppose `git reset --hard HEAD~3` discarded unpushed commits on `feat/auth`. Because old commits remain unreferenced inside `.git/objects/` for Git's default GC grace period (`30–90 days`), running `git reflog` prints `a91f3c2 HEAD@{1}: commit: wip JWT check` — allowing instant `git reset --hard a91f3c2` recovery with zero work lost.
 
-***
+## 4. Minimal Configuration Pattern
 
-#### 🔹 1. Improved Notes: Git at Scale
-*   **Monorepo vs. Polyrepo:** Large orgs like Google and Meta use one giant repo (Monorepo) to ensure atomic changes across services, while others prefer many small repos (Polyrepo) for team autonomy.
-*   **Trunk-Based Development:** The "Gold Standard" for DevOps. Engineers merge small, frequent changes to `main` daily, using Feature Flags to hide incomplete work. This eliminates "Merge Hell."
+Clean daily workflow and safe recovery / history hygiene commands:
 
-#### 🔹 2. Interview View (Q&A)
-*   **Q:** What is a "Detached HEAD"?
-*   **A:** It means you have checked out a specific commit rather than a branch. Any changes you make will be lost unless you create a new branch from that point.
-*   **Q:** Explain `git squash`.
-*   **A:** It takes multiple commits and collapses them into one. We use this before merging a feature branch to keep the main history clean and readable.
-
-***
-
-#### 🔹 3. Architecture & Design: The Git Workflow
-1.  **Feature Branching:** Create a branch for every task.
-2.  **Pull Request (PR):** Peer review and automated tests (CI) run here.
-3.  **Merge to Main:** Once approved, the code moves to the source of truth.
-
-***
-
-#### 🔹 4. Commands & Configs (Power User)
 ```bash
-# See a beautiful, graphical version of your history
-git log --graph --oneline --all
+# Daily trunk-aligned branch workflow
+git checkout main && git pull --ff-only
+git checkout -b feat/oidc-auth
+git add -p && git commit -m "feat(auth): add OIDC workload token exchange"
 
-# Fix the last commit (if you forgot to add a file)
-git add .
-git commit --amend --no-edit
+# Sync cleanly before PR merge without clobbering unexpected remote pushes
+git fetch origin
+git rebase origin/main
+git push --force-with-lease origin feat/oidc-auth
 
-# Search the entire history for a specific string
-git log -S "API_KEY"
+# Safe production rollback vs local reflog recovery vs binary bug search
+git revert <bad-commit-sha>
+git reflog --date=relative
+git bisect start HEAD v2.1.0
 ```
 
-***
+## 5. Failure Modes, Edge Cases & Reality
 
-#### 🔹 5. Troubleshooting & Debugging
-*   **Scenario:** You accidentally committed a 500MB database file.
-*   **Fix:** Use `git filter-repo` or `bfg-repo-cleaner` to scrub the file from the entire history. Simply deleting it in a new commit won't work because it's still in the `.git` objects.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Teammate commits wiped on push** | PR review comments & commits vanish unexpectedly | `git push --force` blindly overwrote remote tip | Switch muscle memory strictly to `--force-with-lease`; restrict force-push on protected branches |
+| **Credential leaked in old commit** | `gitleaks` flags deleted secret file from 2 months ago | Follow-up `git rm` only changed latest tree; secret blob stays in Git DAG | **Rotate secret immediately**, then scrub history with `git filter-repo` & force push |
+| **`merge` vs `rebase` conflict explosion** | Same conflict re-prompted across 12 commits during rebase | Rebase replays each commit sequentially atop diverged base | Run `git rerere` (reuse recorded resolution) or squash local WIP before rebasing |
+| **Repo clones crawl (5+ GB `.git`)** | CI runners waste minutes cloning repo every build | Large binary artifacts / ML weights committed directly | Track large blobs via DVC / OCI artifact registry; `--depth 1` shallow clones in CI |
 
-***
+*What breaks first in practice:* Hardcoded API keys removed only in a subsequent commit (`"removed secret"`) — leaving the secret readable in Git history until rotated at the provider.
 
-#### 🔹 6. Production Best Practices
-*   **Conventional Commits:** Use a standard format like `feat:`, `fix:`, `docs:` to allow for automated changelog generation.
-*   **Protected Branches:** Never allow direct pushes to `main`. Require PRs and status checks.
-*   **Signed Commits:** Use GPG keys to sign your commits, ensuring that no one can impersonate you in the repository.
+## 6. Interview Angles
 
-***
+- **[Easy]** Explain the difference between `git revert` and `git reset`, and which belongs in a production hotfix on `main`.
+  - *Answer:* `git reset` moves a branch pointer backward, erasing commits from public ancestry (rewriting history). `git revert <sha>` creates a *new inverse commit* on top of `main` canceling the bad changes while preserving shared history auditability — always use `git revert` on shared/protected branches.
+- **[Medium]** Walk through the exact objects written inside `.git/objects/` when you run `git commit` on two files where one shares identical bytes with another file.
+  - *Answer:* Because Git hashes content with SHA-1/SHA-256, both identical files point to **one shared blob object**. Git creates a `tree` object recording directory filenames + modes pointing to blobs, then writes a `commit` object linking that root tree hash, parent commit SHA, author/committer metadata, and message — and finally advances the active branch ref file (`HEAD -> refs/heads/<branch>`).
+- **[Hard]** Design a Git and CI enforcement model for a 60-engineer organization deploying 25 times/day from a shared monorepo.
+  - *Answer:* Enforce **trunk-based development** on `main` (`< 2-day` feature branches behind feature flags), **branch protection** (minimum 1–2 approvals + `CODEOWNERS` on critical infra paths + required status checks + linear history via squash/rebase-merge), **merge queues** so passing PRs don't conflict logically after rebasing at high merge rates, path-filtered CI (`paths:` or Turborepo/Bazel), and **pre-commit + CI secret scanning** (`gitleaks`) with tag-based semantic releases.
+- **Cross-questions to expect:** Why does `--force-with-lease` still have an edge case if background `git fetch` runs automatically (`IDE` auto-fetch)? How does `sparse-checkout` speed up massive monorepos?
+- **Trap:** Assuming deleting a file in a new commit purges an exposed AWS/DB secret from Git — the blob persists across every reachable commit until rewritten (`git filter-repo`) *and* rotated upstream.
 
-#### 🔹 Cheat Sheet / Quick Revision
-| **Command** | **Purpose** | **DevOps Context** |
-| :--- | :--- | :--- |
-| `git clone` | Copy a repository | The start of every Jenkins/GitHub Actions job. |
-| `git stash` | Save uncommitted work | Useful when you need to switch branches mid-task. |
-| `git reset --hard` | Wipe local changes | Resets the environment to a known clean state. |
-| `git cherry-pick` | Apply a specific commit | Porting a single hotfix from `main` to a `release` branch. |
-| `git rev-parse` | Get commit SHA | Used in CI/CD scripts to tag Docker images. |
+## 7. Takeaways & Connections
 
-***
-
-This is Section 3: Git & Version Control. For a senior role, Git is the "Source of Truth" for Infrastructure as Code and GitOps. You must understand how to manage complex merge conflicts and keep the history bisectable.
+- Treat Git as an immutable content-addressed DAG with movable branch pointers: **never rewrite history on shared branches**, always use **`git revert` on `main`** and **`--force-with-lease`** on solo feature branches.
+- Rotate any committed credential immediately before rewriting history.
+- **Deepen:** [Git internals](notes/git-internals.md) · [Advanced workflows & monorepos](notes/advanced-git-workflows-and-monorepos.md) · [Interview Q&A](interview.md)
+- **Next module:** [04 — Docker and Containers](../04_Docker/README.md)

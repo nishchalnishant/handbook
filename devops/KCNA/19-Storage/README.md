@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Storage"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 19 — Storage
 
 ## 1. Learning Objectives

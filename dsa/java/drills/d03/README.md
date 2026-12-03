@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Drill 03 — Collections (your Python lists and dicts, translated)"
+subtopic: "drills/d03"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Drill 03 — Collections (your Python lists and dicts, translated)
 
 This is where Python muscle memory hurts most. `List<String>` means

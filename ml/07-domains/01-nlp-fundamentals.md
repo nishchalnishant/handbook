@@ -4,14 +4,20 @@ topic: Methods
 subtopic: Nlp Fundamentals
 status: unread
 tags: [deeplearning, ml, methods-nlp-fundamentals]
+difficulty: "intermediate"
 ---
+
 # NLP Fundamentals
+
+## 1. The Problem & Intuition
 
 Core natural language processing: tokenization, word representations, classical sequence models, and the building blocks that underlie modern LLMs.
 
 ---
 
-## Text Pipeline
+## 2. First-Principles Mechanics
+
+### Text Pipeline
 
 ```
 Raw Text → Tokenization → Numericalization → Embedding → Model → Output
@@ -19,7 +25,6 @@ Raw Text → Tokenization → Numericalization → Embedding → Model → Outpu
 
 ---
 
-## Tokenization
 
 ### The problem
 
@@ -57,17 +62,9 @@ Current standard. Splits words into meaningful subword units. Balances vocabular
 3. Merge the most frequent pair into a new token
 4. Repeat until vocabulary reaches target size
 
-```python
-from tokenizers import Tokenizer, models, trainers, pre_tokenizers
 
-tokenizer = Tokenizer(models.BPE())
-tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+The runnable pattern is in section 4.
 
-trainer = trainers.BpeTrainer(vocab_size=32000, min_frequency=2)
-tokenizer.train(files=["corpus.txt"], trainer=trainer)
-tokens = tokenizer.encode("unhappiness").tokens
-# → ['un', 'happ', 'iness'] (if rare word) or ['unhappiness'] (if common)
-```
 
 Used by: GPT-2, GPT-4, RoBERTa, LLaMA.
 
@@ -126,7 +123,6 @@ GPT-4 uses ~100K; LLaMA uses 32K; BERT uses 30K (WordPiece).
 
 ---
 
-## Bag-of-Words and TF-IDF
 
 ### The problem
 
@@ -158,7 +154,6 @@ TF-IDF + logistic regression is a legitimate production baseline — fast, cheap
 
 ---
 
-## Word Embeddings
 
 ### The problem
 
@@ -242,7 +237,6 @@ vec_oov = model.wv['unhappiness']  # works even if not in vocabulary
 
 ---
 
-## Contextual Embeddings
 
 ### The problem
 
@@ -296,7 +290,6 @@ sentence_embedding = outputs.pooler_output     # (1, 768) — CLS token
 
 ---
 
-## RNNs, LSTMs, and the Road to Attention
 
 ### The problem
 
@@ -322,7 +315,6 @@ Even with gating, LSTMs are fundamentally sequential: computing $h_t$ requires $
 
 ---
 
-## Sequence-to-Sequence Models
 
 ### Encoder-Decoder Architecture
 
@@ -390,7 +382,6 @@ def beam_search(model, start_token, beam_width=4, max_len=50):
 
 ---
 
-## Stemming vs Lemmatization
 
 ### The problem
 
@@ -404,7 +395,6 @@ def beam_search(model, start_token, beam_width=4, max_len=50):
 
 ---
 
-## Dependency Parsing
 
 ### The problem
 
@@ -418,7 +408,6 @@ Represent a sentence as a tree of typed grammatical relations (subject, object, 
 
 ---
 
-## Named Entity Recognition (NER)
 
 ### The problem
 
@@ -466,7 +455,6 @@ labels = [model.config.id2label[p.item()] for p in predictions[0]]
 
 ---
 
-## Text Classification
 
 ### The problem
 
@@ -522,7 +510,6 @@ trainer.train()
 
 ---
 
-## Perplexity
 
 ### The problem
 
@@ -540,7 +527,6 @@ A perplexity of $k$ means the model is, on average, as uncertain at each step as
 
 ---
 
-## Machine Translation Metrics
 
 ### The problem
 
@@ -598,7 +584,6 @@ P, R, F1 = score(hypotheses, references, lang='en', model_type='roberta-large')
 
 ---
 
-## Dialogue Systems
 
 ### The problem
 
@@ -647,7 +632,7 @@ Goal: complete a specific task (book a restaurant, check flight status). Compone
 
 ---
 
-## Key Points
+### Key Points
 
 - TF-IDF downweights globally common terms and upweights document-discriminative ones; paired with logistic regression it's a fast, interpretable baseline worth trying before a transformer.
 - BPE merges most frequent byte pairs iteratively; WordPiece merges by likelihood. Both create subword vocabularies. SentencePiece works on raw text with no whitespace assumption.
@@ -661,3 +646,65 @@ Goal: complete a specific task (book a restaurant, check flight status). Compone
 - Perplexity = exp(average negative log-likelihood); only comparable across models with the same tokenizer, and not a reliable proxy for downstream quality.
 - BLEU measures precision of n-gram overlap; ROUGE measures recall; BERTScore uses contextual embedding similarity — semantic not surface-level.
 - NER: BIO tagging converts span extraction to token classification. BERT + token classification head is the standard approach.
+
+## 3. Worked Numerical / Trace Example
+
+Document "the cat sat" with vocabulary {the, cat, sat, dog} is the count vector $(1,1,1,0)$. IDF for "the" across 100 docs where it appears in all 100 is $\log(100/100) = 0$, so TF-IDF wipes it out. "cat" in 10 docs has IDF $\log(10) \approx 2.3$, so the TF-IDF coordinate is $1 \times 2.3$.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+from tokenizers import Tokenizer, models, trainers, pre_tokenizers
+
+tokenizer = Tokenizer(models.BPE())
+tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+
+trainer = trainers.BpeTrainer(vocab_size=32000, min_frequency=2)
+tokenizer.train(files=["corpus.txt"], trainer=trainer)
+tokens = tokenizer.encode("unhappiness").tokens
+# → ['un', 'happ', 'iness'] (if rare word) or ['unhappiness'] (if common)
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### [Easy] What problem does NLP Fundamentals exist to solve?
+
+State the failure of the naive approach in one sentence, then the invariant this method restores.
+
+**Cross-questions to expect:** What would you measure to show the failure is gone?
+
+**Trap:** Defining the method by its library name and skipping the failure it removes.
+
+### [Medium] Where does this break on data you would actually ship?
+
+Name one assumption (independence, stationarity, overlap, calibration, or capacity) and the production symptom when it fails.
+
+**Cross-questions to expect:** How would you detect that failure within a day of deploy?
+
+**Trap:** Listing algorithms with no decision rule for when you would refuse this one.
+
+### [Hard] What would you change first if the metric and the user outcome disagree?
+
+Separate ranking quality, probability quality, and the product decision. Change the decision or the data before you change the model class.
+
+**Cross-questions to expect:** Which plot or table would you bring to that argument?
+
+**Trap:** Proposing a larger model when the label or the split is the defect.
+
+## 7. Takeaways & Connections
+
+- NLP Fundamentals is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `07-domains/01-nlp-fundamentals.md`.

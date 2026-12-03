@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Kubernetes"
+subtopic: "Tips And Tricks"
+status: unread
+---
 # Kubernetes Tips & Tricks
 
 ```

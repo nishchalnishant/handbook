@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Scheduling"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 20 — Scheduling
 
 ## 1. Learning Objectives

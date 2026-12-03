@@ -22,7 +22,7 @@ Goal: identify gaps, not fill them. If you find a genuine hole, address it now. 
 - [ ] [Foundations](../01-math-foundations/_flashcards.md) — math, probability, optimization
 - [ ] [Classical ML](../03-classical-ml/_flashcards.md) — trees, SVMs, regularization, metrics
 - [ ] [Deep Learning](../05-deep-learning-core/_cheatsheet.md) — backprop, attention, training tricks
-- [ ] [LLMs](../10-llms/_revision.md) — architecture, RLHF/DPO, LoRA, inference
+- [ ] [LLMs](../10-llms/README.md) — architecture, RLHF/DPO, LoRA, inference
 - [ ] [Production ML](../13-production-ml/_revision.md) — MLOps, drift, deployment strategies
 
 ### Fast Recall Layer
@@ -66,7 +66,7 @@ Format: Situation → Task → Action → Result (with numbers where possible).
 - [ ] Story 2: Project that failed or pivoted — what you learned
 - [ ] Story 3: Cross-functional collaboration or stakeholder management
 
-**Reference:** [Behavioral Questions](../16-interview-prep/llm-interview-notes/14-behavioral-and-scenario-based-questions.md)
+**Reference:** [Behavioral Questions](llm-interview-notes/README.md)
 
 ---
 

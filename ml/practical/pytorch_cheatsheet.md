@@ -1,3 +1,12 @@
+---
+module: "Practical"
+topic: "pytorch cheatsheet"
+subtopic: "Reference notes"
+difficulty: "intermediate"
+tags: [ml]
+status: "unread"
+---
+
 # PyTorch Cheat Sheet
 
 ## Tensors

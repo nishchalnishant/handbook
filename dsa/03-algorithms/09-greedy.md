@@ -1,132 +1,101 @@
 ---
-module: 02-algorithms
-topic: Greedy
-tags: [algorithms, greedy]
+module: "03 — Algorithms"
+topic: "Greedy Algorithms, Intervals & Sweep Line"
+subtopic: "Greedy Choice Property, Exchange Arguments, Interval Scheduling, Sweep Line, Jump Reach, Circular Circuits, and Heap Greedy"
+prerequisites: ["01-sorting.md"]
+difficulty: "intermediate"
+tags: ["algorithms", "greedy", "intervals", "sweep-line", "heap", "exchange-argument"]
+status: "unread"
 ---
-# Greedy Algorithms — L3 Gold Standard
+# Greedy Algorithms, Intervals & Sweep Line
 
-← [Algorithms index](README.md) · [Patterns master](../05-review/01-pattern-sheet.md)
-
-## What this covers
-
-> [!abstract] In this file
-> **Covers:** When greedy is correct (exchange argument, greedy-stays-ahead), interval scheduling/merging, jump games, gas station, task scheduler, sorting-based greedy.
-> **You'll be able to:** Prove (or disprove with a counterexample) a greedy choice before coding it; solve the interval family with sort + one pass.
-> **Prereqs:** Sorting · **Pair with:** [Greedy problems](../04-practice/algorithms/09-greedy.md) · **Time:** 1.5 h
-> **Tiers:** ⚡ T1 must master · 🎯 T2 build fluency · 💤 T3 skip at L3 ([details](../00-start-here/01-roadmap.md#tier-legend))
-
-**Sections:** [Core Idea](#core-idea) · [Theory & Mental Models](#theory--mental-models) · [1. Concept Overview: The L3 Bar](#1-concept-overview-the-l3-bar) · [2. Core Patterns & Click Moments](#2-core-patterns--click-moments) · [3. L3 Deep Dives](#3-l3-deep-dives) · [4. Common Interview Problems](#4-common-interview-problems) · [Interview Questions — Logic & Trickiness](#interview-questions--logic--trickiness) · [Quick Revision Triggers](#quick-revision-triggers) · [The Coach's Dialogue: Mastering the "Greedy" Mindset](#the-coachs-dialogue-mastering-the-greedy-mindset) · [Flashcards](#flashcards)
-
----
-
-## Core Idea
-- **Root problem**: DP examines all O(2^n) subsets in naive form; when local optimal choices always lead to global optimum, we can skip enumeration entirely.
-- **Core insight**: The greedy choice property guarantees that making the locally best decision at each step is always part of some globally optimal solution — proven by the exchange argument.
-- **Invariant**: After each greedy step, the remaining subproblem is a valid smaller instance of the same problem (optimal substructure).
-- **Why it's fast**: One pass (after optional sorting) — O(n) or O(n log n) total; no recursion tree, no memoization table.
-- **Where it breaks**: Fails when local optimum ≠ global optimum (e.g., coin change with non-canonical denominations like {1,3,4} for target 6 — greedy gives 4+1+1=3 coins, DP gives 3+3=2 coins).
-
-### One-Page Map
-
-```
-[GREEDY ALGORITHMS — MINDMAP]
-├── WHY IT EXISTS
-│   ├── Problem class it solves: optimization problems where local optimality provably implies global optimality
-│   └── Intuition / real-world analogy: paying with largest denomination coins first — each local choice is irrevocable and correct
-├── WHAT IT IS (First Principles)
-│   ├── Core invariant: the greedy choice is always part of some optimal solution (greedy choice property)
-│   └── Mathematical basis: optimal substructure + greedy choice property; proven via exchange argument or "stays ahead" induction
-├── HOW IT WORKS
-│   ├── Step 1: sort or use a priority queue to surface the locally optimal candidate
-│   ├── Step 2: make the greedy choice — commit irrevocably to the best current option
-│   ├── Step 3: reduce the problem and repeat; never reconsider past choices
-│   ├── Step 4: prove correctness — exchange argument: swapping any non-greedy choice for greedy doesn't worsen the solution
-│   └── Key condition/guard: verify greedy choice property holds; if it doesn't, fall back to DP
-├── COMPLEXITY
-│   ├── Time: O(n log n) if sorting dominates | O(n log n) with heap | O(n) for pre-sorted input
-│   └── Space: O(1) to O(n) depending on auxiliary structure (heap, sorted array)
-├── WHEN TO USE (trigger patterns)
-│   ├── Trigger 1: "interval scheduling / activity selection" → sort by end time, always pick earliest finish
-│   ├── Trigger 2: "minimum spanning tree" → Kruskal (sort edges) or Prim (min-heap)
-│   ├── Trigger 3: "Huffman encoding / minimum cost merge" → min-heap, always merge two smallest
-│   ├── Trigger 4: "jump game / coverage problems" → track furthest reachable, iterate greedily
-│   ├── Trigger 5: "task scheduling with deadlines" → sort by deadline or profit, greedy assignment
-│   └── Trigger 6: "fractional knapsack" → sort by value/weight ratio, take greedily
-└── COMMON MISTAKES
-    ├── Mistake 1: applying greedy to 0/1 knapsack → wrong; greedy only works for fractional variant
-    ├── Mistake 2: skipping the correctness proof — exchange argument is required at L3 level
-    ├── Mistake 3: wrong sort key — e.g., sorting intervals by start time instead of end time for scheduling
-    └── Mistake 4: confusing "greedy works here" with "DP is needed" — always check if choices affect future subproblems
+```mermaid
+flowchart TD
+    IN["Optimization Problem"] --> Q1{"Can a local choice block a better global combo?"}
+    Q1 -->|"Yes (Counterexample Found)"| DP["Switch to DP or Backtracking"]
+    Q1 -->|"No (Exchange / Stays-Ahead Proof)"| Q2{"What is the problem shape?"}
+    Q2 -->|"Intervals: Merge / Max Overlap"| S1["Sort by Start / Sweep Line Events"]
+    Q2 -->|"Intervals: Max Kept / Min Arrows"| S2["Sort by End Time (Earliest Finish)"]
+    Q2 -->|"Reach / Circular Deficit"| S3["Single Linear Scan (Farthest / Tank Reset)"]
+    Q2 -->|"Dynamic Pool / Unlocking Items"| S4["Sort + Priority Queue (Min/Max Heap)"]
 ```
 
-Make the **locally optimal choice** at each step; prove it leads to a **global optimum**. L3 expects: proof intuition (exchange argument or "stays ahead"), knowing when greedy fails, and choosing between greedy and DP under pressure.
+## 1. The Problem & Intuition
 
----
+Exhaustive optimization over $N$ decisions explores up to $2^N$ combinations, and dynamic programming spends $O(N^2)$ time tabulating subproblem states so it never misses a delayed payoff. Whenever you can prove that taking the locally best choice right now *never* forecloses a globally optimal continuation, you can discard backtracking and DP tables altogether and decide in a single pass—usually $O(N)$ or $O(N \log N)$ after sorting.
 
-## Theory & Mental Models
+Think of greedy like driving at night with high beams: if reaching mile 10 automatically lets you reach every rest stop before mile 10, you never need to record *how* you arrived there; you only track the farthest mile your headlights can reach. The catch is that greedy looks seductively right on problems where it is silently wrong. For example, making change for `6` with coins `[1, 3, 4]` causes a greedy algorithm to grab `4 + 1 + 1` (3 coins), missing the optimal `3 + 3` (2 coins) because taking `4` immediately locked out the better pair. Before writing a line of greedy code in an interview, your very first move is trying to break your own rule with a three-element counterexample.
 
-**What it is.** Make the locally optimal choice at each step, trusting that this leads to a globally optimal solution. Core invariant: the **greedy choice property** must hold — taking the best available option now never prevents a better global outcome.
+## 2. First-Principles Mechanics & Proofs
 
-**Why it exists.** For problems with the greedy choice property, a single sorted pass or priority queue replaces exponential search. Greedy is correct when "best now" never conflicts with "best overall" — this must be provable, not assumed.
+A greedy algorithm is valid only when two structural properties hold simultaneously: **optimal substructure** (an optimal solution contains optimal solutions to its remaining subproblems) and the **greedy choice property** (some globally optimal solution actually starts with the greedy choice). In Senior and Staff interviews, intuition is not enough—you are expected to justify *why* your greedy rule cannot miss a better answer using one of two proof templates:
 
-**The mental model.** A miser who always takes the best deal available right now. This works perfectly when the deals are independent (interval scheduling) and catastrophically when future deals depend on current choices (0/1 knapsack).
+1. **Exchange Argument (The Gold Standard):** Suppose an optimal solution $O$ disagrees with your greedy algorithm at the first differing choice, picking $x$ instead of the greedy choice $g$. Prove that swapping $x \to g$ inside $O$ preserves feasibility and does not worsen the objective. In *Activity Selection / Non-overlapping Intervals*, if $O$ picks an interval $x$ whose end time is later than the earliest-ending interval $g$, replacing $x$ with $g$ ends *earlier*, so $g$ cannot collide with any later interval in $O$—leaving the count unchanged and valid.
+2. **Greedy Stays Ahead:** Define a progress metric after $k$ steps and show by induction that the greedy partial solution is always at least as far along as any competing solution. In *Jump Game*, at every index $i$, tracking `farthest` covers a strict superset of positions reachable by any sequence of jumps of length $\le k$. *(Formally, problems whose feasible sets form a Matroid—such as Kruskal's MST—also guarantee greedy optimality.)*
 
-**Complexity at a glance.**
+### Interval & Sweep Line Mechanics
 
-| Pattern | Time | Space |
-| :--- | :--- | :--- |
-| Sort-based greedy (interval scheduling, task scheduling) | O(N log N) | O(1) or O(N) |
-| Single-pass greedy (jump game, gas station) | O(N) | O(1) |
-| Priority-queue greedy (Prim's MST, Huffman) | O(N log N) | O(N) |
+Almost half of interview greedy problems boil down to intervals `[start, end]`. In arbitrary order, checking pairwise overlaps requires $O(N^2)$ comparisons; sorting reveals adjacency so one $O(N)$ pass suffices. Notice how the **sort key and boundary operator flip the problem completely**:
 
-**When to reach for it.**
-- Interval scheduling: maximize non-overlapping intervals (sort by end time).
-- Jump reachability: track the farthest index reachable.
-- Gas station circuit: reset start after any deficit prefix.
-- Task scheduling with cooldown: arrange by frequency.
-- Partition / labeling: extend a partition greedily to the last occurrence of any character in it.
+| Problem Shape | Sort Key / Structure | Boundary Rule (`[1,2], [2,3]`) | Why This Key Works |
+|---|---|---|---|
+| **Merge / Insert Intervals** `⚡ T1` | Sort by `start` ascending | `s <= prev_end` merges (touching overlaps) | Adjacent starts guarantee any mergeable interval meets `out[-1]` |
+| **Max Concurrent / Min Rooms** `🎯 T2` | Sweep events `(t, ±1)` or min-heap of ends | Process `(t, -1)` **before** `(t, +1)` | Leaving a room at time $t$ frees it before the next meeting starts at $t$ |
+| **Remove Fewest / Max Kept** `🎯 T2` | Sort by `end` ascending | Overlap iff `s < last_end` (strict) | Earliest finish leaves maximum remaining timeline for future intervals |
+| **Min Arrows to Burst Balloons** `🎯 T2` | Sort by `end` ascending | New arrow iff `s > arrow_pos` (strict) | Shooting at earliest end pops all overlapping balloons; touching shares 1 arrow |
+| **Static Range Adds (Car Pooling)** `🎯 T2` | Difference array (`+v` at `s`, `-v` at `e`) | Sweep sorted timestamps or array indices | Avoids building intervals; one prefix sum yields peak occupancy |
 
-**When NOT to use it.**
-- Taking the best local choice can block a globally better combination — use DP (classic failure: coin change with non-standard denominations like [1, 3, 4]).
-- 0/1 knapsack — greedy on value-density fails; fractional knapsack works.
-- If you cannot articulate an exchange argument or "greedy stays ahead" proof — try DP first.
+### Greedy vs. Alternatives & Production Scaling
 
-> [!warning] Common mistakes
-> - Sorting by the wrong key — intervals need end-time sort for maximum non-overlapping, start-time for merging.
-> - Assuming greedy works without a proof — always construct a potential counterexample first.
-> - Applying greedy to 0/1 knapsack (fractional knapsack is greedy; 0/1 is not).
-> - Missing the `max(formula, len(tasks))` cap in task scheduler — when task variety fills all idle slots.
+| Pattern | Time | Space | When Correct / Production Angle |
+|---|---|---|---|
+| **Single-Pass Greedy** (`Jump Game`, `Gas Station`) | $O(N)$ | $O(1)$ | Running invariant (`farthest` or deficit reset) strictly dominates alternatives |
+| **Sort-Based Greedy** (`Intervals`, `Partition Labels`) | $O(N \log N)$ | $O(1)$ to $O(N)$ | Sorting once exposes monotonic order; partition cuts extend to `last[ch]` |
+| **Two-Pass Greedy** (`Candy`) | $O(N)$ | $O(N)$ | Left-neighbor and right-neighbor constraints are independent; merge via `max` |
+| **Priority-Queue Greedy** (`IPO`, `Refueling`, `Sticks`) | $O(N \log N)$ | $O(N)$ | Candidate pool unlocks dynamically as capacity/capital grows, or online streaming |
+| **Dynamic Programming** (`0/1 Knapsack`, `Coin Change`) | $O(N \cdot W)$ | $O(W)$ | Counterexample breaks greedy choice; must carry subproblem states |
 
----
+At distributed scale, offline sorting gives way to **online greedy** with a min-heap (streaming interval scheduling), **Longest Processing Time (LPT)** greedy for multi-machine makespan scheduling, and **Borůvka's parallel MST** where each component picks its lightest outgoing edge concurrently.
 
-## 1. Concept Overview: The L3 Bar
+## 3. Worked Step-by-Step Trace
 
-**When to use**: Optimal substructure + **greedy choice property** (the globally optimal solution can always be extended by taking the locally best choice). If "take best local option" can be shown never to hurt the global solution, use greedy. Otherwise, reach for DP.
+### Trace A: Interval Scheduling — Why Start Sort Fails & End Sort Wins
 
-### Proof Techniques (The L3 Requirement)
-Interviewers for Staff/Senior roles often ask: "How do you *know* greedy works here?"
+Consider `intervals = [[1, 10], [2, 3], [4, 5], [6, 7]]` where we want the **minimum removals** to make the rest non-overlapping:
+- **Start-time sort failure:** Sorted order is `[1, 10], [2, 3], [4, 5], [6, 7]`. Keeping `[1, 10]` forces `last_end = 10`, which collides with all three remaining short intervals—giving `3` removals (keeping only `1`!).
+- **End-time sort (`[[2, 3], [4, 5], [6, 7], [1, 10]]`):** Start with `last_end = 3`, `kept = 1`:
+  1. `[4, 5]`: `4 >= 3` -> keep, `last_end = 5`, `kept = 2`.
+  2. `[6, 7]`: `6 >= 5` -> keep, `last_end = 7`, `kept = 3`.
+  3. `[1, 10]`: `1 < 7` -> overlaps, drop (`removals = 1`).
+  Result: `1` removal (`3` kept).
 
-1. **Exchange Argument (The Gold Standard)**:
-   - **Method**: Take an arbitrary optimal solution $O$. Suppose $O$ does *not* make the greedy choice at step 1. Show that you can swap the greedy choice into $O$ without making the solution worse.
-   - **Example (Interval Scheduling)**: If $O$ picks an interval $x$ that doesn't end first, swap it for the earliest-ending interval $g$. Since $g$ ends earlier than $x$, it cannot possibly overlap with any future intervals in $O$. Thus, $O$ remains valid and optimal.
+### Trace B: Jump Game II (`nums = [2, 3, 1, 1, 4]`) & Gas Station (`gas = [1,2,3,4,5], cost = [3,4,5,1,2]`)
 
-2. **Greedy Stays Ahead**:
-   - **Method**: Define a measure of progress. Show that at every step $k$, the greedy solution is at least as "far along" as any other partial solution.
-   - **Example (Jump Game)**: At step $i$, the greedy "farthest reachable" is always $\ge$ any other choice's reach.
+For **Jump Game II**, we do not jump inside every `i`; we expand the BFS-like frontier `farthest` across the current jump's reach `[0..current_end]` and increment `jumps` only when `i == current_end` (scanning `0 .. len(nums) - 2`):
 
-3. **Matroids (Formal Logic)**:
-   - If a problem's constraints form a Matroid structure (like Kruskal's for MST), greedy is mathematically guaranteed to find the global optimum.
+| Step `i` | `nums[i]` | `farthest = max(farthest, i + nums[i])` | `i == current_end`? | `jumps` | New `current_end` |
+|---|---|---|---|---|---|
+| `0` | `2` | `max(0, 0+2) = 2` | Yes (`0 == 0`) | `1` | `2` |
+| `1` | `3` | `max(2, 1+3) = 4` | No (`1 != 2`) | `1` | `2` |
+| `2` | `1` | `max(4, 2+1) = 4` | Yes (`2 == 2`) | `2` | `4` |
+| `3` | `1` | `max(4, 3+1) = 4` | No (`3 != 4`) | `2` | `4` |
 
----
+Loop stops before index `4` (`len - 1`) and returns **`2` jumps** (`0 -> 1 -> 4`).
 
-## 2. Core Patterns & Click Moments
+For **Gas Station**, the per-station net deltas are `diff = [1-3, 2-4, 3-5, 4-1, 5-2] = [-2, -2, -2, +3, +3]`. Total `sum(diff) = 0 >= 0`, so a solution must exist:
+- `i=0`: `tank = -2 < 0` -> cannot start at `0`, reset `start = 1, tank = 0`.
+- `i=1`: `tank = -2 < 0` -> reset `start = 2, tank = 0`.
+- `i=2`: `tank = -2 < 0` -> reset `start = 3, tank = 0`.
+- `i=3`: `tank = +3`, `i=4`: `tank = +6`. Loop finishes -> `start = 3`.
+Why didn't we re-test starting at intermediate stations if a failure happened later? Because any intermediate station $m \in [start, i]$ was entered from `start` with `tank >= 0`; starting fresh at $m$ with `tank = 0` gives *less or equal* fuel, so it would also run dry at or before $i$!
 
-### Interval Scheduling — Sort by End Time
-
-> [!IMPORTANT]
-> **The Click Moment**: "**Maximum non-overlapping** intervals" — OR — "**minimum arrows** to pop balloons" — OR — "schedule **maximum meetings**". Sort by **end time** and greedily pick intervals that don't overlap. Sorting by start time is wrong — construct a counterexample instantly to prove it.
+## 4. Minimal Code Pattern
 
 ```python
+import heapq
+from collections import Counter
+
+
 def erase_overlap_intervals(intervals: list[list[int]]) -> int:
     if not intervals:
         return 0
@@ -134,11 +103,12 @@ def erase_overlap_intervals(intervals: list[list[int]]) -> int:
     removals = 0
     last_end = intervals[0][1]
     for s, e in intervals[1:]:
-        if s < last_end:  # overlap
-            removals += 1  # remove current (keep the one with earlier end)
+        if s < last_end:  # touching [1,2] & [2,3] does not overlap
+            removals += 1
         else:
             last_end = e
     return removals
+
 
 def min_arrows_to_burst_balloons(points: list[list[int]]) -> int:
     if not points:
@@ -147,144 +117,66 @@ def min_arrows_to_burst_balloons(points: list[list[int]]) -> int:
     arrows = 1
     arrow_pos = points[0][1]
     for start, end in points[1:]:
-        if start > arrow_pos:  # this balloon starts after the current arrow — new arrow needed
+        if start > arrow_pos:  # strict > because touching pops on same arrow
             arrows += 1
             arrow_pos = end
     return arrows
-```
 
-#### Common Variants & Twists
-1. **Video Stitching**:
-   - **What (The Problem & Goal):** Given a set of clips and a time `T`, find the minimum number of clips to cover the entire range `[0, T]`.
-   - **How (Intuition & Mental Model):** Sort clips by start time. At each step, choose the clip that starts within the current covered range but extends the `farthest`. This is a greedy extension approach similar to Jump Game.
-2. **Minimum Number of Taps to Open to Water a Garden**:
-   - **What (The Problem & Goal):** Each tap waters a range `[i - ranges[i], i + ranges[i]]`. Find the minimum taps to water the garden `[0, n]`.
-   - **How (Intuition & Mental Model):** Convert each tap into an interval `[start, end]`. Then the problem is identical to Video Stitching: find the minimum intervals to cover the range `[0, n]`.
-```
 
-> [!CAUTION]
-> **Overlap boundary condition**: "Minimum Arrows" uses `start > arrow_pos` (strict) — touching at a point counts as one shot. "Non-overlapping Intervals" uses `s < last_end` (strict) — intervals touching at a point are **not** overlapping. Get the `>` vs `>=` wrong and fail on boundary cases.
-
----
-```
-
-### Intervals & Sweep Line — Merge, Count Overlap `⚡ T1`
-
-> **The Click Moment**: input is a list of `[start, end]` pairs and the question asks to **merge**, **insert**, **count max overlap** ("min rooms", "max concurrent"), or **remove fewest**. Sort first; then one linear pass.
-
-**Which sort key?** Merge/insert/count overlap → **sort by start**. Keep-max-non-overlapping / min arrows → **sort by end** (exchange argument above).
-
-```python
-def merge(intervals):                       # Merge Intervals ⚡ T1 — O(N log N)
-    intervals.sort()
-    out = [intervals[0]]
+def merge_intervals(intervals: list[list[int]]) -> list[list[int]]:
+    intervals.sort(key=lambda x: x[0])  # sort by START time
+    out = [list(intervals[0])]
     for s, e in intervals[1:]:
-        if s <= out[-1][1]:                 # overlap (touching counts)
-            out[-1][1] = max(out[-1][1], e) # max(): handles [1,10] ⊇ [2,3]
+        if s <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], e)
         else:
             out.append([s, e])
     return out
 
-def max_overlap(intervals):                 # Meeting Rooms II 🎯 T2 — sweep line
-    events = []
+
+def min_meeting_rooms(intervals: list[list[int]]) -> int:
+    events: list[tuple[int, int]] = []
     for s, e in intervals:
-        events += [(s, 1), (e, -1)]
-    events.sort()                           # (t,-1) before (t,1): an end frees the room first
+        events.append((s, 1))
+        events.append((e, -1))
+    events.sort()  # (t, -1) precedes (t, 1): room frees before next starts
     cur = best = 0
-    for _, d in events:
-        cur += d; best = max(best, cur)
+    for _, delta in events:
+        cur += delta
+        best = max(best, cur)
     return best
-```
 
-| Problem shape | Technique | Boundary rule |
-|---|---|---|
-| Merge / insert | Sort by start, extend `max(end)` | `s <= prev_end` merges (touching overlaps) |
-| Max concurrent / min rooms | Sweep events **or** min-heap of ends | End before start at equal time |
-| Remove fewest / max kept | Sort by end, keep earliest finish | Overlap iff `s < last_end` |
-| Min arrows | Sort by end | New arrow iff `s > arrow` (strict) |
-| Many range adds, read once | Difference array (`+v` at l, `−v` at r+1) | See [array lecture](../02-data-structures/01-array.md) |
 
-**Trap:** `>` vs `>=` decides whether touching intervals overlap. Read the problem's definition and test it on `[1,2],[2,3]` before coding. Practice: [greedy problems](../04-practice/algorithms/09-greedy.md).
-
-### Jump Game — Reachability
-
-> [!IMPORTANT]
-> **The Click Moment**: "**Can you reach the end?**" (Jump Game I) — OR — "**minimum jumps** to reach end" (Jump Game II). Both use a single greedy pass. Jump Game I: track `farthest` reachable index. Jump Game II: treat as BFS levels — when you exhaust the current "jump range", count a new jump.
-
-```python
 def can_jump(nums: list[int]) -> bool:
     farthest = 0
     for i, jump in enumerate(nums):
         if i > farthest:
-            return False  # this position is unreachable
+            return False
         farthest = max(farthest, i + jump)
     return True
 
-def jump_game_ii_min_jumps(nums: list[int]) -> int:
-    jumps = 0
-    current_end = 0  # end of current jump range
-    farthest = 0     # farthest we can reach in the next jump
+
+def jump_min(nums: list[int]) -> int:
+    jumps = current_end = farthest = 0
     for i in range(len(nums) - 1):
         farthest = max(farthest, i + nums[i])
-        if i == current_end:  # exhausted current range — must jump
+        if i == current_end:
             jumps += 1
             current_end = farthest
     return jumps
-```
 
-#### Common Variants & Twists
-1. **Jump Game III**:
-   - **What (The Problem & Goal):** You can jump to `i + arr[i]` or `i - arr[i]`. Can you reach any index with value 0?
-   - **How (Intuition & Mental Model):** This is actually a reachability problem on a graph. Use BFS or DFS starting from the given index.
-2. **Jump Game VII**:
-   - **What (The Problem & Goal):** You can jump from `i` to `j` if `i + minJump <= j <= min(i + maxJump, s.length - 1)` and `s[j] == '0'`.
-   - **How (Intuition & Mental Model):** Use a sliding window + DP approach. Keep track of how many indices in the current reachable window `[i - maxJump, i - minJump]` are themselves reachable. If the count > 0 and `s[i] == '0'`, then `i` is reachable.
-```
 
-> [!TIP]
-> Jump Game II does **not** need DP. The greedy argument: at every position `i`, you know the farthest you can reach (`farthest`). When you must jump (at `i == current_end`), jumping to `farthest` is always optimal — any choice within `[current_end+1, farthest]` that improves reach is already captured by `farthest`.
-
----
-```
-
-### Gas Station — Circular Feasibility
-
-> [!IMPORTANT]
-> **The Click Moment**: "Can you complete a **circular route**?" — OR — "is there a **starting point** where a circular process completes?" Two key facts: (1) If `sum(gas) >= sum(cost)`, a valid start always exists. (2) The valid start is the position immediately after the longest prefix where the running sum goes negative.
-
-```python
 def can_complete_circuit(gas: list[int], cost: list[int]) -> int:
     if sum(gas) < sum(cost):
-        return -1  # total deficit — no valid start
-    tank = 0
-    start = 0
+        return -1
+    tank = start = 0
     for i in range(len(gas)):
         tank += gas[i] - cost[i]
-        if tank < 0:  # can't reach i+1 from current start
-            start = i + 1  # reset start to next position
+        if tank < 0:
+            start = i + 1
             tank = 0
     return start
-```
 
-#### Common Variants & Twists
-1. **Gas Station II (Multiple valid starts)**:
-   - **What (The Problem & Goal):** If there are multiple valid starting points, find the one with the minimum index.
-   - **How (Intuition & Mental Model):** The standard algorithm already finds the first possible start point after the "last" deficit. Because of the circular nature and the `sum(gas) >= sum(cost)` condition, the greedy logic naturally points to the start of the first sequence that can complete the loop.
-```
-
-> [!CAUTION]
-> The problem guarantees a **unique `🎯 T2`** valid start when `sum(gas) >= sum(cost)`. This uniqueness is key to the greedy correctness — if there were two valid starts, one would be contained within the other, contradicting the structure of the circular traversal.
-
----
-```
-
-### Task Scheduler — Frequency-Based Scheduling
-
-> [!IMPORTANT]
-> **The Click Moment**: "**Schedule tasks** with a cooldown of **n** between same tasks" — OR — "minimum time to finish all tasks with CPU cooling". The formula `(max_freq - 1) * (n + 1) + count_with_max_freq` counts the slots needed. The final answer is `max(formula, len(tasks))` — when variety fills all idle slots, no idle time is needed.
-
-```python
-from collections import Counter
 
 def least_interval(tasks: list[str], n: int) -> int:
     if n == 0:
@@ -294,59 +186,23 @@ def least_interval(tasks: list[str], n: int) -> int:
     count_max = sum(1 for f in freq.values() if f == max_freq)
     min_slots = (max_freq - 1) * (n + 1) + count_max
     return max(min_slots, len(tasks))
-```
 
-#### Common Variants & Twists
-1. **Reorganize String**:
-   - **What (The Problem & Goal):** Rearrange characters in a string so that no two identical characters are adjacent.
-   - **How (Intuition & Mental Model):** Greedily place the most frequent characters first. Use a Max-Heap to always pick the character with the highest remaining frequency. To avoid placing the same character twice, "wait" for one step before pushing the used character back into the heap.
-2. **Distant Barcodes**:
-   - **What (The Problem & Goal):** Rearrange barcodes so that no two adjacent barcodes are the same.
-   - **How (Intuition & Mental Model):** Identical to Reorganize String. Max-Heap + "wait" one step.
-```
 
----
-```
-
-### Candy Distribution — Two-Pass Greedy
-
-> [!IMPORTANT]
-> **The Click Moment**: "Distribute **minimum candy** satisfying local constraints from both directions". No single-pass greedy works here — left-to-right constraints and right-to-left constraints are independent and must be merged with `max`.
-
-```python
 def candy(ratings: list[int]) -> int:
     n = len(ratings)
-    candy = [1] * n
+    candies = [1] * n
     for i in range(1, n):
-        if ratings[i] > ratings[i-1]:
-            candy[i] = candy[i-1] + 1
-    for i in range(n-2, -1, -1):
-        if ratings[i] > ratings[i+1]:
-            candy[i] = max(candy[i], candy[i+1] + 1)
-    return sum(candy)
-```
+        if ratings[i] > ratings[i - 1]:
+            candies[i] = candies[i - 1] + 1
+    for i in range(n - 2, -1, -1):
+        if ratings[i] > ratings[i + 1]:
+            candies[i] = max(candies[i], candies[i + 1] + 1)
+    return sum(candies)
 
-#### Common Variants & Twists
-1. **Trapping Rain Water**:
-   - **What (The Problem & Goal):** Calculate how much water a terrain can trap after rain.
-   - **How (Intuition & Mental Model):** Similar to the two-pass greedy in Candy. For each bar, the water level is `min(max_left, max_right) - height`. Precompute `max_left` and `max_right` using two passes.
-2. **Greatest Common Divisor of Strings**:
-   - **What (The Problem & Goal):** Find the largest string `x` such that `x` divides both `str1` and `str2`.
-   - **How (Intuition & Mental Model):** Use the Euclidean algorithm logic. If `str1 + str2 == str2 + str1`, then a GCD string exists and its length is `gcd(len(str1), len(str2))`.
-```
 
----
-```
-
-### Partition Labels — Greedy Range Extension
-
-> [!IMPORTANT]
-> **The Click Moment**: "Partition string into parts so each **letter appears in exactly one part**". Record the last occurrence of each character. Sweep and extend the current partition's end to `max(end, last[ch])`. When `i == end`, cut.
-
-```python
 def partition_labels(s: str) -> list[int]:
     last = {ch: i for i, ch in enumerate(s)}
-    partitions = []
+    partitions: list[int] = []
     start = end = 0
     for i, ch in enumerate(s):
         end = max(end, last[ch])
@@ -354,216 +210,75 @@ def partition_labels(s: str) -> list[int]:
             partitions.append(end - start + 1)
             start = i + 1
     return partitions
-```
 
-#### Common Variants & Twists
-1. **Merge Intervals**:
-   - **What (The Problem & Goal):** Merge all overlapping intervals.
-   - **How (Intuition & Mental Model):** Sort by start time. Iterate and maintain a `current_interval`. If the next interval starts before `current_interval.end`, extend `current_interval.end` to `max(current_end, next_end)`. Otherwise, push the current interval and start a new one.
-2. **Minimum Number of Groups to Create Non-overlapping Intervals**:
-   - **What (The Problem & Goal):** Divide intervals into the minimum number of groups such that intervals in each group don't overlap.
-   - **How (Intuition & Mental Model):** This is equivalent to finding the maximum number of overlapping intervals at any point in time (the "width" of the intervals). Use a min-priority queue of end times. For each interval, if it starts after the earliest end time in the heap, reuse that "group". Otherwise, start a new group.
-```
-
----
-```
-
-### Priority Queue Greedy — Maximize Capital (IPO)
-
-> [!IMPORTANT]
-> **The Click Moment**: "Maximize profit by choosing K items, where items **unlock** based on current capacity" — OR — "dynamically changing pool of valid choices". Use two data structures: a sorted array (or min-heap) for locked items sorted by cost, and a max-heap for the profits of currently unlocked items.
-
-```python
-import heapq
 
 def find_maximized_capital(k: int, w: int, profits: list[int], capital: list[int]) -> int:
-    # Min-heap of projects by capital required
-    projects = list(zip(capital, profits))
-    projects.sort()  # Sort by capital ascending
-    
-    max_heap = []
-    i = 0
-    n = len(projects)
-    
+    projects = sorted(zip(capital, profits))  # unlock order by required capital
+    max_heap: list[int] = []
+    i, n = 0, len(projects)
     for _ in range(k):
-        # Unlock all projects we can afford with current capital 'w'
         while i < n and projects[i][0] <= w:
-            heapq.heappush(max_heap, -projects[i][1])  # Max-heap for profits
+            heapq.heappush(max_heap, -projects[i][1])
             i += 1
-            
         if not max_heap:
-            break  # Can't afford any more projects
-            
-        # Greedily pick the most profitable unlocked project
+            break
         w += -heapq.heappop(max_heap)
-        
     return w
 ```
 
-#### Common Variants & Twists
-1. **Minimum Cost to Connect Sticks**:
-   - **What (The Problem & Goal):** You have sticks of different lengths. You can connect two sticks of lengths `x` and `y` with cost `x + y`. Find the minimum total cost to connect all sticks.
-   - **How (Intuition & Mental Model):** This is Huffman Coding. To minimize cost, you always want to merge the two smallest sticks available. Use a min-heap to always pop the two smallest, merge them, and push the result back until only one stick remains.
-2. **Minimize Deviation in Array**:
-   - **What (The Problem & Goal):** Perform operations (multiply odd by 2, divide even by 2) to minimize the difference between max and min elements in an array.
-   - **How (Intuition & Mental Model):** First, make all numbers as large as possible (multiply odd by 2). Put all numbers into a max-heap. Track the current minimum. Repeatedly pop the max, update the result (`max - min`), divide the max by 2 (if even), and update the minimum. Stop when the max is odd.
-```
+Full worked solutions for interval coverage (`Video Stitching`, `Minimum Taps`), heap-based greedy (`Reorganize String`, `Min Cost to Connect Sticks`, `Minimum Refueling Stops`), and two-pointer / sorting greedy (`Boats to Save People`, `Two City Scheduling`, `Queue Reconstruction by Height`) live in [Greedy Practice Problems](../04-practice/algorithms/09-greedy.md).
 
-> [!TIP]
-> This "Two-Heap/Sorted + Heap" pattern is the gold standard for dynamic greedy algorithms. Sorting handles the unlocking condition (cost), and the max-heap handles the greedy selection (profit).
+## 5. Failure Modes, Edge Cases & Complexity Traps
 
----
-```
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Wrong interval sort key** | Passes small samples, fails nested/long-early cases | Sorting by `start` when maximizing non-overlapping intervals | Sort by `end` for scheduling/arrows; sort by `start` for merging/covering |
+| **Touch boundary `>` vs `>=`** | Off-by-1 error on touching intervals `[1,2], [2,3]` | Mixing up inclusive vs exclusive overlap specs | Check `[1,2],[2,3]`: Merge uses `s <= end`; Removals uses `s < end`; Arrows uses `s > pos` |
+| **Sweep tie-breaking order** | Room count inflated by 1 at exact boundary | Sorting `(t, +1)` before `(t, -1)` | Use `-1` for departures and `+1` for arrivals so tuples sort departures first |
+| **Missing `len(tasks)` cap** | Task Scheduler returns smaller value than total tasks | Plenty of distinct tasks fill every idle slot and overflow frame | Always return `max((max_f - 1) * (n + 1) + count_max, len(tasks))` |
+| **Single-pass `Candy`** | Wrong sums on descending slopes or V-valleys | Left and right rating rules are independent | Use two passes (`L->R`, then `R->L` with `max(...)`) |
+| **Greedy applied to DP problem** | Fails `0/1 Knapsack` or `Coin Change([1,3,4], 6)` | Local optimum blocks globally superior combination | Construct a 3-item counterexample first; switch to DP if greedy fails |
 
-## 3. L3 Deep Dives
+**What breaks first in interviews:** Candidates skip validating touching boundaries (`[1,2],[2,3]`) or forget that `Jump Game II` must stop its loop at `len(nums) - 2`—iterating through `len(nums) - 1` triggers an extra spurious jump right as you land on the finish line (`i == current_end == n - 1`).
 
-### When Greedy Fails: DP is Needed
+## 6. Interview Angles
 
-> [!TIP]
-> Imagine cutting a cake into slices to maximize the number of pieces. Greedily taking the largest slice first can leave you with awkward remainders that cannot be divided further — you would have gotten more pieces by taking medium slices in a specific order. This is the coin change failure: `[1, 3, 4]` to make 6 — greedily taking 4 leaves `1+1` (3 coins total), but `3+3` (2 coins) is better. The greedy choice blocked the optimal combination.
+### Q1 [Easy]: Why do we sort by `end` time for *Non-overlapping Intervals* but by `start` time for *Merge Intervals* (and *Video Stitching*)?
+- **Answer:** In *Non-overlapping Intervals*, every kept interval eliminates future contenders only until its finish line; picking the earliest-finishing interval strictly dominates any later-finishing interval via the exchange argument. In *Merge Intervals* and *Video Stitching*, we must ensure no gap opens at the left frontier: sorting by `start` lets us inspect every interval that begins at or before our current covered endpoint and push that endpoint as far right as possible.
+- **Cross-questions to expect:**
+  - *What happens on `[1, 2], [2, 3]` in `Merge`, `Non-overlapping Intervals`, and `Minimum Arrows`?* -> `Merge` combines them (`<=`), `Non-overlapping` keeps both (`<`), and `Minimum Arrows` pops both with one arrow (`>` triggers new arrow only when `s > arrow_pos`).
+- **Trap:** Copying `s <= prev_end` blindly across all three problems without reading whether touching endpoints count as overlapping.
 
-> [!CAUTION]
-> Greedy fails when a locally optimal choice precludes a globally better one that requires "sacrificing" now for gain later. Classic greedy failures:
-> - **0/1 Knapsack**: Taking the highest value-density item can block a combination of smaller items with higher total value.
-> - **Coin Change (general denominations) `🎯 T2`**: US coins work greedily (25, 10, 5, 1); `[1, 3, 4]` with target 6 does not (`4+1+1` = 3 coins vs `3+3` = 2 coins).
-> - **Edit Distance `🎯 T2`**: Local character matches don't minimize global operations.
->
-> Rule of thumb: if you can construct a counterexample, it's not greedy — reach for DP.
+### Q2 [Medium]: In *Gas Station*, why can `start` jump straight from `0` to `i + 1` instead of trying `1, 2, ..., i`? And why does `sum(gas) >= sum(cost)` guarantee a valid circuit?
+- **Answer:** When starting at `s` and running negative at station `i`, every intermediate station $m \in (s, i]$ had `tank >= 0` upon arrival. Restarting from $m$ with `tank = 0` yields even less gas at every subsequent stop, guaranteeing failure at or before `i`, so no index in `[s, i]` can work. Furthermore, if `sum(gas) >= sum(cost)`, any negative-sum prefix `[0..k]` must be compensated by a positive-sum suffix `[k+1..n-1]`; resetting after the final deficit leaves a suffix whose cumulative surplus exceeds the preceding deficit.
+- **Cross-questions to expect:**
+  - *What if multiple starting points exist?* -> Problem constraints guarantee a unique start when total surplus is zero or minimum index is picked right after the last deficit reset.
+- **Trap:** Writing an $O(N^2)$ simulation starting at every station where `gas[i] >= cost[i]`—that still degrades to $O(N^2)$ on inputs like `[1,1,1,...,1000]`.
 
-### Scalability: Online / Streaming Greedy
+### Q3 [Hard]: How do *IPO (Maximize Capital)* and *Minimum Refueling Stops* share the exact same dynamic greedy pattern, and how do you prove it?
+- **Answer:** Both problems unlock candidates incrementally as a threshold (`capital` or `distance`) advances. By sorting candidates by their unlock threshold (`capital[i]` or `station_pos[i]`) and pushing every newly unlocked candidate's reward (`profit` or `fuel`) into a **max-heap**, we defer choosing until we actually need the next boost, then greedily pop the largest reward available. By an exchange argument, taking any smaller unlocked reward now can never unlock more future options than taking the maximum reward—so swapping in the heap's max always preserves validity and reaches equal or higher capacity in equal or fewer steps.
+- **Cross-questions to expect:**
+  - *What is the complexity of `IPO` vs `Minimum Refueling Stops`?* -> Sorting + pushing/popping each element once gives $O(N \log N)$ time and $O(N)$ space for both.
+  - *How does `Task Scheduler` fail if you forget `len(tasks)`?* -> With `tasks = [A,B,C,D,E,F], n = 1`, the frame formula gives `(1-1)*(2) + 6 = 6`, whereas `tasks = [A,A,B,B,C,C,D,D], n = 1` gives `(2-1)*2 + 2 = 4 < 8`; `max(..., len(tasks))` handles overflowed frames with zero idle slots.
+- **Trap:** Pushing all stations/projects into the max-heap upfront without gating by reachability/affordability, or using `min(len(tasks), formula)` instead of `max(...)`.
 
-> [!TIP]
-> Many greedy algorithms are **online** (process one element at a time without future knowledge):
-> - **Interval scheduling**: Sort offline is required. For online scheduling, use a priority queue of active intervals by end time.
-> - **Task Scheduler in production `⚡ T1`**: At Google scale, task scheduling is a distributed bin-packing problem — use the **Longest Processing Time (LPT)** greedy for makespan minimization on K machines.
-> - **Online ads**: Greedy matching of ads to slots using priority queue of bids — approximation ratio of `1 - 1/e` for online bipartite matching.
+### Quick Problem Trigger Table
 
-### Concurrency: Parallel Greedy
+| Problem | Click Moment | Core Logic & Gotcha |
+|---|---|---|
+| **Assign Cookies** / **Max Units on Truck** `[E]` | Match smallest or load richest | Sort & two pointers (`Assign Cookies`); sort units/box desc & clamp last batch |
+| **Lemonade Change** `[E]` | Give `\$5`/`\$10` change | Always spend `\$10 + \$5` before `\$5 + \$5 + \$5` for `\$20` bills (`\$5` is more flexible) |
+| **Boats to Save People** `[M]` | Pair at most 2 per boat $\le$ limit | Sort; pair lightest + heaviest if sum $\le$ limit, else heaviest rides alone |
+| **Two City Scheduling** `[M]` | Half go to A, half to B | Sort by `cost_A - cost_B`; first `N` go to A, last `N` to B |
+| **Queue Reconstruction by Height** `[M]` | `(h, k)` pairs | Sort `(-h, k)`; insert each person at index `k` (shorter elements added later don't shift taller counts) |
+| **Score After Flipping Matrix** `[M]` | Maximize binary row sums | Flip row if MSB is 0; then flip column if `zeros > ones` |
+| **Wiggle Subsequence** `[M]` | Longest alternating slopes | Count direction flips in $O(N)$ single pass (no $O(N^2)$ DP needed) |
+| **Car Pooling** `[M]` | Trips vs capacity $C$ | Difference array on stops; check running prefix never exceeds $C$ |
+| **Connect Sticks / Reorganize String** `[M]` | Merge smallest / avoid adjacent | Min-heap merge two smallest (`Huffman`); max-heap + 1-step cooldown wait |
 
-> [!TIP]
-> Some greedy algorithms parallelize naturally:
-> - **Huffman coding**: Build the priority queue in parallel; merge step is sequential but small.
-> - **Prim's MST `⚡ T1`**: Each machine explores its local graph shard; coordinator merges minimum edges. Approximated in distributed settings via Borůvka's algorithm — inherently parallel (each component finds its lightest outgoing edge simultaneously).
+## 7. Takeaways & Connections
 
-### Trade-offs: Greedy vs DP vs Backtracking
-
-| Approach | Time | Space | When Correct |
-| :--- | :--- | :--- | :--- |
-| Greedy | O(N log N) or O(N) | O(1) or O(N) | Greedy choice property provable |
-| DP (bottom-up) | O(N²) typical | O(N) or O(N²) | Overlapping subproblems + optimal substructure |
-| Backtracking | Exponential | O(depth) | All solutions needed; no greedy/DP structure |
-| Approximation greedy | Polynomial | O(N) | NP-hard problems; acceptable approximation ratio |
-
----
-
-## 4. Common Interview Problems
-
-### Easy
-- **[Assign Cookies](../04-practice/algorithms/09-greedy.md#simple-greedy) `🎯 T2`** — Sort kids and cookies; two-pointer greedy matching.
-- **[Largest Perimeter Triangle](../04-practice/algorithms/09-greedy.md#simple-greedy) `🎯 T2`** — Sort descending; first triple where `a < b + c`.
-
-### Medium
-- **[Task Scheduler](../04-practice/data-structures/06-queue.md#task-scheduler--t1) `⚡ T1`** — Formula or heap simulation.
-- **[Jump Game I](../04-practice/algorithms/09-greedy.md#jump-game-can-reach--t2) `🎯 T2`** — Track `farthest`; O(N) single pass.
-- **Meeting Rooms II** `🎯 T2` — Min-heap of end times; active room count = heap size.
-- **[Candy](../04-practice/algorithms/09-greedy.md#candy-lc-135--t2) `🎯 T2`** — Two-pass: left-right then right-left.
-- **[Jump Game II](../04-practice/algorithms/09-greedy.md#jump-game-ii-minimum-jumps--t2) `🎯 T2`** — Greedy BFS levels; O(N).
-- **[Non-overlapping Intervals](../04-practice/algorithms/09-greedy.md#non-overlapping-intervals-minimum-number-to-remove--t2) `🎯 T2`** — Sort by end; keep non-overlapping.
-- **[Gas Station](../04-practice/algorithms/09-greedy.md#gas-station--t2) `🎯 T2`** — Running tank; reset start on deficit.
-- **[Partition Labels](../04-practice/algorithms/09-greedy.md#string--array-greedy) `🎯 T2`** — Last occurrence map; sweep and cut.
-- **[Minimum Arrows to Burst Balloons](../04-practice/algorithms/09-greedy.md#interval-greedy) `🎯 T2`** — Sort by end; shoot at end of each new balloon.
-
-### Hard
-- **[Minimum Refueling Stops](../04-practice/data-structures/10-heap.md#minimum-refueling-stops-lc-871--t2) `🎯 T2`** — Max-heap of reachable fuel; refuel largest when tank runs dry.
-- **[IPO (Maximize Capital)](../04-practice/algorithms/09-greedy.md#ipo-maximize-capital-lc-502--t1) `⚡ T1`** — Sort by capital; max-heap of available profits.
-- **[Smallest Range Covering K Lists](../04-practice/data-structures/10-heap.md#smallest-range-covering-elements-from-k-lists-heap-variant--t1) `⚡ T1`** — K-way merge + greedy window shrink.
-
----
-
-## Interview Questions — Logic & Trickiness
-
-| Question | Pattern | Click Moment | Core Logic | Trickiness / Gotchas |
-| :--- | :--- | :--- | :--- | :--- |
-| **Jump Game I `🎯 T2`** | Greedy Reach Tracking | "Can you reach the end?" | Track `farthest`; if `i > farthest` → False | O(N) — not DP. Greedy works because reaching farther never hurts. |
-| **Jump Game II `🎯 T2`** | "Minimum jumps to end" | Greedy BFS: jump to `farthest` when `i == current_end` | Increment jumps at `current_end`, not when pushing `farthest`. Off-by-one on final step. |
-| **Non-overlapping Intervals `🎯 T2`** | "Remove minimum to make non-overlapping" | Sort by end; keep non-overlapping; count removed | Sort by **end** (not start). Max non-overlapping = n - removed. |
-| **Min Arrows to Burst Balloons** | "Minimum shots to pop all balloons" | Sort by end; new arrow only if `start > arrow_pos` | `>` not `>=` — touching boundary is one shot. |
-| **Gas Station `🎯 T2`** | "Starting point for circular traversal" | Reset `start` when tank goes negative | Uniqueness: valid start exists iff `sum(gas) >= sum(cost)`. |
-| **Task Scheduler `⚡ T1`** | "Minimum time with cooldown n" | `(max_f-1)*(n+1) + count_max`, cap at `len(tasks)` | The cap handles "enough variety to fill idle slots" — don't forget `max(formula, len(tasks))`. |
-| **Assign Cookies** | "Satisfy max children greedily" | Sort both; smallest sufficient cookie per smallest unsatisfied child | Two-pointer: greedily match smallest satisfied first. |
-| **Candy `🎯 T2`** | "Minimum candy with neighbor constraints" | Two-pass: L→R then R→L; `candy[i] = max(both passes)` | One pass fails — left and right constraints are independent. |
-| **Fractional Knapsack** | "Max value with fractional items" | Sort by value/weight; take greedily | 0/1 Knapsack is **not** greedy — needs DP. Verify items are divisible. |
-| **Minimum Refueling Stops `🎯 T2`** | "Fewest stops to reach destination" | Max-heap of reachable stations; refuel when tank < 0 | Greedily take the largest available fuel when you must stop — not the nearest. |
-| **Partition Labels** | "Partition so each letter in one part" | `last[ch]` map; extend `end`; cut at `i == end` | Each letter's last occurrence defines the minimum partition end. |
-| **Lemonade Change** [E] | "Can you give correct change for each customer?" | Greedy: prefer using $10 over $5 when making $15 change | Use $10 before $5 to preserve smaller bills for future $5 change needs. |
-| **Score After Flipping Matrix** [M] | "Maximize sum of rows as binary numbers" | First: toggle row if first bit is 0 (MSB dominates); then: toggle column if zeros > ones | MSB of each row must be 1 first; then maximize each column independently. |
-| **Two City Scheduling** [M] | "Send N people to each of 2 cities at min cost" | Sort by `cost_A - cost_B`; first N go to A, rest to B | Sorting by cost difference selects people with greatest relative saving for each city. |
-| **Boats to Save People** [M] | "Min boats where each holds ≤ 2 people, total ≤ limit" | Sort; two pointers (lightest + heaviest); if sum ≤ limit pair them | Greedy: always try to pair the heaviest with the lightest; if impossible, heaviest goes alone. |
-| **Minimum Number of Arrows** [M] | "Min arrows to burst all balloons" | Sort by end; arrow at `end`; advance to next balloon not reached | Identical to "non-overlapping intervals" — one arrow can burst multiple overlapping balloons. |
-| **Queue Reconstruction by Height** [M] | "Reconstruct queue from (h, k) pairs" | Sort by height desc (ties: k asc); insert each person at index k | Taller people are placed first; inserting at `k` is valid since all remaining are shorter or equal. |
-| **Car Pooling** [M] | "Can car with capacity C handle all trips?" | Difference array on stops; scan prefix sums | Or: sort events by position; track running passenger count. |
-| **Wiggle Subsequence** [M] | "Longest alternating up-down subsequence" | Greedy: count peaks and valleys; every direction change is a peak/valley | No need to track indices — just count alternating slopes. DP O(N²) exists but greedy is O(N). |
-| **Maximum Units on a Truck** [E] | "Greedy: load boxes with most units first" | Sort by units per box desc; load until capacity | Straightforward greedy; just don't forget to clamp last batch to remaining capacity. |
-| **Minimum Cost to Connect Sticks** [M] | "Merge sticks: cost = sum of two merged; minimize total" | Min-heap; always merge two smallest; push result back | Equivalent to Huffman encoding — merging smallest first minimizes total cost. |
-| **IPO (Maximize Capital) `⚡ T1`** [H] | "Pick K projects to maximize capital; project unlocks at capital threshold" | Sort by capital; max-heap of profits of unlocked projects | Unlock projects incrementally as capital grows; always pick highest-profit unlocked project. |
-
----
-
-## Quick Revision Triggers
-
-- "Always pick the locally best option (largest profit, earliest deadline, minimum cost)" → greedy; verify exchange argument before coding.
-- "Interval scheduling: maximize non-overlapping intervals" → sort by end time; greedily pick earliest-ending.
-- "Interval merging / covering" → sort by start time; merge overlapping or count gaps.
-- "Coin change with standard denominations" → greedy works; arbitrary denominations → DP.
-- "Problem asks for minimum number of 'things' to cover / jump / satisfy all constraints" → greedy scan left to right, extend reach.
-- "Sort by ratio or combined key (profit/weight, deadline−duration)" → greedy on sorted order.
-- "Greedy fails on a small counterexample" → switch to DP immediately.
-
----
-
-## See also
-
-- [Patterns Master](../05-review/01-pattern-sheet.md) — greedy pattern triggers
-
----
-
-## The Coach's Dialogue: Mastering the "Greedy" Mindset
-
-**Student:** "Coach, I'm always scared to use Greedy. I feel like I'm taking a gamble that might fail on a weird edge case. How do I *know* it's greedy?"
-
-**Coach:** "That fear is healthy. Most 'Greedy' problems are actually DP problems in disguise if you get the sorting or the choice wrong. The secret isn't in the code—it's in the **Sorting Key**. If I ask you to schedule the most meetings, and you sort by *start time*, you'll fail. Why?"
-
-**Student:** "Because a meeting starting at 8 AM might last until 5 PM and block everything else?"
-
-**Coach:** "Exactly! So you sort by *end time* to stay as 'available' as possible. That's the **Aha! Moment**. In an interview, if you're thinking Greedy, ask yourself: 'Does taking the absolute best option right now ever prevent me from taking an even better combination later?' If the answer is 'maybe,' it’s probably DP."
-
-**Student:** "What about the 'Jump Game'? It feels like I should check every path."
-
-**Coach:** "You could, but that's O(2^N) or O(N²) with DP. The Greedy insight is: if you can reach index 10, you can *definitely* reach everything before 10. So you don't care *how* you got to 10, you only care about the farthest point you can see from there. It’s like driving at night with high beams—you only care about the farthest point the light hits."
-
-**Student:** "What's the one 'Gotcha' that trips up L3 candidates?"
-
-**Coach:** "The **Overlap Boundary**. In 'Minimum Arrows to Burst Balloons,' if two balloons touch at `x=5`, one arrow pops both. In 'Non-overlapping Intervals,' if they touch at `x=5`, they *don't* overlap. Interviewers will watch your `>` vs `>=` like a hawk. One character difference is the gap between a Senior and a Junior hire."
-
-## Flashcards
-
-**Always pick the locally best option (largest profit, earliest deadline, minimum cost) — what technique, and why?** #flashcard
-greedy; verify exchange argument before coding.
-
-**"Interval scheduling?** #flashcard
-maximize non-overlapping intervals" → sort by end time; greedily pick earliest-ending.
-
-**Interval merging / covering — what technique, and why?** #flashcard
-sort by start time; merge overlapping or count gaps.
-
-**Coin change with standard denominations — what technique, and why?** #flashcard
-greedy works; arbitrary denominations → DP.
-
-**Problem asks for minimum number of 'things' to cover / jump / satisfy all constraints — what technique, and why?** #flashcard
-greedy scan left to right, extend reach.
-
-**Sort by ratio or combined key (profit/weight, deadline−duration) — what technique, and why?** #flashcard
-greedy on sorted order.
-
-**Greedy fails on a small counterexample — what technique, and why?** #flashcard
-switch to DP immediately.
+- **Never assume greedy:** Test every greedy rule against a 3-element counterexample; if a locally optimal pick can block a globally better combination, switch to DP.
+- **Exchange argument & stays-ahead:** Practice stating your 2-sentence proof aloud before coding; sorting key (`start` vs `end`) and strict vs non-strict boundary (`<` vs `<=` vs `>`) decide interval correctness.
+- **Dynamic greedy = sort + heap:** Whenever candidates unlock monotonically over time or capital, sort by unlock threshold and select greedily from a max-heap.
+- **Next & Practice:** [01-sorting.md](01-sorting.md) · [08-dynamic-programming.md](08-dynamic-programming.md) · [Arrays (Difference Array)](../02-data-structures/01-array.md) · [Greedy Practice Problems](../04-practice/algorithms/09-greedy.md) · [Python Greedy Pattern Code](../solutions/Coding%20patterns/Greedy/readme.md) · [Pattern Master Sheet](../05-review/01-pattern-sheet.md)

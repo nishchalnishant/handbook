@@ -1,162 +1,109 @@
-# Azure Cloud Services
+---
+module: "DevOps"
+topic: "Microsoft Azure for DevOps"
+subtopic: "Module overview"
+prerequisites: ["../11_Ansible/README.md"]
+difficulty: "intermediate"
+tags: [azure, aks, entra-id, azure-devops, networking, rbac, bicep, terraform]
+status: "unread"
+---
 
-```
-Azure Cloud Services
-├── Core Architecture
-│   ├── Management Groups → Subscriptions → Resource Groups → Resources
-│   ├── Regions (paired regions for HA/DR)
-│   ├── Availability Zones (independent datacenters per region)
-│   └── Azure Resource Manager (ARM) — control plane for all operations
-├── Identity & Access (Entra ID)
-│   ├── Tenants, Users, Groups, Service Principals
-│   ├── Managed Identities (system-assigned / user-assigned)
-│   ├── Workload Identity Federation (OIDC, no static credentials)
-│   ├── RBAC (Owner, Contributor, Reader, custom roles)
-│   └── Conditional Access + PIM (Just-in-Time)
-├── Compute
-│   ├── Virtual Machines (VM sizes: B/D/E/F/N series)
-│   ├── App Service (PaaS web hosting, deployment slots)
-│   ├── Azure Kubernetes Service (AKS)
-│   ├── Azure Container Apps (managed K8s abstraction)
-│   └── Azure Functions (serverless, consumption / premium plan)
-├── Storage
-│   ├── Blob Storage (Hot / Cool / Archive tiers)
-│   ├── Azure Files (SMB/NFS managed file shares)
-│   ├── Managed Disks (Premium SSD / Ultra / Standard)
-│   └── Data Lake Storage Gen2 (hierarchical namespace on Blob)
-├── Networking
-│   ├── VNet (isolated network), Subnets, NSGs, Route Tables
-│   ├── VNet Peering (regional / global, non-transitive)
-│   ├── Azure Firewall / NVA (hub-and-spoke with UDRs)
-│   ├── Private Endpoints + Private DNS Zones
-│   ├── Azure Front Door (global CDN + WAF + load balancing)
-│   ├── Application Gateway v2 (regional L7 + WAF)
-│   ├── Azure Load Balancer (L4, regional)
-│   ├── VPN Gateway / ExpressRoute (hybrid connectivity)
-│   └── NAT Gateway (managed outbound SNAT)
-├── Security & Governance
-│   ├── Azure Policy (Deny / Audit / DeployIfNotExists / Modify)
-│   ├── Azure Key Vault (secrets, keys, certs; RBAC vs access policies)
-│   ├── Microsoft Defender for Cloud (threat detection, posture)
-│   └── Service Control via Management Group hierarchy
-├── Observability
-│   ├── Azure Monitor (metrics, logs, alerts)
-│   ├── Log Analytics Workspace (KQL queries)
-│   ├── Application Insights (APM, distributed tracing)
-│   └── Azure Managed Prometheus + Grafana
-├── DevOps & CI/CD
-│   ├── Azure DevOps (Pipelines, Repos, Boards, Artifacts)
-│   ├── GitHub Actions with Azure OIDC (no long-lived secrets)
-│   └── Azure Container Registry (ACR)
-├── IaC
-│   ├── ARM Templates (JSON, verbose)
-│   ├── Bicep (ARM DSL, concise)
-│   └── Terraform azurerm provider (azurerm backend for state)
-├── Cost Management
-│   ├── Azure Cost Management + Budgets + Alerts
-│   ├── Reserved Instances / Savings Plans / Spot VMs
-│   └── Tag-based cost allocation strategy
-└── Key Services Quick Reference
-    ├── AKS, ACR, Key Vault, App Service, Functions
-    ├── Storage Account, VNet, NSG, Private Endpoint
-    └── Azure DevOps, Entra ID, Azure Policy
+# Microsoft Azure for DevOps
+
+Azure is built around three deeply linked enterprise control planes: **Microsoft Entra ID** (identity and RBAC across subscriptions, resource groups, and AKS pods), **VNet / Private Link networking** (isolating PaaS storage, SQL, and ACR completely off the public internet), and **Azure Kubernetes Service (AKS)** wired natively into Azure DevOps / GitHub Actions OIDC Workload Identity.
+
+```mermaid
+flowchart TD
+    DEV["CI / Developer (Workload Identity OIDC)"] -->|"Entra ID JWT Exchange"| ARM["Azure Resource Manager (RBAC Scope)"]
+    ARM --> AKS["AKS Control Plane (Managed etcd / API)"]
+    AKS --> POOL["Node Pool (VM Scale Sets + Azure CNI)"]
+    POOL --> POD["Application Pod (ServiceAccount Token)"]
+    POD -->|"OIDC Federated Token"| ENTRA["Microsoft Entra ID"]
+    ENTRA -->|"Short-Lived Token"| KV["Key Vault / Azure SQL"]
+    KV -->|"Private Endpoint + Private DNS"| VNET["Private VNet IP"]
 ```
 
-## First Principles
+## 1. The Problem & Intuition
 
-Compute needs identity (AAD), network isolation (VNet), storage, and managed services. AKS = Kubernetes control plane managed by Azure. Azure DevOps = hosted CI/CD. Azure Policy = guardrails enforced at API level. Cost comes from consumption — control it with budgets and tagging.
+Teams migrating Kubernetes and CI/CD workloads onto Azure frequently hit subtle Azure-specific outages invisible to generic Kubernetes tutorials: AKS node-pool upgrades stall midway because **Azure CNI** ran out of VNet subnet IPs for surge nodes, a Private Endpoint deploys cleanly yet traffic still fails because the **Private DNS Zone** was never linked to the spoke VNet, or Azure DevOps pipelines crash suddenly after 6 months (`AADSTS7000215`) because an App Registration client secret expired instead of using OIDC **Workload Identity Federation**.
 
-Microsoft Azure is a comprehensive cloud platform that provides over 200 products and cloud services. For a DevOps engineer, Azure offers a deep integration with Microsoft's ecosystem (Active Directory, Office 365) and a robust platform for enterprise-scale workloads.
+## 2. First-Principles Mechanics
 
-#### 1. Core Architecture
-*   **Regions & Geographies:** Physical locations containing one or more data centers.
-*   **Availability Sets:** Ensures your VMs are redundant across power and network failures within a data center.
-*   **Resource Groups:** Logical containers for resources. In Azure, every resource *must* belong to exactly one resource group.
+- **Entra ID, Managed Identities & Workload Identity:** Never store Service Principal secrets in Kubernetes Secrets or Azure DevOps variable groups. **Managed Identities** (system- or user-assigned) let Azure VMs/services mint temporary Entra tokens natively via IMDS (`169.254.169.254`). For AKS pods, **Workload Identity** federates a Kubernetes `ServiceAccount` directly with a User-Assigned Managed Identity via OIDC — replacing deprecated `aad-pod-identity`.
+- **AKS Networking (`Azure CNI Overlay` vs `Azure CNI Pod Subnet` vs legacy `Kubenet`):** Legacy `Kubenet` saves subnet IPs via per-node route tables + NAT, capped at ~400 nodes (`UDR` route table limits) and requiring hops. **Azure CNI (node subnet)** allocates a real VNet IP to every pod *ahead of time* based on `--max-pods`, giving native VNet routing at heavy IP cost. Modern **Azure CNI Overlay** assigns massive private pod CIDRs (`10.244.0.0/16`) cleanly over eBPF/Cilium routing with zero VNet IP exhaustion!
+- **Private Endpoints + Private DNS Zones:** PaaS offerings (Azure Key Vault, ACR, Azure SQL, Storage) bind public DNS (`myvault.vault.azure.net`) by default. Adding a **Private Endpoint** drops a NIC inside your VNet, requiring an attached **Private DNS Zone (`privatelink.vaultcore.azure.net`)** linked to all consuming VNets so internal DNS resolves to `10.x.x.x` rather than public IPs blocked by firewall rules.
 
-#### 2. Key Services (The Pillars)
-1.  **Compute:** Azure Virtual Machines, App Service (PaaS), and Azure Kubernetes Service (AKS).
-2.  **Storage:** Blob Storage (objects), Azure Files (SMB/NFS), and Managed Disks.
-3.  **Networking:** Virtual Networks (VNet), Application Gateway (L7 LB), and Azure Front Door.
-4.  **Identity:** Azure Active Directory (now Microsoft Entra ID). The backbone of Azure security.
+| Design Choice | Legacy / Fragile Option | Modern Azure Best Practice | Why It Wins |
+|---|---|---|---|
+| **Pod -> Azure Auth** | Client secret in Env / `aad-pod-identity` | **AKS Workload Identity (OIDC)** | Zero rotating secrets, pod-scoped Entra tokens |
+| **CI/CD Auth** | Static Service Principal secret (6–24mo expiry) | **ADO / GitHub Workload Identity Federation** | Eliminates `AADSTS7000215` secret outages |
+| **AKS Pod Networking** | `Kubenet` (400-node UDR limit) or tiny `/24` CNI | **Azure CNI Overlay + Cilium** (or `/21` CNI Pod Subnet) | Native routing without exhausting Hub/Spoke RFC1918 space |
+| **PaaS Isolation** | Public endpoint + manual firewall allowlists | **Private Endpoint + Private DNS Zone** | Keeps all database/vault/ACR flows strictly inside private VNet |
 
-#### 3. Management & Governance
-*   **Azure Resource Manager (ARM):** The deployment and management service.
-*   **Bicep:** A domain-specific language (DSL) for deploying Azure resources declaratively (easier than ARM JSON).
-*   **Azure Policy:** Enforces rules and effects over your resources for compliance.
+## 3. Worked Numerical / Trace Example
 
-***
+Compute **Azure CNI Subnet Sizing & Node-Upgrade Surge IP Trap**:
+Suppose an architect allocates one AKS node subnet as `/24` (`256` total IPs, Azure reserves `5` $\to$ **`251` usable IPs**) with classic **Azure CNI** (`--max-pods = 30`, standard 1 IP per pod + 1 IP per node = `31` IPs reserved immediately per VM):
+- With `7` healthy worker nodes: $7 \times 31 = \mathbf{217}$ subnet IPs reserved (`34` free remaining).
+- During a Kubernetes version upgrade (`maxSurge = 1`, or `maxSurge = 33%` = `3` surge nodes): Azure needs $3 \times 31 = \mathbf{93}$ free IPs to boot surge VMs before cordoning/draining old nodes!
+- Because `34 < 93`, the AKS cluster upgrade **fails immediately** with `PreconditionFailed: SubnetIsFull`!
+- **Fix math:** Budget `(desired_max_nodes + max_surge) * (1 + max_pods)`: e.g. `(10 + 3) * 31 = 403` IPs $\implies$ require minimum **`/23` (`507` usable)** or **`/22` (`1,019` usable)** subnet — OR deploy **Azure CNI Overlay** so pods consume `0` VNet subnet IPs (`251` IPs support 200+ nodes!).
 
-#### 🔹 1. Improved Notes: Enterprise Azure
-*   **Azure Landing Zones:** A multi-subscription architecture that provides a pre-configured environment for hosting workloads.
-*   **Hybrid Cloud:** Using **Azure Arc** to manage servers and Kubernetes clusters across on-premises, edge, and multi-cloud environments.
-*   **FinOps:** Using Azure Cost Management and Advisor to identify underutilized resources and save money.
+## 4. Minimal Configuration Pattern
 
-#### 🔹 2. Interview View (Q&A)
-*   **Q:** What is the difference between an `Availability Set` and an `Availability Zone`?
-*   **A:** An Availability Set protects against failures *within* a data center. An Availability Zone protects against the failure of an *entire* data center by distributing resources across separate physical locations in a region.
-*   **Q:** What is `Azure App Service`?
-*   **A:** It is a Platform-as-a-Service (PaaS) that allows you to host web applications without managing the underlying virtual machines.
+Provision AKS with OIDC Workload Identity, ACR integration, and Azure CNI Overlay (`az cli` + Federated Identity):
 
-***
-
-#### 🔹 3. Architecture & Design: Global Load Balancing
-Use **Azure Front Door** for global, high-availability web applications. It uses Anycast and the Microsoft global network to route users to the nearest healthy backend, providing SSL offloading and WAF security at the edge.
-
-***
-
-#### 🔹 4. Commands & Configs (Azure CLI)
 ```bash
-# Login to Azure
-az login
+# 1. Create AKS cluster with OIDC Issuer, Workload Identity & CNI Overlay
+az aks create \
+  --resource-group prod-rg \
+  --name prod-aks \
+  --node-count 3 \
+  --node-vm-size Standard_D4s_v5 \
+  --enable-oidc-issuer \
+  --enable-workload-identity \
+  --network-plugin azure \
+  --network-plugin-mode overlay \
+  --attach-acr prodacregistry
 
-# List all resource groups in a table format
-az group list --output table
+# 2. Bind User-Assigned Managed Identity to AKS ServiceAccount via OIDC Federation
+az identity create --name orders-id --resource-group prod-rg
+OIDC_ISSUER=$(az aks show -n prod-aks -g prod-rg --query oidcIssuerProfile.issuerUrl -o tsv)
 
-# Create a new Virtual Machine
-az vm create --resource-group myRG --name myVM --image Ubuntu2204 --admin-username azureuser
-
-# Show AKS cluster credentials
-az aks get-credentials --resource-group myRG --name myAKSCluster
+az identity federated-credential create \
+  --name orders-fed-cred \
+  --identity-name orders-id \
+  --resource-group prod-rg \
+  --issuer "$OIDC_ISSUER" \
+  --subject "system:serviceaccount:prod:orders-sa"
 ```
 
-***
+## 5. Failure Modes, Edge Cases & Reality
 
-#### 🔹 5. Troubleshooting & Debugging
-*   **Scenario:** A deployment failed with a "Quota Exceeded" error.
-*   **Fix:** Check the **Subscription Limits**. You may need to request a quota increase for a specific VM family or region in the Azure portal.
-*   **Activity Logs:** The first place to look for failed operations in Azure.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **AKS upgrade blocked (`SubnetIsFull`)** | Node pool upgrade fails before provisioning surge VM | Classic Azure CNI pre-allocated 31 IPs/node leaving `< maxSurge * 31` free | Resize subnet CIDR (`/22`), lower `--max-pods`, or migrate to **Azure CNI Overlay** |
+| **Private Endpoint returns `403` / timeout** | App resolves public IP instead of `10.x` private NIC | `privatelink.*` Private DNS Zone not linked to consuming spoke VNet | Link Private DNS Zone to both Hub & Spoke VNets; verify with `nslookup` from pod |
+| **ADO deploy fails (`AADSTS7000215`)** | Stable pipeline dies suddenly after 6–12 months | Service Connection used expiring Client Secret instead of OIDC | Convert ADO Service Connection cleanly to **Workload Identity Federation** |
+| **AGIC `502 Bad Gateway` under load** | Healthy pods show 0 errors while App Gateway drops responses | App Gateway probe timeout `<` pod readiness, NSG drops `65.52.0.0/14`/`168.63.129.16`, or SNAT exhaustion | Align probe thresholds, allow Azure probe IP `168.63.129.16`, attach **NAT Gateway** for outbound SNAT |
+| **ACR `ImagePullBackOff` on new pool** | Pods in newly added node pool fail registry auth | Managed identity lacks `AcrPull` or cluster not attached to ACR | Run `az aks update -n prod-aks -g prod-rg --attach-acr <acr>` |
 
-***
+*What breaks first in practice:* **SNAT port exhaustion (`outbound via Load Balancer` instead of NAT Gateway)** and **missing Private DNS Zone VNet links** causing private-only Key Vault / SQL traffic to resolve public endpoints and get blocked by NSGs.
 
-#### 🔹 6. Production Best Practices
-*   **Use Managed Identities:** Avoid storing secrets in your code. Use Managed Identities to allow Azure resources to authenticate to other Azure services (like Key Vault) securely.
-*   **Lock Critical Resources:** Use **Management Locks** (`CanNotDelete` or `ReadOnly`) to prevent accidental deletion of production databases or networks.
-*   **Network Security Groups (NSG):** Always restrict traffic using NSGs on a "Deny All" basis, allowing only specific ports and IP ranges.
+## 6. Interview Angles
 
-***
+- **[Easy]** Why choose Managed Identities + AKS Workload Identity instead of App Registration client secrets?
+  - *Answer:* Managed Identities eliminate stored passwords entirely — Entra issues short-lived tokens automatically via IMDS or OIDC projected ServiceAccount tokens (`azure.workload.identity/use: "true"`), removing credential rotation toil and secret leak blasts (`AADSTS7000215` expiry outages).
+- **[Medium]** Compare `Kubenet`, `Azure CNI`, and `Azure CNI Overlay` in AKS.
+  - *Answer:* `Kubenet` gives pods non-routable NAT'd IPs limited to 400 nodes (`UDR` limits). Classic `Azure CNI` gives pods VNet IPs directly — fast and routable across peering, yet burns `(max_pods + 1)` subnet IPs per node. **Azure CNI Overlay** keeps high performance without VNet IP exhaustion by encapsulating overlay pod CIDRs across VMs, reserving direct VNet pod IPs only for specialized legacy cases.
+- **[Hard]** Users get intermittent `502 Bad Gateway` errors from Azure Application Gateway (`AGIC`) hitting healthy AKS pods during flash traffic, while direct internal `ClusterIP` calls stay fast. How do you diagnose?
+  - *Answer:* Check four Azure-specific failure layers: (1) **Backend Health Probes** — App Gateway probes every backend independently; mismatch between AGIC `healthProbe` timeout and slow JVM/pod readiness drops endpoints from pool with `502` (`keep-alive` race too: backend closes idle TCP connection faster than App Gateway's `20s` pool timeout); (2) **NSG rules** blocking Azure Infrastructure probe IP `168.63.129.16`; (3) **SNAT port exhaustion** on default Standard Load Balancer if pods make heavy outbound calls (add **Azure NAT Gateway**); (4) **Pod termination `preStop` sleep missing**, causing AGIC to route to dying pod IPs before endpoints propagate.
+- **Cross-questions to expect:** How do Hub-and-Spoke VNets route Private DNS centrally via Azure DNS Private Resolver? How do Azure Policy (Gatekeeper on AKS) guardrails prevent insecure privileged pods?
+- **Trap:** Assuming deploying a Private Endpoint automatically updates DNS resolution for peered spoke VNets — without explicit **Virtual Network Links** on the `privatelink.*` DNS Zone, peered VNets keep resolving the blocked public IP!
 
-#### 🔹 Cheat Sheet / Quick Revision
-| **Service** | **Category** | **DevOps Use Case** |
-| :--- | :--- | :--- |
-| `Azure DevOps` | CI/CD | Microsoft's all-in-one DevOps platform (Repos, Pipelines, Boards). |
-| `Key Vault` | Security | Managing secrets, keys, and certificates. |
-| `Log Analytics` | Observability | Querying and analyzing telemetry data using KQL. |
-| `Cosmos DB` | Database | Globally distributed, multi-model NoSQL database. |
+## 7. Takeaways & Connections
 
-***
-
-This is Section 12: Azure. For a senior role, you should focus on **Azure Blueprints**, **Governance at Scale**, and **Private Link** architecture.
-
-## System Design Perspective
-
-**VNet Peering vs Transit Gateway (Azure Route Server):** VNet peering is direct, non-transitive, and best for 2-5 VNets. For hub-and-spoke at scale, Azure Route Server enables BGP-based transit through an NVA without UDR maintenance on every spoke. ExpressRoute Gateway Transit allows peered VNets to share a single ER circuit.
-
-**Identity Federation (OIDC/SAML):** Workload Identity Federation eliminates static client secrets by exchanging a short-lived OIDC token from the identity provider (GitHub Actions, AKS) for an Azure access token. Entra ID validates the issuer, audience, and subject claims before granting access. SAML 2.0 is used for SSO to legacy enterprise apps; OIDC is preferred for everything modern.
-
-**Cross-Region DR:** For RTO less than 15 min: Azure Front Door routes traffic globally (DNS + Anycast), paired regions share disaster recovery SLAs, geo-redundant storage (GRS/GZRS) replicates data asynchronously. Use Azure Site Recovery for VM-level replication. IaC (Bicep/Terraform) is mandatory — manual re-creation cannot meet aggressive RTOs.
-
-**Cost Allocation Tagging Strategy:** Enforce mandatory tags (CostCenter, Environment, Team, Owner) via Azure Policy with Deny or Append effect at the Management Group level. Use Azure Cost Management to filter spending by tag. Automate tag inheritance from Resource Group to resources using the Inherit Tags built-in initiative.
-
-**Managed Identity vs Service Principals:** Managed Identities are the default choice for any Azure resource accessing other Azure services — zero credential management, auto-rotation. Use Service Principals only for external systems (on-prem, third-party) that cannot use Managed Identity. Workload Identity Federation is the bridge for Kubernetes pods and CI/CD pipelines.
-
-**Azure Policy vs AWS Organizations SCPs:** Azure Policy enforces guardrails at the ARM layer with effects including Deny, Audit, and DeployIfNotExists (auto-remediation). AWS SCPs define the maximum permissions ceiling per OU/account — they cannot grant permissions and act before IAM evaluation. Both use top-down policy inheritance through a hierarchy (Management Group in Azure; Root/OU/Account in AWS).
+- Always plan **AKS subnet CIDRs including `maxSurge`** or adopt **Azure CNI Overlay**, isolate outbound traffic cleanly via **Azure NAT Gateway**, and lock PaaS behind **Private Endpoints + linked Private DNS Zones**.
+- Replace every static secret in ADO / AKS with **Workload Identity (OIDC)**.
+- **Deepen:** [AKS & Azure DevOps](notes/azure-aks-and-devops.md) · [Azure identity & security](notes/azure-identity-security.md) · [Azure networking](notes/azure-networking.md) · [Interview Q&A](interview.md)
+- **Next module:** [13 — AWS for DevOps](../13_AWS/README.md)

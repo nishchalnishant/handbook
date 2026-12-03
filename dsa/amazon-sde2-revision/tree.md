@@ -1,3 +1,12 @@
+---
+module: "amazon-sde2-revision"
+topic: "Tree — Google L3 Reference"
+subtopic: "tree"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "amazon-sde2-revision"]
+status: "unread"
+---
 # Tree — Google L3 Reference
 
 ---

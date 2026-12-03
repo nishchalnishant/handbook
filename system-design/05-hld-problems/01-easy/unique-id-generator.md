@@ -1,3 +1,12 @@
+---
+module: "System Design / HLD Problems"
+topic: "Easy"
+tags: ["05-hld-problems", "system-design", "easy", "snowflake", "uuid", "distributed-id-generation"]
+status: "unread"
+---
+
+# Design a Unique ID Generator
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** Snowflake is the industry standard — 41-bit timestamp + 10-bit machine ID + 12-bit sequence = no coordination, sortable by time, 4096 IDs/ms per machine.
 
----
-module: 05-hld-problems
-topic: Easy
-status: unread
-tags: [05-hld-problems, system-design, easy, snowflake, uuid, distributed-id-generation]
----
-# Design a Unique ID Generator
 
 > **Difficulty**: Easy | **Asked at**: Amazon, Twitter, Uber, LinkedIn
 

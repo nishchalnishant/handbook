@@ -1,3 +1,12 @@
+---
+module: "root"
+topic: "System Design Repository — Master Mindmap & Study Framework"
+tags: ["root", "system-design", "mindmap"]
+status: "unread"
+---
+
+# System Design Repository — Master Mindmap & Study Framework
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -13,12 +22,6 @@
 >
 > **Key takeaway:** This is your study planner — follow the 8-week schedule and use the mindmaps to see how topics connect to each other.
 
----
-module: root
-status: unread
-tags: [root, system-design, mindmap]
----
-# System Design Repository — Master Mindmap & Study Framework
 
 > Last updated: May 2026 | Use this as your navigation anchor across the entire repo.
 
@@ -282,7 +285,7 @@ Root/
 ├── cloud-services-cheat-sheet.md [AWS/GCP/Azure service equivalents]
 ├── ml-system-design.md          [Feature store, model serving, data pipeline patterns]
 │
-└── book-summaries/
+└── book-notes/
     ├── ddia.md                  [Designing Data-Intensive Applications — key chapters]
     └── head-first-*/            [Head First Java, OO&A summaries]
 ```

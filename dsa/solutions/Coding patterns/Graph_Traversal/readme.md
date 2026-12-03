@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Graph Traversal 🕸️"
+subtopic: "Coding patterns/Graph_Traversal"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Graph Traversal 🕸️
 
 ## Description

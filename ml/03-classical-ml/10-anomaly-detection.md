@@ -5,10 +5,14 @@ subtopic: ""
 status: unread
 tags: [classicalml, ml, anomaly-detection, isolation-forest, one-class-svm, lof]
 prerequisites: [probability, clustering, decision-trees]
+difficulty: "intermediate"
 ---
+
 # Anomaly Detection
 
-## The Problem It Solves
+## 1. The Problem & Intuition
+
+### The Problem It Solves
 
 You need to flag rare, unexpected events — fraud, intrusions, failing hardware, bot traffic — but you cannot pose it as ordinary classification. Two structural obstacles:
 
@@ -21,7 +25,7 @@ Anomaly detection inverts the framing: model what **normal** looks like, then fl
 
 ---
 
-## Intuition
+### Intuition
 
 Three different definitions of "weird," and your data decides which one is right:
 
@@ -36,7 +40,8 @@ The isolation intuition is the one worth internalizing because it explains why t
 
 ---
 
-## The Mechanics
+## 2. First-Principles Mechanics
+
 
 ### Isolation Forest
 
@@ -48,18 +53,9 @@ $$s(x, n) = 2^{-\frac{E[h(x)]}{c(n)}}$$
 
 Score → 1 means anomaly (very short paths), → 0.5 means normal. Complexity is O(n log n), and it never computes a pairwise distance — which is why it stays fast in high dimensions where LOF and One-Class SVM degrade.
 
-```python
-from sklearn.ensemble import IsolationForest
 
-iso = IsolationForest(
-    n_estimators=100,
-    max_samples=256,        # subsample size; the paper's default, rarely needs tuning
-    contamination=0.01,     # sets the decision threshold, NOT a model parameter
-    random_state=42,
-)
-iso.fit(X_train)                       # fit on normal-ish data only
-scores = -iso.score_samples(X_test)    # higher = more anomalous
-```
+The runnable pattern is in section 4.
+
 
 ### Local Outlier Factor
 
@@ -87,7 +83,9 @@ labels_new = lof_nov.predict(X_test)
 
 ---
 
-## Worked Example
+## 3. Worked Numerical / Trace Example
+
+### Worked Example
 
 Six 1-D points: `2, 3, 4, 5, 6, 30`. Intuitively `30` is the anomaly. Watch isolation find it without any distance computation.
 
@@ -108,7 +106,24 @@ $$s(4) = 2^{-4/2.899} = 2^{-1.380} \approx \mathbf{0.38}$$
 
 ---
 
-## When It Breaks
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+from sklearn.ensemble import IsolationForest
+
+iso = IsolationForest(
+    n_estimators=100,
+    max_samples=256,        # subsample size; the paper's default, rarely needs tuning
+    contamination=0.01,     # sets the decision threshold, NOT a model parameter
+    random_state=42,
+)
+iso.fit(X_train)                       # fit on normal-ish data only
+scores = -iso.score_samples(X_test)    # higher = more anomalous
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+### When It Breaks
 
 | Failure | Why | What to do |
 | :--- | :--- | :--- |
@@ -121,7 +136,7 @@ $$s(4) = 2^{-4/2.899} = 2^{-1.380} \approx \mathbf{0.38}$$
 
 ---
 
-## Production Notes
+### Production Notes
 
 - **The threshold is a business decision, not a hyperparameter.** Work backward from capacity: analysts can review 500 alerts/day → set the cutoff at the 500th-highest score. Express it as an alert budget and the conversation with stakeholders becomes tractable.
 - **Isolation Forest is the default** for tabular production work: CPU-only, ~1ms/vector, trivially parallel, no scaling required.
@@ -132,7 +147,8 @@ $$s(4) = 2^{-4/2.899} = 2^{-1.380} \approx \mathbf{0.38}$$
 
 ---
 
-## Interview Angles
+## 6. Interview Angles
+
 
 ### Q: Why not just train a classifier on your labeled fraud examples? [Easy]
 
@@ -186,7 +202,9 @@ Ranked by likelihood:
 
 ---
 
-## Connections
+## 7. Takeaways & Connections
+
+### Connections
 
 - [Unsupervised Learning](02-unsupervised-learning.md) — clustering foundations; DBSCAN labels low-density points as noise, which is anomaly detection by another name
 - [Imbalanced Data](../02-data/06-imbalanced-data.md) — when you *do* have labels and want supervised framing

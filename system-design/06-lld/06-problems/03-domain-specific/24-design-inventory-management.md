@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "inventory-management", "observer", "strategy", "concurrency"]
+status: "unread"
+---
+
+# Design Inventory Management System
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -13,13 +22,6 @@
 >
 > **Key takeaway:** The interviewer will hammer you on the exact moment the stock count is updated. Differentiate between "Available Quantity" (can be added to cart), "Reserved Quantity" (in carts), and "Purchased Quantity".
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, inventory-management, observer, strategy, concurrency]
----
-# Design Inventory Management System
 
 > **Difficulty**: Medium
 > **Asked at**: Amazon, Walmart, Shopify

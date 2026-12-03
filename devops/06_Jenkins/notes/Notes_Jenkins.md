@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Jenkins"
+subtopic: "Notes Jenkins"
+status: unread
+---
 # Jenkins Master Engineering Hub: The Ultimate Deep-Dive
 
 ```

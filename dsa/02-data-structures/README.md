@@ -1,202 +1,131 @@
-# Data Structures — Google L3 Cheat Sheet
-
-## What this covers
-
-> [!abstract] In this file
-> **Covers:** Study order for every data-structure file, the DS decision tree, last-minute pattern triggers and the must-solve list.
-> **You'll be able to:** Know which file to open for any data-structure topic and which problems to solve first.
-> **Prereqs:** None · **Pair with:** [Algorithms index](../03-algorithms/README.md) · [L3 roadmap](../00-start-here/01-roadmap.md) · **Time:** 10 min
-> **Tiers:** ⚡ T1 must master · 🎯 T2 build fluency · 💤 T3 skip at L3 ([details](../00-start-here/01-roadmap.md#tier-legend))
-
-**Sections:** [L3 at a Glance](#l3-at-a-glance) · [Index](#index) · [DS Decision Tree](#ds-decision-tree) · [⚡ Quick Pattern Triggers — Last-Minute Review](#-quick-pattern-triggers--last-minute-review) · [L3 Must-Solve Problems (data structures)](#l3-must-solve-problems-data-structures)
-
 ---
-
-## L3 at a Glance
-
-Google L3 (SWE) loops are **4–5 coding rounds**, one problem each, **35–45 minutes**. Expect **medium** problems (occasionally medium-hard). You are graded on clarifying, communicating, choosing the right approach, clean code, dry-run, and stating complexity — not on memorizing obscure tricks.
-
-| What L3 tests | What L3 does **not** test |
-| :--- | :--- |
-| BFS/DFS, heaps, sliding window, binary search on answer, tries, basic DP | System design, LLD, concurrency, SQL |
-| Hash maps, two pointers, trees, union-find, topo sort | Segment trees, bitmask DP, Tarjan SCC |
-| Googliness / behavioral (often 1 round) | ML theory (even on AI/ML loops — still DSA) |
-
-**Companion files**
-
-| Purpose | Link |
-| :--- | :--- |
-| Full L3 roadmap + 4-week schedule | [Roadmap](../00-start-here/01-roadmap.md) |
-| 45-min pacing + constraint → Big-O heuristics | [Round cheatsheet](../00-start-here/02-round-cheatsheet.md) · [Complexity budget](../01-foundations/02-complexity-and-python.md) |
-| Problem walkthroughs (code + approach) | [`04-practice/data-structures/`](../04-practice/data-structures/) |
-| 30-min pattern revision | [Pattern sheet](../05-review/01-pattern-sheet.md) · [Ladders](../05-review/02-ladders.md) |
-| Behavioral / Googliness | [Behavioral](../06-behavioral/BEHAVIORAL_GOOGLINESS.md) |
-
-### L3 study order (data structures)
-
-Study **T1 topics first**, in this order. Each block = read the deep-dive file, then solve 2–3 problems cold from the Questions table below.
-
-| Week | Topics | Deep-dive files |
-| :--- | :--- | :--- |
-| 1 | Array, Hashing, Graphs (BFS/DFS), Matrix | `01-array.md`, `02-hashing.md`, `11-graphs.md`, `04-matrix.md` |
-| 2 | Heap, Queue (BFS patterns), Trie | `10-heap.md`, `06-queue.md`, `09-trie.md` |
-| 3 | Tree, Stack, Linked List | `08-tree.md`, `05-stack.md`, `07-linked-list.md` |
-| 4 | String + integration mocks | `03-string.md` + timed mocks |
-
-> Grid/matrix problems are graph problems — [`04-matrix.md`](04-matrix.md) pairs with week 1's BFS/DFS work.
-
-> **Practice bar:** For each `⚡ T1` topic, you should be able to code the top 3 problems **without notes** in under 25 minutes and explain time/space complexity out loud.
-
-### L3 readiness checklist
-
-Before your onsite, you should be able to say **yes** to all of these:
-
-- [ ] **Array/Hashing:** Two Sum, Subarray Sum Equals K, 3Sum — pattern and complexity without hesitation
-- [ ] **Graphs:** Number of Islands, Rotting Oranges, Course Schedule — BFS vs DFS choice in one sentence
-- [ ] **Graphs:** Word Ladder, Pacific Atlantic — multi-source BFS / reverse-from-border explained
-- [ ] **Heap:** Kth Largest, Merge K Lists, Find Median from Data Stream — min-heap vs two-heap
-- [ ] **Trie:** Implement Trie, Word Search II — insert/search and grid DFS + prune
-- [ ] **Tree:** LCA, Validate BST, Level Order, Max Path Sum — postorder vs BFS
-- [ ] **Linked List:** Reverse, Cycle (Floyd), LRU Cache — three-pointer and DLL+map
-- [ ] **Stack/Queue:** Valid Parentheses, Daily Temperatures, Sliding Window Maximum — monotonic stack/deque
-- [ ] **Edge cases:** empty input, single element, duplicates, disconnected graph, skewed tree — mention proactively in every round
-
-### Skip for L3
-
-**Segment trees and Fenwick trees (BIT) are not L3 material** — know the one-line idea; do not implement. Use prefix sum, monotonic deque, or heap instead.
-
-→ [What to Skip at L3](../00-start-here/02-round-cheatsheet.md)
-
-Also out of scope: consistent hashing, skip lists, Tarjan SCC, bitmask/digit DP. Ignore if you find old references elsewhere.
-
+module: "02 — Data Structures"
+topic: "Module Overview & Study Roadmap"
+subtopic: "Data Structure Selection, Study Order, L3/L4 Tiers, and Pattern Triggers"
+prerequisites: ["../01-foundations/01-how-to-think.md", "../01-foundations/02-complexity-and-python.md"]
+difficulty: "beginner"
+tags: ["module-overview", "data-structures", "study-order", "pattern-triggers", "cheatsheet"]
+status: "unread"
 ---
+# Module 02 — Data Structures
 
-## Index
+Choosing the right data structure solves half the interview before you write a loop. Every brute-force scan exists because the underlying container forces $O(N)$ search, shifting, or recomputation; swapping in the right invariant turns that scan into $O(1)$ arithmetic, $O(\log N)$ navigation, or $O(N)$ amortized single-pass processing.
 
-Study in this order — each file builds on the previous one.
+This module covers all twelve core structures from first principles—starting from contiguous memory and hashing, moving through linear and implicit-graph structures, and ending at trees, tries, heaps, graphs, and composite custom designs. For each lesson, read the mechanics, trace the worked example by hand, then solve the paired walkthroughs in [Data Structures Practice](../04-practice/README.md).
 
-| # | Topic | File | Tier |
-| :-- | :---- | :--- | :--- |
-| 1 | Array (prefix sum, Kadane, in-place tricks) | [Array](01-array.md) | `⚡ T1` |
-| 2 | Hashing (frequency, complement, grouping) | [Hashing](02-hashing.md) | `⚡ T1` |
-| 3 | String | [String](03-string.md) | `🎯 T2` |
-| 4 | Matrix / Grid | [Matrix](04-matrix.md) | `⚡ T1` |
-| 5 | Stack (monotonic stack) | [Stack](05-stack.md) | `🎯 T2` |
-| 6 | Queue / Deque (BFS, monotonic deque) | [Queue](06-queue.md) | `🎯 T2` |
-| 7 | Linked List | [Linked List](07-linked-list.md) | `🎯 T2` |
-| 8 | Tree / BST | [Tree](08-tree.md) | `⚡ T1` |
-| 9 | Trie | [Trie](09-trie.md) | `⚡ T1` |
-| 10 | Heap / Priority Queue | [Heap](10-heap.md) | `⚡ T1` |
-| 11 | Graphs (BFS/DFS, topo, shortest path, MST) | [Graphs](11-graphs.md) | `⚡ T1` |
-
-Practice problems for each file: [04-practice/data-structures](../04-practice/README.md). Design problems (LRU, LFU, iterators): [12-design](../04-practice/data-structures/12-design.md).
-
----
-
-## DS Decision Tree
-
-```
-Does the problem involve...
-
-Arbitrary key lookup (string/obj keys)?
-  → HashMap / HashSet
-
-Prefix-based string queries (autocomplete)?
-  → Trie
-
-Hierarchical data or BST operations?
-  → Tree (BST / AVL / RB)
-
-Repeatedly extract current min or max?
-  → Heap / Priority Queue
-
-Arbitrary relationships / shortest path / cycle detection?
-  → Graph (BFS / DFS / Kahn's / Dijkstra)
-
-Sequential data with O(1) random access?
-  → Array
-
-Frequent mid-sequence insert/delete at known pointer?
-  → Linked List
-
-LIFO order / expression / DFS simulation?
-  → Stack
-
-FIFO order / BFS / level-order?
-  → Queue
+```mermaid
+flowchart TD
+    Q["What Access or Ordering Do You Need?"] -->|"O(1) by integer position / range ops"| ARR["Array or Matrix (01, 04)"]
+    Q -->|"O(1) expected lookup by arbitrary key"| HASH["HashMap / HashSet (02)"]
+    Q -->|"Immutable character sequences / windows"| STR["String (03)"]
+    Q -->|"LIFO nesting or next greater / smaller"| STK["Stack / Monotonic Stack (05)"]
+    Q -->|"FIFO / unweighted BFS / window extremes"| QUE["Queue / Monotonic Deque (06)"]
+    Q -->|"O(1) node splicing at known pointer"| LL["Linked List (07)"]
+    Q -->|"Hierarchy or O(log N) ordered lookup"| TREE["Tree / BST (08)"]
+    Q -->|"Prefix queries or XOR bit trie"| TRIE["Trie (09)"]
+    Q -->|"Repeatedly extract current min or max"| HEAP["Heap / Priority Queue (10)"]
+    Q -->|"Arbitrary connections / dependencies"| GRAPH["Graph (11)"]
+    Q -->|"Combine structures for O(1) contracts"| DES["Composite Design: LRU / LFU (12)"]
 ```
 
----
+## Lessons (`01`–`12`)
 
-## ⚡ Quick Pattern Triggers — Last-Minute Review
+Study in tier priority—master `⚡ T1` structures cold before moving to `🎯 T2` fluency and `💤 T3` L4+ depth (see [Tier Legend](../00-start-here/01-roadmap.md#tier-legend)).
 
-> Read this the morning of your interview. Each line is one 30-second recognition drill.
+| # | Lesson | Core Invariants & Patterns | Tier | Practice Walkthroughs |
+| :--- | :--- | :--- | :--- | :--- |
+| 01 | [Arrays](01-array.md) | Contiguous memory, two pointers, sliding window, prefix sum, difference array, Kadane, DNF, Boyer-Moore, Floyd cycle | `⚡ T1` | [Array Problems](../04-practice/data-structures/01-array.md) |
+| 02 | [Hashing & Canonical Keys](02-hashing.md) | Chaining vs open addressing, load factor, complement maps, canonical anagram/slope keys, prefix maps, `RandomizedSet` | `⚡ T1` | [Hashing Problems](../04-practice/data-structures/02-hashing.md) |
+| 03 | [Strings & Memory Layout](03-string.md) | Immutability `O(N^2)` concat trap, ASCII vs UTF-8/UTF-16, rolling counts, palindrome centers, length-prefix encoding | `🎯 T2` | [String Problems](../04-practice/data-structures/03-string.md) |
+| 04 | [Matrix & Grid Traversal](04-matrix.md) | Implicit graphs, row-major cache layout, enqueue-time visited marking, multi-source BFS, in-place rotation/zeroing, 2D prefix sum | `⚡ T1` | [Matrix Problems](../04-practice/data-structures/04-matrix.md) |
+| 05 | [Stacks & Monotonic Stack](05-stack.md) | LIFO context, monotonic increasing/decreasing `O(N)` bounds, histogram widths, subarray min contributions, calculators | `🎯 T2` | [Stack Problems](../04-practice/data-structures/05-stack.md) |
+| 06 | [Queues, Deques & Monotonic Queue](06-queue.md) | FIFO, `deque` vs `list.pop(0)`, circular ring buffers, two-stack queue, level-order/multi-source BFS, monotonic deque | `🎯 T2` | [Queue Problems](../04-practice/data-structures/06-queue.md) |
+| 07 | [Linked Lists & Pointer Manipulation](07-linked-list.md) | Dummy heads, three-pointer reversal, Floyd slow/fast cycle + midpoint, merge, LRU DLL splicing | `🎯 T2` | [Linked List Problems](../04-practice/data-structures/07-linked-list.md) |
+| 08 | [Trees & Binary Search Trees](08-tree.md) | Recursive return contracts, preorder/inorder/postorder, BST invariants, LCA, tree DP, serialization | `⚡ T1` | [Tree Problems](../04-practice/data-structures/08-tree.md) |
+| 09 | [Tries (Prefix & Bitwise Trees)](09-trie.md) | Character prefix trees, `is_end` vs prefix reachability, dead-branch pruning, XOR bitwise tries | `⚡ T1` | [Trie Problems](../04-practice/data-structures/09-trie.md) |
+| 10 | [Heaps & Priority Queues](10-heap.md) | Binary heap array indexing, top-K, K-way merge, two-heap streaming median, lazy deletion | `⚡ T1` | [Heap Problems](../04-practice/data-structures/10-heap.md) |
+| 11 | [Graphs — Representations & Core Traversals](11-graphs.md) | Adjacency lists, cycle detection (undirected vs 3-color directed), Kahn's topological sort, Dijkstra, MST | `⚡ T1` | [Graph Problems](../04-practice/data-structures/11-graph.md) |
+| 12 | [Design a Data Structure (Composition & Lazy Deletion)](12-design-a-data-structure.md) | Combining HashMaps + DLLs + heaps + arrays, tombstone/lazy deletion, snapshotting, thread-safety angles | `🎯 T2` | [Design Problems](../04-practice/data-structures/12-design.md) |
 
-| If you see... | Reach for... | Critical edge case |
+## Study Sequence & L3 / L4 Scope
+
+Big-company coding rounds (35–45 minutes per problem) score problem decomposition, invariant clarity, clean code, dry-running edge cases, and honest complexity analysis—not memorizing esoteric structures.
+
+| Week | Focus | Core Lessons | Practice Bar |
+| :--- | :--- | :--- | :--- |
+| **1** | Contiguous & Graph Foundations | [Arrays](01-array.md), [Hashing](02-hashing.md), [Matrix](04-matrix.md), [Graphs](11-graphs.md) | Solve top T1 problems cold in under 25 minutes |
+| **2** | Ordering, Queues & Prefix Trees | [Queues](06-queue.md), [Tries](09-trie.md), [Heaps](10-heap.md) | Explain BFS vs Dijkstra and heap sizing out loud |
+| **3** | Hierarchies & Linear Pointer Structures | [Stacks](05-stack.md), [Linked Lists](07-linked-list.md), [Trees](08-tree.md) | Write monotonic stack, three-pointer reverse, and LCA without notes |
+| **4** | Strings, Custom Design & Integration Mocks | [Strings](03-string.md), [Design](12-design-a-data-structure.md) | Combine with timed mocks in [Interview Judgment](../05-review/03-interview-judgment.md) |
+
+At L3, skip implementing **Segment Trees** and **Fenwick Trees (BIT)**—prefix sums, sorting + binary search, heaps, and monotonic deques solve L3 versions cleanly. Promote them alongside Tarjan SCC and advanced DP only when preparing for L4+ or hard-round loops (see [Round Cheatsheet](../00-start-here/02-round-cheatsheet.md) and [L4 & Amazon SDE-2 Delta](../00-start-here/03-l4-sde2-delta.md)).
+
+### L3 Readiness Checklist
+
+Before onsite rounds, verify you can trace and code every item below without hints:
+
+- [ ] **Array & Hashing:** Two Sum, Subarray Sum Equals K (`seen = {0: 1}`), 3Sum (3 duplicate-skipping sites)
+- [ ] **Matrix & Graphs:** Number of Islands, Rotting Oranges (multi-source BFS), Course Schedule (Kahn's), Word Ladder, Pacific Atlantic
+- [ ] **Heap & Trie:** Kth Largest Element, Merge K Sorted Lists, Find Median from Data Stream, Implement Trie, Word Search II
+- [ ] **Tree & Linked List:** LCA, Validate BST `(lo, hi)`, Binary Tree Level Order, Max Path Sum, Reverse Linked List, Floyd Cycle, LRU Cache
+- [ ] **Stack & Queue:** Valid Parentheses, Daily Temperatures, Sliding Window Maximum (index-based monotonic deque)
+- [ ] **Edge-Case Hygiene:** Proactively check empty inputs, single elements, duplicates, negative numbers, disconnected graphs, and skewed trees
+
+## Quick Pattern Triggers (Morning Review)
+
+| Signal in Prompt | Structure / Pattern | Critical Edge Case |
 | :--- | :--- | :--- |
-| "Two numbers sum to target" | HashMap complement in one pass | Index 0 sentinel matters for prefix sum variant |
-| "Maximum subarray" or "best profit" | Kadane's — reset when negative | Max product: also track `min_prod` for negatives |
-| "All words/things starting with prefix" | Trie — O(L) independent of dict size | `is_end ≠ prefix reachable`; prune dead nodes in Word Search II |
-| "Shortest path" (unweighted) | BFS — first reach = shortest | Mark visited **before enqueue** not after dequeue |
-| "Shortest path" (weighted, no negatives) | Dijkstra + min-heap | Skip stale: `if d > dist[u]: continue` |
-| "Dependency ordering" / "detect cycle in directed" | Kahn's Topo Sort | Edge direction: prereq→course; cycle iff `len(order) < n` |
-| "All cells spread simultaneously" | Multi-source BFS — seed all at t=0 | Never run BFS per source — O(S×(V+E)) vs O(V+E) |
-| "Max/Min in sliding window of size K" | Monotonic Deque — store indices | Store indices not values; pop front when `dq[0] <= i-k` |
-| "Always extract current min/max from dynamic set" | Heap (min-heap; negate for max) | `heapq` Python = min-heap only; add `counter` for stability |
-| "K-th largest / smallest" | Min-heap size K | QuickSelect is O(N) avg — mention as alternative |
-| "Merge K sorted lists/arrays" | K-way merge heap: `(val, idx, elem)` | `idx` breaks ties when elements aren't directly comparable |
-| "Find median from stream" | Two heaps: max-heap lower + min-heap upper | Rebalance so `len(lo) - len(hi) <= 1`; median = `lo[0]` or avg |
-| "Cycle in linked list" | Floyd's fast/slow | `slow is fast` (identity); Phase 2: reset slow to head |
-| "Reverse linked list" | Three-pointer: `prev, curr, nxt` | Save `nxt = curr.next` FIRST or you lose the tail |
-| "Max path through a tree" | Tree DP — postorder | Cannot return cross-arm value to parent; use closure for global max |
-| "Tree level order / level count" | BFS — snapshot `len(queue)` | Don't use `None` sentinel — use level-size snapshot |
-| "Count connected components / flood fill" | DFS/BFS over all unvisited | Disconnected graph: outer loop over all nodes |
-| "Sort / order tasks with prerequisites" | Topological sort (Kahn's) | — |
-| "0/1 pick items, hit target weight" | 0/1 Knapsack — iterate W **backward** | Forward = unbounded; backward = each item used at most once |
-| "Count/enumerate all subsets/permutations" | Backtracking — always `undo` after recurse | Copy path at goal: `results.append(path[:])` not `path` |
-| "Minimum cost / steps — monotone feasibility" | Binary search on answer | Write `feasible(mid)` predicate; find min `mid` where feasible |
-| "XOR of pairs" | XOR Trie — process MSB→LSB | Bit width: 31 for non-negative; 32 if negatives possible |
-| "Exact match lookup, no ordering needed" | HashMap/HashSet O(1) avg | Mutable keys (list/dict) → use tuple; worst case O(N) |
+| "Two numbers sum to target" | Complement HashMap (`target - x`) | Check before inserting; clarify indices vs values |
+| "Count subarrays with sum = K" (negatives allowed) | Prefix sum + frequency HashMap | Initialize `seen = {0: 1}` for empty prefix |
+| "Maximum subarray" or "best profit" | Kadane's algorithm | Initialize to `nums[0]`, never `0`; track `min_prod` for product variant |
+| "Many range-add updates, read final values" | Difference array | Requires all updates to finish before reading |
+| "All words starting with prefix" | Trie | `is_end` differs from prefix reachability; prune dead leaves |
+| "Shortest path (unweighted)" / "simultaneous spread" | BFS / Multi-source BFS (`deque`) | Mark visited **on enqueue**; never `list.pop(0)` |
+| "Max/Min in sliding window of size K" | Monotonic deque (store indices) | Pop front when `dq[0] <= i - k`; pop back while dominated |
+| "Next greater / smaller" or "histogram rectangle" | Monotonic stack (store indices) | Append sentinel `0` in histogram; check empty stack width = `i` |
+| "Dynamic min/max" or "K-way merge" | Min-heap (`heapq`; negate for max) | Add tie-breaker index when payloads are incomparable |
+| "Streaming median" | Lower max-heap + upper min-heap | Rebalance so `0 <= len(lo) - len(hi) <= 1` |
+| "Cycle in linked list" / "read-only `[1..N]` duplicate" | Floyd's slow/fast pointers | Reset `slow` to start in Phase 2; advance both at speed 1 |
+| "`O(1)` insert, delete, getRandom" | HashMap (`val -> idx`) + dynamic array | Swap target with last element and update map before popping |
 
----
+## L3 Must-Solve 28
 
-## L3 Must-Solve Problems (data structures)
+Solve these cold before your interview loop; every walkthrough lives inside [Data Structures Practice](../04-practice/README.md).
 
-Solve these **cold** before your loop. Full walkthroughs live in [`04-practice/data-structures/`](../04-practice/data-structures/).
-
-| # | Problem | Topic | Pattern |
+| # | Problem | Lesson | Core Pattern |
 | :- | :--- | :--- | :--- |
-| 1 | Two Sum | Hashing | Complement map |
-| 2 | Subarray Sum Equals K | Array / Hashing | Prefix sum + count map |
-| 3 | 3Sum | Array | Sort + two pointers |
-| 4 | Trapping Rain Water | Array | Two pointers or monotonic stack |
-| 5 | Minimum Window Substring | String | Variable sliding window |
-| 6 | Number of Islands | Graph | DFS/BFS flood fill |
-| 7 | Rotting Oranges | Graph / Queue | Multi-source BFS |
-| 8 | Course Schedule | Graph | Kahn's topo sort |
-| 9 | Word Ladder | Graph / Queue | BFS on implicit graph |
-| 10 | Pacific Atlantic Water Flow | Graph | Reverse BFS from borders |
-| 11 | Clone Graph | Graph | DFS + old→clone map |
-| 12 | Redundant Connection | Graph | Union-Find |
-| 13 | Kth Largest Element | Heap | Min-heap size K |
-| 14 | Merge K Sorted Lists | Heap / LL | K-way merge |
-| 15 | Find Median from Data Stream | Heap | Two heaps |
-| 16 | Implement Trie | Trie | children + is_end |
-| 17 | Word Search II | Trie | Trie + grid DFS + prune |
-| 18 | Binary Tree Level Order | Tree | BFS level snapshot |
-| 19 | LCA of Binary Tree | Tree | Postorder DFS |
-| 20 | Validate BST | Tree | DFS with (lo, hi) bounds |
-| 21 | Binary Tree Max Path Sum | Tree | Tree DP + global max |
-| 22 | Reverse Linked List | Linked List | Three-pointer reversal |
-| 23 | Linked List Cycle | Linked List | Floyd fast/slow |
-| 24 | LRU Cache | Linked List | DLL + HashMap |
-| 25 | Valid Parentheses | Stack | Push opens, match closes |
-| 26 | Daily Temperatures | Stack | Monotonic decreasing stack |
-| 27 | Sliding Window Maximum | Queue | Monotonic deque |
-| 28 | Insert Interval | Array / Intervals | Three-phase scan: copy left non-overlapping, merge overlapping, copy right |
+| 1 | Two Sum | [Hashing](02-hashing.md) | One-pass complement map |
+| 2 | Subarray Sum Equals K | [Arrays](01-array.md) / [Hashing](02-hashing.md) | Prefix sum + count map |
+| 3 | 3Sum | [Arrays](01-array.md) | Sort + opposite-end two pointers |
+| 4 | Trapping Rain Water | [Arrays](01-array.md) / [Stacks](05-stack.md) | Two-pointer `l_max`/`r_max` or monotonic stack |
+| 5 | Insert Interval | [Arrays](01-array.md) | Three-phase left / merge / right scan |
+| 6 | Minimum Window Substring | [Strings](03-string.md) | Variable sliding window + saturation count |
+| 7 | Number of Islands | [Matrix](04-matrix.md) | DFS/BFS flood fill |
+| 8 | Rotting Oranges | [Matrix](04-matrix.md) / [Queues](06-queue.md) | Multi-source BFS |
+| 9 | Pacific Atlantic Water Flow | [Matrix](04-matrix.md) | Reverse BFS from borders |
+| 10 | Course Schedule | [Graphs](11-graphs.md) | Kahn's topological sort |
+| 11 | Word Ladder | [Queues](06-queue.md) / [Graphs](11-graphs.md) | BFS on implicit 1-edit graph |
+| 12 | Clone Graph | [Graphs](11-graphs.md) | DFS/BFS + `old -> clone` map |
+| 13 | Redundant Connection | [Graphs](11-graphs.md) | Disjoint Set Union (Union-Find) |
+| 14 | Kth Largest Element | [Heaps](10-heap.md) | Min-heap of size `K` |
+| 15 | Merge K Sorted Lists | [Heaps](10-heap.md) | K-way merge heap `(val, idx, node)` |
+| 16 | Find Median from Data Stream | [Heaps](10-heap.md) | Two balanced heaps |
+| 17 | Implement Trie | [Tries](09-trie.md) | `children` map + `is_end` |
+| 18 | Word Search II | [Tries](09-trie.md) | Trie + grid DFS + branch pruning |
+| 19 | Binary Tree Level Order | [Trees](08-tree.md) | BFS level-size snapshot |
+| 20 | LCA of Binary Tree | [Trees](08-tree.md) | Postorder return contract |
+| 21 | Validate BST | [Trees](08-tree.md) | DFS with `(lo, hi)` bounds |
+| 22 | Binary Tree Max Path Sum | [Trees](08-tree.md) | Postorder single-arm return + global max |
+| 23 | Reverse Linked List | [Linked Lists](07-linked-list.md) | Three-pointer iterative reversal |
+| 24 | Linked List Cycle | [Linked Lists](07-linked-list.md) | Floyd's fast/slow |
+| 25 | LRU Cache | [Design](12-design-a-data-structure.md) | Doubly linked list + HashMap |
+| 26 | Valid Parentheses | [Stacks](05-stack.md) | Open/close match stack |
+| 27 | Daily Temperatures | [Stacks](05-stack.md) | Monotonic decreasing index stack |
+| 28 | Sliding Window Maximum | [Queues](06-queue.md) | Monotonic decreasing index deque |
 
-> **Mock cadence:** Weeks 3–4, do **2 timed mocks per week** (35 min, one problem, talk out loud). Log misses in your own tracker; look problems up in [`04-practice/README.md`](../04-practice/README.md).
+## Companion Code & Navigation
 
----
-
-*Generated from source files in this repository. See individual `.md` files for full implementations, click moments, and flashcards.*
+- **Algorithms Module:** [Module 03 — Algorithms](../03-algorithms/README.md)
+- **Pattern Review & Ladders:** [Pattern Recognition Master Sheet](../05-review/01-pattern-sheet.md) · [Graded Pattern Ladders](../05-review/02-ladders.md)
+- **Runnable Python Labs:** [Lab 01: Arrays, Sliding Window & Prefix Sum](../labs/01_arrays_window_prefix.py) · [Lab 02: Stack, Deque, Linked List & LRU](../labs/02_stack_deque_linkedlist_lru.py)
+- **Archive & Java Drills:** [Solved Python Problem Archive](../solutions/readme.md) · [Java Drills & OOP Practice](../java/README.md) · [Behavioral & Googliness](../06-behavioral/BEHAVIORAL_GOOGLINESS.md)

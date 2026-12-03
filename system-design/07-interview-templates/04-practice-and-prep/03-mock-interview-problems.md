@@ -1,91 +1,140 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** 5 practice problems to test yourself before the real interview. 
->
-> **Key concepts:**
-> - **Constraints:** Never just design "Twitter". Design Twitter for 100 Million Users where the Feed must load in 200 milliseconds.
-> - **Time Boxing:** You must finish these in exactly 45 minutes. 
-> - **The Goal:** Practice drawing boxes while talking out loud.
->
-> **Key takeaway:** Reading about System Design is like reading a book about riding a bike. You won't actually learn until you try it and fall off. Get a whiteboard (or a piece of paper) and practice these 5 problems.
+---
+module: "System Design / Interview Templates"
+topic: "Mock Interview Problem Set"
+subtopic: "Five timed practice problems with constraints, solution outlines, and links to full HLD write-ups"
+prerequisites: ["01-prep-toolkit.md"]
+difficulty: "intermediate"
+tags: ["mock-interview", "practice-problems", "url-shortener", "rate-limiter", "ticketmaster"]
+status: "unread"
+---
 
----
-module: 07-interview-templates
-topic: Mock Interview Problem Set
-status: unread
-tags: [07-interview-templates, interview, mock, practice-problems, cheat-sheets]
----
 # Mock Interview Practice
 
-> **Set a timer for 45 minutes. Do not look at the answers until the timer rings.**
+```mermaid
+flowchart LR
+    P["Pick problem"] --> T["Start 45-min timer"]
+    T --> S["Design aloud"]
+    S --> R["Reveal outline"]
+    R --> G["Grade with rubric"]
+```
 
----
+## 1. The Problem & Intuition
 
-## 🎯 Problem 1: Design a URL Shortener (Like Bit.ly)
+Reading about system design is like reading about riding a bike. Skill appears only under a clock, speaking aloud. A problem like "design Twitter" is also too vague; real prompts carry constraints ("100 million users, feed in 200 ms") that determine the design. These five problems each have explicit constraints and one decisive idea. Set a 45-minute timer and do not look at the outlines until it rings.
 
-**The Constraints:** 
-- 100 Million new URLs created per day. 10 Billion redirects clicked per day.
-- The short URL must be exactly 7 characters long.
-- It must redirect the user in less than 10 milliseconds.
+## 2. First-Principles Mechanics
 
-**The Solution:**
-- **ID Generation:** Don't use a random hash, it will cause collisions. Generate a unique ID (like a Snowflake ID) and convert it to Base62 (letters and numbers).
-- **Database:** Use a NoSQL Database (like DynamoDB) because we only need to look up `Short_URL -> Long_URL`. We don't need complex relational joins.
-- **Cache:** 10 Billion clicks is too much for a database. Put a Redis Cache in front to store the top 10% most popular URLs.
+Each problem is chosen to force one core mechanism, which is also what an interviewer is listening for.
 
----
+| Problem | Constraint that drives design | Decisive mechanism | Full write-up |
+|---|---|---|---|
+| URL shortener | 100M new URLs/day, 10B redirects/day, 7 chars, under 10 ms | Unique ID to Base62, KV store, cache | [url-shortener](../../05-hld-problems/01-easy/url-shortener.md) |
+| Twitter news feed | 300M users, 100M-follower celebrities, under 200 ms | Hybrid push/pull fan-out | [twitter-news-feed](../../05-hld-problems/02-medium/twitter-news-feed.md) |
+| Rate limiter | 1,000 req/min per user across 100 gateways | Central Redis, sliding window | [rate-limiter](../../05-hld-problems/01-easy/rate-limiter.md) |
+| Ticketmaster | 1M buyers, 50,000 seats, no double booking | Pessimistic row locking | [ticketmaster-seat-booking](../../05-hld-problems/03-hard/ticketmaster-seat-booking.md) |
+| YouTube processing | 500 hours uploaded per minute, 3 resolutions, no buffering on seek | Async transcode pipeline, chunked segments | [youtube](../../05-hld-problems/02-medium/youtube.md) |
 
-## 🎯 Problem 2: Design Twitter's News Feed
+### Outlines
 
-**The Constraints:**
-- 300 Million active users.
-- Users follow Celebrities who have 100 Million followers.
-- The Feed must load in under 200 milliseconds.
+**1. URL shortener.** Do not use a random hash; collisions follow. Generate a unique ID (Snowflake-style) and convert to Base62. A key-value store such as DynamoDB fits since the only query is short URL to long URL; no joins. 10 billion clicks is too much for the database alone, so put Redis in front for the most popular URLs (top 10%).
 
-**The Solution:**
-- **The Celebrity Problem:** If a celebrity tweets, you CANNOT "Push" that tweet into 100 million different databases simultaneously. It will crash the system. 
-- **The Fix:** Use a "Pull" model for celebrities. When a regular user opens their app, their phone asks the database, *"Are there any new tweets from the celebrities I follow?"* and pulls them in real-time. 
+**2. Twitter news feed.** If a celebrity tweets, pushing to 100 million follower timelines would crash the system. Use a pull model for celebrities: a regular user's feed merges their precomputed timeline with a real-time pull of celebrity tweets they follow.
 
----
+**3. Rate limiter.** Limits must be shared across 100 gateways, so local memory is wrong; use a central Redis, which every gateway asks "how many requests has this user made in the last 60 seconds?" Use a sliding window; a fixed window lets users send 1,000 at 12:00:59 and 1,000 more at 12:01:01.
 
-## 🎯 Problem 3: Design a Rate Limiter
+**4. Ticketmaster.** Use pessimistic locking in SQL (`SELECT ... FOR UPDATE`). When user A selects seat 1 the row is locked; user B a millisecond later must wait. If A buys, B gets an error; if A's card fails, the lock releases and B can try.
 
-**The Constraints:**
-- We want to limit users to 1,000 API requests per minute.
-- We have 100 different API Gateway servers. The limit must be shared across all of them (A user can't just send 1,000 requests to Server A, and then 1,000 requests to Server B).
+**5. YouTube processing.** Do not make the user wait: store raw video in object storage (S3), enqueue a message in Kafka, and let background workers transcode to 1080p, 720p, 360p. Serve video in 5-second chunks so seeking to the middle requests, say, chunk 100 rather than a 5 GB file.
 
-**The Solution:**
-- **The Storage:** You must use a central Redis server. When a request hits any API Gateway, it asks Redis, *"How many requests has this user made in the last 60 seconds?"*
-- **The Algorithm:** Use a "Sliding Window". A fixed window allows users to cheat by sending 1,000 requests at 12:00:59 and another 1,000 at 12:01:01.
+## 3. Worked Numerical / Trace Example
 
----
+Capacity for problem 1.
 
-## 🎯 Problem 4: Design Ticketmaster
+1. Writes: 100M/day / 86,400 s = **1,157 writes/s** average; at 5x peak, about 5,800/s.
+2. Reads: 10B/day / 86,400 = **115,741 reads/s** average (100:1 read to write). At 5x peak, about 580,000/s.
+3. Key space: 62^7 = 3,521,614,606,208 (about 3.5 trillion). At 100M/day = 36.5B/year, the space lasts about 96 years.
+4. Storage: assume 500 bytes per record (URL plus metadata): 100M x 500 B = 50 GB/day, about 18.25 TB/year, 91 TB over 5 years.
+5. Cache: if the hot set is 10% of one day's new URLs, 10M x 500 B = 5 GB, which fits in one Redis node. With a 90% hit rate, DB reads fall from 115,741/s to about 11,600/s.
 
-**The Constraints:**
-- Taylor Swift tickets just went on sale. 1 Million people are trying to buy 50,000 seats.
-- You absolutely cannot sell the same seat to two different people (No double booking).
+For problem 4: 1,000,000 buyers / 50,000 seats = 20 contenders per seat, which is why contention handling, not throughput, is the design.
 
-**The Solution:**
-- **The Lock:** You must use "Pessimistic Locking" in a SQL Database (`SELECT FOR UPDATE`). 
-- **The Flow:** When User A clicks on Seat 1, the database "Locks" that row. If User B clicks on Seat 1 a millisecond later, the database says *"No, you must wait."* If User A buys the ticket, User B gets an error. If User A's credit card fails, the lock is released, and User B can try.
+## 4. Minimal Code / Config / Execution Pattern
 
----
+Sliding-window rate limiter in Redis (Lua, atomic):
 
-## 🎯 Problem 5: Design YouTube Video Processing
+```lua
+-- KEYS[1]=user key, ARGV[1]=now_ms, ARGV[2]=window_ms, ARGV[3]=limit, ARGV[4]=unique member
+redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, ARGV[1] - ARGV[2])
+local count = redis.call('ZCARD', KEYS[1])
+if count < tonumber(ARGV[3]) then
+  redis.call('ZADD', KEYS[1], ARGV[1], ARGV[4])
+  redis.call('PEXPIRE', KEYS[1], ARGV[2])
+  return 1
+end
+return 0
+```
 
-**The Constraints:**
-- Users upload 500 hours of video every minute.
-- A video must be available to watch in 1080p, 720p, and 360p.
-- It must not buffer when a user clicks the middle of the video.
+Seat reservation (SQL):
 
-**The Solution:**
-- **The Processing:** When a video is uploaded, do NOT make the user wait on the screen. Save the raw video to S3, and put a message in a Kafka Queue. A background worker will see the message and start converting the video to 1080p.
-- **The Chunks:** Don't serve the video as one giant 5GB file. Break it into 5-second chunks. If the user clicks to the middle of the video, their browser just asks for Chunk #100 instead of downloading the whole thing.
+```sql
+BEGIN;
+SELECT status FROM seats WHERE event_id = 42 AND seat_no = 1 FOR UPDATE;
+-- if status = 'available':
+UPDATE seats SET status = 'held', held_by = 1001, held_until = now() + interval '5 minutes'
+ WHERE event_id = 42 AND seat_no = 1;
+COMMIT;
+```
 
----
+Base62 encoding:
 
-## 🎤 Phrase to use in an interview:
+```python
+ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
-> "To ensure I design the right system for the scale, could we clarify the constraints? Specifically, are we optimizing for a read-heavy system like a social media feed, or a write-heavy system like an IoT sensor dashboard?"
+def to_base62(n: int) -> str:
+    if n == 0:
+        return ALPHABET[0]
+    out = []
+    while n:
+        n, r = divmod(n, 62)
+        out.append(ALPHABET[r])
+    return "".join(reversed(out))
+```
+
+Opening line: "Could we clarify the constraints? Are we optimizing for a read-heavy system like a feed or a write-heavy one like an IoT dashboard?"
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Random hash for short URLs | Collisions, retry loops | No unique ID source | Snowflake ID plus Base62 |
+| Pushing celebrity tweets | Fan-out storm, write amplification | Uniform push model | Pull (or hybrid) for high-follower accounts |
+| Fixed-window limiter | Burst of 2x limit at the boundary | Window edges | Sliding window log or counter |
+| Rate-limiter Redis down | All requests blocked or unmetered | No failure policy | Decide fail-open vs fail-closed explicitly |
+| Held seats never released | Seats stuck unsold | No lock expiry | Hold TTL and release job |
+| User waits during transcode | Timeouts on upload | Synchronous processing | Queue plus background workers |
+
+What breaks first in practice: the hot spot the constraints hint at (celebrity, boundary burst, seat 1 on sale day), not the average path.
+
+## 6. Interview Angles
+
+**[Easy] Why not a random hash for short URLs?**
+Collisions require checks and retries; a unique ID encoded in Base62 is collision-free by construction.
+**Cross-questions to expect:** How do you generate IDs across servers? Why not a counter in SQL?
+**Trap:** Ignoring that sequential IDs are guessable; mention scrambling if needed.
+
+**[Medium] How does the feed avoid the celebrity fan-out problem?**
+Hybrid fan-out: push to normal followers, pull celebrity posts at read time and merge.
+**Cross-questions to expect:** Where is the follower-count threshold? How do you merge and rank?
+**Trap:** Pure push or pure pull as the whole answer.
+
+**[Hard] 1M users, 50,000 seats, two users click seat 1 simultaneously. Walk the locking.**
+Row lock on seat 1 via `FOR UPDATE`; the loser blocks briefly or fails fast with `NOWAIT`; a hold with expiry covers payment; sharding by event keeps lock contention local. For the waiting-room and queueing layer, see the full write-up linked above.
+**Cross-questions to expect:** Optimistic versus pessimistic? What if the DB node dies mid-lock?
+**Trap:** Locking the whole event row instead of per-seat rows.
+
+## 7. Takeaways & Connections
+
+- Exactly five problems; each isolates one mechanism: ID generation, hybrid fan-out, shared-state limiting, pessimistic locking, async media pipeline.
+- Do the capacity math first; it showed 100:1 reads and a 96-year key space.
+- Grade yourself with the [Prep Toolkit](./01-prep-toolkit.md) rubric and pace with the [45-minute walkthrough](./06-45-minute-walkthrough.md).
+- Full designs: [HLD problems index](../../05-hld-problems/README.md); worked dialogues: [Worked Examples](./04-worked-examples.md); method: [capacity estimation](../02-cheat-sheets/02-capacity-estimation.md).

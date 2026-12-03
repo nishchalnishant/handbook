@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Observability"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 22 — Observability
 
 ## 1. Learning Objectives

@@ -1,3 +1,12 @@
+---
+module: "System Design / HLD Problems"
+topic: "Hard"
+tags: ["05-hld-problems", "system-design", "hard", "stock-exchange", "order-book", "matching-engine", "market-data"]
+status: "unread"
+---
+
+# Design a Stock Exchange
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** The matching engine must be single-threaded per symbol — any locking or coordination introduces latency spikes that fairness-sensitive traders exploit; price-time priority is non-negotiable for regulatory compliance.
 
----
-module: 05-hld-problems
-topic: Hard
-status: unread
-tags: [05-hld-problems, system-design, hard, stock-exchange, order-book, matching-engine, market-data]
----
-# Design a Stock Exchange
 
 > **Difficulty**: Hard | **Asked at**: Jane Street, Citadel, Goldman Sachs, Amazon, Google
 

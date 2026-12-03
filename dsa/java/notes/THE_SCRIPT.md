@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "THE SCRIPT — the same 45 minutes, every question"
+subtopic: "notes"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # THE SCRIPT — the same 45 minutes, every question
 
 You asked for one pattern you can run on **any** LLD question so the answer is

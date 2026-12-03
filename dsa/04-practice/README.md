@@ -1,13 +1,18 @@
 ---
-module: root
-topic: Questions
-tags: [root, questions]
+module: "04 — Practice Walkthroughs"
+topic: "DSA Practice Index"
+subtopic: "Problem Index & Tier Guide"
+prerequisites: ["00-start-here/01-roadmap.md"]
+difficulty: "mixed"
+tags: ["root", "questions", "practice"]
+status: "unread"
 ---
 # Data Structures and Algorithms Questions
 
 ## What this covers
 
-> [!abstract] In this file
+> [!NOTE]
+> **In this file**
 > **Covers:** Index of all 200 walkthrough problems grouped by topic, with tier and a link to each walkthrough.
 > **You'll be able to:** Find any problem's walkthrough and work through all T1s first.
 > **Prereqs:** None · **Pair with:** [Pattern sheet](../05-review/01-pattern-sheet.md) · **Time:** lookup
@@ -17,7 +22,8 @@ tags: [root, questions]
 
 ---
 
-> [!note] L3 Reference Index — not a tracker
+> [!NOTE]
+> **L3 Reference Index — not a tracker**
 > A lookup table of every problem covered in the `04-practice/` walkthroughs, grouped by canonical topic. Each problem appears exactly once.
 > **Track your own solve progress elsewhere** (LeetCode list, spreadsheet, Anki). This file is for "which problems exist, and where is the writeup" — read it once, then use it as a lookup.
 

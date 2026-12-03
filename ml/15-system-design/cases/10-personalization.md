@@ -4,44 +4,50 @@ topic: System Design
 subtopic: Personalization System
 status: unread
 tags: [productionml, ml, system-design-personalization-]
+difficulty: "intermediate"
 ---
+
 # Personalization System Design
+
+## 1. The Problem & Intuition
 
 ```mermaid
 flowchart LR
     subgraph UserData["User Data Layer"]
-        A1[Event Stream\nClicks/Views/Purchases] --> A2[User Profile\nService]
-        A3[Long-term History\nDW / S3] --> A2
-        A2 --> A4[Real-time Profile\nRedis]
-        A2 --> A5[Batch Profile\nOffline Store]
+        A1["Event Stream\nClicks/Views/Purchases"] --> A2["User Profile\nService"]
+        A3["Long-term History\nDW / S3"] --> A2
+        A2 --> A4["Real-time Profile\nRedis"]
+        A2 --> A5["Batch Profile\nOffline Store"]
     end
     subgraph Context["Context Layer"]
-        B1[Device / OS]
-        B2[Location / Time]
-        B3[Current Session\nEvents]
-        B4[Active Intent\nSearch Query]
+        B1["Device / OS"]
+        B2["Location / Time"]
+        B3["Current Session\nEvents"]
+        B4["Active Intent\nSearch Query"]
     end
     subgraph Models["Personalization Models"]
-        A4 --> C1[Real-Time\nContext Model]
-        A5 --> C2[Long-Term\nPreference Model]
+        A4 --> C1["Real-Time\nContext Model"]
+        A5 --> C2["Long-Term\nPreference Model"]
         B1 & B2 & B3 & B4 --> C1
-        C1 & C2 --> C3[Score Fusion\nFinal Ranking]
+        C1 & C2 --> C3["Score Fusion\nFinal Ranking"]
     end
     subgraph ColdStart["Cold Start Handling"]
-        D1[New User?] -->|Yes| D2[Demographic\nFallback]
+        D1[New User?] -->|Yes| D2["Demographic\nFallback"]
         D1 -->|No| C3
         D2 --> C3
     end
     subgraph Delivery["Delivery"]
-        C3 --> E1[Personalized\nSurface]
-        E1 --> E2[Feedback Loop\nLogging]
+        C3 --> E1["Personalized\nSurface"]
+        E1 --> E2["Feedback Loop\nLogging"]
         E2 --> A1
     end
 ```
 
 ---
 
-## What Personalization Systems Do
+## 2. First-Principles Mechanics
+
+### What Personalization Systems Do
 
 **The problem**: serving the same content to all users is suboptimal. A user who exclusively reads tech news should not see sports headlines. A user who buys running shoes should not see fashion ads. Personalization adapts the product experience to each individual user's preferences, context, and intent.
 
@@ -49,7 +55,6 @@ flowchart LR
 
 ---
 
-## User Modelling
 
 ### Long-Term Preference Profile
 
@@ -57,60 +62,9 @@ flowchart LR
 
 **The mechanics**:
 
-```python
-from dataclasses import dataclass, field
-from typing import Dict, List
-import numpy as np
 
-@dataclass
-class UserProfile:
-    user_id: str
+The runnable pattern is in section 4.
 
-    # Explicit signals (high confidence)
-    explicit_likes: List[str] = field(default_factory=list)
-    explicit_dislikes: List[str] = field(default_factory=list)
-
-    # Implicit signals (aggregated over time)
-    category_affinity: Dict[str, float] = field(default_factory=dict)
-    brand_affinity: Dict[str, float] = field(default_factory=dict)
-    price_sensitivity: float = 0.5  # 0=price-insensitive, 1=very price-sensitive
-
-    # Behavioural features
-    avg_session_length_minutes: float = 15.0
-    preferred_content_formats: Dict[str, float] = field(default_factory=dict)
-    active_hours: List[int] = field(default_factory=list)
-
-    # Embedding representation (learned)
-    user_embedding: np.ndarray = field(default_factory=lambda: np.zeros(128))
-
-def update_user_profile(profile: UserProfile, event: dict) -> UserProfile:
-    """Update profile based on a new user event."""
-    category = event.get('item_category')
-    if not category:
-        return profile
-
-    # Exponential moving average: recent events weighted more
-    alpha = 0.1  # learning rate for EMA
-    current_affinity = profile.category_affinity.get(category, 0.0)
-
-    if event['type'] == 'purchase':
-        signal = 1.0
-    elif event['type'] == 'long_dwell':  # >60s
-        signal = 0.7
-    elif event['type'] == 'click':
-        signal = 0.4
-    elif event['type'] == 'skip':
-        signal = -0.3
-    elif event['type'] == 'explicit_dislike':
-        signal = -1.0
-    else:
-        signal = 0.0
-
-    profile.category_affinity[category] = (
-        (1 - alpha) * current_affinity + alpha * signal
-    )
-    return profile
-```
 
 ### Embedding-Based User Modelling
 
@@ -173,7 +127,6 @@ class UserTower(nn.Module):
 
 ---
 
-## Context Modelling
 
 ### Real-Time Session Context
 
@@ -236,7 +189,6 @@ class SessionContextEncoder:
 
 ---
 
-## Cold Start Problem
 
 ### User Cold Start
 
@@ -328,7 +280,6 @@ def new_item_boost(item_score: float, item_age_hours: float) -> float:
 
 ---
 
-## Score Fusion
 
 ### Combining Long-Term Profile and Context
 
@@ -379,7 +330,7 @@ def personalized_score(
 
 ---
 
-## Real-Time Profile Updates
+### Real-Time Profile Updates
 
 **The mechanics**:
 
@@ -425,7 +376,7 @@ class RealTimeProfileUpdater:
 
 ---
 
-## Personalization at Scale: Architecture
+### Personalization at Scale: Architecture
 
 ```
 Traffic: 100K requests/second
@@ -458,7 +409,78 @@ Profile Store  ANN Index   Item Features
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+Take the smallest numeric case named in the mechanics and evaluate one step by hand before trusting a library call. The formulas above are the ones to plug in. If a symbol is a probability, keep it inside $(0, 1)$ and clip only at $10^{-8}$ when a log is required.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+from dataclasses import dataclass, field
+from typing import Dict, List
+import numpy as np
+
+@dataclass
+class UserProfile:
+    user_id: str
+
+    # Explicit signals (high confidence)
+    explicit_likes: List[str] = field(default_factory=list)
+    explicit_dislikes: List[str] = field(default_factory=list)
+
+    # Implicit signals (aggregated over time)
+    category_affinity: Dict[str, float] = field(default_factory=dict)
+    brand_affinity: Dict[str, float] = field(default_factory=dict)
+    price_sensitivity: float = 0.5  # 0=price-insensitive, 1=very price-sensitive
+
+    # Behavioural features
+    avg_session_length_minutes: float = 15.0
+    preferred_content_formats: Dict[str, float] = field(default_factory=dict)
+    active_hours: List[int] = field(default_factory=list)
+
+    # Embedding representation (learned)
+    user_embedding: np.ndarray = field(default_factory=lambda: np.zeros(128))
+
+def update_user_profile(profile: UserProfile, event: dict) -> UserProfile:
+    """Update profile based on a new user event."""
+    category = event.get('item_category')
+    if not category:
+        return profile
+
+    # Exponential moving average: recent events weighted more
+    alpha = 0.1  # learning rate for EMA
+    current_affinity = profile.category_affinity.get(category, 0.0)
+
+    if event['type'] == 'purchase':
+        signal = 1.0
+    elif event['type'] == 'long_dwell':  # >60s
+        signal = 0.7
+    elif event['type'] == 'click':
+        signal = 0.4
+    elif event['type'] == 'skip':
+        signal = -0.3
+    elif event['type'] == 'explicit_dislike':
+        signal = -1.0
+    else:
+        signal = 0.0
+
+    profile.category_affinity[category] = (
+        (1 - alpha) * current_affinity + alpha * signal
+    )
+    return profile
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
 
 ### Q1: How do you balance explore-exploit in personalization? [Medium]
 
@@ -488,7 +510,7 @@ Pure relevance scoring maximizes the probability of a click on each individual i
 
 ---
 
-## Flashcards
+### Flashcards
 
 **Why does category affinity use an exponential moving average instead of a simple running average of all-time events?** #flashcard
 A user's taste shifts over time (they stop liking running gear after an injury, start liking baby products after having a kid); an EMA with a small learning rate (e.g. 0.1) lets recent signals dominate while a plain average would let years of stale history drown out a real preference shift.
@@ -519,3 +541,12 @@ At 100K requests/second across 500M users, a stateless service can be scaled hor
 
 **Why is item price sensitivity applied as a multiplicative penalty on the fused score rather than as another additive term like category affinity?** #flashcard
 A price-sensitive user should have expensive items suppressed regardless of how strong their category affinity is (a price-sensitive user who loves running gear still shouldn't see $300 shoes ranked at the top); multiplying the combined relevance score by a price_score factor lets a bad price match scale down an otherwise-high relevance score instead of just being outweighed by it in a sum.
+
+## 7. Takeaways & Connections
+
+- Personalization System Design is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `15-system-design/cases/10-personalization.md`.

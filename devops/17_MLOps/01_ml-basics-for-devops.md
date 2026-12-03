@@ -1,93 +1,133 @@
-# 01 — ML Basics for DevOps Engineers 🧠
+---
+module: "17 — MLOps"
+topic: "ML Basics for DevOps"
+subtopic: "Model artifacts, training vs inference workloads, features, labels, and ML vs rules"
+prerequisites: ["00_start-here.md"]
+difficulty: "beginner"
+tags: ["mlops", "training", "inference", "features", "labels", "ml-fundamentals"]
+status: "unread"
+---
 
-Is file ka goal: end tak tu *model*, *training*, *inference*, *dataset*, *feature*, aur *label* define kar payega bina kahin dekhe — sirf DevOps se comparisons use karke, jo tu already jaanta hai.
+# 01 — ML Basics for DevOps Engineers
 
-## "Model" hai kya cheez, first principles se?
+Before provisioning GPU clusters or debugging KServe deployments, you need an unshakeable systems view of what an ML model actually is. Strip away the math jargon and a trained model behaves like any other compiled binary — except its compiler runs on data instead of source syntax.
 
-AI ka hype ek side rakh de do second ke liye. Ek sawaal se shuru karte hain: **agar main tujhe koi bhi normal software artifact ka example du (jar, binary, container image), unme common kya hai?** Sabme ek cheez common hai — woh kisi *process* se generate hue hain, kisi *source* se.
-
-Ab **model** bhi wahi hai — bas uska "source" alag hai. Model ek file hai jisme ek mathematical function ke parameters (numbers) hote hain, jo **historical data pe algorithm chalake produce hue hain** — na ki kisi developer ne line-by-line likhe hain.
-
-| DevOps | ML | Why same shape hai |
-|---|---|---|
-| Tu haath se likhta hai `if income > 50000: approve()` | Algorithm ko 100,000 purane loan decisions dikhaye jaate hain, woh khud rule *derive* karta hai (numbers ki form mein, code nahi) | Dono cases mein goal same hai: input se output tak ek reliable rule chahiye |
-| Output: source code se bana binary/JAR/container image | Output: training data se bana model file (weights) | Dono "compiled" outputs hain — insaan seedha nahi padh sakta, par machine use kar sakti hai |
-| Build step: `docker build` | Training step: `python train.py` | Dono ek slow, occasional process hain jo ek reusable artifact banate hain |
-| Same source se binary deterministic hota hai | Same data + code + random seed se model (mostly) deterministic hota hai | Reproducibility dono jagah important hai — warna debug kaise karega? |
-
-**Toh model bas ek aur build artifact hai** — jaise `.jar` ya Docker image — bas uska "source code" data tha, hand-written logic nahi. Yeh ek line agar samajh gaya, MLOps ka aadha dar khatam.
-
-## Training vs. Inference — yeh do terms sabse zaroori hain
-
-Interview mein sabse zyada is pair pe confusion hoti hai. Isliye pehle first principles se socho: **koi bhi system jo "seekhta" hai, usme do alag phases honge — seekhne ka phase, aur seekhe hue ko use karne ka phase.** ML mein bhi bas yehi do phases hain, bas naam alag hain.
-
-- **Training** = model *banane* ka process. Algorithm ko bahut saara purana data dikhaya jaata hai; woh apne internal numbers (parameters) tab tak adjust karta hai jab tak already-dekhe examples pe sahi answer na de. Yeh ek batch job hai — minutes, hours, ya weeks bhi lag sakte hain. Usually GPU chahiye hota hai.
-- **Inference** = pehle se trained model ko *use* karke naye, kabhi na dekhe data pe prediction nikaalna. Yehi hai jo "production mein chal raha model" karta hai — fast (milliseconds), aur chhote models ke liye GPU bhi zaroori nahi.
-
-DevOps comparison: training = `docker build` (slow, kabhi-kabhi hota hai, ek artifact banata hai). Inference = built container ko chalake request handle karna (fast, hamesha ho raha hai, artifact ko use karta hai).
-
-```
-   TRAINING (batch, slow, occasional)         INFERENCE (real-time, fast, constant)
-   ─────────────────────────────────          ──────────────────────────────────
-   historical data  ──▶  [algorithm]           new input  ──▶  [trained model]  ──▶  prediction
-                            │                                        ▲
-                            ▼                                        │
-                      model file (artifact)  ───────────────────────┘
-                      (build output jaisa)
+```mermaid
+flowchart LR
+    HIST["Historical Dataset (Features + Labels)"] --> TRAIN["Training Batch Job (GPUs, Hours)"]
+    TRAIN --> WEIGHTS["Model Artifact (Weights + Schema)"]
+    LIVE["Live Request (Features Only)"] --> INF["Inference Service (Low Latency)"]
+    WEIGHTS --> INF
+    INF --> PRED["Prediction + Confidence"]
 ```
 
-## Vocabulary — cheezon ko naam do jo tu already jaanta hai
+## 1. The Problem & Intuition
 
-| ML term | Seedha matlab | DevOps analogy | Yeh naam kyun zaroori hai |
+Platform engineers often misallocate ML infrastructure because they treat all ML jobs identically. A team requests A100 GPUs for an endpoint serving 50 RPS of a 12 MB tree model (wasting thousands per month), or puts a 4-hour training script inside a web Deployment Pod (getting OOMKilled by kubelet).
+
+That mismatch disappears once you separate **building the artifact** from **serving the artifact**:
+
+- Hand-written software compiles rules written by engineers (`if age > 30 and missed_payments > 2: flag()`).
+- Machine learning infers numeric rules (weights) by running an optimization algorithm across thousands or millions of historical outcomes.
+
+Once produced, that weight file is just a serialized build artifact (`.pkl`, `.onnx`, `.safetensors`) loaded by a runtime server.
+
+## 2. First-Principles Mechanics
+
+Notice how cleanly every fundamental ML term maps to an everyday software and operations primitive:
+
+| ML Term | Plain Engineering Meaning | DevOps Analogy | Critical Operational Detail |
 |---|---|---|---|
-| **Dataset** | Purane examples ka bada table | Log file / DB table jise tu analytics ke liye query karta hai | Bina naam ke "training data" har jagah alag word se refer hota, confusion badhta |
-| **Feature** | Ek input column jo prediction banane mein use hota hai (e.g., "customer age") | Config file ka field, ya function ka input parameter | "Feature" ek short, precise word hai instead of "input variable" baar baar bolne ke |
-| **Label** | Purane example ka sahi jawab, training ke liye (e.g., "customer churn hua: yes/no") | Unit test ke assertion ka expected output | Bina label ke training hi nahi ho sakti — algorithm ko pata hi nahi chalega "sahi" kya tha |
-| **Model parameters / weights** | Training se seekhe hue numbers | Compiled bytecode — insaan nahi padh sakta, par functional hai | Yeh differentiate karta hai "settings tu deta hai" vs "numbers model khud seekhta hai" |
-| **Hyperparameters** | Settings jo *tu* training se pehle choose karta hai (e.g., kitni training passes karni hain) | Build flags / env variables jo build process control karte hain, code nahi | Confusion yahi hoti hai ki "parameter" aur "hyperparameter" alag cheez hain — table isliye separate rakha |
-| **Prediction / inference output** | Naye input ke liye model ka output | Function call ka return value | — |
-| **Ground truth** | Real, actual outcome (baad mein pata chalta hai, e.g., customer sach mein churn hua ya nahi) | Real production incident jo tere alert se match karta hai ya nahi | Yeh word baad ke files mein "monitoring" samjhne ke liye critical hai |
+| **Dataset** | Table of historical examples | Log / analytics database table | Quality determines ceiling; corrupt rows corrupt builds |
+| **Feature** | Input column passed into model | Request field / config parameter | Must be computed identically at train and serve time |
+| **Label** | Known historical outcome (`churn=1`) | Expected test assertion | Exists in historical logs; **never exists** at live inference |
+| **Parameters (Weights)** | Numeric values learned by training | Compiled bytecode | Never tuned by hand; stored in model artifact |
+| **Hyperparameters** | Pre-training knobs (`learning_rate`, `max_depth`) | Compiler flags (`-O2`, `--target`) | Chosen before build starts; alter training cost and accuracy |
+| **Training** | Optimization job computing weights from data | `docker build` / heavy batch ETL | Offline, throughput-oriented, hours/days, often GPU-bound |
+| **Inference** | Running loaded weights on a single new input | Running the built container | Online (`<100 ms`), SLA-bound, latency-sensitive |
+| **Ground Truth** | Real-world outcome observed later | Actual outage verifying an alert | Often delayed days or months (e.g., 90-day loan default) |
 
-### Worked example: customer subscription cancel karega ya nahi, predict karna
+### When *Not* to Use ML
 
-- **Dataset**: pichhle 2 saal ke customer records.
-- **Features** (inputs, columns): `days_since_signup`, `num_support_tickets`, `monthly_spend`, `logged_in_last_7_days`.
-- **Label** (jawab, sirf purane customers ke liye pata hai): `churned` = `yes` ya `no`.
-- **Training**: algorithm ko hazaron `(features, label)` pairs dikhaye jaate hain. Woh seekhta hai kaunse feature combinations `churned=yes` ke saath jaate hain.
-- **Model**: result file jo roughly kehti hai, "agar `num_support_tickets` high hai aur `logged_in_last_7_days` false hai, toh `churned=yes` predict karo 82% confidence ke saath."
-- **Inference**: ek naya customer signup karta hai. Tujhe abhi nahi pata woh churn karega ya nahi (koi label nahi hai — future hua hi nahi abhi). Uske current feature values model mein daalta hai aur prediction milta hai: `churn_probability = 0.82`.
+The strongest senior signal is knowing when ML is unnecessary. Use deterministic rules when domain logic is simple and stable (`"block card after 5 failed PINs"`). Reach for ML only when:
 
-Yehi pattern hai almost har ML use case ke peeche: fraud detection, recommendation engines, spam filters, churn prediction, image classification — sabka shape same hai, bas data alag hai.
+1. Rules are too high-dimensional for humans to maintain cleanly (fraud scoring across 120 correlated signals, visual defect classification).
+2. Behavior evolves continuously over time so static heuristics rot without automated adaptation.
+3. Abundant labeled examples exist (`10^4+`) where statistical generalization outperforms brittle nested conditionals.
 
-## Toh seedha `if` statements kyun nahi likh sakte?
+### Operational Workload Taxonomy
 
-Kabhi-kabhi likh sakte ho, aur likhna bhi chahiye — ML hamesha sahi tool nahi hota. First-principles test yeh hai: **kya main is rule ko explicitly, cleanly likh sakta hoon?** Agar haan, toh ML mat use karo — woh cheaper hai build, debug, aur operate karna. ML tab use karo jab:
+| ML Workload Type | Input $\to$ Output Shape | Typical Artifact Size | Primary Serving Bottleneck |
+|---|---|---|---|
+| **Tabular Classification / Regression** | Struct row $\to$ probability / scalar | 1 MB – 100 MB (XGBoost/LightGBM) | CPU serialization & feature lookup latency |
+| **Ranking / Recommendations** | User + items $\to$ sorted candidate IDs | 50 MB – 2 GB (Two-tower / DLRM) | Embedding table RAM + 10 ms p99 budget |
+| **Generative / LLMs** | Variable tokens $\to$ token stream | 4 GB – 140+ GB (weights + KV cache) | GPU HBM bandwidth, batching, cost per token |
 
-1. Rule itna complex ya subtle hai ki insaan haath se likh hi nahi sakta (e.g., "pixels mein face kaisa dikhta hai").
-2. Rule *time ke saath badalta hai* aur tu chahta hai woh naye data se khud adapt ho.
-3. Bahut saare historical examples hain lekin koi clean, explicit rule nahi jo inputs ko outputs se jodta ho.
+## 3. Worked Numerical / Trace Example
 
-Agar clean `if/else` rule likh sakta hai, wahi likh — interview mein "ML kab NOT use karna hai" pata hona ek strong signal hai.
+Suppose an e-commerce platform predicts customer churn using 4 features for **1,000,000 historical customer-months**:
+- Features: `days_since_signup = 180`, `tickets_30d = 4`, `monthly_spend = 29.50`, `logins_7d = 0`.
+- Label (training only): `churned = 1`.
 
-## ML ke types jo MLOps job mein milenge (bas pehchanne layak)
+**Compare the resource math across both phases:**
+1. **Training phase (weekly batch):** Loading `1,000,000` rows across 40 columns (~1.6 GB Parquet) and tuning 50 candidate boosted-tree runs takes **18 minutes** on an `8 vCPU / 32 GB` ephemeral batch node (`USD 0.38/hr` spot, roughly `USD 0.11` per retrain).
+2. **Inference phase (live API):** During checkout or CRM login at **400 RPS** peak, the model artifact occupies **14 MB** in RAM and computes a tree traversal in **1.2 ms per request** on CPU (`400 * 0.0012 = 0.48` core-seconds/sec), comfortably served by `3` stateless `2 vCPU / 512 MiB` pods. Provisioning a `USD 3.06/hr` NVIDIA A100 GPU pod here would deliver zero benefit and burn `USD 2,200/month` unnecessarily.
 
-Yeh banane nahi hain — pehchaanne hain ki tu kis type ka system operate kar raha hai.
+## 4. Minimal Code / Config Pattern
 
-- **Classification**: category predict karta hai (`spam` / `not spam`). Output ek label ya per-category probability hai.
-- **Regression**: number predict karta hai (delivery time in minutes, house price).
-- **Ranking / recommendation**: *order* predict karta hai (50 products ko is user ke liye rank karo).
-- **Generative / LLMs**: text (ya image) andar, naya text (ya image) bahar. Covered in [`09_llmops-and-genai.md`](09_llmops-and-genai.md).
+The minimal Python pattern below trains a scikit-learn classifier with explicit artifact serialization and single-row inference validation (`ast.parse`-clean):
 
-Infrastructure ke point of view se, pehli teen similar behave karti hain (chhota input → chhota output, fast inference, chhota model file). LLMs itne alag hain (bada model, mehenga inference, alag serving tools) ki unko apni file mil gayi.
+```python
+import json
+from pathlib import Path
+from sklearn.linear_model import LogisticRegression
+import joblib
 
-## Quick self-check ✅
+# Sample training batch: [tickets_30d, logins_7d] -> churned (0 or 1)
+X_train = [[0, 6], [1, 5], [4, 0], [5, 1]]
+y_train = [0, 0, 1, 1]
 
-Agle file pe jaane se pehle, khud se poochh:
+# Hyperparameters (C=1.0, max_iter=200) govern training; coef_ are learned weights
+model = LogisticRegression(C=1.0, max_iter=200, random_state=42)
+model.fit(X_train, y_train)
 
-1. Training aur inference mein kya fark hai, aur kaunsa `docker build` jaisa hai?
-2. "Feature" kya hai aur "label" kya hai, aur inme kya fark hai (hint: inference time pe label pata hota hai kya)?
-3. Trained model ko build *artifact* kyun mana jaata hai?
+out_dir = Path("artifacts")
+out_dir.mkdir(exist_ok=True)
+joblib.dump(model, out_dir / "churn_model.joblib")
+(out_dir / "schema.json").write_text(
+    json.dumps({"features": ["tickets_30d", "logins_7d"]})
+)
 
-Agar koi bhi shaky lage, "worked example" section wapas padh — wahi internalize karna hai.
+# Live inference: label is unknown; return probability estimate
+loaded = joblib.load(out_dir / "churn_model.joblib")
+prob = float(loaded.predict_proba([[4, 0]])[0][1])
+```
 
-**Next:** [`02_ml-lifecycle-and-artifacts.md`](02_ml-lifecycle-and-artifacts.md) — yeh pieces poore project lifecycle mein kaise fit hote hain, aur "reproducibility" ka matlab kya hota hai jab data bhi (sirf code nahi) involve ho.
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Train/Serve compute conflation** | GPU OOM in web pods or 80% idle A100 utilization | Same cluster pool used for offline batch training and online serving | Isolate training to autoscaled batch Jobs and serving to right-sized HTTP Deployments |
+| **Missing feature schema contract** | Silent wrong probabilities or `ValueError` after deploy | Serving caller passes columns in wrong order or units | Bundle input schema alongside weights; enforce validation at inference entrypoint |
+| **Premature ML over rules** | Months spent building pipeline outperformed by 3 rules | Problem has stable deterministic logic and low labeled volume | Ship rules first; capture clean logs so ML becomes viable later |
+| **Notebook-only training** | Cannot re-run last month's production model | Random seed, data snapshot, or package versions unrecorded | Move training into scripted containers with deterministic seeds |
+
+*What breaks first in practice:* Teams expose a raw Flask endpoint calling `model.predict()` directly from a data scientist's notebook export with unpinned NumPy/scikit-learn versions, causing deserialization crashes or subtle schema misalignment on deploy.
+
+## 6. Interview Angles
+
+- **[Easy]** How do you explain what an ML model is and why training differs from inference to a non-ML SRE?
+  - *Answer:* A model is a compiled artifact (weights plus preprocessing) derived by running an optimizer over historical data instead of human `if/else` code. Training is the offline `docker build` step (throughput-heavy, occasional, batch/GPU), while inference is running that container to serve live traffic (millisecond latency SLA, stateless horizontal scaling).
+- **[Medium]** A team asks for multi-GPU pods to serve a 20 MB tabular model at 300 QPS. How do you push back with data?
+  - *Answer:* Tree-based or linear models under 100 MB compute a forward pass in ~1–2 ms on CPU and spend most wall time in JSON parsing and online feature fetching. GPU H2D memory transfers often add latency overhead on small single-row payloads. Benchmark CPU pods first and reserve GPUs for deep neural networks, vision, or LLM generation.
+- **[Hard]** Why can an ML service stay `100% HTTP 200` at 15 ms p99 latency while causing a severe business incident?
+  - *Answer:* Unlike a syntax bug that raises an HTTP `500`, corrupted upstream features (e.g., nulls coerced to `0`, swapped units, drifted customer distributions) still yield valid floating-point probabilities inside the expected schema. Infra health checks only verify process liveness, not predictive calibration.
+- **Cross-questions to expect:** How do you version datasets alongside code? How do you know predictions worsened if labels arrive 30 days late?
+- **Trap:** Confusing **parameters** (learned weights saved inside the artifact) with **hyperparameters** (build-time configuration flags set before training starts).
+
+## 7. Takeaways & Connections
+
+- Treat the trained model as a first-class build artifact whose inputs include code, configuration, and training data.
+- Decouple batch training compute (fault-tolerant, GPU/Spot-friendly) from low-latency inference infrastructure (stable, horizontally autoscaled).
+- Never deploy ML when deterministic heuristics meet the accuracy bar — simplicity wins on operational cost and auditability.
+- **Next:** Continue to [02 — ML Lifecycle & Artifacts](02_ml-lifecycle-and-artifacts.md) for three-artifact provenance and MLOps maturity levels.

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Drill 05 — Interfaces: the idea that unlocks LLD"
+subtopic: "drills/d05"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Drill 05 — Interfaces: the idea that unlocks LLD
 
 An interface is a CONTRACT: "anything claiming to be a Shape must be able

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "04 LRU Cache — THE SCRIPT, run end to end"
+subtopic: "lld/04_cache"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # 04 LRU Cache — THE SCRIPT, run end to end
 
 Procedure: `notes/THE_SCRIPT.md`. Decision tree: `notes/TEXT_TO_CODE.md`.

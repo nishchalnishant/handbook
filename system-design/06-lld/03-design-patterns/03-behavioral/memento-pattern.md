@@ -1,3 +1,13 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Design Patterns"
+subtopic: "Behavioral"
+tags: ["06-lld", "system-design", "design-patterns"]
+status: "unread"
+---
+
+# Memento Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -11,14 +21,6 @@
 >
 > **Key takeaway:** Memento is the correct answer for "add undo/redo" — text editors, drawing apps, game save points, transactional rollback. It differs from Command-based undo: Command re-computes the reverse action; Memento restores a saved snapshot.
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Behavioral
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
-# Memento Pattern
 
 > 🔵 **Java idiom:** The Memento is best a `private static` nested class of the Originator (or exposes only a narrow interface to the Caretaker) so its state stays encapsulated — the Caretaker holds mementos but can't read/mutate their internals. **Interview gotcha:** encapsulation is the *entire point* — the Caretaker (e.g. an undo stack, `Deque<Memento>`) stores opaque snapshots without knowing their structure, so `save()`/`restore()` don't leak the Originator's fields. Watch memory: deep snapshots are expensive, so real systems use command-based undo or copy-on-write deltas instead of full mementos. Java `Serializable` gives a quick-and-dirty deep memento but couples you to serialization gotchas.
 

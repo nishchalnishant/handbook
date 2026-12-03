@@ -1,146 +1,144 @@
-# Kubernetes (K8s)
+---
+module: "DevOps"
+topic: "Kubernetes Orchestration"
+subtopic: "Module overview"
+prerequisites: ["../04_Docker/README.md"]
+difficulty: "intermediate"
+tags: [kubernetes, pods, deployments, services, networking, rbac, hpa, scheduling]
+status: "unread"
+---
 
-```
-Kubernetes (K8s)
-├── Control Plane ("The Brain")
-│   ├── API Server — single entry point; validates, persists to etcd
-│   ├── etcd — key-value source of truth; stores all cluster state
-│   ├── Scheduler — places Pods on Nodes (filter → score → bind)
-│   └── Controller Manager — ~30 reconciliation loops (Deployment, ReplicaSet, Node…)
-├── Worker Nodes ("The Muscle")
-│   ├── Kubelet — node agent; runs probes; reports PodStatus
-│   ├── Kube-proxy — iptables/IPVS/eBPF rules for Service routing
-│   └── Container Runtime — containerd/CRI-O; executes via OCI runc
-├── Core Objects
-│   ├── Pod — smallest deployable unit; shared network + storage
-│   ├── Deployment — manages ReplicaSets; rolling updates + rollback
-│   ├── Service — stable ClusterIP/DNS for ephemeral Pod IPs
-│   │   ├── ClusterIP (internal)
-│   │   ├── NodePort (per-node port)
-│   │   └── LoadBalancer (cloud LB)
-│   ├── ConfigMap — non-sensitive config
-│   └── Secret — sensitive data (base64-encoded, encrypt at rest)
-├── Workload Controllers
-│   ├── StatefulSet — ordered, stable names + PVCs per pod (databases)
-│   ├── DaemonSet — one pod per node (log agents, CNI, monitoring)
-│   ├── Job — run-to-completion batch task
-│   └── CronJob — scheduled Job
-├── Networking
-│   ├── Flat pod network — every pod gets unique IP, no NAT
-│   ├── CNI plugin — implements pod networking (Calico, Cilium, Flannel)
-│   ├── CoreDNS — internal DNS; <svc>.<ns>.svc.cluster.local
-│   └── Ingress — L7 HTTP routing; requires Ingress Controller
-├── Scheduling Controls
-│   ├── Taints & Tolerations — repel/allow pods on nodes
-│   ├── Node/Pod Affinity — prefer or require co-location/separation
-│   ├── HPA — scale replicas on CPU/memory/custom metrics
-│   └── Topology Spread — distribute across zones/nodes
-├── Production Best Practices
-│   ├── Resource requests + limits (QoS classes)
-│   ├── Liveness + Readiness probes
-│   └── RBAC least privilege
-└── Troubleshooting
-    ├── kubectl describe pod / kubectl get events
-    ├── ImagePullBackOff — check image name, tag, imagePullSecrets
-    └── Pending — insufficient CPU/RAM, taint mismatch, PVC zone issue
+# Kubernetes Orchestration
+
+Kubernetes is a declarative reconciliation engine. Its control plane watches the actual state of nodes, pods, and endpoints and continuously runs level-triggered control loops (`observe -> diff -> act`) until reality converges toward the desired state stored in `etcd`. Understanding that eventual-consistency model explains why `kubectl apply` returns instantaneously and why every outage boils down to asking: *which controller loop is blocked and why?*
+
+```mermaid
+flowchart TD
+    A["kubectl apply YAML"] -->|"REST + Auth/RBAC"| B["kube-apiserver"]
+    B -->|"persist desired state"| C["etcd (Raft Quorum)"]
+    B -->|"watch events"| D["kube-scheduler (Filter + Score)"]
+    D -->|"bind nodeName"| B
+    B -->|"watch assigned pods"| E["kubelet (Node Agent)"]
+    E -->|"CRI gRPC"| F["containerd / Runtime"]
+    E -->|"update Pod status"| B
+    B -->|"watch ReplicaSets"| G["kube-controller-manager"]
+    G -->|"reconcile desired replicas"| B
 ```
 
-## First Principles
+## 1. The Problem & Intuition
 
-- You have many containers to run across many machines — you need a **scheduler** to place them based on available resources.
-- Machines fail — the **controller manager** continuously reconciles desired state vs. actual state, restarting and rescheduling pods automatically.
-- Pods get new IPs on restart — you need a **Service abstraction** with a stable DNS name and virtual IP to decouple consumers from pod IPs.
-- Config and secrets must not be baked into images — **ConfigMaps and Secrets** externalise them; change config without rebuilding.
-- You need to deploy new versions without downtime — **Deployments** with declarative desired state + rolling update controllers (maxUnavailable/maxSurge) achieve zero-downtime rollouts and instant rollbacks.
-- One monolithic orchestrator would be a single point of failure — every component talks only through the **API server**; the scheduler, controllers, and kubelets are decoupled, independently scalable, and replaceable.
+Single containers lack automatic recovery, bin-packing across failure domains, stable service routing across ephemeral IPs, and zero-downtime upgrades. Yet blindly running YAML manifests without understanding Kubernetes scheduling contracts causes three daily production outages: pods stall in `Pending` because requests overestimate capacity, pods pass health checks only to crash under live traffic because readiness and liveness probes share bad timeouts, or an `OOMKill` cascades node-wide eviction across unrelated workloads due to misconfigured QoS classes.
 
-Kubernetes is the "Operating System of the Cloud." It is an orchestration platform that manages the lifecycle of containers across a cluster of machines, providing scaling, self-healing, and service discovery.
+## 2. First-Principles Mechanics
 
-#### 1. The Control Plane vs. Worker Nodes
-*   **Control Plane:** The "Brain." It makes global decisions (e.g., scheduling) and detects/responds to cluster events.
-    *   **API Server:** The entry point for all commands.
-    *   **etcd:** The cluster's "Source of Truth" (Key-Value store).
-    *   **Scheduler:** Decides which Node a Pod should run on.
-    *   **Controller Manager:** Ensures the actual state matches the desired state.
-*   **Worker Nodes:** The "Muscle." They run the applications.
-    *   **Kubelet:** The agent that talks to the API server and manages containers on the node.
-    *   **Kube-proxy:** Handles networking (load balancing) between pods.
+- **Control Plane vs. Data Plane:** `kube-apiserver` is the single gatekeeper talking to `etcd`. Neither `kube-scheduler` (binding unscheduled pods via **filtering** capacity/taints/affinity and **scoring** spread/locality) nor `kube-controller-manager` touches nodes directly; every state change routes asynchronously through the API server, while node-local `kubelet` and `kube-proxy` execute pods and service DNAT rules.
+- **QoS Classes & Eviction Order:** Kubernetes assigns Quality of Service strictly from container resource requests and limits:
+  - **Guaranteed:** Every container sets equal `requests == limits` for both CPU and memory (evicted **last** under node memory pressure).
+  - **Burstable:** Requests set lower than limits (or only one set).
+  - **BestEffort:** Zero requests or limits set (**killed first** on node OOM).
+- **Readiness vs. Liveness vs. Startup Probes:** **Startup** holds off other checks during slow initialization; **Readiness** gates Service `EndpointSlice` membership (failing removes pod IP from load balancing *without* restarting it); **Liveness** kills and restarts a wedged process — restarting the pod if it simply fails slowly creates cascading retry storms!
+- **RBAC Least Privilege:** Every pod mounts its ServiceAccount token cleanly (disable `automountServiceAccountToken` when unneeded) bound via namespaced `Role`/`RoleBinding` or cluster-wide `ClusterRole`/`ClusterRoleBinding`.
 
-#### 2. Core Objects (The Building Blocks)
-1.  **Pod:** The smallest deployable unit (contains one or more containers).
-2.  **Deployment:** Manages the state of Pods (scaling, rolling updates).
-3.  **Service:** Provides a stable IP/DNS name to access a group of Pods.
-4.  **ConfigMap / Secret:** Injects configuration and sensitive data into containers.
+| Failure State | Exact Meaning | First Two Checks | Typical Root Cause |
+|---|---|---|---|
+| **`Pending`** | Scheduler cannot place pod on any node | `kubectl describe pod`, `kubectl get events` | Insufficient `requests`, unmatched `taint`/affinity, unbound PVC zone |
+| **`CrashLoopBackOff`** | Container starts and crashes repeatedly (`backoff` timer) | `kubectl logs <pod> --previous`, `describe pod` | Exit `1` bad config/secret, Exit `137` container cgroup OOMKill, over-aggressive liveness probe |
+| **`ImagePullBackOff`** | Kubelet cannot download container image | `kubectl describe pod` Events section | Wrong tag/digest, missing `imagePullSecrets`, expired ECR/ACR token, egress firewall |
+| **`Terminating` stuck** | Delete requested, grace period hung or finalizer unresolved | `kubectl get pod -o yaml \| grep finalizer` | Hung preStop hook or stuck CSI/namespace finalizer |
 
-#### 3. Kubernetes Networking
-K8s networking is "flat." Every Pod gets its own IP address and can talk to any other Pod in the cluster without NAT, regardless of which Node they are on.
+## 3. Worked Numerical / Trace Example
 
-***
+Calculate **HPA v2 horizontal scaling** + **pod IP / capacity packing** on a node pool:
+Suppose a deployment starts at `currentReplicas = 4` pods (`cpu request = 500m`, `memory = 512Mi`), targeting `targetCPUUtilization = 60%` (`tolerance = 10%`), and live CPU average across pods spikes to `105%` (`525m` actual vs `500m` request):
+1. Apply the official Kubernetes HPA formula:
+   $$\text{desiredReplicas} = \left\lceil \text{currentReplicas} \times \frac{\text{currentMetricValue}}{\text{desiredMetricValue}} \right\rceil = \left\lceil 4 \times \frac{105}{60} \right\rceil = \lceil 7.0 \rceil = \mathbf{7}\text{ pods}$$
+2. Check **Node Capacity Scheduling:** Each `4 vCPU / 16 GiB` worker allocates ~`3.8 vCPU / 14.5 GiB` usable (`allocatable`). `7` pods $\times 500\text{m CPU} = 3,500\text{m CPU}$ and `3,584 MiB` RAM — requiring either 1 nearly full node or, under `podAntiAffinity` / `topologySpreadConstraints`, **2–3 nodes across AZs** (note how `scheduler` packs strictly by **requests**, ignoring lower runtime limits!).
 
-#### 🔹 1. Improved Notes: Advanced Scheduling
-*   **Taints & Tolerations:** Nodes can "Taint" themselves to repel certain pods. Pods need a "Toleration" to be scheduled there (e.g., keeping production pods off of staging nodes).
-*   **Affinity & Anti-Affinity:** Rules that suggest or require pods to be placed together (for latency) or apart (for high availability).
-*   **HPA (Horizontal Pod Autoscaler):** Automatically scales the number of pods based on CPU/RAM usage.
+## 4. Minimal Configuration Pattern
 
-#### 🔹 2. Interview View (Q&A)
-*   **Q:** What happens when a Node fails in K8s?
-*   **A:** The Control Plane detects the failure. After a timeout, it marks the node as unreachable and schedules the Pods that were on that node onto other healthy nodes.
-*   **Q:** What is the difference between a `ReplicaSet` and a `Deployment`?
-*   **A:** A `ReplicaSet` ensures a specific number of pods are running. A `Deployment` is a higher-level object that manages `ReplicaSets` to allow for zero-downtime rolling updates.
+Production Deployment with `Guaranteed`/`Burstable` resource bounds, non-overlapping probes, `maxUnavailable: 0` rolling updates, and zone spread:
 
-***
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-server
+  namespace: production
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: api-server
+  template:
+    metadata:
+      labels:
+        app: api-server
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: api-server
+      containers:
+        - name: api
+          image: registry.company.com/api@sha256:4f2c9e1a0b3d7e8a9c0f1b2d3e4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              memory: "256Mi"   # Avoid tight CPU limits unless noisy-neighbor isolation is needed
+          readinessProbe:
+            httpGet: { path: /readyz, port: 8080 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            initialDelaySeconds: 20
+            failureThreshold: 3
+```
 
-#### 🔹 3. Architecture & Design: Service Discovery
-Kubernetes uses an internal DNS service (CoreDNS). When you create a Service named `my-web`, other pods can reach it simply by using the hostname `my-web`. K8s handles the load balancing to the healthy pods behind the scenes.
+Core debugging commands:
 
-***
-
-#### 🔹 4. Commands & Configs (Power User)
 ```bash
-# Get everything in the cluster
-kubectl get all -A
-
-# Debug a pod with a temporary shell
-kubectl exec -it <pod_name> -- /bin/sh
-
-# View the real-time events of the cluster (Best for debugging "Pending" pods)
-kubectl get events --sort-by='.lastTimestamp'
+kubectl get events -n production --sort-by=.lastTimestamp | tail -n 20
+kubectl describe pod <pod> -n production
+kubectl logs <pod> -n production --previous --tail=100
+kubectl rollout status deployment/api-server -n production --timeout=120s
 ```
 
-***
+## 5. Failure Modes, Edge Cases & Reality
 
-#### 🔹 5. Troubleshooting & Debugging
-*   **Scenario:** A Pod is in `ImagePullBackOff`.
-*   **Fix:** Check if the image name is correct, if the tag exists, and if the cluster has the correct `imagePullSecrets` to talk to your private registry.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Cascading liveness restart storm** | Healthy overload escalates into cluster-wide `CrashLoopBackOff` | Liveness probe checks downstream DB or shares short timeout under CPU load | Keep liveness strictly local/in-memory; probe dependencies only on `readinessProbe` |
+| **Graceful drain drops 502s** | Rolling updates return brief `502` bursts during shutdown | Pod terminates immediately on `SIGTERM` before `kube-proxy` removes IP from Endpoints | Add `lifecycle: { preStop: { exec: { command: ["sleep", "5"] } } }` |
+| **OOMKill on noisy-neighbor node** | Critical latency service killed unexpectedly | Pod omitted limits (`BestEffort`) or `requests == limits` unset on stateful node | Assign `Guaranteed` QoS (`requests == limits`) to stateful/critical workloads |
+| **NetworkPolicy unexpected full drop** | Pod loses all DNS/egress immediately after applying allow rule | First selecting `NetworkPolicy` flips default from allow-all to default-deny | Include explicit UDP/TCP port `53` CoreDNS egress rule when restricting egress |
+| **`etcd` lost without quorum** | `kubectl` stalls `timeout`; existing pods stay alive briefly | Odd-member `etcd` cluster lost $\lfloor N/2 \rfloor + 1$ majority nodes | Maintain `3` or `5` `etcd` members across AZs + automated tested S3 snapshot restores |
 
-***
+*What breaks first in practice:* **Liveness probes checking external databases** — when the DB slows down for 10 seconds, Kubernetes simultaneously kills and restarts every healthy web pod, hammering cold connections on boot and turning a minor DB hiccup into a full outage.
 
-#### 🔹 6. Production Best Practices
-*   **Resource Limits:** Always set `requests` and `limits` for CPU and Memory. Without them, one "noisy neighbor" pod can crash an entire node.
-*   **Liveness & Readiness Probes:**
-    *   **Liveness:** Restarts the pod if the app crashes.
-    *   **Readiness:** Stops traffic to the pod if the app is still warming up.
-*   **RBAC (Role-Based Access Control):** Never give "ClusterAdmin" to a user or service. Follow the principle of least privilege.
+## 6. Interview Angles
 
-***
+- **[Easy]** Compare `readinessProbe`, `livenessProbe`, and `startupProbe`, and explain what happens when each fails.
+  - *Answer:* **Startup** disables readiness/liveness until slow boot completes (restarts pod if `failureThreshold * periodSeconds` expires). **Readiness** controls Service load-balancer membership (`Endpoints`) — failure pulls traffic silently without restarting. **Liveness** triggers container restart by `kubelet` to break deadlocks — never bind it to external dependencies.
+- **[Medium]** Trace what happens during the 3-second race condition of a rolling pod termination, and why `preStop: sleep 5` fixes intermittent `502`s.
+  - *Answer:* Deleting a pod fires two asynchronous paths simultaneously: `kubelet` sends `SIGTERM` to the container *and* `EndpointSlice` updates propagate across `kube-proxy`/Ingress controllers on all nodes. If the app shuts down its listener in `50 ms` while `iptables` / ALB target deregistation takes `1–2s`, in-flight requests land on a closed socket (`502`). Sleeping 5s inside `preStop` keeps the listener draining while endpoints propagate out cleanly.
+- **[Hard]** You upgrade a critical database-backed StatefulSet, `etcd` temporarily loses quorum during an unrelated control-plane upgrade, and simultaneously an HPA wants to scale stateless API pods. Describe what still works, what stalls, and your recovery priorities.
+  - *Answer:* With `etcd` quorum lost, existing healthy worker pods and `kube-proxy` iptables rules **continue serving existing data-plane traffic**, because node data planes act on cached local state. However, API server writes hang completely: HPA cannot add replicas, scheduler cannot bind new pods, endpoints don't update on new failures, and `kubectl apply` fails. Recovery prioritizes restoring `etcd` majority (`>= 2 of 3` members up with valid Raft logs, or restoring latest verified `etcdctl snapshot` on a clean member set if quorum cannot reform) before touching workload specs.
+- **Cross-questions to expect:** How do `Deployment`, `StatefulSet`, and `DaemonSet` differ on Pod identity, storage binding, and rollout ordering? Why might teams omit CPU *limits* while keeping CPU *requests*?
+- **Trap:** Assuming `kubectl delete pod` blocks until endpoints drain cleanly — `SIGTERM` and endpoint removal happen *concurrently* unless gated by a `preStop` delay.
 
-#### 🔹 Cheat Sheet / Quick Revision
-| **Concept** | **Key Detail** | **SRE Context** |
-| :--- | :--- | :--- |
-| `Namespace` | Logical isolation | Dividing the cluster into Dev, Staging, and Prod. |
-| `Ingress` | External access | Routing internet traffic (HTTP) to internal services. |
-| `StatefulSet` | Persistent apps | Used for Databases (Mongo, Postgres) where order matters. |
-| `Helm` | Package Manager | Standard way to share and deploy complex K8s apps. |
+## 7. Takeaways & Connections
 
-***
-
-This is Section 5: Kubernetes. For a senior role, you should focus on **Custom Resource Definitions (CRDs)**, **Operators**, and **Service Meshes (Istio/Linkerd)**.
-
-## System Design Perspective
-
-- **etcd consistency trade-off:** etcd uses Raft — every write must be acknowledged by a quorum (n/2+1 nodes). This provides linearizable consistency at the cost of write latency. If etcd disk fsync is slow (>10ms), leader election storms occur. Choose NVMe/SSDs; monitor `etcd_disk_wal_fsync_duration_seconds`.
-- **Control plane HA design:** Run 3 or 5 API server replicas behind a load balancer. Each API server is stateless — all state lives in etcd. An odd number of etcd nodes is required (3 tolerates 1 failure, 5 tolerates 2). An even number (4) gives no additional fault tolerance over 3.
-- **Why the flat pod network:** NAT breaks distributed-system assumptions (address visibility, distributed tracing, peer-to-peer protocols). The flat model where a pod's IP is universally routable eliminates an entire class of networking bugs at the cost of requiring a CNI overlay (VXLAN) or BGP-based routing.
-- **PodDisruptionBudget (PDB) — why it matters:** Without PDBs, `kubectl drain` (node maintenance) or Cluster Autoscaler scale-down can simultaneously evict all replicas of a service, causing an outage. PDBs enforce that at least N pods remain available during voluntary disruptions. This is the bridge between infrastructure operations and application SLAs.
-- **Topology spread vs. anti-affinity:** Hard anti-affinity (`requiredDuringScheduling`) blocks scale-out once a topology domain is full (scheduler rejects new pods). Topology spread with `maxSkew` is a softer constraint that allows controlled imbalance and composes better with HPA.
-- **Why not put workloads in `default` namespace:** Namespace is the primary RBAC and NetworkPolicy boundary. A policy mistake in `default` can expose all unrelated workloads. Namespace-per-team is the minimum viable isolation unit for multi-tenant clusters.
+- Remember Kubernetes acts asynchronously through **`etcd` $\to$ API Server $\to$ Controllers/Scheduler $\to$ Kubelet**; triage by finding which loop stalled (`Pending` vs `CrashLoopBackOff` vs endpoint propagation).
+- Separate **readiness** (external reachability) from **liveness** (local deadlock), size **QoS classes** intentionally, and guard pod drains with `preStop` sleep hooks.
+- **Deepen:** [Enterprise K8s architecture](notes/enterprise-kubernetes-architecture.md) · [K8s networking](notes/k8s-networking.md) · [Security & RBAC](notes/k8s-security-rbac.md) · [Troubleshooting runbooks](troubleshooting.md) · [Interview Q&A](interview.md)
+- **Next module:** [06 — Jenkins CI/CD](../06_Jenkins/README.md)

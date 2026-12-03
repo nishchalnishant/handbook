@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "snake-and-ladder", "strategy", "observer", "factory"]
+status: "unread"
+---
+
+# Design Snake and Ladder
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** Do not create separate `Snake` and `Ladder` classes. Creating a single `Jumper` (or `Entity`) class that maps a `start` position to an `end` position makes the logic incredibly clean.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, snake-and-ladder, strategy, observer, factory]
----
-# Design Snake and Ladder
 
 > **Difficulty**: Easy
 > **Asked at**: Amazon, Intuit

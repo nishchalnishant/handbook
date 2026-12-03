@@ -1,379 +1,187 @@
 ---
-module: 04-advanced-topics
-topic: internals
-status: unread
-tags: [04-advanced-topics, distributed-systems, stream-processing, batch-processing, flink, spark, kafka-streams]
----
-# Stream Processing vs Batch Processing
-
-Two fundamental paradigms for data processing at scale. The right choice depends on latency requirements, data volume, and whether your data arrives continuously or in discrete chunks.
-
-For a deeper look at stream processing internals (watermarks, windows, state backends), see `04-advanced-topics/01-distributed-architecture/05-stream-processing.md`.
-
+module: "System Design / Advanced Topics"
+topic: "Stream vs Batch Processing"
+subtopic: "Spark batch, Flink streaming, micro-batch, windows, watermarks, Lambda vs Kappa"
+prerequisites: ["03-kafka-internals.md", "../01-distributed-architecture/05-stream-processing.md"]
+difficulty: "intermediate"
+tags: ["stream-processing", "batch-processing", "flink", "spark", "watermarks", "windowing", "kappa"]
+status: "unread"
 ---
 
-## The Core Distinction
+# Stream vs Batch Processing
 
-**Batch processing**: Process a bounded, static dataset. Read everything, compute a result, write it out. Start, finish, done.
-
-**Stream processing**: Process an unbounded, continuously arriving sequence of events. The computation never "finishes" — it runs indefinitely, maintaining state and emitting results continuously.
-
-```
-Batch:   [────────────────── dataset ─────────────────────] → run → result
-Stream:  ────event──event──event──event──event──────▶ (never ends)
-                                                    continuous results
+```mermaid
+flowchart LR
+    E["Events (Kafka)"] --> ST["Stream job (Flink, ms to s)"]
+    E --> MB["Micro-batch (Spark SS, s to min)"]
+    E --> L["Data lake (S3)"] --> B["Batch job (Spark, min to hours)"]
+    ST --> O["Serving / dashboards"]
+    MB --> O
+    B --> O
 ```
 
----
+## 1. The Problem & Intuition
 
-## Batch Processing
+A nightly job that computes revenue is simple, cheap, and correct, because it sees the whole day. But fraud scoring after the money has moved is useless, and a dashboard that updates tomorrow is not a dashboard. The question is how stale an answer may be, and what you give up to make it fresher.
 
-### Model
+Batch works on a bounded dataset: read everything, compute, write, exit. Stream works on an unbounded sequence that never finishes, so it must keep state, decide when a time window is "done" while events may still be in flight, and survive crashes without double counting. Fresher results therefore cost more complexity (state, watermarks, late data) and more money (a cluster running 24/7). Micro-batch sits between them: batch efficiency in small slices.
 
-1. Data lands in a file system (HDFS, S3, GCS)
-2. A job reads the entire dataset, processes it, writes output
-3. Job completes and exits
+## 2. First-Principles Mechanics
 
-### When Data Is Ready
+### Three execution models
 
-Batch jobs run on a **schedule** (cron) because data doesn't arrive instantaneously. A nightly ETL job might run at 2 AM after all logs for the day have been written.
+| Property | Batch (Spark) | Micro-batch (Spark Structured Streaming) | Stream (Flink) |
+|---|---|---|---|
+| Data | Bounded, complete | Unbounded, sliced by trigger | Unbounded, event at a time |
+| Latency | Minutes to hours | Seconds to low minutes (trigger interval) | Milliseconds to seconds |
+| Throughput | Very high, petabytes/hour with enough nodes | Very high | High, limited by state overhead |
+| Fault tolerance | Rerun failed task/stage, idempotent writes | Checkpoint plus replay | Checkpoint state, replay from broker offset |
+| Complexity | Low | Medium (same API as batch) | High (windows, watermarks, state eviction) |
+| Cost | Pay for run time | Cluster up continuously | Cluster up 24/7 |
 
-### Apache Spark
+Spark's driver splits the DAG into tasks run on executors; the **shuffle** between stages (`groupBy`, joins) is the usual bottleneck. Flink runs a long-lived job graph, with each operator holding keyed state in a local store (RocksDB) that is checkpointed periodically to durable storage (S3/HDFS). On failure it restores the last checkpoint and rewinds source offsets, replaying the gap. With transactional or idempotent sinks this yields exactly-once results; otherwise it is at-least-once. Details of state backends are in [stream processing](../01-distributed-architecture/05-stream-processing.md), and the log itself in [Kafka internals](03-kafka-internals.md). Spark Structured Streaming has a practical trigger floor around 100ms; sub-500ms decisions such as payment fraud favor Flink.
 
-The dominant batch processing framework. Processes data in-memory across a cluster, using a DAG (Directed Acyclic Graph) of transformations.
+### Windows
+
+- **Tumbling**: fixed, non-overlapping; each event is in exactly one window (`[12:00, 12:05)`, `[12:05, 12:10)`).
+- **Sliding**: fixed size, overlapping; a 5-minute window sliding every 1 minute puts each event in 5 windows (smoother, 5x the work).
+- **Session**: opens on the first event and closes after an inactivity gap (for example 30 minutes); suited to user-activity analysis.
+
+### Event time, watermarks, late data
+
+Mobile clients buffer events and networks reorder them, so processing time is the wrong clock. Windows use **event time**. A **watermark** `W` asserts "no more events with timestamp at or below `W` are expected", so windows ending at or before `W` can emit. It is typically `max_event_time - allowed_out_of_orderness`. Events arriving behind the watermark are late: dropped, sent to a side output, or applied by re-emitting the window if `allowedLateness` is set (correct but downstream must accept updates).
+
+### Lambda and Kappa
+
+Lambda ran a batch layer and a speed layer side by side, with two codebases that drift and results merged at query time. Kappa keeps only the stream layer and backfills by replaying the log (Kafka with long retention) from offset 0 through the same code.
+
+## 3. Worked Numerical / Trace Example
+
+### Watermark trace
+
+Tumbling 5-second windows, out-of-orderness 2s, so `W = max_event_time - 2`. Events arrive in this order (timestamps in seconds): 5, 3, 8, 6, 12, 9.
+
+```text
+arrive  max   W=max-2   action
+t=5     5     3         window [5,10) gets 5
+t=3     5     3         window [0,5) gets 3 (3 > W, not late)
+t=8     8     6         [0,5) end=5 <= 6 -> EMIT {3}: count 1. [5,10) gets 8
+t=6     8     6         [5,10) gets 6 (6 >= W, accepted)
+t=12    12    10        [5,10) end=10 <= 10 -> EMIT {5,8,6}: count 3. [10,15) gets 12
+t=9     12    10        9 < W and its window already emitted -> LATE
+```
+
+Late event 9 is dropped, or with `allowedLateness` re-emits `[5,10)` as count 4, an update downstream must handle. A larger out-of-orderness (say 4s) would have kept `[5,10)` open until an event at 14 and included 9, at the price of 2 extra seconds of latency.
+
+### Sizing a windowed job
+
+```text
+50,000 events/s * 200B       = 10MB/s ingest = 864GB/day on the log
+1M keys * 5 sliding windows * 64B state = 320MB state (RocksDB, fits one node)
+checkpoint every 60s -> at-most 60s of replay = 3M events to catch up after crash
+```
+
+The 5 windows come from a 5-minute window sliding every 1 minute.
+
+## 4. Minimal Code / Config / Execution Pattern
 
 ```python
-# PySpark: compute daily revenue by product category
+# Spark batch: daily revenue by category
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import sum, col
+from pyspark.sql.functions import sum as sum_, col
 
 spark = SparkSession.builder.appName("daily-revenue").getOrCreate()
-
 orders = spark.read.parquet("s3://data-lake/orders/date=2026-06-30/")
 products = spark.read.parquet("s3://data-lake/products/")
-
 result = (
-    orders
-    .join(products, "product_id")
+    orders.join(products, "product_id")
     .groupBy("category")
-    .agg(sum("total_price").alias("revenue"))
+    .agg(sum_("total_price").alias("revenue"))
     .orderBy(col("revenue").desc())
 )
-
 result.write.mode("overwrite").parquet("s3://data-lake/reports/revenue/date=2026-06-30/")
 spark.stop()
 ```
 
-**Execution model**: Spark's driver splits the job into tasks distributed across executor nodes. Each executor processes a partition of data in memory. The shuffle (data redistribution between stages — e.g., during `groupBy`) is the main bottleneck.
-
-### Characteristics
-
-| Property | Batch |
-|----------|-------|
-| **Data completeness** | Full dataset available at start |
-| **Latency** | Minutes to hours |
-| **Throughput** | Very high (can read petabytes/hour with enough nodes) |
-| **Fault tolerance** | Rerun the failed job or stage (idempotent writes) |
-| **Complexity** | Relatively simple: no state management during the job |
-| **Cost** | Cheap: spin up cluster, run job, spin down; pay only for run time |
-
-### Batch Use Cases
-
-- **Nightly ETL**: Move raw transactional data from OLTP (PostgreSQL) to OLAP (Snowflake/BigQuery) for analytics
-- **ML model training**: Feature engineering + model fit on a historical dataset
-- **Monthly billing**: Aggregate all usage records for the month, compute invoice
-- **Compliance reports**: Generate regulatory reports on a quarterly basis
-- **Historical backfill**: Reprocess all historical data after a bug fix or schema change
-
----
-
-## Stream Processing
-
-### Model
-
-1. Events arrive in a message broker (Kafka, Kinesis, Pub/Sub)
-2. A streaming job reads events in real time as they arrive
-3. Maintains state (counts, aggregates, joins) across events
-4. Emits results continuously or on trigger (window close)
-
-### Apache Flink
-
-The dominant stream processing framework. Processes events in true real-time with low latency (sub-second to seconds), exactly-once semantics, and rich windowing.
-
 ```python
-# PyFlink: compute rolling 5-minute revenue per category
-from pyflink.datastream import StreamExecutionEnvironment
-from pyflink.table import StreamTableEnvironment, EnvironmentSettings
-
-env = StreamExecutionEnvironment.get_execution_environment()
-t_env = StreamTableEnvironment.create(env)
-
-t_env.execute_sql("""
-  CREATE TABLE orders (
-    order_id    STRING,
-    category    STRING,
-    total_price DOUBLE,
-    event_time  TIMESTAMP(3),
-    WATERMARK FOR event_time AS event_time - INTERVAL '5' SECOND
-  ) WITH (
-    'connector' = 'kafka',
-    'topic' = 'orders',
-    'properties.bootstrap.servers' = 'kafka:9092',
-    'format' = 'json'
-  )
-""")
-
-t_env.execute_sql("""
-  CREATE TABLE revenue_sink (
-    window_start TIMESTAMP(3),
-    window_end   TIMESTAMP(3),
-    category     STRING,
-    revenue      DOUBLE
-  ) WITH (
-    'connector' = 'jdbc',
-    'url' = 'jdbc:postgresql://postgres:5432/analytics',
-    'table-name' = 'category_revenue'
-  )
-""")
-
-t_env.execute_sql("""
-  INSERT INTO revenue_sink
-  SELECT
-    TUMBLE_START(event_time, INTERVAL '5' MINUTE) AS window_start,
-    TUMBLE_END(event_time, INTERVAL '5' MINUTE)   AS window_end,
-    category,
-    SUM(total_price) AS revenue
-  FROM orders
-  GROUP BY TUMBLE(event_time, INTERVAL '5' MINUTE), category
-""")
-```
-
-**Execution model**: Flink runs as a long-lived cluster. The job graph (sources → operators → sinks) is deployed and runs continuously. Each operator maintains local state in a key-value store (RocksDB) that is periodically checkpointed to durable storage (HDFS/S3) for fault tolerance.
-
-### Characteristics
-
-| Property | Stream |
-|----------|--------|
-| **Data completeness** | Incomplete by definition (events still arriving) |
-| **Latency** | Milliseconds to seconds |
-| **Throughput** | High, but limited by state management overhead |
-| **Fault tolerance** | Checkpointing: restart from last checkpoint, replay from Kafka |
-| **Complexity** | High: windowing, watermarks, late data, state eviction |
-| **Cost** | Higher: cluster runs 24/7; even during quiet periods |
-
-### Stream Use Cases
-
-- **Fraud detection**: Score every transaction within 100ms using the user's recent activity
-- **Real-time dashboards**: Show the last 60 seconds of requests/sec on an ops dashboard
-- **Alerting**: Alert within 30 seconds if error rate exceeds 1%
-- **Live leaderboards**: Update game rankings as scores come in
-- **Event-driven microservices**: Each service reacts to events from Kafka in near-real-time
-- **Surge pricing**: Compute Uber surge multiplier every 60 seconds per geo cell
-
----
-
-## Micro-Batch: The Middle Ground
-
-Spark Structured Streaming is the most common example: the engine processes incoming data in small batches (every 100ms, every 1 second, every 5 minutes), not one event at a time.
-
-```python
-# Spark Structured Streaming: 1-minute micro-batches
+# Spark Structured Streaming: event-time window with watermark, 1-minute trigger
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import window, sum, col
+from pyspark.sql.functions import window, sum as sum_, col, from_json
+from pyspark.sql.types import StructType, StringType, DoubleType, TimestampType
+
+schema = (StructType()
+          .add("order_id", StringType()).add("category", StringType())
+          .add("total_price", DoubleType()).add("event_time", TimestampType()))
 
 spark = SparkSession.builder.appName("streaming-revenue").getOrCreate()
-
 orders = (
-    spark.readStream
-    .format("kafka")
+    spark.readStream.format("kafka")
     .option("kafka.bootstrap.servers", "kafka:9092")
-    .option("subscribe", "orders")
-    .load()
+    .option("subscribe", "orders").load()
+    .select(from_json(col("value").cast("string"), schema).alias("o"))
+    .select("o.*")
 )
-
 result = (
-    orders
+    orders.withWatermark("event_time", "5 seconds")
     .groupBy(window(col("event_time"), "5 minutes"), col("category"))
-    .agg(sum("total_price").alias("revenue"))
+    .agg(sum_("total_price").alias("revenue"))
 )
-
-(
-    result.writeStream
-    .outputMode("update")
-    .format("console")
-    .trigger(processingTime="1 minute")  # micro-batch every 1 minute
-    .start()
-    .awaitTermination()
-)
+(result.writeStream.outputMode("update").format("console")
+    .trigger(processingTime="1 minute").start().awaitTermination())
 ```
 
-### Characteristics
+```sql
+-- Flink SQL: tumbling 5-minute revenue per category with 5s out-of-orderness
+CREATE TABLE orders (
+  order_id STRING, category STRING, total_price DOUBLE,
+  event_time TIMESTAMP(3),
+  WATERMARK FOR event_time AS event_time - INTERVAL '5' SECOND
+) WITH ('connector' = 'kafka', 'topic' = 'orders',
+        'properties.bootstrap.servers' = 'kafka:9092', 'format' = 'json');
 
-| Property | Micro-Batch (Spark SS) |
-|----------|------------------------|
-| **Latency** | Seconds to low-minutes (one trigger interval) |
-| **Throughput** | Very high (batch efficiency within each micro-batch) |
-| **API** | Same as batch Spark — easy to learn for Spark users |
-| **State management** | Built-in stateful aggregation with checkpointing |
-| **Use when** | Latency of seconds is acceptable; team knows Spark; high throughput needed |
-
-**When to prefer Flink over Spark SS**: Flink achieves true event-at-a-time processing with sub-second latency. Spark SS has a floor of ~100ms trigger interval. For fraud detection (must respond in < 500ms), use Flink. For a 1-minute rolling dashboard, either works.
-
----
-
-## Windowing
-
-Windowing defines how to group events in time for aggregations. This only applies to stream and micro-batch processing.
-
-### Tumbling Window
-
-Non-overlapping, fixed-size time buckets. Every event belongs to exactly one window.
-
-```
-Window 1: [12:00:00 – 12:04:59]
-Window 2: [12:05:00 – 12:09:59]
-Window 3: [12:10:00 – 12:14:59]
+INSERT INTO revenue_sink
+SELECT TUMBLE_START(event_time, INTERVAL '5' MINUTE),
+       TUMBLE_END(event_time, INTERVAL '5' MINUTE),
+       category, SUM(total_price)
+FROM orders
+GROUP BY TUMBLE(event_time, INTERVAL '5' MINUTE), category;
 ```
 
-**Use case**: "Revenue per 5-minute period" for a time-series chart. Each window closes and emits a single aggregate.
+## 5. Failure Modes, Tradeoffs & Reality
 
-### Sliding Window
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Dropped late events | Counts lower than truth | Watermark too tight | Larger out-of-orderness, allowed lateness, side output |
+| Double counting after restart | Inflated totals | At-least-once replay without idempotent sink | Exactly-once checkpoints, transactional or idempotent sinks |
+| Unbounded state | OOM or huge checkpoints | No state TTL, high-cardinality keys, long sessions | State TTL, bound keys, RocksDB |
+| Stalled windows | No output for a partition | Idle partition holds watermark back | Idle-source timeout |
+| Lambda drift | Batch and speed results differ | Two codebases | Kappa, or shared logic |
+| Shuffle skew | One batch task runs for hours | Hot key in `groupBy` | Salt keys, repartition |
+| Cost surprise | Streaming bill dominates | Cluster 24/7 for a loose SLA | Micro-batch or batch for relaxed latency |
 
-Overlapping windows. Each event may belong to multiple windows.
+What breaks first in practice is the watermark and state, not throughput: late data silently corrupts aggregates, and state grows until checkpoints take longer than the interval.
 
-```
-Window 1: [12:00:00 – 12:04:59]
-Window 2: [12:01:00 – 12:05:59]
-Window 3: [12:02:00 – 12:06:59]
-...  (every 1 minute, 5-minute size)
-```
+## 6. Interview Angles
 
-**Use case**: "Moving average of requests/sec over the last 5 minutes, updated every minute." More computation cost (events processed multiple times), smoother output.
+**[Easy]** When choose stream over batch?
+Choose stream when answers are needed within seconds and continuously updated: fraud, alerting, live dashboards. Use batch for bounded data where hours of delay are fine or completeness matters: ML training, billing, compliance. Many systems use both.
+**Cross-questions to expect:** What is micro-batch? Cost differences?
+**Trap:** Assuming stream is always better; it is costlier and harder.
 
-### Session Window
+**[Medium]** A Flink payments job crashes. What happens?
+It restores operator state from the last checkpoint on durable storage and rewinds Kafka offsets to that point; events after the checkpoint are replayed. With transactional or idempotent sinks, results are exactly-once; otherwise duplicates are possible.
+**Cross-questions to expect:** Checkpoint interval tradeoff? What is a savepoint? How are two-phase commit sinks used?
+**Trap:** Claiming exactly-once without mentioning the sink.
 
-Gaps-based. A session window opens on the first event and closes after a configured gap of inactivity.
+**[Hard]** Explain watermarks and handle late events, and your nightly Spark job now needs 5-minute freshness.
+A watermark is `max_event_time - allowed_lag` and closes windows ending before it; later events are dropped, side-output, or update the window via allowed lateness. For the migration, move to Spark Structured Streaming with a 5-minute trigger, reusing code and skills; adopt Flink only if sub-second latency or richer state is needed.
+**Cross-questions to expect:** Idle partitions? Why Kappa over Lambda? How do you backfill?
+**Trap:** Using processing time for windows when events arrive out of order.
 
-```
-User login at 12:00, activity until 12:08, gap > 30 min, login at 13:00 → two sessions
-Session 1: [12:00:00 – 12:08:xx]
-Session 2: [13:00:00 – 13:xx:xx]
-```
+## 7. Takeaways & Connections
 
-**Use case**: User session analytics, fraud detection based on activity bursts.
-
----
-
-## Watermarks and Late Data
-
-In stream processing, events may arrive late (mobile app sends events when it regains connectivity, network delay). A **watermark** is a heuristic that says "events with timestamp ≤ T have all arrived; windows ending before T can now be closed and emitted."
-
-```
-Events arriving:              t=5, t=3, t=8, t=6, t=12, t=9, ...
-Watermark (lag 2 seconds):    after t=8 arrives → watermark = 6
-                              → window [0–5] can be emitted now
-```
-
-**Late events**: Events that arrive after the watermark has passed their window are either dropped or handled by updating the window (Flink `allowedLateness`). Dropping is simpler; updating is correct but requires downstream consumers to handle updates to already-emitted results.
-
----
-
-## Decision Guide
-
-```
-What is the acceptable latency for results?
-│
-├── < 1 second → True stream processing (Flink, Kafka Streams)
-│
-├── 1 second – 1 minute → Micro-batch (Spark Structured Streaming, Flink)
-│
-├── 1 minute – 1 hour → Micro-batch or light batch
-│
-└── > 1 hour → Batch (Spark, Hive, Trino)
-
-Is the dataset bounded?
-│
-├── No (continuous events) → Stream or micro-batch
-└── Yes (historical file/table) → Batch
-
-Does correctness require full data completeness?
-│
-├── Yes (ML training, compliance) → Batch only
-└── No (dashboards, alerts, recommendations) → Stream acceptable
-
-Is there existing Spark expertise on the team?
-│
-├── Yes → Spark Structured Streaming for streaming, Spark batch for batch (consistent API)
-└── No → Flink for sub-second, Spark for batch
-```
-
----
-
-## Lambda Architecture (Historical)
-
-Before Spark Structured Streaming and Flink matured, teams ran two separate pipelines:
-
-```
-                    ┌─── Batch layer (Hadoop/Spark) ─── batch views ───────┐
-Raw events ─────────┤                                                        ├─▶ serving layer → queries
-                    └─── Speed layer (Storm/early Spark) ─ real-time views ─┘
-```
-
-**Problems with Lambda**:
-- Two codebases for the same logic: batch and stream. They drift.
-- Results from the two layers must be merged at query time.
-- Operational complexity: maintain two completely different clusters.
-
-**Kappa Architecture** replaced it: run only the stream layer. For historical backfill, replay Kafka from offset 0. One codebase, one pipeline.
-
-```
-Kafka (long retention, e.g., 30 days)
-       │
-       └─── Stream processing (Flink) ─▶ serving layer → queries
-               ↑
-            Replay from offset 0 for historical backfill
-```
-
-Most teams building new systems today use Kappa or a variation of it.
-
----
-
-## Production Reference Points
-
-| System | Paradigm | Framework | Why |
-|--------|----------|-----------|-----|
-| Uber surge pricing | Stream | Flink | 1-minute windows per H3 cell; sub-minute latency required |
-| Netflix data warehouse | Batch | Spark | Daily ETL from event logs to Iceberg tables in S3 |
-| LinkedIn feed ranking | Micro-batch | Spark SS | 30-second refresh cadence acceptable |
-| Cloudflare DDoS detection | Stream | Kafka Streams | Sub-100ms response to traffic anomalies |
-| Stripe fraud detection | Stream | Flink | Must score transaction before auth (< 500ms) |
-| Airbnb pricing ML features | Batch | Spark | Daily feature engineering for ML model inputs |
-| Twitter trending topics | Micro-batch | Spark SS | 5-minute tumbling windows; trending = top hashtags per window |
-
----
-
-## Interview Questions to Practice
-
-1. **"When would you use stream processing over batch?"**
-   *Use stream processing when the latency requirement is under a minute and results need to be continuously updated — fraud scoring, real-time alerting, live dashboards, event-driven microservices. Use batch when the dataset is bounded, results can wait hours, or correctness requires processing all data (ML training, compliance reports, monthly billing). Most systems need both: stream for operational decisions, batch for historical analysis.*
-
-2. **"A Flink job processes payments. What happens if Flink crashes?"**
-   *Flink checkpoints its state (counters, aggregates, window buffers) to durable storage (HDFS/S3) every N seconds. On restart, Flink reads the last checkpoint, restores operator state, and resets Kafka consumer offsets to the position at checkpoint time. Events between the checkpoint and the crash are replayed from Kafka. With exactly-once mode (Kafka transactions + idempotent sinks), no event is counted twice. With at-least-once mode, replayed events may be processed more than once.*
-
-3. **"What is a watermark in stream processing?"**
-   *A watermark is a progress marker that tells the stream processor what time "now" is, accounting for event ordering delays. It says "I've seen all events up to time T — it's safe to close and emit any windows ending before T." The watermark typically lags the maximum observed event timestamp by a configurable amount (e.g., 5 seconds), allowing late events to arrive. Events later than the watermark by more than the allowed lateness are dropped or handled separately. Without watermarks, you'd have to wait forever before closing any window.*
-
-4. **"Your team currently runs a Spark batch job nightly. The business now needs results every 5 minutes. What do you recommend?"**
-   *Migrate to Spark Structured Streaming with a 5-minute trigger. The API is nearly identical to the batch Spark code the team already knows — `spark.readStream` instead of `spark.read`, `writeStream` instead of `write`, and a trigger interval. This reuses existing Spark expertise and avoids a full migration to Flink. If the team later needs sub-second latency or more sophisticated windowing, migrate to Flink at that point. Don't over-engineer now.*
-
----
-
-## Applied In
-
-This concept is used by **2 problems** in this repo:
-
-**High-Level Design**
-
-- [Design an Ad Click Aggregator](../../05-hld-problems/03-hard/ad-click-aggregator.md)
-- [Design a Metrics Monitoring System (Prometheus + Grafana)](../../05-hld-problems/03-hard/metrics-monitoring-system.md)
-
+- Latency requirement drives the choice: under 1s stream, 1s to minutes micro-batch, over an hour batch; completeness-critical work stays batch.
+- Streaming adds three problems: windows, watermarks and late data, and checkpointed state.
+- Kappa replaces Lambda: one codebase, backfill by replaying the log.
+- Reference points: Uber surge (Flink, 1-minute windows), Netflix warehouse ETL (Spark batch), Stripe fraud (Flink, under 500ms), Twitter trends (micro-batch, 5-minute windows).
+- Related: [stream processing](../01-distributed-architecture/05-stream-processing.md), [Kafka internals](03-kafka-internals.md), [ad click aggregator](../../05-hld-problems/03-hard/ad-click-aggregator.md), [metrics monitoring system](../../05-hld-problems/03-hard/metrics-monitoring-system.md), [event-driven architecture](../01-distributed-architecture/04-event-driven-architecture.md).

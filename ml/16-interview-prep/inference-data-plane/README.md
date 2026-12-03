@@ -32,21 +32,21 @@ The most common failure mode for ML-background candidates is answering platform 
 
 | JD requirement | Where |
 |---|---|
-| Hosting LLMs with **vLLM / SGLang / Modular** | [Inference Engines Landscape](../../20-ai-infrastructure/01-inference-engines-landscape.md) |
-| **llm-d, NVIDIA Dynamo, Ray Serve** | [Distributed Inference Frameworks](../../20-ai-infrastructure/02-distributed-inference-frameworks.md) |
-| GPU optimization, **NVLink / XGMI / RoCE** | [GPU Hardware and Interconnects](../../20-ai-infrastructure/03-gpu-hardware-and-interconnects.md) |
-| **Tensor and data parallelism** | [Parallelism and Topology](../../20-ai-infrastructure/04-parallelism-topology.md) |
-| **KV cache optimizations** | [KV Cache, MQA, GQA](../../10-llms/08-kv-cache-and-mqa-gqa.md), [LLM Inference Ops §3–4](../../12-systems-and-scale/04-llm-inference-ops.md) |
-| **Smart routing** | [Smart Routing and Scheduling](../../20-ai-infrastructure/05-smart-routing-and-scheduling.md) |
-| **Multi-tenant** inference cloud | [Multi-Tenancy and Isolation](../../20-ai-infrastructure/06-multi-tenancy-and-isolation.md) |
+| Hosting LLMs with **vLLM / SGLang / Modular** | [Inference Engines Landscape](../../20-ai-infrastructure/README.md) |
+| **llm-d, NVIDIA Dynamo, Ray Serve** | [Distributed Inference Frameworks](../../20-ai-infrastructure/README.md) |
+| GPU optimization, **NVLink / XGMI / RoCE** | [GPU Hardware and Interconnects](../../20-ai-infrastructure/README.md) |
+| **Tensor and data parallelism** | [Parallelism and Topology](../../20-ai-infrastructure/README.md) |
+| **KV cache optimizations** | [KV Cache, MQA, GQA](../../10-llms/README.md), [LLM Inference Ops §3–4](../../12-systems-and-scale/04-llm-inference-ops.md) |
+| **Smart routing** | [Smart Routing and Scheduling](../../20-ai-infrastructure/README.md) |
+| **Multi-tenant** inference cloud | [Multi-Tenancy and Isolation](../../20-ai-infrastructure/README.md) |
 | **Continuous batching** | [LLM Serving §4](../../12-systems-and-scale/03-llm-serving.md), [Inference Ops §5](../../12-systems-and-scale/04-llm-inference-ops.md) |
 | **Quantization** | [Quantization and Pruning](../../12-systems-and-scale/02-quantization-pruning.md) |
-| **LLM architectures** | [Architecture Deep Dive](../../10-llms/03-architecture-deep-dive.md) |
-| **Observability, defining SLOs** | [SLOs and Observability](../../20-ai-infrastructure/07-slos-and-observability.md) |
-| **gRPC**, microservices | [Service Architecture, gRPC and Go](../../20-ai-infrastructure/08-service-architecture-grpc-go.md) |
+| **LLM architectures** | [Architecture Deep Dive](../../10-llms/README.md) |
+| **Observability, defining SLOs** | [SLOs and Observability](../../20-ai-infrastructure/README.md) |
+| **gRPC**, microservices | [Service Architecture, gRPC and Go](../../20-ai-infrastructure/README.md) |
 | Availability / resiliency | [Distributed Training and Serving Reliability](../../12-systems-and-scale/06-distributed-training-and-serving-reliability.md) |
 | Cost / efficiency at scale | [Cost Optimization](../../12-systems-and-scale/05-cost-optimization.md) |
-| System design practice | [Interview Drills](../../20-ai-infrastructure/09-interview-drills.md) |
+| System design practice | [Interview Drills](../../20-ai-infrastructure/README.md) |
 
 ---
 
@@ -54,7 +54,7 @@ The most common failure mode for ML-background candidates is answering platform 
 
 Stated plainly so you can plan around them rather than discover them in the interview.
 
-**Golang.** [`08-service-architecture-grpc-go.md`](../../20-ai-infrastructure/08-service-architecture-grpc-go.md) covers the concurrency and RPC patterns and enough idiom to discuss design credibly. It will not make you fluent. If the JD says "expert in Golang or Python" and your Go is thin, either **choose Python as your stated language** — the JDs almost always allow it — or write real Go before the loop. A useful minimum: a gRPC streaming proxy with context cancellation, a bounded worker pool, and a graceful-shutdown path.
+**Golang.** [`08-service-architecture-grpc-go.md`](../../20-ai-infrastructure/README.md) covers the concurrency and RPC patterns and enough idiom to discuss design credibly. It will not make you fluent. If the JD says "expert in Golang or Python" and your Go is thin, either **choose Python as your stated language** — the JDs almost always allow it — or write real Go before the loop. A useful minimum: a gRPC streaming proxy with context cancellation, a bounded worker pool, and a graceful-shutdown path.
 
 **Hands-on operation.** Reading about NCCL topology debugging is not the same as having done it. If you can, run vLLM locally, serve a small model, load-test it, and watch the metrics. One afternoon of this produces concrete detail that reading cannot, and these interviews reward specificity heavily.
 
@@ -74,7 +74,7 @@ Stated plainly so you can plan around them rather than discover them in the inte
 4. `20-ai-infrastructure/09` — drills, out loud, timed.
 5. `20-ai-infrastructure/08` plus real coding practice in your chosen language.
 
-**If you have a day:** `09-interview-drills.md` first to find your gaps, then read only the sections it exposes.
+**If you have a day:** start with the [inference-serving drills](../../../ai-engineering/11-inference-serving-and-ai-infra/README.md), then read only the sections that expose a gap.
 
 ---
 
@@ -95,5 +95,5 @@ These signal that you understand the domain, and they surface whether the role i
 ## Where to Next
 
 - [AI Infrastructure](../../20-ai-infrastructure/README.md) — the content
-- [Interview Drills](../../20-ai-infrastructure/09-interview-drills.md) — start here to find gaps
+- [Interview Drills](../../20-ai-infrastructure/README.md) — start here to find gaps
 - [Communication Framework](../01-communication-framework.md) — how to structure the answers

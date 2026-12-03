@@ -1,3 +1,13 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Design Patterns"
+subtopic: "Structural"
+tags: ["06-lld", "system-design", "design-patterns"]
+status: "unread"
+---
+
+# Adapter Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,14 +22,6 @@
 >
 > **Key takeaway:** Adapter is the standard solution whenever you integrate with legacy code or third-party APIs. It protects your core business logic from being polluted by external dependencies.
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Structural
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
-# Adapter Pattern
 
 > 🔵 **Java idiom:** The target is an `interface`; the adapter `implements` it and wraps the adaptee (object adapter, via composition — preferred over the class-adapter/inheritance form since Java has no multiple inheritance). **JDK equivalent:** `java.io.InputStreamReader` adapts an `InputStream` (bytes) to a `Reader` (chars); `Arrays.asList()` adapts an array to a `List`; the legacy `Enumeration`↔`Iterator` bridge. **Interview gotcha:** distinguish Adapter (make an *existing incompatible* interface fit, retrofit) from Facade (simplify a *complex* subsystem) and Decorator (add behavior, *same* interface) — Adapter changes the interface, Decorator preserves it.
 

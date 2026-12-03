@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Networking"
+subtopic: "Scenarios"
+status: unread
+---
 # Networking Troubleshooting Scenarios
 
 ```

@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "elevator", "state-machine", "strategy", "observer"]
+status: "unread"
+---
+
+# Design Elevator System
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** Do not use a basic FIFO queue for elevator requests, or the elevator will bounce erratically. You must mention the SCAN/LOOK directional sweep algorithm and use sorted data structures.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, elevator, state-machine, strategy, observer]
----
-# Design Elevator System
 
 > **Difficulty**: Hard
 > **Asked at**: Amazon, Microsoft, Uber

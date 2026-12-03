@@ -1,9 +1,10 @@
 ---
-module: 06-lld
-topic: Architecture and Data
-status: unread
-tags: [06-lld, database, schema, orm]
+module: "System Design / Low-Level Design"
+topic: "Architecture and Data"
+tags: ["06-lld", "database", "schema", "orm"]
+status: "unread"
 ---
+
 # Database Schema Design for LLD
 
 > **Difficulty**: Medium to Hard  

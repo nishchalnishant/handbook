@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Platform Engineering and FinOps"
+subtopic: "Notes"
+status: unread
+---
 ```
 DevOps Learning Curriculum — Notes Overview
 ├── DevOps Foundations
@@ -218,9 +224,9 @@ Once you are confident in all 11 sections above, the focus shifts from **learnin
 
 **Continue with these advanced guides:**
 
-1. `[NEW]` [Senior DevOps Roadmap](./senior-devops-roadmap.md): The 6-phase roadmap covering Platform Engineering (IDPs, Backstage), Enterprise Architecture (active-active, cell-based), DevSecOps at SLSA scale, FinOps (Spot fleet, Showback/Chargeback), Advanced Observability (SLO Burn Rates, Chaos Engineering), and Technical Leadership (ADRs, Design Reviews).
-2. `[NEW]` [Staff Engineering & Platform Leadership](./staff-engineering-and-platform-leadership.md): Deep guide on ADRs, DORA/SPACE metrics, running GameDays, the Golden Path/Guardrails mental model, Value Stream Mapping, and structuring executive communications.
-3. `[Vocabulary]` In `1.-devops-terms.md`, a new **Staff/Principal SRE Dictionary** table covers the exact terms (Golden Path, Error Budget Burn Rate, Hermetic Build, SPIFFE/SPIRE, GameDay) expected in senior-level interviews.
+1. `[NEW]` [Senior DevOps Roadmap](../../roadmap.md): The 6-phase roadmap covering Platform Engineering (IDPs, Backstage), Enterprise Architecture (active-active, cell-based), DevSecOps at SLSA scale, FinOps (Spot fleet, Showback/Chargeback), Advanced Observability (SLO Burn Rates, Chaos Engineering), and Technical Leadership (ADRs, Design Reviews).
+2. `[NEW]` [Staff Engineering & Platform Leadership](../../Career_and_Community.md): Deep guide on ADRs, DORA/SPACE metrics, running GameDays, the Golden Path/Guardrails mental model, Value Stream Mapping, and structuring executive communications.
+3. `[Vocabulary]` In the [DevOps & SRE Glossary](../../GLOSSARY.md), a curated **Staff/Principal SRE Dictionary** covers the exact terms (Golden Path, Error Budget Burn Rate, Hermetic Build, SPIFFE/SPIRE, GameDay) expected in senior-level interviews.
 # Content from DevOps_Roadmap_V4.pdf
 
 ## Page 1

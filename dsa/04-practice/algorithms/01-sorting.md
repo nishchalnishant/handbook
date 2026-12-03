@@ -1,13 +1,18 @@
 ---
-tags: [coding, algorithms, sorting]
-topic: Sorting
-difficulty: mixed
+module: "04 — Practice Walkthroughs (Algorithms)"
+topic: "Sorting"
+subtopic: "Sorting Practice Walkthroughs"
+prerequisites: ["03-algorithms/01-sorting.md"]
+difficulty: "mixed"
+tags: ["coding", "algorithms", "sorting"]
+status: "unread"
 ---
 # Sorting — Problem Compendium
 
 ## What this covers
 
-> [!abstract] In this file
+> [!NOTE]
+> **In this file**
 > **Covers:** Worked sorting problems: merge-sort variants (inversions), quickselect, bucket sort, intervals/sweep line, custom ordering, topological sort, K-way merge.
 > **You'll be able to:** Use sort as the first step and know when quickselect/bucket sort beats it.
 > **Prereqs:** Sorting lecture · **Pair with:** [Sorting lecture](../../03-algorithms/01-sorting.md) · **Time:** 3 h
@@ -17,8 +22,7 @@ difficulty: mixed
 
 ---
 
-> [!info] Approach
-> Identify what property sorting exposes (adjacency, rank, monotone structure), then apply the right sort variant. Non-comparison sorts (counting/radix/bucket) bypass O(n log n) when keys are bounded integers. QuickSelect gets rank-k in O(n) avg. Merge sort naturally counts cross-half inversions.
+**Approach:** Identify what property sorting exposes (adjacency, rank, monotone structure), then apply the right sort variant. Non-comparison sorts (counting/radix/bucket) bypass O(n log n) when keys are bounded integers. QuickSelect gets rank-k in O(n) avg. Merge sort naturally counts cross-half inversions.
 
 ---
 
@@ -47,50 +51,52 @@ difficulty: mixed
 
 ### H-Index (LC 274) `⚡ T1`
 
-> [!example] Problem
-> Given an array of integers citations where citations[i] is the number of citations a researcher received for their ith paper, return the researcher's h-index.
-> According to the definition of h-index on Wikipedia: The h-index is defined as the maximum value of h such that the given researcher has published at least h papers that have each been cited at least h times.
-> 
-> **Example 1:**
-> ```
-> Input: citations = [3,0,6,1,5]
-> Output: 3
-> Explanation: [3,0,6,1,5] means the researcher has 5 papers in total and each of them had received 3, 0, 6, 1, 5 citations respectively.
-> Since the researcher has 3 papers with at least 3 citations each and the remaining two with no more than 3 citations each, their h-index is 3.
-> ```
-> 
-> **Example 2:**
-> ```
-> Input: citations = [1,3,1]
-> Output: 1
-> ```
-> 
-> **Constraints:**
-> - n == citations.length
-> - 1 <= n <= 5000
-> - 0 <= citations[i] <= 1000
+**Problem**
 
-> [!info] Approach
-> After sorting descending, at position i (0-indexed), if citations[i] >= i+1 then at least i+1 papers have >= i+1 citations. Track the largest such i+1. Sort descending; scan linearly to find max h. For each i, if citations[i] >= i+1, update h = i+1. Return max h found.
+Given an array of integers citations where citations[i] is the number of citations a researcher received for their ith paper, return the researcher's h-index.
+According to the definition of h-index on Wikipedia: The h-index is defined as the maximum value of h such that the given researcher has published at least h papers that have each been cited at least h times.
 
-> [!note]- Python Solution
-> ```python
-> def h_index(citations):
->     citations.sort(reverse=True)
->     h = 0
->     for i, c in enumerate(citations):
->         if c >= i + 1:
->             h = i + 1
->         else:
->             break
->     return h
-> ```
+**Example 1:**
+```
+Input: citations = [3,0,6,1,5]
+Output: 3
+Explanation: [3,0,6,1,5] means the researcher has 5 papers in total and each of them had received 3, 0, 6, 1, 5 citations respectively.
+Since the researcher has 3 papers with at least 3 citations each and the remaining two with no more than 3 citations each, their h-index is 3.
+```
 
-> [!success] Complexity
-> O(n log n) time, O(1) space.
+**Example 2:**
+```
+Input: citations = [1,3,1]
+Output: 1
+```
 
-> [!tip] Alternatives
-> Counting sort O(n): bucket[min(c, n)] += 1; scan from n down accumulating count — stop when cumulative count >= bucket index. Binary search on sorted array O(n log n) same asymptotic.
+**Constraints:**
+- n == citations.length
+- 1 <= n <= 5000
+- 0 <= citations[i] <= 1000
+
+**Approach:** After sorting descending, at position i (0-indexed), if citations[i] >= i+1 then at least i+1 papers have >= i+1 citations. Track the largest such i+1. Sort descending; scan linearly to find max h. For each i, if citations[i] >= i+1, update h = i+1. Return max h found.
+
+<details>
+<summary>Python Solution</summary>
+
+```python
+def h_index(citations):
+    citations.sort(reverse=True)
+    h = 0
+    for i, c in enumerate(citations):
+        if c >= i + 1:
+            h = i + 1
+        else:
+            break
+    return h
+```
+
+</details>
+
+**Complexity:** O(n log n) time, O(1) space.
+
+**Alternatives:** Counting sort O(n): bucket[min(c, n)] += 1; scan from n down accumulating count — stop when cumulative count >= bucket index. Binary search on sorted array O(n log n) same asymptotic.
 
 **Also try:**
 
@@ -179,4 +185,4 @@ difficulty: mixed
 
 ## See Also
 
-[[array]] | [[binary-search]] | [[greedy]] | [[two-pointers]]
+[Array](../data-structures/01-array.md) · [Binary Search](04-binary-search.md) · [Greedy](09-greedy.md) · [Two Pointers](02-two-pointers.md)

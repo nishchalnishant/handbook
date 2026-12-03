@@ -29,5 +29,5 @@ They correspond to the most-referenced-but-never-built milestones across this re
 - **Concepts behind project 1** → [02-data/02-data-processing-and-eda.md](../02-data/02-data-processing-and-eda.md), [03-classical-ml/](../03-classical-ml/)
 - **Concepts behind project 2** → [11-llm-applications/](../11-llm-applications/)
 - **Concepts behind project 3** → [10-llms/](../10-llms/)
-- **Concepts behind project 4** → [11-llm-applications/01-agentic-workflows.md](../11-llm-applications/01-agentic-workflows.md)
+- **Concepts behind project 4** → [11-llm-applications/01-agentic-workflows.md](../11-llm-applications/README.md)
 - **Concepts behind project 5** → [16-interview-prep/](../16-interview-prep/)

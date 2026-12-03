@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Concurrency"
+tags: ["06-lld", "system-design", "concurrency"]
+status: "unread"
+---
+
+# Futures & Async Patterns
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** In modern LLD, blocking I/O is a bottleneck. If an interview asks "How do you query 3 microservices and combine the result?", your answer should be `CompletableFuture.allOf()` running on an `ExecutorService`.
 
----
-module: 06-lld
-topic: Concurrency
-status: unread
-tags: [06-lld, system-design, concurrency]
----
-# Futures & Async Patterns
 
 ## Question
 

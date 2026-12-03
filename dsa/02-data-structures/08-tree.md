@@ -1,518 +1,368 @@
 ---
-module: 01-data-structures
-topic: Tree
-tags: [data-structures, tree]
+module: "02 — Data Structures"
+topic: "Trees & Binary Search Trees"
+subtopic: "Return-Value Contracts, Tree DP, BST Bounds, Morris O(1) Traversal, Binary Lifting LCA, Serialization"
+prerequisites: ["05-stack.md", "06-queue.md", "../03-algorithms/05-recursion.md"]
+difficulty: "intermediate"
+tags: ["tree", "binary-tree", "bst", "lca", "tree-dp", "morris-traversal", "binary-lifting"]
+status: "unread"
 ---
-# Tree — L3 Core
+# Trees & Binary Search Trees
 
-← [Data structures index](README.md) · [Patterns master](../05-review/01-pattern-sheet.md)
+```mermaid
+flowchart TB
+    ROOT["Tree Problem"] --> Q{"What does the answer depend on?"}
+    Q -->|"Subtree aggregation or path"| DP["Post-Order Return-Value Contract"]
+    Q -->|"Sorted order or range bounds"| BST["BST Invariant: Pass (lo, hi) or Inorder"]
+    Q -->|"Level-by-level or min depth"| BFS["Level-Order BFS (snapshot queue size)"]
+    Q -->|"O(1) extra space traversal"| MORRIS["Morris Threading (pred.right -> curr)"]
+    Q -->|"Q ancestor queries on static tree"| LIFT["Binary Lifting: up[u][j] = 2^j ancestor"]
 
-## What this covers
-
-> [!abstract] In this file
-> **Covers:** Binary trees and BSTs: DFS orders, BFS levels, the 'return-value contract' recursion style, LCA, tree DP, BST invariants, serialization.
-> **You'll be able to:** Solve any tree problem by defining what each recursive call returns; validate/search a BST in O(h); choose DFS vs BFS by what the answer needs.
-> **Prereqs:** Recursion · **Pair with:** [Tree problems](../04-practice/data-structures/08-tree.md) · [Recursion](../03-algorithms/05-recursion.md) · **Time:** 2–3 h
-> **Tiers:** ⚡ T1 must master · 🎯 T2 build fluency · 💤 T3 skip at L3 ([details](../00-start-here/01-roadmap.md#tier-legend))
-
-**Sections:** [Core Idea](#core-idea) · [Theory & Mental Models](#theory--mental-models) · [1. Concept Overview](#1-concept-overview) · [2. Core Algorithms & Click Moments](#2-core-algorithms--click-moments) · [3. Common Interview Problems](#3-common-interview-problems) · [Interview Questions — Logic & Trickiness](#interview-questions--logic--trickiness) · [Quick Revision Triggers](#quick-revision-triggers) · [Flashcards](#flashcards)
-
----
-
-## Core Idea
-- **Root problem**: Flat structures can't represent hierarchy; sorted arrays pay O(n) for insert to maintain order.
-- **Core insight**: BST invariant (left < root < right) halves the search space at every node — O(log n) search without rebuilding.
-- **Invariant**: In a BST, every node's left subtree contains only smaller values and right subtree only larger values.
-- **Why it's fast**: A balanced tree of n nodes has height log₂n — binary search through levels, touching only log n nodes per operation.
-- **Where it breaks**: Without balancing (AVL/RB), repeated sorted insertions produce a O(n)-height linked list; recursion depth can overflow call stack on skewed trees.
-
-### One-Page Map
-
-```
-[TREE]
-├── WHY IT EXISTS
-│   ├── Problem it solves: represent hierarchical relationships (file systems, DOM, org charts, syntax)
-│   ├── Without it: flat arrays/lists cannot express parent-child containment efficiently
-│   └── Real-world analogy: company org chart — CEO at root, each node owns its subtree
-├── WHAT IT IS (First Principles)
-│   ├── Core property: connected, acyclic graph with a designated root
-│   ├── Every non-root node has exactly ONE parent → no cycles, no ambiguity
-│   ├── Binary tree: each node has at most 2 children (left, right)
-│   ├── BST invariant: left subtree values < node.val < right subtree values (ALL descendants, not just direct children)
-│   ├── Height h: longest root-to-leaf path; balanced tree h = O(log N)
-│   └── Memory model: nodes allocated on heap; each node stores value + child pointers
-├── HOW IT WORKS
-│   ├── Traversals (DFS)
-│   │   ├── Inorder (L → Root → R): produces sorted sequence in BST
-│   │   ├── Preorder (Root → L → R): serialization, tree copy
-│   │   ├── Postorder (L → R → Root): deletion, subtree aggregation (Tree DP)
-│   │   └── Morris traversal: O(1) space inorder using threaded pointers
-│   ├── BFS (level-order): queue-based, processes nodes level by level
-│   ├── BST operations: search/insert/delete all O(h); O(log N) balanced, O(N) skewed
-│   ├── LCA (Lowest Common Ancestor)
-│   │   ├── Naive: O(N) per query via ancestor sets
-│   │   ├── Binary lifting: O(N log N) build, O(log N) per query
-│   │   └── Euler tour + RMQ: O(N log N) build, O(1) per query
-│   ├── Tree DP: post-order aggregation returning tuple of values per node
-│   │   └── Pattern: solve subtree → combine children → return to parent
-│   └── Serialization: preorder + null markers → unique reconstruction
-├── SELF-BALANCING VARIANTS
-│   ├── AVL: strict |balance_factor| ≤ 1, O(log N) guaranteed; more rotations
-│   ├── Red-Black: looser balance, O(log N) amortized; fewer rotations (used in std::map, TreeMap)
-│   ├── B-Tree: wide branching, disk-friendly, used in databases/filesystems
-│   └── Segment Tree / Fenwick: range query/update trees — 💤 out of L3 scope (round cheatsheet §4)
-├── COMPLEXITY
-│   ├── Time — BST search/insert/delete: O(log N) balanced, O(N) worst (skewed)
-│   ├── Time — traversal (all nodes): O(N)
-│   ├── Time — LCA (binary lifting): O(log N) query after O(N log N) build
-│   └── Space: O(N) nodes + O(h) recursion stack; Morris = O(1) stack
-└── WHEN TO USE vs ALTERNATIVES
-    ├── Use BST when: sorted order + O(log N) search/insert/delete
-    ├── Use heap when: only need min/max repeatedly (not full sorted order)
-    ├── Use trie when: prefix-based string lookup
-    ├── Use graph when: multiple parents or cycles are possible
-    └── Avoid unbalanced BST: degenerates to O(N) linked list on sorted input
+    DP --> NOTE1["Separate: arm returned up vs bent path global"]
+    BST --> NOTE2["Never check only direct children"]
+    MORRIS --> NOTE3["Temporary mutation restored on 2nd visit"]
 ```
 
-Hierarchical structure: root, parent-child relationships, leaves. L3 expects: all traversals (including O(1) space Morris), BST invariants, LCA derivation, Tree DP returning multiple values, and serialization.
+## 1. The Problem & Intuition
+
+Flat arrays and linked lists model sequences, where every element has at most one successor. They break the instant data is **hierarchical** (file systems, DOM trees, syntax ASTs, org charts) or when you need **both** sorted ordering and fast dynamic updates: a sorted array pays $O(N)$ shifting per insertion, while a linked list pays $O(N)$ traversal to search.
+
+A **tree** is a connected, acyclic graph with a designated root, which guarantees two structural invariants: every non-root node has **exactly one parent**, and there is a **unique simple path** between any two nodes. In a **Binary Search Tree (BST)**, enforcing `all left < node.val < all right` lets each comparison discard half the remaining tree in $O(h)$ steps—giving $O(\log N)$ search, insert, and delete when balanced.
+
+Why do candidates freeze on tree problems? Because they try to trace the entire call stack inside their head. The mental unlock is the **Return-Value Contract**: write code for **one node**, explicitly state what a recursive call *returns* to its parent (a height, a single-arm gain, a `(rob, skip)` tuple, or a found target), and trust recursion to fulfill that exact contract on `node.left` and `node.right`.
 
 ---
 
-## Theory & Mental Models
+## 2. First-Principles Mechanics & Invariants
 
-**What it is:** A connected acyclic graph with a designated root. Every node has exactly one parent (except the root). Binary tree: each node has at most 2 children. BST invariant: all values in left subtree < node.val < all values in right subtree (not just immediate children).
+### 1. Traversals & The Return-Value Contract (Tree DP)
+Every tree algorithm maps to one of four traversal contracts:
 
-**Why it exists:** Solves the problem of representing and querying hierarchical data efficiently. Real-world analogy: a company org chart — the CEO is root, departments are subtrees, individual employees are leaves.
+| Pattern | Order / Mechanism | Time & Stack Space | Primary Job |
+|---|---|---|---|
+| **Pre-order** (`Root, L, R`) | Top-down state passing | $O(N)$ time, $O(h)$ stack | Bounds checking `(lo, hi)`, path prefix sums, serialization |
+| **In-order** (`L, Root, R`) | Sorted BST stream | $O(N)$ time, $O(h)$ stack | Kth smallest, Recover BST, BST $\to$ sorted list |
+| **Post-order** (`L, R, Root`) | Bottom-up synthesis | $O(N)$ time, $O(h)$ stack | Height, Diameter, Max Path Sum, LCA, Tree DP |
+| **Level-order (BFS)** | Queue + `len(q)` snapshot | $O(N)$ time, $O(W)$ queue | Shortest depth, right-side view, zigzag, vertical order |
 
-**Memory layout:** Nodes allocated individually on the heap, linked via left/right child pointers. No cache locality between nodes. Height h determines all operation costs — balanced: h = O(log N); skewed (worst case): h = O(N).
+In **Tree DP** (Bottom-Up Post-Order), bugs occur when a single node's local decision differs from what it is allowed to expose to its parent:
+- **Path / Diameter problems:** A path passing *through* `node` can combine both `left` and `right` subtrees (`node.val + left_gain + right_gain`, updating a global optimum). However, a path extending *upward* to `node.parent` can choose **only one arm** (`node.val + max(left_gain, right_gain)`), because a simple path cannot fork at a parent! Drop negative branches via `max(0, gain)`.
+- **Paired / Multi-State Returns:** When a parent's choice depends on whether a child was chosen (e.g., *House Robber III* where adjacent nodes cannot both be robbed), return a **tuple `(rob_node, skip_node)`** instead of a single scalar. For *Binary Tree Cameras*, return a 3-state enum (`0 = needs camera`, `1 = has camera`, `2 = covered`) and place cameras greedily on parents of uncovered leaves.
 
-**Key invariants:**
-- Every node has at most one parent; root has none.
-- BST: left subtree values < node < right subtree values — this must hold globally, not just locally.
-- Height of tree: max depth of any leaf. Determines worst-case recursion depth.
-- Traversal order is fixed: inorder (L → node → R) gives sorted output for BST; preorder (node → L → R) for serialization; postorder (L → R → node) for Tree DP.
+### 2. BST Global Bounds & Self-Balancing Trees
+The #1 BST bug is checking only `node.left.val < node.val < node.right.val`. Consider root `10` with right child `15`, whose left child is `6`: locally `6 < 15`, yet `6` sits in `10`'s right subtree, violating the BST property. Every node must satisfy a **global interval `(lo, hi)`** inherited from all ancestors: recursing left tightens the upper bound to `(lo, node.val)`, and recursing right tightens the lower bound to `(node.val, hi)`.
 
-**Complexity at a glance:**
+Balanced trees (AVL with strict $|\text{balance}| \le 1$, Red-Black trees powering `TreeMap`/`std::map` with $O(\log N)$ amortized rotations, and wide-branching B-Trees on disk) guarantee $h = O(\log N)$. Without self-balancing, sorted insertions degenerate a BST into a linked list of height $h = N$, turning every $O(h)$ operation into $O(N)$ and risking Python's 1000-frame recursion limit.
 
-| Operation | Balanced BST | Skewed BST | Notes |
-| :--- | :--- | :--- | :--- |
-| Search | O(log N) | O(N) | Follow BST property |
-| Insert | O(log N) | O(N) | Find position, link node |
-| Delete | O(log N) | O(N) | Handle 3 cases (0/1/2 children) |
-| Traversal | O(N) | O(N) | All nodes visited once |
-| LCA | O(log N) BST | O(N) | O(N) for general binary tree |
+### 3. Morris Traversal — $O(1)$ Auxiliary Space
+Recursion and explicit-stack DFS both require $O(h)$ space solely to remember the return address after finishing a left subtree. **Morris Traversal** eliminates that stack by temporarily borrowing the `None` right pointer of a node's **inorder predecessor** (the rightmost node of `curr.left`):
 
-**When to reach for it:**
-- Hierarchical data representation (file systems, org charts, XML/JSON parsing).
-- Sorted range queries, predecessor/successor lookups (BST).
-- Path problems — max path sum, LCA, distance between nodes.
-- Level-order / BFS problems where level structure matters.
-- Serialization/deserialization of structured data.
+1. If `curr.left is None`, visit `curr` and step to `curr.right`.
+2. Otherwise, walk to `pred`, the rightmost node in `curr.left` (stopping before `pred.right is curr`):
+   - **First visit (`pred.right is None`):** Thread `pred.right = curr` so we can return later, then descend `curr = curr.left`. (*Preorder* records `curr.val` here, before descending left.)
+   - **Second visit (`pred.right is curr`):** Left subtree is complete! Cut the thread (`pred.right = None`) to restore the original tree, visit `curr` (*Inorder* records `curr.val` here), and step `curr = curr.right`.
 
-> [!warning] Common mistakes
-> - Confusing height and depth: height of a node = max edges to a leaf below it; depth = edges from root to that node.
-> - Forgetting null checks before accessing `node.left` or `node.right` in recursion.
-> - BST validation checking only immediate children (not global bounds) — always pass `(lo, hi)` range down.
-> - Returning single value from tree DP when two values are needed (e.g., rob/skip, gain/path).
+Why is Morris $O(N)$ time and not $O(N \log N)$? Each node's left subtree's right spine is walked at most twice (once to create the thread, once to remove it), and across the entire binary tree these right spines are **edge-disjoint**—so total pointer steps across all edges cannot exceed $3N$.
 
----
+### 4. LCA: Single-Query Post-Order vs Multi-Query Binary Lifting
+- **Single-query Binary Tree LCA:** Post-order returns `root` if `root is p or root is q`; if both `left` and `right` calls return non-null, `p` and `q` split across subtrees, so `root` is the LCA; otherwise bubble up whichever side is non-null. *(Note: assumes both `p` and `q` exist in the tree; track a boolean match count if either could be absent.)* In a BST, exploit ordering in $O(h)$ time and $O(1)$ space by walking left if both `< root.val`, right if both `> root.val`, and stopping at divergence.
+- **Multi-Query Static LCA (Binary Lifting):** Answering $Q = 10^5$ LCA queries on an $N = 10^5$ tree via $O(N)$ DFS each time takes $O(NQ) = 10^{10}$ operations (TLE). **Binary Lifting** precomputes `up[u][j]` = the $2^j$-th ancestor of node `u` ($0 \le j \le \lfloor \log_2 N \rfloor$) via dynamic programming:
 
-## 1. Concept Overview
+$$\text{up}[u][0] = \text{parent}[u], \qquad \text{up}[u][j] = \text{up}\big[\text{up}[u][j-1]\big][j-1]$$
 
-### When to Use Which Traversal
+To answer `lca(u, v)` in $O(\log N)$:
+1. Equalize depths by lifting the deeper node `u` upward by `diff = depth[u] - depth[v]` using set bits of `diff`.
+2. If `u == v`, return `u`.
+3. Otherwise, scan $j$ from `LOG - 1` down to `0`: whenever `up[u][j] != up[v][j]`, jump both up simultaneously (`u = up[u][j]`, `v = up[v][j]`). After the loop, `u` and `v` sit just below their LCA, so return `up[u][0]`.
 
-| Goal | Technique | Why |
-| :--- | :--- | :--- |
-| **Process children before parent** | Postorder / Bottom-Up | Parent state depends on children (Tree DP, diameter, height) |
-| **Sorted order of BST** | Inorder | Left < Root < Right gives sorted sequence |
-| **Level-by-level processing** | BFS with queue | Level order, zigzag, connect level pointers |
-| **O(1) space traversal** | Morris (threaded) | Temporarily threads tree; restores structure |
-| **Validate/range-check** | Preorder with bounds | Pass `(min, max)` range down to each node |
+### 5. Serialization Uniqueness
+Why do **Preorder + explicit null markers (`N`)** reconstruct a binary tree uniquely while **Inorder + null markers** fails? Inorder visits left, root, right—so two structurally distinct trees can emit identical sequences! For example, `root=1, right=2` and `root=2, left=1` both produce the exact same null-padded inorder string `"N,1,N,2,N"`. Preorder always places the root first before its entire left subtree and right subtree, making reconstruction via a sequential token iterator unambiguous in $O(N)$ time.
 
 ---
 
-## 2. Core Algorithms & Click Moments
+## 3. Worked Step-by-Step Trace
 
-### Lowest Common Ancestor (LCA)
+### Part A: Tree DP Return Contract (Max Path Sum)
+Input tree: root `-10`, left `9`, right `20` (with `20.left = 15`, `20.right = 7`).
 
-> [!IMPORTANT]
-> **The Click Moment**: "Find the **common parent**" — OR — "**distance between two nodes** in a tree" — OR — "**lowest shared ancestor**". In a binary tree, recurse: if you find either target, return it up. If both sides return non-null, the current node is the LCA.
+| Node Visited | Left Arm Gain | Right Arm Gain | Global `best` Update (Forked Path) | Value Returned to Parent (Single Arm) |
+|---|---|---|---|---|
+| `9` (leaf) | `0` | `0` | `max(-inf, 9 + 0 + 0) = 9` | `9 + max(0, 0) = 9` |
+| `15` (leaf) | `0` | `0` | `max(9, 15 + 0 + 0) = 15` | `15` |
+| `7` (leaf) | `0` | `0` | `max(15, 7 + 0 + 0) = 15` | `7` |
+| `20` | `max(0, 15) = 15` | `max(0, 7) = 7` | `max(15, 20 + 15 + 7) = 42` | `20 + max(15, 7) = 35` *(NOT 42!)* |
+| `-10` (root) | `max(0, 9) = 9` | `max(0, 35) = 35` | `max(42, -10 + 9 + 35) = 42` | `-10 + 35 = 25` (unused) |
 
-> [!TIP]
-> Think of LCA as finding the closest common ancestor in a family tree — the first person who is an ancestor of both people you are looking for. In code: when recursion returns a non-null result from both the left and the right subtree, the current node is exactly that common ancestor — both targets were found on opposite sides.
+Final answer: **`42`** (`15 -> 20 -> 7`). Notice why returning `42` from `20` would corrupt the path at `-10`: `-10 -> 20` cannot branch into *both* `15` and `7`.
+
+### Part B: Morris Inorder Threading Trace
+Tree: root `4`, `4.left = 2` (`2.left = 1, 2.right = 3`), `4.right = 5`.
+
+| Step | `curr` | `pred` | Action | Output `res` | Active Temp Thread |
+|---|---|---|---|---|---|
+| `1` | `4` | `3` | `3.right` is `None` $\to$ thread `3.right = 4`, move `curr = 2` | `[]` | `3 -> 4` |
+| `2` | `2` | `1` | `1.right` is `None` $\to$ thread `1.right = 2`, move `curr = 1` | `[]` | `3 -> 4`, `1 -> 2` |
+| `3` | `1` | — | `1.left` is `None` $\to$ emit `1`, follow thread `curr = 2` | `[1]` | `3 -> 4`, `1 -> 2` |
+| `4` | `2` | `1` | `1.right is 2` $\to$ cut `1.right = None`, emit `2`, `curr = 3` | `[1, 2]` | `3 -> 4` |
+| `5` | `3` | — | `3.left` is `None` $\to$ emit `3`, follow thread `curr = 4` | `[1, 2, 3]` | `3 -> 4` |
+| `6` | `4` | `3` | `3.right is 4` $\to$ cut `3.right = None`, emit `4`, `curr = 5` | `[1, 2, 3, 4]` | none (restored!) |
+| `7` | `5` | — | `5.left` is `None` $\to$ emit `5`, `curr = None` | `[1, 2, 3, 4, 5]` | none |
+
+### Part C: Binary Lifting LCA Trace
+Tree rooted at `0`: `0 -> 1 -> 2 -> 4 -> 5`, and `1 -> 3`. Depths: `d[0]=0, d[1]=1, d[2]=2, d[3]=2, d[4]=3, d[5]=4`.
+Parent table `up[u][0..2]`:
+- `up[5] = [4, 2, 0]`, `up[4] = [2, 1, None]`, `up[3] = [1, 0, None]`, `up[2] = [1, 0, None]`.
+
+Query `lca(5, 3)`:
+1. `diff = depth[5] - depth[3] = 4 - 2 = 2` (binary `10`). Jump `5` by $2^1$: `u = up[5][1] = 2`. Now `depth[2] == depth[3] == 2`.
+2. Scan `j = 2, 1, 0`:
+   - `j=2`: `up[2][2] == up[3][2] == None` $\to$ skip.
+   - `j=1`: `up[2][1] == 0 == up[3][1]` $\to$ skip (both already at or above LCA).
+   - `j=0`: `up[2][0] = 1 == up[3][0] = 1` $\to$ skip.
+3. Return `up[2][0] = 1`!
+
+---
+
+## 4. Minimal Code Pattern
 
 ```python
-def lowest_common_ancestor(root, p, q):
+from __future__ import annotations
+from typing import Optional
+
+
+class TreeNode:
+    def __init__(self, val: int = 0, left: Optional[TreeNode] = None, right: Optional[TreeNode] = None):
+        self.val = val
+        self.left = left
+        self.right = right
+
+
+def max_path_sum(root: Optional[TreeNode]) -> int:
+    best = float("-inf")
+
+    def dfs(node: Optional[TreeNode]) -> int:
+        nonlocal best
+        if not node:
+            return 0
+        left_gain = max(0, dfs(node.left))
+        right_gain = max(0, dfs(node.right))
+        best = max(best, node.val + left_gain + right_gain)  # Forked path through node
+        return node.val + max(left_gain, right_gain)         # Single arm up to parent
+
+    dfs(root)
+    return int(best)
+
+
+def rob_house_tree(root: Optional[TreeNode]) -> int:
+    def dfs(node: Optional[TreeNode]) -> tuple[int, int]:
+        if not node:
+            return 0, 0  # (rob_this, skip_this)
+        l_rob, l_skip = dfs(node.left)
+        r_rob, r_skip = dfs(node.right)
+        return node.val + l_skip + r_skip, max(l_rob, l_skip) + max(r_rob, r_skip)
+
+    return max(dfs(root))
+
+
+def is_valid_bst(root: Optional[TreeNode], lo: float = float("-inf"), hi: float = float("inf")) -> bool:
+    if not root:
+        return True
+    if not (lo < root.val < hi):
+        return False
+    return is_valid_bst(root.left, lo, root.val) and is_valid_bst(root.right, root.val, hi)
+
+
+def kth_smallest_bst(root: Optional[TreeNode], k: int) -> int:
+    stack: list[TreeNode] = []
+    curr = root
+    while stack or curr:
+        while curr:
+            stack.append(curr)
+            curr = curr.left
+        curr = stack.pop()
+        k -= 1
+        if k == 0:
+            return curr.val
+        curr = curr.right
+    raise ValueError("k exceeds tree size")
+
+
+def lowest_common_ancestor(root: Optional[TreeNode], p: TreeNode, q: TreeNode) -> Optional[TreeNode]:
     if not root or root is p or root is q:
         return root
     left = lowest_common_ancestor(root.left, p, q)
     right = lowest_common_ancestor(root.right, p, q)
     if left and right:
-        return root  # p and q are on opposite sides — this node is LCA
+        return root
     return left or right
 
-def lca_bst(root, p, q):
-    # BST: use the ordering property — no need to search both subtrees
-    while root:
-        if p.val < root.val and q.val < root.val:
-            root = root.left
-        elif p.val > root.val and q.val > root.val:
-            root = root.right
-        else:
-            return root  # they diverge here — root is LCA
-```
 
-> [!CAUTION]
-> The binary tree LCA assumes `p` and `q` both exist in the tree. If they might not exist, you need a modified version that tracks a `found_count` and only returns the LCA when both are confirmed found.
+class BinaryLiftingLCA:
+    def __init__(self, n: int, adj: list[list[int]], root: int = 0):
+        self.log = max(1, n.bit_length())
+        self.depth = [0] * n
+        self.up = [[-1] * self.log for _ in range(n)]
+        stack: list[tuple[int, int, int]] = [(root, -1, 0)]
+        order: list[int] = []
+        while stack:
+            u, p, d = stack.pop()
+            self.up[u][0] = p
+            self.depth[u] = d
+            order.append(u)
+            for v in adj[u]:
+                if v != p:
+                    stack.append((v, u, d + 1))
+        for j in range(1, self.log):
+            for u in order:
+                mid = self.up[u][j - 1]
+                if mid != -1:
+                    self.up[u][j] = self.up[mid][j - 1]
 
-#### Common Variants & Twists
-1. **LCA of BST**:
-   - **What (The Problem & Goal):** Find the LCA in a Binary Search Tree instead of a standard Binary Tree.
-   - **How (Intuition & Mental Model):** Use the BST ordering property. If `p` and `q` are both smaller than the root, go left. If both are greater, go right. The exact moment they diverge (one is smaller, one is larger) or when one of them equals the root, you have found the LCA. No need to search both subtrees.
-2. **LCA of Deepest Leaves**:
-   - **What (The Problem & Goal):** Find the LCA of the deepest leaves in the tree.
-   - **How (Intuition & Mental Model):** This requires comparing heights. Find the depth of the left and right children. If they are equal, it means the deepest leaves span both subtrees, so the root is the LCA. If the left is deeper, the LCA must reside strictly in the left subtree, so recurse left (and vice versa).
+    def query(self, u: int, v: int) -> int:
+        if self.depth[u] < self.depth[v]:
+            u, v = v, u
+        diff = self.depth[u] - self.depth[v]
+        for j in range(self.log):
+            if (diff >> j) & 1:
+                u = self.up[u][j]
+        if u == v:
+            return u
+        for j in range(self.log - 1, -1, -1):
+            if self.up[u][j] != self.up[v][j]:
+                u = self.up[u][j]
+                v = self.up[v][j]
+        return self.up[u][0]
 
----
 
-### Tree DP — Bottom-Up with Multiple Return Values
-
-> [!IMPORTANT]
-> **The Click Moment**: "Maximum/minimum **path sum `🎯 T2`** from any node to any node" — OR — "**diameter `🎯 T2`** of a tree" — OR — "**camera** coverage" — OR — any problem where the optimal solution through a node depends on both subtrees. The pattern: return a **tuple** of values from each DFS call instead of relying on a global variable per call.
-
-**What flows where** (Max Path Sum): each call returns *one arm* up, but records the *bent* path in the global.
-
-```mermaid
-flowchart BT
-  L["left subtree<br/>returns left_gain"] -->|"max(0, ·)"| N["node<br/>best = max(best, val + L + R)"]
-  R["right subtree<br/>returns right_gain"] -->|"max(0, ·)"| N
-  N -->|"returns val + max(L, R)<br/>(one arm only)"| P["parent"]
-```
-
-Returning `val + L + R` to the parent is the classic bug: the parent would extend a path that already forks.
-
-```python
-def max_path_sum(root) -> int:
-    best = [float('-inf')]
-
-    def dfs(node) -> int:
-        if not node:
-            return 0
-        left_gain = max(0, dfs(node.left))   # take 0 if subtree is negative
-        right_gain = max(0, dfs(node.right))
-        # Update global best: path through this node
-        best[0] = max(best[0], node.val + left_gain + right_gain)
-        # Return the best single-branch gain for parent
-        return node.val + max(left_gain, right_gain)
-
-    dfs(root)
-    return best[0]
-
-def diameter_of_tree(root) -> int:
-    diameter = [0]
-
-    def height(node) -> int:
-        if not node:
-            return 0
-        left = height(node.left)
-        right = height(node.right)
-        diameter[0] = max(diameter[0], left + right)
-        return 1 + max(left, right)
-
-    height(root)
-    return diameter[0]
-```
-
-> [!TIP]
-> **The paired-return pattern** (return `(include_node, exclude_node)`): when a parent's optimal decision depends on whether the child is included or not, return both options and let the parent pick. Used in House Robber III, Binary Tree Cameras, and weighted independent set on trees.
-
-```python
-def rob_house_tree(root) -> int:
-    def dfs(node):
-        if not node:
-            return 0, 0  # (rob_this_node, skip_this_node)
-        left_rob, left_skip = dfs(node.left)
-        right_rob, right_skip = dfs(node.right)
-        rob = node.val + left_skip + right_skip
-        skip = max(left_rob, left_skip) + max(right_rob, right_skip)
-        return rob, skip
-    return max(dfs(root))
-```
-
-#### Common Variants & Twists
-1. **Diameter of Binary Tree `🎯 T2`**:
-   - **What (The Problem & Goal):** Find the length of the longest path between any two nodes in a tree (path may or may not pass through the root).
-   - **How (Intuition & Mental Model):** The "edge-count" twist on path sum. Instead of values, you count edges. Return the height of a subtree to its parent (`1 + max(left, right)`). Update the global diameter variable with the path passing through the current node (`left + right`).
-2. **Binary Tree Maximum Path Sum `🎯 T2`**:
-   - **What (The Problem & Goal):** Find the maximum path sum between any two nodes. Values can be negative.
-   - **How (Intuition & Mental Model):** The "negative value" twist. A path can stop at any point. You use `max(0, dfs(child))` to drop negative branches entirely. A node's contribution to its parent is `node.val + max(left_gain, right_gain)`, but the global maximum path sum passing *through* the node is `node.val + left_gain + right_gain`.
-3. **Binary Tree Cameras `🎯 T2`**:
-   - **What (The Problem & Goal):** Place the minimum number of cameras to monitor all nodes (a camera monitors itself, its parent, and its children).
-   - **How (Intuition & Mental Model):** The "state machine" twist. Run a postorder traversal returning states from children to parents: 0 (needs camera), 1 (has camera), 2 (covered). Install cameras greedily at the parents of uncovered leaves.
-
----
-
-### BST Operations — Validate, Kth Smallest, Range Sum
-
-> [!IMPORTANT]
-> **The Click Moment**: "**Validate BST `🎯 T2`**" — OR — "Kth **smallest/largest** in BST" — OR — "**Range sum of BST values** (Segment Tree for dynamic: L4+)". The BST invariant (all left < node < all right, not just immediate children) is the source of most bugs.
-
-```python
-def is_valid_bst(root, lo=float('-inf'), hi=float('inf')) -> bool:
-    if not root:
-        return True
-    if not (lo < root.val < hi):
-        return False
-    return (is_valid_bst(root.left, lo, root.val) and
-            is_valid_bst(root.right, root.val, hi))
-
-def kth_smallest_bst(root, k: int) -> int:
-    # Iterative inorder to avoid O(N) recursion for large trees
-    stack, node = [], root
-    count = 0
-    while stack or node:
-        while node:
-            stack.append(node)
-            node = node.left
-        node = stack.pop()
-        count += 1
-        if count == k:
-            return node.val
-        node = node.right
-```
-
-> [!CAUTION]
-> **BST validation trap**: Checking only that `node.val > node.left.val and node.val < node.right.val` is **wrong**. A right child that is smaller than the root's parent but larger than the root passes the local check but violates the global BST property. Always pass `(min_bound, max_bound)` through the recursion.
-
----
-
-### Morris Inorder Traversal — O(1) Space
-
-> [!IMPORTANT]
-> **The Click Moment**: "Traverse a BST **without extra space** (no stack, no recursion)" — OR — any tree traversal problem where the interviewer adds the constraint "O(1) auxiliary space". Morris threading temporarily mutates the tree and restores it — zero stack space.
-
-```python
-def morris_inorder(root) -> list[int]:
-    result = []
-    current = root
-    while current:
-        if not current.left:
-            result.append(current.val)
-            current = current.right
-        else:
-            # Find inorder predecessor
-            predecessor = current.left
-            while predecessor.right and predecessor.right is not current:
-                predecessor = predecessor.right
-
-            if not predecessor.right:
-                # Thread: link predecessor back to current
-                predecessor.right = current
-                current = current.left
-            else:
-                # Unthread: restore tree structure; visit current
-                predecessor.right = None
-                result.append(current.val)
-    return result
-```
-
----
-
-### Morris Preorder Traversal — O(1) Space
-
-> [!IMPORTANT]
-> **The Click Moment**: Same as Morris Inorder, but you need **Preorder (Root → Left → Right)** order with O(1) auxiliary space. The only difference is the exact moment of visiting a node: we record the node's value the first time we establish a threaded link (before entering its left child), rather than on backtrack.
-
-```python
-def morris_preorder(root) -> list[int]:
-    """
-    Performs a preorder tree traversal in O(N) time and O(1) auxiliary space.
-    Mutates pointers temporarily and restores them on backtrack.
-    """
-    result = []
+def morris_inorder(root: Optional[TreeNode]) -> list[int]:
+    result: list[int] = []
     curr = root
     while curr:
         if not curr.left:
-            result.append(curr.val)  # Visit node with no left subtree
+            result.append(curr.val)
             curr = curr.right
         else:
-            # Find the inorder predecessor (rightmost node in left subtree)
-            pre = curr.left
-            while pre.right and pre.right is not curr:
-                pre = pre.right
-            
-            if not pre.right:
-                # Threading: Point predecessor's right to current
-                pre.right = curr
-                result.append(curr.val)  # Preorder visit: visit before going left!
+            pred = curr.left
+            while pred.right and pred.right is not curr:
+                pred = pred.right
+            if not pred.right:
+                pred.right = curr
                 curr = curr.left
             else:
-                # Unthreading: Restore the original tree structure
-                pre.right = None
+                pred.right = None  # Restore tree before visiting
+                result.append(curr.val)
                 curr = curr.right
     return result
-```
 
----
 
-### Iterative Postorder Traversal (1-Stack)
-
-> [!IMPORTANT]
-> **The Click Moment**: "Traverse tree **L → R → Root iteratively** using only one stack." — OR — "You must process children before the parent, but avoid recursion due to stack overflow." Postorder is the hardest iterative traversal because you reach the root twice (once before going right, once after) and only process it the second time. You need a `last_visited` pointer to know if you're returning from the right child.
-
-```python
-def iterative_postorder(root) -> list[int]:
-    result = []
-    stack = []
-    curr = root
-    last_visited = None
-    
+def iterative_postorder(root: Optional[TreeNode]) -> list[int]:
+    result: list[int] = []
+    stack: list[TreeNode] = []
+    curr, last_visited = root, None
     while curr or stack:
         if curr:
             stack.append(curr)
             curr = curr.left
         else:
-            peek_node = stack[-1]
-            # If right child exists and hasn't been visited yet, go right
-            if peek_node.right and last_visited is not peek_node.right:
-                curr = peek_node.right
+            peek = stack[-1]
+            if peek.right and last_visited is not peek.right:
+                curr = peek.right
             else:
-                # Both left and right are done; process node
-                result.append(peek_node.val)
+                result.append(peek.val)
                 last_visited = stack.pop()
-    
     return result
-```
 
-> [!TIP]
-> A common "cheat" for iterative postorder is the 2-stack approach: do an iterative preorder `Root → Right → Left` and reverse the output array. However, L3 interviewers explicitly ban the reverse trick to test your state-machine logic. The 1-stack `last_visited` approach above is the true gold standard.
 
-#### Common Variants & Twists
-1. **Binary Tree Right Side View `🎯 T2`**:
-   - **What (The Problem & Goal):** Return the values of the nodes you can see if you look at the tree from the right side.
-   - **How (Intuition & Mental Model):** Not strictly postorder, but relies on traversal order twists. You can use Level-Order (BFS) and grab the last element of each level. Alternatively, use a Preorder DFS but intentionally traverse `Right` before `Left`, keeping track of the `depth` and appending to the result list only the first time you visit a new depth.
+def serialize(root: Optional[TreeNode]) -> str:
+    out: list[str] = []
 
----
+    def pre(node: Optional[TreeNode]) -> None:
+        if not node:
+            out.append("N")
+            return
+        out.append(str(node.val))
+        pre(node.left)
+        pre(node.right)
 
-### Serialize and Deserialize
+    pre(root)
+    return ",".join(out)
 
-> [!IMPORTANT]
-> **The Click Moment**: "Convert a tree to a **string** and back" — OR — "store/transmit a tree". Preorder with explicit `null` markers uniquely represents any binary tree (unlike inorder, which requires additional information for reconstruction).
 
-```python
-def serialize(root) -> str:
-    if not root:
-        return 'N'
-    return f"{root.val},{serialize(root.left)},{serialize(root.right)}"
+def deserialize(data: str) -> Optional[TreeNode]:
+    tokens = iter(data.split(","))
 
-def deserialize(data: str):
-    vals = iter(data.split(','))
-    def build():
-        val = next(vals)
-        if val == 'N':
+    def build() -> Optional[TreeNode]:
+        tok = next(tokens)
+        if tok == "N":
             return None
-        node = TreeNode(int(val))
+        node = TreeNode(int(tok))
         node.left = build()
         node.right = build()
         return node
+
     return build()
 ```
 
----
-
-## 3. Common Interview Problems
-
-### Easy
-- **[Symmetric Tree](../04-practice/data-structures/08-tree.md#symmetric-tree--t2) `🎯 T2`** — Mirror check: `left.val == right.val` and recurse cross-ways.
-- **[Maximum Depth](../04-practice/data-structures/08-tree.md#maximum-depth-of-binary-tree--t2) `🎯 T2`** — `1 + max(depth(left), depth(right))`.
-- **[Invert Binary Tree](../04-practice/data-structures/08-tree.md#invert-binary-tree--t2) `🎯 T2`** — Swap children at each node; recursive or BFS.
-
-### Medium
-- **[Binary Tree Level Order](../04-practice/data-structures/06-queue.md#binary-tree-level-order-traversal--t2) `🎯 T2`** — BFS; separate levels by queue-size snapshot.
-- **[Diameter of Binary Tree](../04-practice/data-structures/08-tree.md#diameter-of-binary-tree--t2) `🎯 T2`** — Postorder height; update global `left + right`.
-- **[House Robber III](../04-practice/data-structures/08-tree.md#house-robber-iii--t2) `🎯 T2`** — Tree DP; return `(rob, skip)` pair.
-- **[Flatten Binary Tree to Linked List](../04-practice/data-structures/08-tree.md#flatten-binary-tree-to-linked-list--t2) `🎯 T2`** — Morris-like threading; preorder rewiring.
-- **[Validate BST](../04-practice/data-structures/08-tree.md#validate-binary-search-tree--t2) `🎯 T2`** — Pass `(min, max)` bounds down.
-- **[LCA of Binary Tree](../04-practice/data-structures/08-tree.md#lowest-common-ancestor-of-a-binary-tree--t2) `🎯 T2`** — "Both sides non-null" = LCA found.
-- **[Kth Smallest in BST](../04-practice/data-structures/08-tree.md#kth-smallest-element-in-a-bst--t2) `🎯 T2`** — Iterative inorder; stop at K.
-
-### Hard
-- **[Binary Tree Cameras](../04-practice/data-structures/08-tree.md#binary-tree-cameras-lc-968--t2) `🎯 T2`** — Tree DP; 3 states per node: covered/has-camera/uncovered.
-- **[Recover BST](../04-practice/data-structures/08-tree.md#bst-operations) `🎯 T2`** — Find two swapped nodes via inorder; `first` = node before first descent; `second` = last seen small node.
-- **[Vertical Order Traversal](../04-practice/data-structures/08-tree.md#vertical-order-traversal-of-a-binary-tree--t2) `🎯 T2`** — BFS with `(col, row, val)`; sort by col then row then val.
-- **[Serialize and Deserialize](../04-practice/data-structures/08-tree.md#serialize-and-deserialize-binary-tree--t2) `🎯 T2`** — Preorder with `N` markers.
-- **[Binary Tree Max Path Sum](../04-practice/data-structures/08-tree.md#binary-tree-maximum-path-sum--t2) `🎯 T2`** — Tree DP; `max(0, child)` to drop negatives.
+For full problem deep dives and runnable exercises, see [Tree Practice](../04-practice/data-structures/08-tree.md) and [Lab 03: Trees, Tries & Heaps](../labs/03_trees_tries_heaps.py).
 
 ---
 
-## Interview Questions — Logic & Trickiness
+## 5. Failure Modes, Edge Cases & Complexity Traps
 
-| Question | Pattern | Click Moment | Core Logic | Trickiness / Gotchas |
-| :--- | :--- | :--- | :--- | :--- |
-| **Validate BST `🎯 T2`** | DFS with Range Bounds | "All left < node, all right > node" | Pass `(lo, hi)` range recursively | Checking only immediate children misses global BST violation. |
-| **Max Path Sum `🎯 T2`** | "Any-to-any path, max sum" | `max(0, child)` to cut negatives; update global via closure | Path can start/end at any node; distinguish "gain returned up" from "path through node". |
-| **LCA `🎯 T2`** | "First node that sees both p and q below it" | `left and right` both non-null → current is LCA | For BST LCA: exploit ordering; no need to search both sides. |
-| **Kth Smallest `🎯 T2`** | "K-th in sorted BST order" | Iterative inorder; stop at count k | Recursive version risks stack overflow for skewed trees. |
-| **Diameter `🎯 T2`** | "Longest path between any two nodes" | `height(left) + height(right)` at each node | Diameter doesn't have to pass through root; track global max. |
-| **House Robber III `🎯 T2`** | "No adjacent nodes (parent-child), max sum" | Return `(rob_this, skip_this)` per node | Two values per node, not one — the novelty of tree DP. |
-| **Serialize/Deserialize** | "Lossless tree → string → tree" | Preorder + `N` markers; use iterator for deserialize | Why preorder works: root first unambiguously determines left vs right subtrees. |
-| **Morris Inorder** | "Inorder traversal without O(N) stack" | Thread predecessor.right → current; unthread on second visit | Temporarily mutates tree; restores on second pass — explain this explicitly. |
-| **Recover BST `🎯 T2`** | "Two nodes swapped — find and fix" | Inorder gives one or two inversions | One inversion: adjacent swap (`first = prev, second = curr`); two inversions: `first` from first, `second` from second. |
-| **Binary Tree Cameras `🎯 T2`** | "Minimum cameras to monitor all nodes" | Tree DP: 3 states — needs coverage, has camera, is covered | Greedy: install camera at parent of unmonitored leaf; process bottom-up. |
-| **Invert Binary Tree `🎯 T2`** [E] | "Mirror the tree" | Swap left/right at every node (preorder) | Recursive one-liner; iterative uses a queue — BFS or DFS both work identically. |
-| **Symmetric Tree `🎯 T2`** [E] | "Is tree a mirror of itself?" | Compare left-subtree and right-subtree simultaneously (two-pointer recursion) | Check `left.val == right.val` AND recurse `(left.left, right.right)` AND `(left.right, right.left)`. |
-| **Path Sum `🎯 T2`** [E] | "Root-to-leaf path summing to target" | DFS; subtract node value from target; return True at leaf when target == 0 | Leaf check: `not node.left and not node.right` — not just `target == 0` (could be mid-path). |
-| **Count Good Nodes `🎯 T2`** [M] | "Nodes ≥ all ancestors on its root path" | DFS with `max_so_far`; increment count at each node ≥ max | Pass updated max downward; root is always good. |
-| **Binary Tree Level Order Traversal `🎯 T2`** [M] | "BFS layer by layer" | Deque; snapshot `len(queue)` at start of each level; process exactly that many | Snapshot length before inner loop — queue grows during processing. |
-| **Construct Binary Tree from Preorder and Inorder `🎯 T2`** [M] | "Rebuild tree from two traversals" | Root = preorder[0]; split inorder at root index; recurse left/right | Hash `inorder` values → index for O(1) split. Preorder index advances globally via nonlocal/outer variable. |
-| **Populating Next Right Pointers `🎯 T2`** [M] | "Connect level nodes with next pointer" | BFS or O(1) space: use already-connected `next` pointers of the level above | O(1) space trick: process level N using the `next` chain of level N-1 — no queue needed. |
-| **Flatten Binary Tree to Linked List `🎯 T2`** [M] | "In-place preorder flattening" | Morris-like: connect right subtree after leftmost rightmost; move left to right | O(1) space: for each node, thread its right subtree to end of left subtree's rightmost chain. |
-| **All Nodes Distance K in Binary Tree `🎯 T2`** [M] | "All nodes exactly K edges from target" | Build parent map (BFS); then BFS from target with visited set | Convert tree to undirected graph via parent map — enables upward traversal. |
-| **Vertical Order Traversal `🎯 T2`** [H] | "Nodes grouped by column, sorted by row then value" | BFS/DFS with `(col, row, val)`; sort globally or per-column | Multiple nodes at same `(col, row)` must be sorted by value — a common missed case. |
-| **Binary Tree Maximum Path Sum `🎯 T2`** [H] | "Max sum path (any node to any node)" | Post-order; at each node compute max one-arm gain; update global with both arms | Return single-arm to parent (max of left/right arm + node); update global with `node + left + right`. Drop negative arms (use 0 instead). |
-| **Step-By-Step Directions** [M] | LCA Path Generation | "Shortest path from start node to dest node" | Find LCA. Generate path LCA → start (convert all to 'U') and LCA → dest ('L'/'R'); concatenate | Both paths go through LCA; generating full paths from root and trimming common prefix is simpler than post-order traversal. |
-| **Path Sum III `🎯 T2`** [M] | DFS Prefix Sum Map | "Paths summing to target, not starting at root" | Running prefix sum DFS; look up `curr_sum - target` in complement count map; backtrack map on return | Must decrement `prefix_sum` count in map after child recursion to prevent leak into other branches. |
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Local BST validation** | Accepts invalid BST where grandchild crosses ancestor bound | Checked only `left.val < node.val < right.val` | Pass `(lo, hi)` bounds recursively or verify strict inorder ascent |
+| **Returning forked path in Tree DP** | Overcounts `max_path_sum` across branches | Returned `node.val + L + R` instead of `node.val + max(L, R)` | Separate global forked optimum from single-arm return value |
+| **Skewed tree `RecursionError`** | Crashes at $N > 1000$ in Python | Linear chain depth $h = N$ overflows call stack | Switch to iterative stack traversal or BFS |
+| **Missing `q` in Binary Tree LCA** | Returns `p` even when `q` is not in the tree | Short-circuit `if root is p: return root` never inspects `p`'s subtree | Track `(lca_node, count)` or verify both targets exist |
+| **Breaking early out of Morris** | Tree pointers remain circularly threaded | Returned early (e.g., on `k == 0`) before unthreading `pred.right` | Complete the traversal or explicitly unthread on exit |
+| **Dynamic queue length in BFS** | Merges adjacent tree levels | Iterated `while queue:` instead of snapshotting `len(queue)` | Snapshot `level_size = len(queue)` before inner loop |
+| **1-stack postorder infinite loop** | Re-enters `peek.right` forever | Missing `last_visited` guard on right child | Check `if peek.right and last_visited is not peek.right:` |
+
+**What breaks first in interviews:** Confusing **height** (max edges down to a leaf) with **depth** (edges from root down to a node), and forgetting negative values in *Max Path Sum* (initializing `best = 0` fails when every node in the tree is negative—always initialize `best = float("-inf")` and use `max(0, child)` only for optional branches).
 
 ---
 
-## Quick Revision Triggers
+## 6. Interview Angles
 
-- If the problem says "validate BST" → think Range Propagation; pass `(lo, hi)` bounds through recursion, not just local child comparison.
-- If the problem says "lowest common ancestor" → think Postorder DFS; if both sides return non-null, current node is LCA.
-- If the problem says "diameter" or "maximum path sum" → think Tree DP with global variable; return single-arm gain to parent, update global with both arms at each node.
-- If the problem says "K-th smallest in BST" → think Iterative Inorder; stop after K pops to avoid O(N) stack for large skewed trees.
-- If the problem says "serialize/deserialize tree" → think Preorder with explicit `None` markers; inorder alone is insufficient for reconstruction.
-- If the problem says "O(1) space traversal" → think Morris Threading; temporarily link predecessor back to current, restore on second visit.
-- If the problem says "level-order" or "connect level pointers" → think BFS with `len(queue)` snapshot per level.
+### Q1 (Easy): How do you validate a Binary Search Tree, and what happens if duplicate values are allowed?
+**Answer:** Pass strict open bounds `(lo, hi)` down through a preorder recursion (`lo < node.val < hi`), narrowing to `(lo, node.val)` on the left and `(node.val, hi)` on the right—because every descendant, not just immediate children, must obey all ancestor constraints. Alternatively, an iterative inorder traversal must produce strictly increasing values. If duplicates are allowed on one side (say `left <= root < right`), tighten the inclusive vs strict inequality consistently across the `(lo, hi)` contract, because standard inorder alone can no longer distinguish `2` as a left child of `2` from `2` as a right child of `2`.
 
-## See also
+**Cross-questions to expect:**
+- *If two nodes in a valid BST were accidentally swapped (Recover BST), how do you find them in $O(1)$ space?* -> Run Morris inorder traversal: the first time `prev.val > curr.val`, mark `first = prev` and `second = curr`; if a second inversion occurs later, overwrite `second = curr`, then swap `first.val` and `second.val`.
+- *How do you compute Path Sum III (paths starting and ending anywhere downward)?* -> Maintain a running prefix-sum frequency map during preorder DFS (`count += freq[curr_sum - target]`) and **decrement** `freq[curr_sum]` on backtrack so sibling subtrees do not leak into each other.
 
-- [Graph](11-graphs.md) — trees are acyclic connected graphs; BFS/DFS apply
-- [Dynamic Programming](../03-algorithms/08-dynamic-programming.md) — Tree DP (postorder state propagation)
-- [Backtracking](../03-algorithms/06-backtracking.md) — path sum with backtracking
-- [Patterns Master](../05-review/01-pattern-sheet.md) — tree traversal pattern triggers
+**Trap:** Using `float("-inf")` as `prev` works for `Recover BST`, whereas validating only `node.left.val < node.val < node.right.val` is immediately rejected by an interviewer counterexample.
 
-## Flashcards
+### Q2 (Medium): Explain the Return-Value Contract on Tree DP problems like Binary Tree Maximum Path Sum or House Robber III.
+**Answer:** In Tree DP, each node finishes its children before computing its own state (post-order), and the key design step is choosing what minimal state tuple the parent needs. For *Maximum Path Sum*, a path passing through `node` may combine both `left` and `right` arms (`node.val + max(0, L) + max(0, R)`) to update a global maximum, but `node` may only return **one arm** (`node.val + max(0, L, R)`) to its parent because a simple path cannot split three ways. For *House Robber III*, returning a single scalar fails because the parent needs to know both choices separately—so each call returns `(rob_this, skip_this)`.
 
-**Why does validating a BST require range propagation rather than just comparing parent to immediate children?** #flashcard
-A BST node must be greater than *all* nodes in its left subtree and smaller than *all* nodes in its right subtree, not just its immediate children. Range propagation passes `(lo, hi)` bounds down through recursion: `(lo, node.val)` for left, and `(node.val, hi)` for right, ensuring global validity.
+**Cross-questions to expect:**
+- *How does Binary Tree Cameras extend the paired-return contract?* -> With 3 mutually exclusive states per subtree (`0 = uncovered`, `1 = has camera`, `2 = covered without camera`), letting us greedily install cameras at parents of `0`-children.
+- *How do you compute the shortest path directions from `startValue` to `destValue` in a binary tree?* -> Either find their LCA and climb `'U'` from `start` then `'L'`/`'R'` down to `dest`, or generate root-to-node strings for both and strip their longest common prefix.
 
-**How does Morris Traversal achieve O(1) space tree traversal?** #flashcard
-By utilizing temporary threads. For each `current` node, if it has a left child, find its inorder predecessor (rightmost node of the left subtree):
-- If `predecessor.right` is `None`, set `predecessor.right = current` (thread created), move `current = current.left`.
-- If `predecessor.right` is `current`, restore `predecessor.right = None` (thread cut), visit `current`, move `current = current.right`.
+**Trap:** Forgetting `max(0, child_gain)` in Max Path Sum forces negative subtrees onto positive parents instead of terminating paths cleanly.
 
-**Describe the postorder DFS logic for finding the Lowest Common Ancestor (LCA) of nodes P and Q in a binary tree.** #flashcard
-- If the current node is `None` or matches `P` or `Q`, return `current`.
-- Recurse left and right: `left_res = dfs(node.left)`, `right_res = dfs(node.right)`.
-- If both `left_res` and `right_res` are non-null, the current node is the LCA.
-- If only one is non-null, return that non-null result (propagates the found target upward).
+### Q3 (Hard): Prove why Morris Traversal runs in $O(N)$ time despite the inner `while` loop, and contrast single-query post-order LCA with Binary Lifting.
+**Answer:** In Morris Traversal, finding the rightmost node `pred` of `curr.left` climbs along a chain of right pointers inside `curr.left`. Notice that each tree edge $(u, u.\text{right})$ belongs to the right spine of at most one ancestor's left subtree, so across the entire execution each edge is traversed at most twice by `pred` (threading and unthreading) plus once by `curr`—yielding $\le 3N = O(N)$ total steps in $O(1)$ space. For LCA, a single post-order DFS takes $O(N)$ per query; if an online service receives $Q = 10^5$ queries on a static tree of $N = 10^5$ nodes, **Binary Lifting** pays $O(N \log N)$ once to build `up[u][j]` ($2^j$-th ancestors) and answers every `lca(u, v)` query in $O(\log N)$ by equalizing depths and jumping both pointers downward from $j = \lfloor \log_2 N \rfloor$ to $0$.
 
-**How do you calculate the maximum path sum in a binary tree (paths can start/end anywhere)?** #flashcard
-Use Tree DP with a global max tracker. At each node:
-1. Recursively compute maximum single-arm gains: `left = max(0, dfs(node.left))` and `right = max(0, dfs(node.right))`.
-2. Update the global max with `node.val + left + right`.
-3. Return the maximum single-arm path to the parent: `node.val + max(left, right)`.
+**Cross-questions to expect:**
+- *What if the tree is mutated after serialization—why does Preorder + null markers succeed where Inorder + null markers fails?* -> Preorder identifies the root first before its left and right blocks; Inorder + nulls yields identical sequences for distinct shapes like `root=1, right=2` and `root=2, left=1` (`N,1,N,2,N`).
+- *How do you find all nodes at distance $K$ from a target node in a binary tree?* -> Build a `parent` map via one BFS/DFS pass, converting the tree into an undirected graph, then run BFS outward from `target` with a `visited` set up to layer $K$.
 
-**Why is preorder/postorder traversal with null markers preferred over inorder traversal for tree serialization?** #flashcard
-Inorder traversal is not unique; multiple distinct trees can produce the same inorder sequence, even with null markers. Preorder or postorder traversal with null markers records structural parent-child relationships uniquely, allowing unambiguous reconstruction.
+**Trap:** Calling `sys.exit` or returning early inside Morris Traversal (e.g., exiting `kth_smallest` once `k == 0`) leaves temporary `pred.right` cycles dangling in the caller's tree! Always unthread or finish the loop if mutating a shared tree.
+
+---
+
+## 7. Takeaways & Connections
+
+- **Key Takeaways:**
+  - Define the **Return-Value Contract** for one node first—separate what is returned upward (single arm / state tuple) from what updates a global optimum.
+  - Validate BSTs with global `(lo, hi)` ancestor bounds; never rely on immediate child comparisons alone.
+  - Use **Morris threading** for $O(1)$-space $O(N)$-time traversals, **1-stack `last_visited`** for iterative post-order, and **Binary Lifting** when answering $Q$ LCA queries on a static tree.
+  - Preorder (or postorder) with explicit null markers guarantees lossless tree serialization; inorder does not.
+- **Next & Related Topics:**
+  - Generalizing trees with cycles & multiple parents: [Graphs — Representations & Core Traversals](11-graphs.md)
+  - Character-indexed prefix trees: [Tries (Prefix & Bitwise Trees)](09-trie.md)
+  - Mastering recursion contracts & Tree DP: [Recursion & Call-Stack Contracts](../03-algorithms/05-recursion.md) · [Dynamic Programming](../03-algorithms/08-dynamic-programming.md)
+  - Practice problems & runnable lab: [Tree Practice](../04-practice/data-structures/08-tree.md) · [Lab 03: Trees, Tries & Heaps](../labs/03_trees_tries_heaps.py)

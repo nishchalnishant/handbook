@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design a Vending Machine"
+subtopic: "lld/problems/p04_vending_machine"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design a Vending Machine
 
 > **Difficulty**: Medium  |  **Asked at**: Amazon, Google, Microsoft
@@ -31,7 +40,7 @@ This folder now holds a **worked solution**. That makes the order matter:
 
 4. The original source key, for a third opinion:
 
-   `../../../../SystemDesign/06-lld/06-problems/01-core-problems/04-design-vending-machine.md`
+   `../../../../system-design/06-lld/06-problems/01-core-problems/04-design-vending-machine.md`
 
 Reading either before you attempt turns production practice back into
 reading — which is the exact gap this repo exists to close.

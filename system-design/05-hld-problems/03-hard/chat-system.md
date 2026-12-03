@@ -1,284 +1,183 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a team chat system (Slack) — real-time channel messaging with presence indicators, thread replies, file sharing, and search across message history.
->
-> **Key design decisions:**
-> - Connection layer: WebSocket gateway servers; each user connects to a gateway; Redis tracks {user_id → gateway_id}; gateways stateless except connection state
-> - Message routing: sender → gateway → Kafka → fan-out service → each member's gateway → WebSocket push to clients
-> - Channel membership: channel members stored in DB + cached in Redis; fan-out scope determined by membership list
-> - Message storage: Cassandra for messages (channel_id as partition key, timestamp as clustering key); append-only; query by channel + time range
-> - Threads: each message can have a thread; thread replies stored separately; thread_id = parent message_id
-> - Presence: heartbeat every 30s; presence state (online/away/offline) in Redis with TTL; propagated to workspace members on change
-> - Search: Elasticsearch indexes message text; index on (workspace_id, channel_id, content); query by workspace + text + time range
->
-> **Key takeaway:** The fan-out routing layer (Redis: user → gateway mapping) is the core architectural challenge — without it, you don't know which server to push messages to.
-
 ---
-module: 05-hld-problems
-topic: Hard
-status: unread
-tags: [05-hld-problems, system-design, hard, chat, websocket, message-routing, group-chat]
----
-# Design a Chat System (Slack)
-
-> **Difficulty**: Hard | **Asked at**: Slack, Discord, Microsoft, Meta
-
+module: "System Design / HLD Problems"
+topic: "Chat System (Slack-style Team Chat)"
+subtopic: "WebSocket gateways, channel fan-out, per-channel ordering, presence, authorization-aware search"
+prerequisites: ["../../02-building-blocks/01-networking/06-websockets-sse.md", "../02-medium/whatsapp.md"]
+difficulty: "advanced"
+tags: ["hld", "chat", "websocket", "fan-out", "cassandra", "presence", "elasticsearch"]
+status: "unread"
 ---
 
-## Problem Statement
+# Design a Chat System (Slack-style)
 
-Design a team chat system like Slack. Users belong to workspaces, send messages in channels or direct messages, and receive messages in real time. The system must support thousands of members per channel, message history search, file sharing, and high availability.
-
----
-
-## Functional Requirements
-
-1. **Direct messages**: 1-on-1 real-time messaging
-2. **Channels**: Group conversations with up to 10,000 members
-3. **Message history**: Persistent, searchable message history
-4. **File sharing**: Upload and share files up to 1 GB
-5. **Reactions and threads**: Emoji reactions and threaded replies
-6. **Online presence**: Show who is online in the workspace
-7. **Search**: Full-text search across message history
-
----
-
-## Non-Functional Requirements
-
-- **Scale**: 10M daily active users, 1B messages/day → 11,600 messages/sec
-- **Latency**: Message delivery < 100ms P99 for online users in the same region
-- **Availability**: 99.99% — workspace messaging must not be interrupted
-- **Ordering**: Messages in a channel must be delivered in order
-- **Storage**: 1B messages/day × 500 bytes avg = 500 GB/day raw message storage
-
----
-
-## Core Entities
-
-| Entity | Key Fields |
-|--------|-----------|
-| `Workspace` | workspace_id, name, plan, member_count |
-| `User` | user_id, workspace_id, username, display_name, status |
-| `Channel` | channel_id, workspace_id, name, type (public/private/dm), member_ids[] |
-| `Message` | message_id, channel_id, sender_id, text, attachments[], created_at, thread_id |
-| `Reaction` | message_id, emoji, user_ids[] |
-| `Membership` | user_id, channel_id, last_read_message_id, joined_at |
-
----
-
-## API Design
-
-```http
-WebSocket: wss://chat.slack.com/ws?workspace_id=W123&token=<auth>
-
-WS: send message
-{
-  "type": "message",
-  "channel_id": "C456",
-  "text": "Hello team!",
-  "client_msg_id": "uuid-local"
-}
-
-WS: receive message
-{
-  "type": "message",
-  "message_id": "M789",
-  "channel_id": "C456",
-  "sender": { "user_id": "U123", "name": "Alice" },
-  "text": "Hello team!",
-  "ts": "1735689600.123456"
-}
-
-REST:
-GET /api/v1/channels/{channel_id}/messages?oldest=<ts>&latest=<ts>&limit=100
-POST /api/v1/channels/{channel_id}/messages/{message_id}/reactions
-POST /api/v1/messages/{message_id}/replies
-GET /api/v1/search?q=deployment+steps&workspace_id=W123
+```mermaid
+flowchart LR
+    C["Client (WebSocket)"] --> G["WS Gateway (stateful)"]
+    G --> M["Message Service"]
+    M --> DB["Cassandra (messages)"]
+    M --> K["Kafka: channel-messages (key: channel_id)"]
+    K --> F["Fan-out workers"]
+    F -->|"lookup user to gateway"| R["Redis: routing + membership"]
+    F -->|"gRPC push"| G
+    K --> ES["Elasticsearch indexer"]
 ```
 
----
+## 1. The Problem & Intuition
 
-## High-Level Design
+Team chat looks like WhatsApp but differs where it hurts. Users belong to workspaces; channels can have up to 10,000 members; history is permanent and searchable; threads, reactions, files, and presence all exist. Requirements: DMs and channels, persistent history, search, files up to 1 GB, reactions/threads, presence. Scale: 10M DAU, 1B messages/day, delivery under 100 ms P99 for online users in region, 99.99% availability, and strict per-channel ordering.
 
-```
-Client (WebSocket)
-  │
-  ▼
-WebSocket Gateway (stateful — holds WS connections)
-  │  Connection registry: Redis hash { user_id → gateway_id }
-  │
-  ▼
-Message Service
-  │ 1. Validate + persist to Cassandra
-  │ 2. Publish to Kafka channel-messages (partition by channel_id)
-  │
-  ▼
-Fan-out Service (Kafka consumer)
-  │ For each message in channel C:
-  │   lookup members of C (Redis cache)
-  │   for each member who is online:
-  │     find their gateway (Redis)
-  │     push via internal gRPC to that gateway
-  │   for each member who is offline:
-  │     increment their unread count (Redis)
-  │     queue for push notification
-  │
-  ▼
-WebSocket Gateway → Client
+The naive design is HTTP polling plus a single `messages` table. Polling at 10M users generates tens of millions of empty requests, delivery latency is the poll interval, and a message to a 10,000-member channel requires knowing which of 10,000 sockets, on which of N servers, to write to. That last problem, **routing a message to the right gateway for each member**, is the heart of the design. After it come three hard sub-problems: fan-out cost for large channels, ordering without synchronized clocks, and search that never leaks a private channel.
 
-Storage:
-  Cassandra: messages (partition by channel_id, cluster by message_id)
-  PostgreSQL: channels, workspaces, memberships (relational)
-  Elasticsearch: full-text search index
-  S3: file attachments
-```
+Differentiation from [WhatsApp](../02-medium/whatsapp.md): WhatsApp is mostly 1:1 and small groups with end-to-end encryption, store-and-forward, and delete-after-delivery. Slack-style chat is server-readable (needed for search and compliance), keeps history forever, has very large channels, and so its core costs are fan-out amplification and search, not E2E key management.
 
----
+## 2. First-Principles Mechanics
 
-## Deep Dive 1: Fan-Out for Large Channels
+### Data model and API
 
-**Problem**: A Slack channel with 10,000 members receives a message. The fan-out service must notify all 10,000 online members. At 11,600 messages/sec globally, and assuming channels average 100 members, that's 1.16M notifications/sec. For a channel with 10,000 members, one message requires 10,000 targeted WebSocket pushes.
+| Entity | Key fields |
+|---|---|
+| `Workspace` | workspace_id, name, plan |
+| `Channel` | channel_id, workspace_id, type (public/private/dm) |
+| `Membership` | user_id, channel_id, last_read_seq, joined_at |
+| `Message` | channel_id, seq, sender_id, text, thread_id, created_at |
+| `Reaction` | channel_id, seq, emoji, user_id |
 
-**Naive fan-out bottleneck**: Looking up 10,000 members' gateway assignments from Redis per message = 10,000 Redis GET calls. At 100 µs/call, that's 1 second just for lookups.
+Real-time traffic uses a WebSocket `wss://chat.example.com/ws?workspace_id=W123&token=...` with `{"type":"message","channel_id":"C456","text":"...","client_msg_id":"uuid"}` going up and the same shape plus `message_id`/`ts` coming down. REST handles history (`GET /channels/{id}/messages?oldest&latest&limit`), reactions, replies, and search (`GET /search?q=...&workspace_id=`). `client_msg_id` makes sends idempotent on retry.
 
-**Batched Redis MGET**: Instead of 10,000 individual GET calls, batch into Redis pipeline calls of 100 keys each = 100 pipeline calls × 100 keys = 10,000 lookups in ~50ms.
+### Routing: gateways and the connection registry
 
-**Channel member cache**: Cache channel membership in Redis as a sorted set: `channel_members:{channel_id}` = SET of user_ids. For 10K members, one SMEMBERS call returns all 10K. Cached for 5 minutes; invalidated on join/leave.
+Gateways hold the sockets and are stateful only in that sense. A Redis hash maps `user_id -> gateway_id` (with TTL refreshed by heartbeat). The pipeline is: sender -> gateway -> Message Service (validate, assign sequence, persist) -> Kafka `channel-messages` partitioned by `channel_id` -> fan-out workers -> internal gRPC push to each member's gateway -> WebSocket. See [WebSockets and SSE](../../02-building-blocks/01-networking/06-websockets-sse.md) and [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md).
 
-**Selective fan-out**: Only notify members who are **online** (have an active WebSocket). Offline members get their unread count incremented in Redis; messages are fetched via REST when they reconnect. This reduces fan-out for large channels from 10K pushes to (10K × active_fraction) pushes — typically 20-30% are online.
+### Fan-out for large channels
 
-**Fan-out queue sharding**: Fan-out work is partitioned by `channel_id` across fan-out workers. All messages to the same channel are processed by the same worker (prevents out-of-order notification delivery for the same channel).
+Cost is O(online members), not O(members). Selective fan-out pushes only to members with an active socket; offline members get an unread-counter increment in Redis and catch up over REST on reconnect (typically 20-30% of a large channel is online). Looking up 10,000 gateway assignments with single GETs is about 10,000 x 100 microseconds = 1 s; pipelined `MGET` in batches of 100 reduces that to roughly 50 ms. Membership is cached in Redis (`channel_members:{channel_id}`, 5-minute TTL, invalidated on join/leave). Partitioning fan-out work by `channel_id` means one worker owns a channel, which preserves per-channel order; sharding by message would reorder. Enterprise-scale channels (hundreds of thousands of members) should switch from per-user push to a channel-subscription model with lazy loading, since pushing to everyone is wasteful.
 
-> 🎯 **Staff signal:** The senior framing is that fan-out cost is O(online members), not O(members) — so the load-bearing optimization is **selective fan-out to online sockets only**, with offline members downgraded to an unread-counter increment they reconcile via REST on reconnect. That single choice cuts a 10K-member push to ~2-3K and, more importantly, decouples delivery cost from channel size for the (large) offline fraction. Two E6 details make it real: (1) partitioning fan-out work by `channel_id` so one worker owns a channel is what preserves *per-channel* order under concurrency — sharding by message would reorder; and (2) the batching insight that 10K individual Redis GETs (~1s) must become pipelined MGETs (~50ms), because at fan-out scale the *lookup* is the bottleneck, not the push. E5 says "fan out to members"; E6 makes the cost proportional to who's actually listening and pins ordering to the shard key.
+### Ordering without global clocks
 
----
+Only a total order **per channel** is needed; no user reads two channels as one stream. Wall clocks across data centers disagree, so the Message Service assigns a per-channel monotonic sequence with a Redis atomic counter (`INCR msg_seq:{channel_id}`) and uses it as the Cassandra clustering key; `ts` for display is derived separately. The counter is a serialization point per channel, which is acceptable because the channel is already the shard key. On Redis loss, re-seed the counter from `max(seq)` in Cassandra. See [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md).
 
-## Deep Dive 2: Message Ordering and the Timestamp Problem
+### Presence
 
-**Problem**: Two users send messages simultaneously to the same channel. Both messages must appear in a consistent order for all viewers of the channel.
+Clients heartbeat every 30 s; Redis stores `presence:{user_id}` with a TTL slightly over 2 intervals. State changes (online/away/DND/offline) are broadcast only to users who currently care (same workspace, viewing that user), not to everyone, since presence churn times workspace size is a fan-out storm.
 
-**Wall clock unreliability**: Two servers in different data centers will have slightly different wall clocks. Using server timestamps as the ordering key → two simultaneous messages may appear in different orders for different viewers.
+### Search
 
-**Slack's approach — `ts` (timestamp-based ID)**:
-- Each message gets a `ts` value: `{unix_epoch}.{microseconds}`, e.g., `1735689600.123456`
-- The Message Service assigns `ts` using a per-channel sequence: a Redis atomic counter `msg_seq:{channel_id}` ensures monotonically increasing sequence numbers within a channel
-- `message_id = f"{channel_id}.{seq_num}"` guarantees strict ordering within a channel
+Cassandra is source of truth; Elasticsearch is a derived, eventually-consistent view fed through Kafka (about 2 s lag; search is not read-your-writes). Index sharded by `workspace_id` so a query hits one shard. Authorization is pushed into the query, not post-filtered: `filter: terms channel_id in [user's channels]` (list cached in Redis), because post-filtering leaks counts and breaks pagination. Files are OCR/parsed asynchronously (S3 -> worker -> ES update). See [Elasticsearch Internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md).
 
-**Cassandra storage**:
-```
+| Concern | Choice | Why |
+|---|---|---|
+| Messages | Cassandra, partition `channel_id`, cluster `seq DESC` | Append-only, time-range page = one partition read |
+| Channels/members | PostgreSQL | Relational, transactional |
+| Routing/presence/unread | Redis | Fast, TTL-based |
+| Search | Elasticsearch by workspace | Full-text with ACL filter |
+| Files | S3 | Blob storage |
+
+## 3. Worked Numerical / Trace Example
+
+(The old text here used 100B messages/day WhatsApp-scale numbers, inconsistent with this spec; below uses the stated 10M DAU and 1B messages/day.)
+
+**Message rate.** 1B / 86,400 = 11,574, about 11.6K messages/s average. Peak at 5x = about 58K messages/s.
+
+**Storage.** 500 B x 1B = 500 GB/day; x 365 = 182.5 TB/yr raw. With replication factor 3: about 548 TB/yr. Text compresses roughly 3-4x, so about 140-180 TB/yr physical with RF3. Hot 7 days (3.5 TB raw) on SSD, older on cheaper tiers.
+
+**Fan-out.** Assume average channel size 100. Delivery events if all members got a push: 11.6K x 100 = 1.16M/s. With 25% online: about 290K pushes/s average, 1.45M/s at 5x peak. A single 10,000-member channel message: 10,000 members x 25% online = 2,500 pushes; the gateway lookups are 100 pipelined MGETs of 100 keys.
+
+**Connections.** 10M DAU, say 30% concurrent at peak = 3M sockets. At about 50 KB each = 150 GB RAM. With 64 GB hosts and headroom (use about 50 GB for sockets), 150/50 = 3 hosts minimum by memory, but CPU/fd limits and failure blast radius push you to about 100K connections per host = 30 gateways plus N+1 spares. Per gateway push rate: 1.45M / 30 = about 48K pushes/s at peak.
+
+**Trace.** Alice posts "Hello" in C456 (4,000 members). Gateway G3 forwards over WS; Message Service does `INCR msg_seq:C456` -> 91,237, writes the row to Cassandra, produces to Kafka key `C456`. The fan-out worker owning C456 reads membership from Redis, MGETs routing for 4,000 users, finds 1,100 online across 12 gateways, groups them per gateway and sends 12 gRPC batch pushes, and `INCR unread:{user}:C456` for the other 2,900. Elapsed target: under 100 ms P99. The ES indexer picks up the same Kafka event and the message is searchable about 2 s later.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```sql
+-- Cassandra (CQL)
 CREATE TABLE messages (
   channel_id text,
-  message_id text,  -- Snowflake-like, time-ordered
-  sender_id text,
-  text text,
+  seq        bigint,
+  sender_id  text,
+  body       text,
+  thread_id  bigint,
   created_at timestamp,
-  PRIMARY KEY (channel_id, message_id)
-) WITH CLUSTERING ORDER BY (message_id DESC);
+  PRIMARY KEY (channel_id, seq)
+) WITH CLUSTERING ORDER BY (seq DESC);
 ```
-Partition key: `channel_id` — all messages in a channel go to the same partition. Clustering key: `message_id` DESC — messages sorted newest-first within partition. One Cassandra query retrieves a page of messages in order.
 
-> 🎯 **Staff signal:** The key realization is that you only need a *total order per channel*, not a global one — and that lets you sidestep the unsolvable problem (synchronized wall clocks across data centers) entirely. A per-channel Redis atomic counter (`msg_seq:{channel_id}`) gives strict monotonic sequence numbers scoped to exactly the ordering domain that matters, and that sequence doubles as the Cassandra clustering key so storage is pre-sorted and a page is one partition read. Naming *why global ordering is both impossible and unnecessary* is the E6 line: cross-channel ordering has no observer (no user reads two channels as one stream), so paying for a global sequencer would be solving a problem nobody has. The tradeoff to acknowledge: the per-channel counter is a single point of serialization per channel — fine, because a channel is already a natural low-contention shard, and it's exactly the same `channel_id` partitioning the fan-out and storage layers use. E5 reaches for timestamps; E6 scopes ordering to the channel and reuses that scope as the shard key everywhere.
+For very active channels, bucket the partition (`PRIMARY KEY ((channel_id, bucket), seq)` with `bucket = seq / 100000`) so a single partition cannot grow without bound.
 
----
+```sql
+-- PostgreSQL
+CREATE TABLE membership (
+  user_id      BIGINT NOT NULL,
+  channel_id   BIGINT NOT NULL,
+  last_read_seq BIGINT NOT NULL DEFAULT 0,
+  joined_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (channel_id, user_id)
+);
+CREATE INDEX idx_membership_user ON membership (user_id);
+```
 
-## Deep Dive 3: Message Search
+```python
+from collections import defaultdict
 
-**Problem**: Slack's search must find "deployment steps" across all messages in a 5,000-member workspace with 3 years of history. Users expect results in < 1 second.
 
-**Elasticsearch** per workspace:
-- Index: one document per message with fields: `message_id, channel_id, sender_id, text, ts, workspace_id`
-- Shard by `workspace_id` — keeps workspace data co-located, enables fast per-workspace queries
-- Analyzer: English stemming + stopword removal on `text` field
-- Query: `{ "bool": { "must": { "match": { "text": "deployment steps" } }, "filter": { "term": { "workspace_id": "W123" } } } }`
+def fan_out(redis, channel_id: int, seq: int, payload: dict, send_to_gateway):
+    members = [int(m) for m in redis.smembers(f"channel_members:{channel_id}")]
+    online_by_gateway = defaultdict(list)
+    pipe = redis.pipeline()
+    for start in range(0, len(members), 100):
+        for uid in members[start:start + 100]:
+            pipe.hget("routing", uid)
+    gateways = pipe.execute()
+    for uid, gw in zip(members, gateways):
+        if gw is None:
+            redis.incr(f"unread:{uid}:{channel_id}")      # offline: catch up via REST
+        else:
+            online_by_gateway[gw].append(uid)
+    for gw, uids in online_by_gateway.items():
+        send_to_gateway(gw, uids, channel_id, seq, payload)  # one batched gRPC per gateway
+```
 
-**Authorization in search**: User can only see messages in channels they're a member of. Filter: `"terms": { "channel_id": [list of user's channel_ids] }`. User's channel list is cached in Redis.
+## 5. Failure Modes, Tradeoffs & Reality
 
-**Indexing pipeline**: Messages flow from Cassandra → Kafka → Elasticsearch indexer. Indexing lag ~2 seconds. Messages become searchable within 2 seconds of being sent.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Gateway crash | 100K users disconnect, thundering reconnect | Stateful sockets | Client jittered backoff, resync from `last_read_seq` via REST |
+| Stale routing entry | Pushes to dead gateway, lost real-time delivery | TTL not yet expired | Delivery is best-effort; clients reconcile by seq gap detection |
+| Out-of-order messages | Replies appear before questions | Ordering by wall clock or multi-worker fan-out | Per-channel sequence and per-channel worker |
+| Hot channel | One fan-out worker pegged | 100K-member channel | Batch per gateway, subscription model, split workers by member range |
+| Search leaks | User sees private-channel hit | Post-filtering ACL | Channel filter inside query |
+| Presence storm | Redis and gateways saturated | Broadcasting every heartbeat | Broadcast only changes, only to watchers, debounce |
+| Redis counter loss | Sequence regresses | Redis failover lost increments | Re-seed from Cassandra max seq, fence with epoch |
+| Wide Cassandra partition | Slow reads, compaction pain | Unbounded partition per channel | Time/seq bucketing in partition key |
 
-**File attachment search**: File names and text content (from OCR/PDF parsing) are indexed alongside the message. Image OCR runs asynchronously after upload: S3 → Lambda (Tesseract OCR) → Elasticsearch update.
+**What breaks first in practice:** fan-out for a few huge channels and the reconnect storm after a gateway or regional blip. Steady-state traffic is easy; the tails are the design.
 
-> 🎯 **Staff signal:** The detail most candidates miss is that chat search is an *authorization-filtered* search, not a relevance problem — a user must never see a hit from a private channel they aren't in. So the ACL can't be a post-filter (that leaks result counts and paginates wrong); it has to be pushed *into the query* as a `terms: channel_id ∈ [user's channels]` filter clause, with the membership list cached in Redis. Getting that boundary right is the senior tell. The second E6 point is treating the index as a *derived, eventually-consistent view*: Cassandra is the source of truth, Elasticsearch is fed async via Kafka with ~2s lag, and you shard the index by `workspace_id` so a query fans out to one shard, not the cluster. Stating the ~2s searchability lag as an accepted tradeoff — search is not read-your-writes — rather than pretending it's synchronous, is the difference between E5 and E6.
+## 6. Interview Angles
 
----
+**[Easy] Why WebSockets instead of polling, and what happens to offline users?**
+A persistent socket gives server push at sub-100 ms and avoids millions of empty polls. Offline members get an unread counter increment and push notification; on reconnect they fetch history by `last_read_seq` via REST.
+**Cross-questions to expect:** WebSocket vs SSE vs long polling? How does the client detect missed messages?
+**Trap:** Storing messages only on the gateway.
 
-## Interviewer Questions by Level
+**[Medium] How do you guarantee the same order for all viewers of a channel?**
+Order is needed per channel only. A per-channel atomic sequence from the Message Service is the clustering key; Kafka partitioning by `channel_id` and one fan-out worker per channel preserve order in delivery. Clients sort by `seq` and detect gaps.
+**Cross-questions to expect:** What if the Redis counter is lost? How do multiple regions order a channel? Why not Snowflake IDs?
+**Trap:** Ordering by server timestamp.
 
-**Junior**:
-- Why does Slack use WebSockets instead of HTTP for message delivery?
-- What is a Slack workspace and channel? How are they related?
-- What happens to messages when a user is offline?
+**[Hard] Deliver to a 10,000-member channel within 100 ms, and then scale to 500,000 members (Enterprise Grid).**
+Cost is O(online). Use cached membership, pipelined MGET routing, per-gateway batched gRPC (one call per gateway, not per user), and offline counters. At 500K members, per-user push is wasteful; use channel subscriptions (only clients that have the channel open subscribe to live events), push a lightweight "new activity" signal for the rest, and shard fan-out by member range.
+**Cross-questions to expect:** How do you bound the fan-out worker's memory? How do you prioritize mentions over normal messages? What happens when the routing table is stale?
+**Trap:** Saying "just add more Kafka partitions"; the channel is the ordering unit, so one channel cannot be spread across consumers without a design change.
 
-**Mid-level**:
-- How do you route a message from one user's WebSocket gateway to another user's WebSocket gateway?
-- How do you ensure messages in a channel appear in the same order for all viewers?
-- How does search work in Slack? What makes it different from a regular DB query?
+**[Hard] How do you implement a 90-day retention policy across petabytes in Cassandra, and secure search?**
+Use Cassandra TTL at write time (`USING TTL`) or time-bucketed partitions with TWCS compaction so expired buckets drop as whole SSTables without tombstone storms; delete from ES by workspace index lifecycle. For search, ACL is a query-time channel filter backed by cached membership; revocations must invalidate the cache.
+**Cross-questions to expect:** Legal hold per workspace? Per-channel retention overrides? GDPR delete?
+**Trap:** Row-by-row `DELETE` creating tombstones.
 
-**Senior**:
-- Design the fan-out system for a 10,000-member channel. How do you deliver a message to all online members within 100ms?
-- How do you handle a workspace with 500,000 members (Enterprise Grid) where a message posted in #general must reach all members?
-- How do you implement message retention policies — automatically delete messages older than 90 days across petabytes of Cassandra data?
-- Design the Slack status/presence system — how do you track and broadcast online/offline/DND status for millions of users?
+## 7. Takeaways & Connections
 
----
+- The user -> gateway registry plus per-channel ordered fan-out is the core; everything else is storage.
+- Fan-out cost scales with online members; batch per gateway and pipeline lookups.
+- Scope ordering to the channel and reuse `channel_id` as the shard key for Kafka, fan-out, and Cassandra.
+- Search is a derived, eventually-consistent index with ACL inside the query.
 
-## Back-of-Envelope Estimation
-
-**Scale inputs (given in NFRs):**
-- 500M users; 100M DAU; 100B messages/day; < 500ms message delivery; 1-year message history
-
-**Message throughput:**
-- 100B messages/day ÷ 86,400 sec = **~1.16M messages/sec** average
-- Peak (evenings, events): 5× = **~5.8M messages/sec**
-- Each message: `{msg_id, sender_id, receiver_id/group_id, content, ts, status}` ≈ 500 bytes (text avg ~50 chars, with metadata)
-- Peak write throughput: 5.8M × 500 bytes = **~2.9 GB/sec** inbound
-
-**Message fan-out:**
-- Group messages: assume 10% of messages go to groups averaging 50 members
-- Fan-out for group messages: 5.8M/sec × 10% × 50 = **29M delivery events/sec** peak
-- Individual messages: 5.8M/sec × 90% = **5.22M deliveries/sec**
-- Total delivery events: **~34.2M delivery events/sec** peak
-
-**WebSocket connections:**
-- 100M DAU; peak simultaneous online: 20% = **20M concurrent WebSocket connections**
-- Each connection: ~50 KB RAM (kernel socket buffer + app state) = 20M × 50 KB = **~1 TB RAM** for connection state
-- At 64 GB RAM per server: **~16 WebSocket servers** needed just for connection state
-- Each server handles 20M ÷ 16 = **1.25M connections** — achievable with async I/O (Node.js/Netty)
-- For message fan-out: 34.2M events/sec ÷ 16 servers = **~2.1M events/sec per server** to push to connected clients
-
-**Message storage:**
-- 100B messages/day × 500 bytes × 365 days = **~18.25 PB/year** raw
-- With compression (text compresses ~4×): **~4.5 PB/year** physical
-- Cassandra: partitioned by `(sender_id, receiver_id)` for 1:1 chats; `(group_id)` for groups
-- Replication factor 3: **~13.5 PB/year** physical storage with redundancy
-- Hot data (last 7 days): kept in SSD tier; cold data (7 days–1 year): moved to HDD tier
-
-**Delivery receipt throughput:**
-- Every message delivery generates 2 receipts (delivered + read): 1.16M messages/sec × 2 = **2.32M receipt events/sec**
-- Receipt: `{msg_id, status, ts}` = 30 bytes → 2.32M × 30 bytes = **~70 MB/sec** of receipt writes
-
-**Architecture decisions driven by these numbers:**
-- **Dedicated WebSocket gateway tier, not HTTP request/response**: 20M concurrent connections need persistent sockets for < 500ms delivery. HTTP request/response for each message delivery would require 20M concurrent open HTTP connections + polling overhead. Dedicated WebSocket servers use async I/O (event loop, not one thread per connection) — 1.25M connections per server is achievable. HTTP polling at 20M users × every 500ms = 40M HTTP requests/sec — far exceeds the WebSocket model.
-- **Message queue (Kafka) between ingest and delivery for fan-out**: At 34.2M delivery events/sec, synchronously pushing to all 50 group members in the HTTP handler would tie up the request thread for 50 × delivery time. Kafka decouples: ingest writes one message to Kafka; a fan-out service reads and distributes to 50 member delivery queues. This also handles offline users (messages queued in Kafka until the user comes online).
-- **Cassandra for message history at PB scale**: Message writes are append-only (never UPDATE, just INSERT). Reads are: "give me messages in conversation X from time T1 to T2" — a time-range scan within a partition. Cassandra's partition-key model (`sender_id + receiver_id` → partition) with clustering key (`ts`) is exactly this access pattern. At 4.5 PB/year after compression, Cassandra's horizontal scaling (add nodes, data redistributes automatically) and tunable consistency (ONE for reads to reduce latency) matches requirements better than PostgreSQL (hard to shard this schema) or DynamoDB (expensive at this data volume).
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [WebSockets & SSE](../../02-building-blocks/01-networking/06-websockets-sse.md)
-- [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md)
-- [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md)
-- [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md)
-- [ZooKeeper Internals](../../04-advanced-topics/03-internals/10-zookeeper-internals.md)
-
-**Practice next**
-
-- [WhatsApp](../02-medium/whatsapp.md)
-- [Notification Service](../02-medium/notification-service.md)
-
-WhatsApp is the 1:1 subset; notifications share the delivery path.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [WhatsApp](../02-medium/whatsapp.md) (1:1 and E2E subset) · [Notification Service](../02-medium/notification-service.md) · [WebSockets and SSE](../../02-building-blocks/01-networking/06-websockets-sse.md) · [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md) · [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md) · [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md) · [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)

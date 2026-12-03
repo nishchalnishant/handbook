@@ -1,300 +1,102 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Mediator Pattern — defines an object that encapsulates how a set of objects interact, keeping them from referring to each other explicitly.
->
-> **Key concepts:**
-> - The problem: "Spaghetti" dependencies. 10 UI components all need to update each other. If one changes, the other 9 must react. This results in $O(N^2)$ connections.
-> - The fix: introduce a Mediator (e.g., a `DialogController`).
-> - The hub: components only communicate with the Mediator ($O(N)$ connections). "Hey Mediator, I was clicked."
-> - The logic: the Mediator holds the complex coordination logic: "Since Component A was clicked, disable B, enable C, and clear D."
-> - Famous use case: Air Traffic Control. Planes don't talk directly to other planes to avoid crashing; they talk to the ATC tower (the Mediator).
->
-> **Key takeaway:** Mediator centralizes complex communication between peers. It's heavily used in complex UI screens to prevent components from becoming tightly coupled.
+---
+module: "System Design / Low-Level Design"
+topic: "Mediator Pattern"
+subtopic: "Centralising many-to-many colleague communication; mediator vs observer; god-object risk"
+prerequisites: ["../../02-solid-principles/01-single-responsibility.md", "observer-pattern.md"]
+difficulty: "intermediate"
+tags: ["lld", "design-patterns", "behavioral", "mediator", "java"]
+status: "unread"
+---
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Behavioral
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
 # Mediator Pattern
 
-> 🔵 **Java idiom:** Colleagues talk to a central `Mediator` interface instead of each other; the mediator owns the interaction logic. **JDK/framework equivalent:** `java.util.concurrent.ExecutorService` mediates between task submitters and worker threads; Spring's `ApplicationEventPublisher`/`ApplicationEventMulticaster`; a chat-room server. **Interview gotcha:** the value is converting a many-to-many object graph (N colleagues each referencing many others → N² coupling) into many-to-one (each references only the mediator). The risk to name: the mediator can become a **god object** — if it grows unwieldy, that's the smell that logic should move back to colleagues. Contrast with Observer (Mediator centralizes *bidirectional* coordination logic; Observer is *one-way* broadcast with no shared coordinator).
-
-## Question
-
-A collaborative document editor has users `Alice`, `Bob`, and `Charlie`. When Alice types, Bob and Charlie must see the change. When Bob types, Alice and Charlie must see it. Write the `User.type(String text)` method that propagates changes to all other users.
-
-Try it before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Mediator Pattern]
-├── Core Concept
-│   ├── What → Centralize communication between components through a mediator object
-│   └── Why → Reduces N×(N-1) peer-to-peer couplings to N mediator couplings
-├── Key Components
-│   ├── Mediator interface → notify(Component sender, String event)
-│   ├── Concrete Mediator → DocumentEditor — wires Alice, Bob, Charlie together
-│   ├── Colleague → User/Component — calls mediator.notify() instead of peers directly
-│   └── Mediator routes → receives event, decides who else to update
-├── When to Use
-│   ├── ✓ Many components communicate in complex, many-to-many patterns
-│   ├── ✓ Changing collaboration logic without touching individual components
-│   └── ✓ Chat rooms, air traffic control, UI component coordination
-├── When NOT to Use
-│   ├── ✗ Few components — mediator adds needless indirection
-│   └── ✗ Communication is one-directional — Observer is simpler
-├── Trade-offs
-│   ├── Pro: Decouples colleagues; mediator is the only place to change routing
-│   └── Con: Mediator can become a God Object — complex, hard to maintain
-├── Real-World Examples
-│   ├── Chat room → ChatRoom mediates messages between User objects
-│   └── Air Traffic Control → ATC mediates between Plane objects; planes never talk directly
-└── Interview Angles
-    ├── vs Observer → Observer is one-to-many (subject→subscribers); Mediator is many-to-many
-    ├── God Object risk → split mediator by domain if it grows too large
-    └── Code challenge: implement a chat room where users join/leave and broadcast messages
+```mermaid
+flowchart LR
+    A["Alice (Colleague)"] -->|"makeChange"| M["CollaborativeDocument (Mediator)"]
+    B["Bob (Colleague)"] -->|"makeChange"| M
+    C["Charlie (Colleague)"] -->|"makeChange"| M
+    M -->|"receiveChange"| A
+    M -->|"receiveChange"| B
+    M -->|"receiveChange"| C
 ```
 
----
+## 1. The Problem & Intuition
 
-## Problem Without the Pattern
+A collaborative editor has Alice, Bob and Charlie. When one types, the others must see it. The direct implementation gives every `User` a list of peers:
 
 ```java
 class User {
     private final String name;
-    private final List<User> peers = new ArrayList<>();  // direct references to all others
+    private final List<User> peers = new ArrayList<>();   // references to all others
 
-    public User(String name) {
-        this.name = name;
-    }
-
-    public void addPeer(User u) {
-        peers.add(u);
-    }
+    public void addPeer(User u) { peers.add(u); }
 
     public void type(String text) {
-        System.out.println(name + " typed: " + text);
-        for (User peer : peers) {
-            peer.receiveUpdate(name, text);  // direct call to each peer
-        }
+        for (User peer : peers) peer.receiveUpdate(name, text);
     }
-
-    public void receiveUpdate(String fromUser, String text) {
-    }
+    public void receiveUpdate(String fromUser, String text) { }
 }
-
-// Setup:
-alice.addPeer(bob);
-alice.addPeer(charlie);
-bob.addPeer(alice);
-bob.addPeer(charlie);
-charlie.addPeer(alice);
-charlie.addPeer(bob);
-// N users = N*(N-1) peer references
+// alice.addPeer(bob); alice.addPeer(charlie); bob.addPeer(alice); ... six calls for three users
 ```
 
-**What breaks**:
-1. **O(N²) connections**: Each user holds direct references to all others. 10 users = 90 peer links.
-2. **Tight coupling**: `User` must hold `User` peer references — circular dependency; each user is coupled to every other.
-3. **Fragile add/remove**: Adding a 4th user `Dave` requires updating every existing user's peer list.
-4. **SRP violation**: `User` manages its own content AND routes messages to peers.
+This breaks in four ways. Connections grow as N(N-1): 10 users means 90 directed peer references. Every user is coupled to every other and the references are circular. Adding Dave means editing every existing user's peer list. And `User` has three jobs (own its content, hold collaborators, route notifications), which violates SRP. There is also nowhere to put cross-cutting rules such as "viewers cannot broadcast edits", because every user can talk to every other user directly.
 
----
+The Mediator's intent is to encapsulate how a set of objects interact in one object, so colleagues refer only to the mediator and never to each other. Mental model: air traffic control. Planes do not negotiate with each other; each talks only to the tower, which knows all positions and decides who lands, holds or takes off.
 
-## Derive the Minimal Fix
+## 2. First-Principles Mechanics
 
-The constraint: **users must not hold references to each other — communication routes through a single coordinator**.
+Colleagues send events inward (`mediator.broadcastChange(change, this)`); the mediator decides who receives what and calls them back. The colleague knows one interface, the mediator knows all colleagues. This converts a many-to-many graph into a star.
 
-Step 1 — extract a `Mediator` interface:
-```java
-interface DocumentMediator {
-    void broadcastChange(User sender, String text);
-    void addUser(User u);
-}
-```
-
-Step 2 — each `User` only holds a reference to the mediator:
-```java
-class User {
-    private final String name;
-    private final DocumentMediator mediator;
-
-    public User(String name, DocumentMediator mediator) {
-        this.name = name;
-        this.mediator = mediator;
-    }
-
-    public void type(String text) {
-        mediator.broadcastChange(this, text);  // send to mediator, not to peers
-    }
-
-    public void receiveUpdate(String fromUser, String text) {
-        System.out.println(name + " sees: " + fromUser + " -> " + text);
-    }
-
-    public String getName() {
-        return name;
-    }
-}
-```
-
-Step 3 — the mediator owns the routing:
-```java
-class CollaborativeDocument implements DocumentMediator {
-    private final List<User> users = new ArrayList<>();
-
-    @Override
-    public void addUser(User u) {
-        users.add(u);
-    }
-
-    @Override
-    public void broadcastChange(User sender, String text) {
-        for (User u : users) {
-            if (u != sender) {
-                u.receiveUpdate(sender.getName(), text);
-            }
-        }
-    }
-}
-```
-
-Adding `Dave` is now: `mediator.add_user(dave)`. No existing user changes. N users = N mediator references, not N² peer links.
-
----
-
-> **Category**: Behavioral Pattern
-> **Purpose**: Centralize complex communication between objects into a single mediator object. Objects no longer communicate directly — they communicate only through the mediator.
-
-## Real-Life Analogy
-
-**Air Traffic Control (ATC).**
-
-At a busy airport, there are dozens of planes in the air and on the runway. If every plane communicated directly with every other plane to coordinate landings, take-offs, and taxiing — the system would collapse. Planes would need references to every other plane. Any new plane joining would require updating all existing planes.
-
-Instead, **every plane only talks to the ATC tower**. The tower:
-- Knows the positions and intentions of all planes.
-- Coordinates who can land, who must hold, who can take off.
-- Broadcasts updates as needed.
-
-Planes don't know about each other at all. They only know: "Talk to ATC."
-
-**Without Mediator**: N planes need N×(N-1) communication channels. Adding a new plane requires updating all other planes.
-
-**With Mediator**: N planes + 1 ATC = N communication channels. Adding a new plane means one new connection — to ATC.
-
-The ATC is the mediator. It reduces O(N²) connections to O(N).
-
----
-
-## Formal Definition
-
-The Mediator Pattern is a behavioral design pattern that centralizes complex communication between objects into a single mediator object. It promotes loose coupling and organizes the interaction between components. Instead of objects communicating directly with each other, they interact through the mediator.
-
-**Key Components**:
-
-| Component | Role | Example |
+| Participant | Role | Example |
 |---|---|---|
-| **Mediator Interface** | Defines methods for components to communicate through. | `DocumentSessionMediator` |
-| **Concrete Mediator** | Implements the interface; knows all components and routes messages. | `CollaborativeDocument` |
-| **Colleague** | Component that only communicates via the mediator. | `User` |
+| Mediator interface | Operations colleagues call to communicate | `DocumentSessionMediator` |
+| Concrete mediator | Holds the colleagues, owns routing and rules | `CollaborativeDocument` |
+| Colleague | Does its own work, talks only to the mediator | `User` |
 
----
+| Pattern / alternative | Communication shape | Use when |
+|---|---|---|
+| Mediator | Many-to-many, bidirectional coordination logic in one place | Components have interdependent rules (UI dialogs, chat rooms, ATC) |
+| Observer | One-to-many broadcast, subject does not coordinate | One source, independent listeners ([Observer](observer-pattern.md)) |
+| Direct references | Peer-to-peer | 2-3 stable components |
+| Facade | One-way simplification of a subsystem | Hiding a subsystem, not coordinating peers ([Facade](../02-structural/facade-pattern.md)) |
 
-## Understanding the Problem
+Because routing lives in one class, centralised rules (editor/viewer/admin checks, filtering, message transformation) go into the mediator without touching `User`. The price is that the mediator can accumulate all coordination logic and become a god object, and it is a single point of failure for communication.
 
-Users directly holding references to each other:
+## 3. Worked Numerical / Trace Example
 
-```java
-import java.util.*;
+Link counts. Without a mediator each pair of N colleagues is connected; counted as directed references that is N(N-1), as undirected links N(N-1)/2. With a mediator each colleague has one link.
 
-// Class representing a User in a collaborative document editor
-class User {
-    private final String name;
-    private final List<User> others = new ArrayList<>();  // List of users that have access to this user
+| N colleagues | Peer references N(N-1) | Undirected links N(N-1)/2 | Mediator links N |
+|---|---|---|---|
+| 3 | 6 | 3 | 3 |
+| 10 | 90 | 45 | 10 |
+| 50 | 2,450 | 1,225 | 50 |
 
-    public User(String name) {
-        this.name = name;
-    }
+Adding the 11th user to the 10-user group touches 10 existing users plus the new one without a mediator (20 new references), versus one `join()` call with a mediator.
 
-    // Method to add a collaborator to this user (grants access to the user)
-    public void addCollaborator(User user) {
-        others.add(user);
-    }
+Event trace, Alice types "Added project title" with users `[Alice, Bob, Charlie]`:
 
-    // Method to make a change to the document and notify all collaborators
-    public void makeChange(String change) {
-        System.out.println(name + " made a change: " + change);
-        for (User u : others) {
-            u.receiveChange(change, this);  // Notify each collaborator about the change
-        }
-    }
+1. `alice.makeChange(text)` prints her own edit and calls `doc.broadcastChange(text, alice)`.
+2. The mediator iterates `users`; `Alice == sender` is skipped.
+3. `bob.receiveChange(text, alice)` and `charlie.receiveChange(text, alice)` run.
 
-    // Method to receive a change notification from another user
-    public void receiveChange(String change, User fromUser) {
-        System.out.println(name + " received: \"" + change + "\" from " + fromUser.name);
-    }
+Result: N-1 = 2 deliveries, 1 inbound call, 3 mediator calls in total. For N = 10 each edit costs 9 deliveries, still O(N) per message.
 
-    // Client Code
-    public static void main(String[] args) {
-        // Creating users
-        User alice = new User("Alice");
-        User bob = new User("Bob");
-        User charlie = new User("Charlie");
-
-        // Adding collaborators (Alice gives access to Bob and Charlie)
-        alice.addCollaborator(bob);
-        alice.addCollaborator(charlie);
-
-        // Alice makes a change, notifying Bob and Charlie
-        alice.makeChange(" Updated the document title");
-
-        // Bob makes a change, notifying Alice and Charlie
-        bob.makeChange("Added a new section to the document");
-    }
-}
-```
-
-**Issues**:
-
-| Issue | Description |
-|---|---|
-| **Tight Coupling** | Each user holds references to every other user they collaborate with. Modifying collaborators is risky. |
-| **Adding/Removing Users Breaks Structure** | Dynamically adding or removing users requires updating every existing user's reference list. |
-| **Hard to Orchestrate Roles** | No place to enforce editor/viewer/admin rules — every user can do everything to every other user. |
-| **Lack of SRP** | The `User` class manages collaborators, makes changes, AND notifies others. Three responsibilities in one class. |
-| **Scalability** | Complexity grows as O(N²) with users. 10 users = 90 direct connections. |
-
----
-
-## Solution: Mediator Pattern
+## 4. Minimal Code / Config / Execution Pattern
 
 ```java
 import java.util.*;
 
-
-// Mediator Interface
 interface DocumentSessionMediator {
     void broadcastChange(String change, User sender);
     void join(User user);
 }
 
-
-// Concrete Mediator Class
 class CollaborativeDocument implements DocumentSessionMediator {
     private final List<User> users = new ArrayList<>();
 
     @Override
-    public void join(User user) {
-        users.add(user);
-    }
+    public void join(User user) { users.add(user); }
 
     @Override
     public void broadcastChange(String change, User sender) {
@@ -306,8 +108,7 @@ class CollaborativeDocument implements DocumentSessionMediator {
     }
 }
 
-
-// User Class — only knows about the mediator, never about other users
+// User only knows the mediator, never other users
 class User {
     private final String name;
     private final DocumentSessionMediator mediator;
@@ -317,117 +118,109 @@ class User {
         this.mediator = mediator;
     }
 
-    // Method for users to make a change
     public void makeChange(String change) {
         System.out.println(name + " edited the document: " + change);
         mediator.broadcastChange(change, this);
     }
 
-    // Method to receive a change from another user
     public void receiveChange(String change, User sender) {
         System.out.println(name + " saw change from " + sender.name + ": \"" + change + "\"");
     }
 }
 
-
-// Client Code
 public class Main {
     public static void main(String[] args) {
         CollaborativeDocument doc = new CollaborativeDocument();
-
-        // Creating users — they each only know the mediator
         User alice = new User("Alice", doc);
         User bob = new User("Bob", doc);
         User charlie = new User("Charlie", doc);
-
-        // Joining the collaborative document
         doc.join(alice);
         doc.join(bob);
         doc.join(charlie);
 
-        // Users making changes — routed through mediator
         alice.makeChange("Added project title");
         bob.makeChange("Corrected grammar in paragraph 2");
     }
 }
 ```
 
-### Class Diagram
+A Python sketch that shows centralised role checks, the thing direct references cannot give you:
 
-```mermaid
-classDiagram
-    class DocumentSessionMediator {
-        <<interface>>
-        +broadcastChange(String change, User sender)
-        +join(User user)
-    }
+```python
+class ChatRoom:
+    def __init__(self):
+        self._members = {}          # name -> (user, role)
 
-    class CollaborativeDocument {
-        -List~User~ users
-        +join(User user)
-        +broadcastChange(String change, User sender)
-    }
+    def join(self, user, role="editor"):
+        self._members[user.name] = (user, role)
 
-    class User {
-        -String name
-        -DocumentSessionMediator mediator
-        +makeChange(String change)
-        +receiveChange(String change, User sender)
-    }
+    def leave(self, user):
+        self._members.pop(user.name, None)
 
-    class Main {
-        +main(String[] args)
-    }
+    def broadcast(self, sender, text):
+        _, role = self._members[sender.name]
+        if role == "viewer":
+            return 0                # rule lives here, not in User
+        delivered = 0
+        for name, (user, _) in self._members.items():
+            if name != sender.name:
+                user.receive(sender.name, text)
+                delivered += 1
+        return delivered
 
-    DocumentSessionMediator <|.. CollaborativeDocument
-    User o-- DocumentSessionMediator
-    CollaborativeDocument o-- User
-    Main ..> CollaborativeDocument : uses
-    Main ..> User : uses
+
+class User:
+    def __init__(self, name, room):
+        self.name, self._room, self.inbox = name, room, []
+
+    def type(self, text):
+        return self._room.broadcast(self, text)
+
+    def receive(self, sender, text):
+        self.inbox.append((sender, text))
+
+
+room = ChatRoom()
+a, b, c = User("Alice", room), User("Bob", room), User("Charlie", room)
+room.join(a); room.join(b); room.join(c, role="viewer")
+print(a.type("hi"), c.type("blocked"))   # 2 0
 ```
 
----
+## 5. Failure Modes, Tradeoffs & Reality
 
-## How Mediator Resolves the Issues
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| God object | Mediator file grows to thousands of lines | All coordination rules accumulate in one class | Split by domain (one mediator per dialog or room), push local rules back into colleagues |
+| Single point of failure | One bug or crash stops all communication | Everything routes through one object | Keep mediator stateless/simple, add monitoring, shard rooms |
+| Mediator becomes bottleneck | Latency grows with N | Sequential broadcast O(N) per message | Async fan-out, partition by room |
+| Memory leak | Departed users still receive and are retained | No `leave()` or unsubscribe path | Provide and call `leave`, use weak references |
+| Re-entrant loops | Stack overflow or infinite echo | Receiver triggers `makeChange` which broadcasts again | Skip sender, guard against re-entrancy, queue events |
+| Hidden coupling | Colleagues cast mediator to concrete type | Interface too thin or too wide | Keep the mediator interface small and event-based |
 
-| Issue | Solution |
-|---|---|
-| **Tight Coupling** | Users hold only a reference to the mediator. No user knows any other user. |
-| **Adding/Removing Users Breaks Structure** | `CollaborativeDocument.join()` manages the user list centrally. Adding a user = one line. |
-| **Hard to Orchestrate Roles** | Roles (editor/viewer/admin) can be implemented in `CollaborativeDocument.broadcastChange()` — check the sender's role before broadcasting. Zero changes to the `User` class. |
-| **Lack of SRP** | `User` only handles its own behavior. `CollaborativeDocument` handles all communication. |
-| **Scalability** | N connections (each user to the mediator) instead of N×(N-1). |
+What breaks first in practice: the mediator quietly becoming a god object. The honest test is whether colleagues have any behaviour left; if every decision is in the mediator, you have rebuilt a procedural script.
 
----
+## 6. Interview Angles
 
-## When to Use
+**[Easy] What does the Mediator pattern do and why use it?**
+It routes all communication between peer objects through one coordinator, so peers hold one reference (the mediator) instead of N-1. Coupling drops from N(N-1) references to N, and adding or removing a colleague touches only the mediator.
+**Cross-questions to expect:** real examples (chat room, ATC, UI dialog controller, auction); how a new colleague joins; where role rules go.
+**Trap:** saying the mediator removes the coupling entirely; colleagues are now coupled to the mediator interface.
 
-- Multiple components need to interact but should remain **decoupled**.
-- You need to **manage rules or permissions centrally** (access control, roles).
-- You need **flexible broadcasting, filtering, or transformation** of messages.
-- The direct object-to-object connection graph would be too complex (many components = many connections).
+**[Medium] Mediator vs Observer: when is each right?**
+Observer is a one-way broadcast: a subject notifies independent subscribers and holds no coordination logic. Mediator is many-to-many with bidirectional logic owned by the coordinator ("A clicked, so disable B, enable C, clear D"). Mediators are often implemented with observer-like callbacks internally.
+**Cross-questions to expect:** can they combine; which has more coupling risk; how does a message bus relate.
+**Trap:** treating them as synonyms because both involve notification.
 
----
+**[Hard] Your chat mediator is now 3,000 lines and has 40 colleague types. How do you fix it?**
+Decompose: one mediator per cohesive group (room, dialog), move colleague-local rules back into colleagues, extract rule policies as [Strategy](strategy-pattern.md) objects and routing as [Chain of Responsibility](chain-of-responsibility.md). For scale, replace direct calls with an event queue so delivery is async and the mediator is not a synchronous bottleneck.
+**Cross-questions to expect:** how to test a mediator; ordering guarantees; handling slow colleagues; distributed version (broker).
+**Trap:** concluding the pattern is bad; the failure is unbounded responsibility, not the pattern.
 
-## Pros & Cons
+## 7. Takeaways & Connections
 
-**Pros**
-- Components don't need to know about each other — only the mediator interface.
-- Easy to manage roles and access centrally in the mediator.
-- Easier to test and extend — add new colleagues without touching existing ones.
-- Clean separation of business logic (User) and interaction logic (CollaborativeDocument).
-
-**Cons**
-- Mediator can become a "God Object" — as the system grows, the mediator accumulates too much logic.
-- Single point of failure — if the mediator fails, all communication breaks.
-- Adds an abstraction layer — harder to understand for developers unfamiliar with the pattern.
-
----
-
-## Real-World Examples
-
-1. **Air Traffic Control**: The classic analogy — planes (colleagues) talk only to the tower (mediator).
-2. **Chat Rooms / Slack Channels**: Users send messages to the channel (mediator), which routes them to all other members. Users don't have each other's direct addresses.
-3. **Auction System**: Bidders don't interact with each other — all bids go through the auctioneer (mediator).
-4. **Airline Management System**: Booking, customer service, flight status, and payment services communicate through a central coordinator rather than calling each other directly.
-5. **MVC's Controller**: The Controller mediates between the View (UI) and Model (data) — the View doesn't talk to the Model directly.
+- Mediator turns an N(N-1) mesh into an N-link star and gives interaction rules one home.
+- Its main risk is the god object; watch mediator size and split by domain.
+- Prefer [Observer](observer-pattern.md) for one-way broadcast; prefer Mediator for bidirectional coordination.
+- Sibling behavioral patterns: [Iterator](iterator-pattern.md), [Memento](memento-pattern.md), [Visitor](visitor-pattern.md), [Interpreter](interpreter-pattern.md), [Command](command-pattern.md), [State](state-pattern.md), [Strategy](strategy-pattern.md), [Chain of Responsibility](chain-of-responsibility.md), [Template Method](template-method-pattern.md).
+- Related structure: [Facade](../02-structural/facade-pattern.md), [Singleton](../01-creational/singleton.md) (often how a mediator is obtained).
+- Principles: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md); recognition: [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

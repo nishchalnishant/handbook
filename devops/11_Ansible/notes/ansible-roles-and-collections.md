@@ -1,4 +1,7 @@
 ---
+module: "Ansible Configuration Management"
+topic: "Roles, Collections & Molecule Testing"
+status: "unread"
 description: Ansible roles, collections, Galaxy, and enterprise-scale automation patterns for senior engineers.
 ---
 

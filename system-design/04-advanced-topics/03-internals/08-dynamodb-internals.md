@@ -1,153 +1,176 @@
-> [!NOTE]
-> ** 5-Minute Summary**
->
-> **What this covers:** Amazon's proprietary NoSQL database that guarantees single-digit millisecond responses, no matter how massive your data gets.
->
-> **Key topics:**
-> - **The Problem:** Relational databases (like PostgreSQL) get slower as they get bigger. Amazon needed a database that runs at the exact same speed whether it holds 1 Gigabyte or 100 Petabytes of data.
-> - **Partition Keys (The Aisle Number):** How DynamoDB guarantees O(1) performance. It chops your data into physical partitions. You *must* provide the exact Partition Key to find your data.
-> - **Sort Keys (The Shelf Number):** Once you are in the correct Aisle, you can scan the items on the shelf using a Sort Key (e.g., "Find all orders in Aisle 5 between Jan 1st and Feb 1st").
-> - **Provisioned Capacity (RCUs/WCUs):** You don't rent a "Server" from Amazon. You rent "Read Capacity Units" and "Write Capacity Units". If you go over your limit, Amazon throttles your database instantly.
-> - **GSI (Global Secondary Index):** If you want to search by something other than the Partition Key, you have to pay Amazon to secretly copy all your data into a brand new table with a different Partition Key.
->
-> **Key takeaway:** DynamoDB forces you to design your database backwards. You must know exactly what your search queries will be *before* you are allowed to design your tables.
-
 ---
-module: 04-advanced-topics
-status: unread
-tags: [04-advanced-topics, system-design, internals, databases, nosql, aws]
----
-# DynamoDB Internals - System Design Guide
-
-> This guide explains the magic and frustration of AWS DynamoDB using simple analogies.
-
+module: "System Design / Advanced Topics"
+topic: "DynamoDB Internals"
+subtopic: "Partitioning, RCU/WCU capacity math, hot partitions, GSI vs LSI, consistency, transactions, single-table design"
+prerequisites: ["../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md", "../../02-building-blocks/03-data-partitioning/02-replication.md"]
+difficulty: "advanced"
+tags: ["dynamodb", "nosql", "partitioning", "capacity", "gsi", "single-table-design", "aws"]
+status: "unread"
 ---
 
-## Why Should I Care?
+# DynamoDB Internals
 
-In a normal SQL database (like PostgreSQL), you just dump all your data into tables. Later, when the Product Manager says, "Can we add a search bar that filters users by Age and Zip Code?", you just write a `SELECT` query, add an Index, and it works.
+```mermaid
+flowchart LR
+    C["Client (PK + SK)"] --> R["Request Router"]
+    R -->|"hash(PK)"| P1["Partition A (3 AZ replicas)"]
+    R -->|"hash(PK)"| P2["Partition B (3 AZ replicas)"]
+    P1 -->|"async"| G["GSI (own partitions, own capacity)"]
+    P1 -->|"change log"| S["DynamoDB Streams"]
+```
 
-If you try to do that in **Amazon DynamoDB**, it is literally impossible.
+## 1. The Problem & Intuition
 
-DynamoDB is a NoSQL Key-Value store. It is designed to be the fastest database on Earth at massive scale (Amazon.com uses it to handle 100 million requests per second on Prime Day).
-To achieve this speed, DynamoDB removes all flexibility.
-**You cannot do SQL `JOIN`s.**
-**You cannot do complex `WHERE` filters.**
+A relational database slows as data grows: bigger indexes, join planning, lock contention, and a vertical-scaling ceiling. Amazon wanted latency that stays in single-digit milliseconds whether the table holds a gigabyte or a petabyte. The trade is flexibility. DynamoDB gives no joins, no ad-hoc filters, and no full-table queries as a normal access path. Every request must name the partition key, so the router can go to one partition in O(1).
 
-If you don't design your DynamoDB tables perfectly on Day 1, you will have to delete your entire database and start over.
+That bargain moves work to design time. You must know your access patterns before you create the table, because changing the key means rebuilding the table. It also moves the failure mode: tables rarely fail from total load, they fail because one partition gets too much traffic while the rest sit idle.
 
----
+## 2. First-Principles Mechanics
 
-## Partition Keys (The Warehouse Aisle)
+### Keys and partitions
 
-To guarantee single-digit millisecond response times, DynamoDB chops your data across hundreds of physical servers (Partitions).
+A table has a **partition key** (PK), optionally with a **sort key** (SK). DynamoDB hashes the PK to place the item on a partition, a group of three replicas across availability zones. This is the consistent-hashing, replicated lineage of the Dynamo paper (see [consistent hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md) and [replication](../../02-building-blocks/03-data-partitioning/02-replication.md)), tuned toward availability. Within one PK, items are stored sorted by SK, so a query like `PK = "User#123" AND SK BETWEEN "2024-01-01" AND "2024-02-01"` is a contiguous range read. Without the PK there is no query, only a scan.
 
-> ** Analogy:** Imagine a massive Amazon warehouse with 10,000 Aisles.
-> If you ask a worker to "Find a red shirt", they will refuse. They will not walk down 10,000 Aisles for you. (DynamoDB forbids Full Table Scans).
-> You MUST tell the worker exactly which Aisle the item is in.
+### Capacity units
 
-This is the **Partition Key** (PK).
-When you create a table, you declare a PK (e.g., `User_ID`). When you want to read data, you *must* provide the exact `User_ID`. DynamoDB uses a math formula (Hashing) to turn the `User_ID` into an Aisle number. It jumps instantly to that Aisle. `O(1)` performance.
+Throughput is rented in units, not servers.
 
----
+| Unit | Meaning |
+|---|---|
+| 1 RCU | One strongly consistent read per second of up to 4KB (two eventually consistent reads, or half a transactional read) |
+| 1 WCU | One write per second of up to 1KB (transactional writes cost 2x) |
 
-## Sort Keys (The Shelf Number)
+Item sizes round up to the next 4KB (reads) or 1KB (writes). A strongly consistent read costs 2x an eventually consistent one.
 
-If you only use a Partition Key, you can only fetch one specific item. What if you want to fetch a list of things? (e.g., "All the orders for User 500").
+Capacity modes: **provisioned** (cheaper for steady load, throttles on spikes unless autoscaled) and **on-demand** (pay per request, absorbs spikes, roughly 5 to 7 times the per-request price).
 
-You add a **Sort Key** (SK).
-> ** Analogy:** The Partition Key takes the worker to Aisle 500. The Sort Key is the exact numerical order of the items on the shelf in that Aisle (e.g., sorted by `Order_Date`).
-> The worker walks to Aisle 500, finds the `Jan 1st` marker on the shelf, and scoops up everything until the `Feb 1st` marker.
+### The throttle is per partition
 
-This is the ONLY way you are allowed to do "Range Queries" in DynamoDB.
-A query must always look like this: `PK = "User_123" AND SK > "2024-01-01"`.
+Each partition tops out around 3,000 RCU, 1,000 WCU, and about 10GB. Your table capacity is spread across partitions, so a single hot PK throttles even when the table total is far below its limit. Adaptive capacity and burst capacity soften short skews, but cannot rescue a truly concentrated key.
 
----
+### Consistency, transactions, conditions
 
-## 🪞 GSIs (Global Secondary Indexes)
+Reads are eventually consistent unless `ConsistentRead=true`. GSI reads are always eventually consistent. `TransactWriteItems` gives ACID over up to 100 items via two-phase commit at 2x WCU and fails the whole batch on conflict. `ConditionExpression` is the cheap optimistic-concurrency primitive: `attribute_not_exists(PK)` is an atomic compare-and-set and the basis of idempotent writes (see the [idempotency pattern](../../09-patterns/README.md)).
 
-What happens if your Partition Key is `User_ID`, but your boss asks you to find a user by their `Email_Address`?
+### GSI vs LSI
 
-Because `Email_Address` is not the Partition Key, DynamoDB has no idea which Aisle the data is in. It will refuse to run the query.
-To fix this, you must create a **Global Secondary Index (GSI)**.
-
-> ** Analogy:** You pay Amazon to build a second, identical warehouse right next door. But in this warehouse, the items are organized into Aisles based on `Email_Address` instead of `User_ID`.
-> Every time you write a piece of data to Warehouse 1, Amazon secretly runs next door and copies it into Warehouse 2.
-
-**The Catch:** You have to pay double the storage costs, and double the Write costs. In DynamoDB, flexibility is extremely expensive.
-
----
-
-## Interview Questions to Practice
-
-1. **"What is the difference between a Partition Key and a Sort Key in DynamoDB?"**
-   *Answer:* The Partition Key (Hash Key) determines the physical server/partition where the data is stored; queries must provide an exact match for the Partition Key. The Sort Key (Range Key) physically sorts the items sharing the same Partition Key; you can perform range queries (>, <, BETWEEN, BEGINS_WITH) on the Sort Key.
-2. **"Why do people say you must 'model your queries, not your data' when using DynamoDB?"**
-   *Answer:* Because DynamoDB does not support SQL JOINs or complex ad-hoc filtering across partitions. To maintain O(1) performance at scale, you must know every exact access pattern (read/write query) your application will need *before* you design the table, and you structure your Partition/Sort Keys specifically to answer those exact queries.
-3. **"What is a GSI (Global Secondary Index) and what is the cost of using it?"**
-   *Answer:* A GSI allows you to query a table using a completely different attribute as the Partition Key. The cost is that DynamoDB physically duplicates your data into a hidden secondary table in the background. You must pay for the additional storage, and you must provision separate Read and Write Capacity Units (RCUs/WCUs) for the GSI, significantly increasing your AWS bill.
-
----
-
-# 🎯 SDE-3 Deep Dive
-
-PK/SK/GSI is the API surface. Seniors get asked about **the partition-throughput math that actually throttles you, the consistency and transaction model, LSI vs GSI trade-offs, and the single-table-design pattern that separates people who've run DynamoDB at scale from those who've read the docs.**
-
-## The throttling model is per-partition, not per-table
-
-The headline "elastic, single-digit ms" hides the real constraint: each physical partition caps at **~3000 RCU / 1000 WCU / ~10GB**. Your provisioned capacity is *spread across* partitions, so:
-
-- A **hot partition** (all traffic to one PK, e.g., a celebrity, or `status=ACTIVE` as PK) throttles even though the *table's* total capacity is far from exhausted. This is the #1 DynamoDB production failure.
-- **Adaptive capacity** now auto-borrows unused capacity for a hot partition, and **burst capacity** banks unused throughput — but neither saves a genuinely skewed key.
-- The senior fix: **write sharding** — append a suffix (`user#42#3` for shard 0–N) to spread a hot key across partitions, then scatter-read across the suffixes. Same trick as the hot-partition fix in [`../../03-scaling/03-database-scaling.md`](../../03-scaling/03-database-scaling.md).
-
-Also know the **capacity modes:** *provisioned* (cheap if predictable, throttles on spikes unless autoscaled) vs *on-demand* (pay-per-request, absorbs spikes, ~5–7× the per-request cost). On-demand for spiky/unknown traffic; provisioned + autoscaling for steady load.
-
-## Consistency and transactions
-
-- **Reads are eventually consistent by default** (may read a stale replica); pass `ConsistentRead=true` for a **strongly consistent read** at 2× RCU cost and no cross-region guarantee. GSIs are **always eventually consistent** — you can't do a strongly consistent read on a GSI.
-- **`TransactWriteItems`** gives ACID across up to 100 items / multiple tables via two-phase commit — but at **2× WCU** and it fails the whole batch on any conflict. Use it for the rare cross-item invariant, not routinely.
-- **Conditional writes** (`ConditionExpression`) are the idiomatic optimistic-concurrency primitive: `PutItem ... IF attribute_not_exists(PK)` is an atomic compare-and-set — the basis for idempotency and optimistic locking without a transaction.
-
-## LSI vs GSI — a real trade
-
-| | **GSI** | **LSI** |
+| | GSI | LSI |
 |---|---|---|
-| Partition key | *Different* PK | **Same PK**, different sort key |
-| Consistency | Eventual only | Strongly-consistent reads allowed |
-| Capacity | Own RCU/WCU | Shares the base table's |
-| Created | Anytime | **Only at table creation** |
-| Partition size limit | None | Item collection capped at **10GB** |
+| Partition key | Different PK | Same PK, different SK |
+| Consistency | Eventual only | Strong reads allowed |
+| Capacity | Own RCU/WCU | Shares base table |
+| Created | Anytime | Only at table creation |
+| Size limit | None | 10GB per item collection |
 
-LSI when you need a strongly-consistent alternate sort within one PK; GSI for any other access pattern (the common case).
+A GSI is effectively a second, asynchronously maintained table: you pay double storage and double write cost for what you project into it.
 
-## Single-table design — the pattern
+### Single-table design, Streams, TTL
 
-Because there are no JOINs, the advanced pattern is to store **multiple entity types in one table** with generic `PK`/`SK` attributes and overloaded keys (`USER#123` / `ORDER#456`), so one query fetches a heterogeneous item collection (a user *and* their orders) in a single round trip. This is how you model relationships without JOINs. It's also why DynamoDB's other primitives matter:
+With no joins, related entities share one table with overloaded keys (`USER#123` / `PROFILE`, `USER#123` / `ORDER#456`), so one query returns a user and their orders. **DynamoDB Streams** emit an ordered per-item change log for CDC to search or analytics (see [outbox and CDC](../../09-patterns/01-data-consistency/01-outbox-pattern.md)); **TTL** expires items without consuming write capacity.
 
-- **DynamoDB Streams** — a change log (CDC) of every item mutation, feeding Lambda/analytics/search indexing. This is the outbox/CDC mechanism for the DynamoDB world; see [`../01-distributed-architecture/07-outbox-cdc-pattern.md`](../01-distributed-architecture/07-outbox-cdc-pattern.md).
-- **TTL** — auto-expire items (session/cache use) with no delete cost.
+## 3. Worked Numerical / Trace Example
 
-## Under the hood: it's a Dynamo-lineage system
+### Capacity units
 
-DynamoDB descends from the Dynamo paper: **consistent hashing** for partition placement, **replication across 3 AZs**, quorum-style writes, and leaderless-ish availability. Knowing this lets you connect it to the CAP/quorum theory in [`../../02-building-blocks/03-data-partitioning/02-replication.md`](../../02-building-blocks/03-data-partitioning/02-replication.md) — it chose AP-leaning availability with tunable read consistency.
+Reads: 6KB items, 500 reads/s.
 
-## Interview probes you should survive
+```text
+Strongly consistent: ceil(6/4) = 2 RCU per read  -> 500 * 2 = 1,000 RCU
+Eventually consistent: half that                 ->           500 RCU
+```
 
-- *"Your table has plenty of provisioned capacity but requests are throttled — why?"* → Hot partition: one PK (or low-cardinality key) concentrates traffic; per-partition limits bind before table limits. Write-shard the key.
-- *"Can you read your own write immediately?"* → Only with `ConsistentRead=true` on the base table (2× RCU). Default and *all* GSI reads are eventually consistent.
-- *"How do you model a user and their orders without a JOIN?"* → Single-table design: same PK (`USER#123`), different SK prefixes (`PROFILE`, `ORDER#...`); one query returns the whole item collection.
-- *"How do you keep a search index / analytics store in sync with DynamoDB?"* → DynamoDB Streams (CDC) → Lambda → OpenSearch/warehouse. Async, at-least-once, idempotent consumers.
-- *"On-demand vs provisioned?"* → Provisioned + autoscaling for steady, predictable load (cheaper); on-demand for spiky/unpredictable traffic that would otherwise throttle.
+Writes: 3.5KB items, 200 writes/s.
 
----
+```text
+ceil(3.5/1) = 4 WCU per write -> 200 * 4 = 800 WCU
+Add a GSI projecting all attributes: 4 WCU more per write -> +800 = 1,600 WCU total
+Transactional writes would double the base to 1,600 on the table alone
+```
 
-## Applied In
+### Partition count
 
-This concept is used by **2 problems** in this repo:
+Table provisioned at 12,000 RCU and 4,000 WCU with 200GB of data:
 
-**High-Level Design**
+```text
+by throughput: 12,000/3,000 + 4,000/1,000 = 4 + 4 = 8 partitions
+by size:       200GB / 10GB                = 20 partitions
+partitions = max(8, 20) = 20
+per partition: 12,000/20 = 600 RCU, 4,000/20 = 200 WCU
+```
 
-- [Design a Distributed Key-Value Store](../../05-hld-problems/01-easy/key-value-store.md)
-- [Design a URL Shortener (Bitly)](../../05-hld-problems/01-easy/url-shortener.md)
+Each partition only gets 200 WCU of the table's 4,000. A celebrity key taking 500 writes/s of 1KB items (500 WCU) is throttled even though the table is at 12.5 percent of its write capacity (500 of 4,000).
 
+### Write sharding the hot key
+
+Append a random suffix `0..3` to the PK: `celeb#42#0` ... `celeb#42#3`. Writes spread across four logical keys at about 125 WCU each, under the 200 WCU per-partition share. Reads become a scatter-gather of 4 queries merged by the client. This costs 4x the read requests, so shard only keys that need it.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import random
+import boto3
+from boto3.dynamodb.conditions import Key
+
+table = boto3.resource("dynamodb").Table("app")
+SHARDS = 4
+
+def put_event(user_id: str, ts: str, payload: dict) -> None:
+    shard = random.randrange(SHARDS)
+    table.put_item(
+        Item={"PK": f"USER#{user_id}#{shard}", "SK": f"EVENT#{ts}", **payload},
+        ConditionExpression="attribute_not_exists(PK) AND attribute_not_exists(SK)",
+    )
+
+def read_events(user_id: str, since: str) -> list:
+    items = []
+    for shard in range(SHARDS):
+        resp = table.query(
+            KeyConditionExpression=Key("PK").eq(f"USER#{user_id}#{shard}")
+            & Key("SK").gte(f"EVENT#{since}"),
+            ConsistentRead=True,
+        )
+        items.extend(resp["Items"])
+    return sorted(items, key=lambda i: i["SK"])
+```
+
+```bash
+aws dynamodb update-table --table-name app --billing-mode PAY_PER_REQUEST
+```
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Hot partition | `ProvisionedThroughputExceeded` with spare table capacity | Low-cardinality or celebrity PK | Write sharding, higher-cardinality keys |
+| Stale read | Read misses a just-written item | Default eventual consistency; GSI always eventual | `ConsistentRead=true` on base table |
+| GSI back-pressure | Base-table writes throttled | Under-provisioned GSI write capacity | Provision GSI separately, project fewer attributes |
+| Wrong key design | New query needs a scan | Access patterns unknown at design time | Add GSI or migrate via Streams |
+| Cost blow-up | Bill jumps | On-demand on steady load, big GSIs, 2x transactions | Provisioned plus autoscaling, trim projections |
+| Transaction failure | Whole batch rejected | Conflict on any of up to 100 items | Retry with backoff, use sparingly |
+
+What breaks first in practice is a skewed key, usually a status or date used as the PK, not total throughput. Next is surprise cost from GSIs and on-demand pricing.
+
+## 6. Interview Angles
+
+**[Easy]** Partition key vs sort key?
+The partition key is hashed to pick the partition and must be matched exactly in queries. The sort key orders items within a partition and supports range operators and `begins_with`.
+**Cross-questions to expect:** Can you query by SK alone? What is a Scan?
+**Trap:** Believing a Query can filter across partitions without the PK.
+
+**[Medium]** Plenty of provisioned capacity but requests throttle. Why?
+Per-partition limits (about 1,000 WCU and 3,000 RCU) bind before table limits when traffic concentrates on one key. Shard the key with a suffix and scatter-read, or pick a higher-cardinality PK.
+**Cross-questions to expect:** What does adaptive capacity do? Cost of scatter-read? On-demand vs provisioned?
+**Trap:** Raising table capacity, which only raises the per-partition share slowly.
+
+**[Hard]** Model users and orders without joins, and keep a search index in sync.
+Single-table design: `PK=USER#id`, SK prefixes `PROFILE` and `ORDER#...`, one query returns the item collection. Add a GSI for the secondary access pattern. Stream item changes via DynamoDB Streams to Lambda and index into a search store with idempotent, at-least-once consumers.
+**Cross-questions to expect:** When pick LSI? How do you handle schema evolution? Transactions vs conditional writes?
+**Trap:** Treating the GSI as strongly consistent or forgetting its separate write cost.
+
+## 7. Takeaways & Connections
+
+- Everything is keyed access; design for queries first.
+- Cost and throttling are per partition: compute RCU/WCU with size rounding, then divide by partitions.
+- GSIs are async copies with their own capacity and eventual consistency.
+- Streams provide CDC; conditional writes give idempotency and optimistic locking.
+- Related: [distributed key-value store](../../05-hld-problems/01-easy/key-value-store.md), [URL shortener](../../05-hld-problems/01-easy/url-shortener.md), [database scaling](../../03-scaling/03-database-scaling.md), [CDC](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md), [consistency](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md).

@@ -1,126 +1,132 @@
 ---
-module: 09-patterns
-status: unread
-tags: [09-patterns, system-design, patterns]
+module: "System Design / Patterns"
+topic: "CQRS + Event Sourcing"
+subtopic: "Command/query split, append-only event store, snapshots, projections and lag"
+prerequisites: ["../01-data-consistency/01-outbox-pattern.md"]
+difficulty: "advanced"
+tags: ["cqrs", "event-sourcing", "projections", "snapshots", "eventual-consistency"]
+status: "unread"
 ---
+
 # CQRS + Event Sourcing
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Two advanced architectural patterns for massive scale: CQRS (splitting reads and writes) and Event Sourcing (storing history instead of current state).
->
-> **Key concepts:**
-> - **CQRS (Command Query Responsibility Segregation):** Splitting your app into two halves. One half only handles Writes (Commands) using a strict, secure database. The other half only handles Reads (Queries) using a fast, pre-calculated database.
-> - **Event Sourcing:** Instead of saving a user's *current* data, you save a log of every *action* they ever took. To find their current data, you fast-forward through the log. 
-> - **Eventual Consistency:** Because the fast Read Database is updated a few milliseconds after the Write Database, a user might occasionally see slightly stale data.
->
-> **Key takeaway:** These patterns are incredibly powerful for auditing and scaling, but they are also incredibly complex. Only use them when a normal database design physically cannot keep up with your traffic.
-
----
-
-## Part 1: CQRS (Command Query Responsibility Segregation)
-
-### 🤷‍♂️ Why Should I Care?
-
-Imagine a system like Twitter. 
-- **Writes:** People tweet maybe 5,000 times a second. Writing a tweet requires strict rules (checking for spam, checking character limits).
-- **Reads:** People view tweets 500,000 times a second. Reading a tweet needs to be blindingly fast. 
-
-If you use a single database for both, you have a problem. If you optimize the database to do complex spam-checking (Writes), the Reads become too slow. If you optimize the database for instant Reads, the spam-checking code breaks. 
-
-A single database trying to be perfect for both Reads and Writes is perfect for neither.
-
-### 🏛️ The Information Kiosk Analogy
-
-Think of a government building. 
-
-If you want to **Register a Car (A Write)**, you go to the Registration Office. It is slow. They check your ID, verify your VIN number, stamp forms, and put it in a secure filing cabinet. (Strict rules, slow).
-
-If you want to **Ask a Question (A Read)** like "What are the rules for parking?", you don't wait in the Registration line. You go to the Information Kiosk in the lobby. The person there just hands you a pre-printed brochure. (No rules, blindingly fast).
-
-CQRS is just doing this in software. 
-- You build a **Command Side** (Registration Office) backed by a strict database like PostgreSQL.
-- You build a **Query Side** (Information Kiosk) backed by a fast search engine like Elasticsearch.
-- When the Registration Office updates a file, they send a memo (an Event) to the Information Kiosk to update their brochures. 
-
----
-
-### CQRS Architecture
-
-```
-         COMMAND SIDE                          QUERY SIDE
-    (Write — normalized, strict)        (Read — denormalized, fast)
-
-  ┌─────────────────────┐              ┌─────────────────────┐
-  │   Command Handler   │              │    Query Handler    │
-  │                     │              │                     │
-  │ PlaceOrder()        │              │ GetOrderHistory()   │
-  │ CancelOrder()       │              │ GetOrderSummary()   │
-  └──────────┬──────────┘              └──────────┬──────────┘
-             │ writes to                           │ reads from
-             ▼                                     ▼
-  ┌─────────────────────┐              ┌─────────────────────┐
-  │  Write Database     │              │  Read Database      │
-  │  (PostgreSQL)       │──events──►  │  (Elasticsearch /   │
-  │                     │              │   Redis)            │
-  └─────────────────────┘              └─────────────────────┘
+```mermaid
+flowchart LR
+    U["Client"] -->|"Command (PlaceOrder)"| CH["Command Handler"]
+    CH -->|"append events"| ES["Event Store (PostgreSQL)"]
+    ES -->|"publish (outbox / CDC)"| PJ["Projector"]
+    PJ -->|"update"| RM["Read Model (Elasticsearch / Redis)"]
+    U -->|"Query (GetOrderHistory)"| QH["Query Handler"]
+    QH --> RM
 ```
 
----
+## 1. The Problem & Intuition
 
-## Part 2: Event Sourcing
+Consider a Twitter-like system. Writes are about 5,000 per second and need strict validation (spam, length limits, invariants). Reads are about 500,000 per second and need to be blindingly fast, usually served from pre-joined, denormalized shapes. One normalized database tuned for transactional integrity makes reads slow and expensive; one tuned for reads makes validation awkward. A single model trying to be perfect for both is perfect for neither.
 
-### 🤷‍♂️ Why Should I Care?
+**CQRS** (Command Query Responsibility Segregation) splits the model. The command side validates and records changes in a strict store; the query side serves denormalized views built from those changes. A government office is the analogy: registering a car goes through a slow, rule-heavy counter; asking about parking rules goes to a kiosk with pre-printed brochures. When the counter changes a file it sends a memo (an event) so the kiosk can reprint.
 
-Imagine a fraud investigator at a bank looking at your account. The database says your balance is `$0`. But how did it get to `$0`? Who changed it? When? Was it a hacker or did you buy a TV?
+**Event Sourcing** attacks a different problem. A fraud investigator sees balance 0 but cannot tell how it got there, because a normal table keeps only current state and each update destroys the previous value. Event sourcing stores the facts instead: `AccountCreated`, `Deposited(100)`, `BoughtTV(100)`. Current state is a fold over the log, like replaying chess moves to reconstruct the board at move 20. If a bug mispriced TVs at USD 50, fix the code and replay history to obtain the correct state.
 
-A normal database only stores the **current state**. Every time you update a row in a database, you permanently delete the old data. If you don't manually write separate "audit logs", that history is gone forever. 
+They are independent patterns but combine well: the append-only log is the natural source of the events that feed query-side projections.
 
-### ♟️ The Chess Game Analogy
+## 2. First-Principles Mechanics
 
-Think about a game of chess. 
+### 2.1 CQRS
 
-A **Normal Database** is like taking a photograph of the board on turn 20. You know exactly where the pieces are right now (the current state). But you have no idea *how* they got there. You don't know who took the Queen. 
+- **Command side:** validates a command against the aggregate's invariants and persists the result. Strong consistency within one aggregate.
+- **Query side:** one or more **read models** (projections) shaped per query: Elasticsearch for search, Redis for hot lookups, a wide denormalized SQL table for dashboards.
+- **Synchronization:** the command side emits events that projectors consume. Reliable emission uses the [outbox pattern](../01-data-consistency/01-outbox-pattern.md) or [change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md). The read side is therefore **eventually consistent**.
 
-**Event Sourcing** is like the piece of paper where chess players write down every single move (`e2 to e4`, `Knight to f3`). 
-Instead of taking a photograph, you just save the list of moves. 
-If you want to know what the board looks like on turn 20, you just take an empty board and replay the first 20 moves. 
+CQRS does not require event sourcing: the command side can be an ordinary relational database.
 
-In software, instead of saving `balance = $0`, you save a list of events:
-1. `AccountCreated`
-2. `Deposited($100)`
-3. `BoughtTV($100)`
+### 2.2 Event sourcing
 
-By replaying those events, you can calculate that the balance is `$0`. 
+- **Aggregate:** a consistency boundary (an Order). Commands produce events; `apply(event)` mutates in-memory state.
+- **Event store:** append-only, keyed by `(aggregate_id, sequence_num)`. The primary key doubles as **optimistic concurrency control**: two writers appending sequence 8 to the same aggregate collide and one retries.
+- **Rehydration:** load events, fold with `apply`.
+- **Snapshots:** persisting state every N events bounds replay cost. Load the latest snapshot plus the tail.
+- **Schema evolution:** events are immutable and live forever, so use versioned event types and upcasters that translate old shapes on read.
+- **Privacy:** immutability conflicts with deletion rights; encrypt personal data per subject and delete the key ("crypto-shredding").
 
-**The Superpower:** If a bug caused TVs to ring up as `$50` instead of `$100`, you can literally fix the code, rewind the event log, and replay history to get the true mathematical balance. 
+### 2.3 Trade-offs
 
----
+| Feature | CRUD database | CQRS + Event Sourcing |
+|---|---|---|
+| Current data | Read the row | Query a read model, or replay events |
+| Audit trail | Built manually | Inherent: every change recorded |
+| Time travel | Impossible without extra tables | Replay up to any timestamp |
+| Storage | Small | Large; nothing is deleted |
+| New read views | Migration of existing data | Replay history into a new projection |
+| Complexity | Low | High: projections, lag, upcasting, replays |
+| Read-after-write | Immediate | Needs explicit handling |
 
-### Implementation Code
+## 3. Worked Numerical / Trace Example
 
-#### Event Sourced Application (Java)
+### 3.1 Projection lag trace
+
+User places order O-9 at t = 0 on the command side.
+
+| Time | Event |
+|---|---|
+| t = 0 ms | Command validated, `OrderPlaced` appended at seq 1; transaction commits (event and outbox row) |
+| t = 20 ms | Relay/CDC publishes the event to the broker |
+| t = 60 ms | Projector consumes it and upserts the order summary into Elasticsearch |
+| t = 60 ms to 1,060 ms | Document is not searchable until the next index refresh (default refresh interval 1 s) |
+| t <= 1,060 ms | Query side reflects the order |
+
+A query at t = 500 ms returns no order: **read-your-writes violation**. Mitigations: return the new aggregate version in the command response and have the query side wait or fall back to the write side until its projection reaches that version; or read the user's own recent writes from the command store.
+
+### 3.2 Lag under sustained overload
+
+Events arrive at 5,000/s, the projector handles 4,000/s. The backlog grows 1,000 events/s, so after 60 s it is 60,000 events. The time to clear it at the projector's rate is 60,000 / 4,000 = 15 s of read-model staleness, and it keeps growing until capacity is added (more partitions or faster upserts). Alert on **lag in seconds** (event timestamp versus projected timestamp), not just queue depth.
+
+### 3.3 Storage and snapshots
+
+At 5,000 events/s and about 300 B per event: 1.5 MB/s x 86,400 s = about 129.6 GB/day, or about 47.3 TB/year (129.6 GB x 365). Plan partitioning and archival of cold aggregates.
+
+Replay cost: if applying an event takes 20 microseconds, rehydrating an order with 10,000 events costs 200 ms. With a snapshot every 50 events, at most 49 events are replayed, about 1 ms.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Event store with optimistic concurrency:
+
+```sql
+CREATE TABLE event_store (
+    aggregate_id  VARCHAR(64)  NOT NULL,       -- the Order ID
+    sequence_num  BIGINT       NOT NULL,       -- 1, 2, 3 ...
+    event_type    VARCHAR(100) NOT NULL,       -- 'OrderPlaced', 'ItemShipped'
+    event_data    JSONB        NOT NULL,
+    occurred_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (aggregate_id, sequence_num)   -- duplicate seq = concurrent writer, retry
+);
+
+CREATE TABLE snapshot (
+    aggregate_id  VARCHAR(64) PRIMARY KEY,
+    sequence_num  BIGINT      NOT NULL,
+    state         JSONB       NOT NULL
+);
+```
+
+Aggregate (Java):
 
 ```java
 public class Order {
     private String status;
     private List<DomainEvent> pendingEvents = new ArrayList<>();
 
-    // COMMAND: Do an action
+    // COMMAND: validate, then raise an event (no direct state write)
     public void placeOrder(String userId) {
-        if (this.status != null) throw new Exception("Order already exists");
-        
-        // We don't save to a database. We just create an Event!
+        if (this.status != null) throw new IllegalStateException("Order already exists");
         raiseEvent(new OrderPlacedEvent(userId));
     }
 
     private void raiseEvent(DomainEvent event) {
-        apply(event);                  // 1. Update memory
-        pendingEvents.add(event);     // 2. Queue to save to Event Store
+        apply(event);                 // 1. update in-memory state
+        pendingEvents.add(event);     // 2. queue for append to the Event Store
     }
 
-    // APPLY: Update the state based on the event
+    // APPLY: state transition from event (must be pure, no validation)
     private void apply(DomainEvent event) {
         if (event instanceof OrderPlacedEvent) {
             this.status = "PENDING";
@@ -129,67 +135,71 @@ public class Order {
 }
 ```
 
-#### Event Store (The Database)
+Rehydration with snapshot and an idempotent projector (Python):
 
-Instead of a table with columns for `name` and `status`, you just have a giant log of events.
+```python
+def load(aggregate_id, store):
+    snap = store.latest_snapshot(aggregate_id)          # (seq, state) or None
+    state, seq = (snap.state, snap.seq) if snap else ({}, 0)
+    for ev in store.events_after(aggregate_id, seq):
+        state = apply(state, ev)
+        seq = ev.seq
+    return state, seq
 
-```sql
-CREATE TABLE event_store (
-    aggregate_id   VARCHAR(64),       -- The Order ID
-    sequence_num   BIGINT,            -- Move 1, Move 2, Move 3
-    event_type     VARCHAR(100),      -- 'OrderPlaced', 'ItemShipped'
-    event_data     JSONB,             -- The actual data payload
-    occurred_at    TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (aggregate_id, sequence_num)
-);
+def apply(state, ev):
+    if ev.type == "OrderPlaced":
+        return {**state, "status": "PENDING"}
+    if ev.type == "OrderShipped":
+        return {**state, "status": "SHIPPED"}
+    return state
+
+def project(ev, read_model):
+    # idempotent: skip events at or below the stored version
+    if read_model.version(ev.aggregate_id) >= ev.seq:
+        return
+    read_model.upsert(ev.aggregate_id, apply(read_model.get(ev.aggregate_id) or {}, ev), ev.seq)
 ```
 
----
+## 5. Failure Modes, Tradeoffs & Reality
 
-### Snapshots (The Performance Fix)
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Stale reads | User does not see their own write | Projection lag | Version token, read-your-writes routing, UI optimism |
+| Projector backlog | Lag grows without bound | Consumer slower than producer | Scale partitions, batch upserts, alert on lag seconds |
+| Duplicate event delivery | Counts double in read model | At-least-once delivery | Idempotent projector with per-aggregate version |
+| Slow rehydration | Command latency grows with aggregate age | Long event streams | Snapshots every N events; shorter aggregates |
+| Breaking event schema | Replay fails on old events | Mutable event definitions | Versioned events and upcasters |
+| Poison event | Projector stuck | Bad payload or bug | Dead letter queue, skip-and-alert, fix-and-replay |
+| Replay storms | Rebuilding a projection starves production | Unthrottled full replay | Rate-limit replay, build side-by-side then cut over |
+| Overuse | Simple CRUD service takes months to build | Pattern adopted without need | Apply per bounded context only where audit or scale demand it |
 
-If an order has 10,000 events, replaying them every time you want to see the order is too slow. 
+**What breaks first in practice:** the read side's staleness and the operational cost of replays and schema evolution, not the write path. Teams underestimate how many UX flows assume read-after-write, and how painful it is to upcast three years of events.
 
-To fix this, we use **Snapshots**. Every 50 events, you take a "photograph" of the chess board and save it. Next time, you just load the photograph (snapshot) and only replay the 2 or 3 moves that happened after the photo was taken.
+## 6. Interview Angles
 
----
+**[Easy] Explain CQRS and when you would use it.**
+CQRS separates the write model from the read model. Use it when read and write needs diverge sharply, for example reads 100x writes, or reads need denormalized or search-friendly shapes while writes need strict invariants. The write database stays normalized (PostgreSQL) and read models (Elasticsearch, Redis) are fed by events. The cost is eventual consistency between them.
 
-### CQRS + Event Sourcing (The Ultimate Combo)
+**Cross-questions to expect:** Do you need event sourcing for CQRS? How do you keep read models in sync reliably? How do you handle read-your-writes?
+**Trap:** Applying CQRS to a simple CRUD service. It adds moving parts without a payoff.
 
-Usually, these two patterns are used together. 
-1. The **Command Side** uses **Event Sourcing**. It appends events to the giant Event Store.
-2. The Event Store pushes those events to the **Query Side**.
-3. The Query Side builds fast, normal databases (like MongoDB or Redis) so users can actually read their data quickly without replaying chess games.
+**[Medium] What does event sourcing give you over storing current state?**
+A complete audit trail, time travel (state as of any moment), and the ability to build new read models by replaying history. The costs are larger storage, harder queries on current state (hence projections), event schema evolution, and a steep learning curve.
 
----
+**Cross-questions to expect:** How do you bound replay time? How do you handle GDPR deletion? How do you correct a wrong past event?
+**Trap:** Editing or deleting past events. They are facts; issue a compensating event instead.
 
-## Trade-offs
+**[Hard] Your projection is 15 seconds behind during peak and users complain. Diagnose and fix.**
+Measure arrival rate versus projector throughput (here 5,000/s vs 4,000/s means the backlog grows 1,000/s). Fix throughput: increase partitions and consumers keyed by aggregate id to preserve order, batch upserts, tune index refresh intervals. For UX, return the aggregate version from commands and have reads wait briefly or read from the command side for the user's own data. Add alerts on lag in seconds. Finally, check idempotency so retries and replays do not corrupt the model.
 
-| Feature | Normal Database (CRUD) | CQRS + Event Sourcing |
-|---------|------------------------|-----------------------|
-| **Getting Current Data** | Fast (Just read the row) | Complex (Must query a separate Read DB or replay events) |
-| **Audit Trail** | Poor (Must be built manually) | Perfect (Every click is saved forever) |
-| **Time Travel** | Impossible | Easy (Just replay events up to last Tuesday) |
-| **Storage Size** | Small | Massive (You never delete anything) |
-| **Complexity** | Very Low | Extremely High |
+**Cross-questions to expect:** How do you preserve ordering across partitions? How do you rebuild the projection with zero downtime? What if the event store itself is the bottleneck?
+**Trap:** Scaling consumers beyond the partition count, or partitioning by a key that breaks per-aggregate ordering.
 
----
+## 7. Takeaways & Connections
 
-## 🎤 Interview Talking Points
-
-**Q: "Explain CQRS and when you'd use it."**
-> "CQRS separates the Write side of an app from the Read side. You use it when your read traffic and write traffic have completely different needs. For example, if users are reading data 100 times more often than writing it, you can make the Read database a highly-optimized, denormalized Elasticsearch index, while keeping the Write database as a strict PostgreSQL table. The trade-off is 'eventual consistency'—it takes a few milliseconds for the Write side to update the Read side."
-
-**Q: "What's the advantage of Event Sourcing over just storing the current state?"**
-> "Event Sourcing gives you three superpowers. First, a perfect audit trail, because you save every single action the user takes. Second, time travel—you can reconstruct the system state at any exact second in the past by replaying the event log up to that timestamp. Third, flexibility—if you want to build a brand new analytics dashboard tomorrow, you can replay the last 5 years of historical events into it. The downside is massive complexity and a steep learning curve."
-
----
-
-## Applied In
-
-This concept is used by **1 problem** in this repo:
-
-**High-Level Design**
-
-- [Design an E-Commerce Platform (Amazon)](../../05-hld-problems/02-medium/e-commerce-platform.md)
-
+- CQRS splits write and read models; event sourcing stores facts instead of current state. They are separate but complementary.
+- The read side is eventually consistent; measure projection lag in seconds and design read-your-writes explicitly.
+- Snapshots bound replay cost; versioned events and upcasters keep history readable.
+- Feed projections reliably with the [outbox](../01-data-consistency/01-outbox-pattern.md) or [CDC](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md); make projectors idempotent ([retry and idempotency](03-retry-and-idempotency.md)).
+- Related: [Saga](../01-data-consistency/03-saga-pattern.md), [Two-phase commit](../01-data-consistency/02-two-phase-commit.md).
+- Applied in: [E-Commerce Platform](../../05-hld-problems/02-medium/e-commerce-platform.md).

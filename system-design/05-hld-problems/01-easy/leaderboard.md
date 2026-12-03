@@ -1,148 +1,69 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a real-time leaderboard — ranking millions of players by score with fast top-N and individual rank queries using Redis sorted sets.
->
-> **Key design decisions:**
-> - Core data structure: Redis Sorted Set — ZADD for score update, ZRANGE/ZREVRANGE for top-N, ZRANK for player rank; all O(log N) operations
-> - Score update: ZADD player_id score (absolute set) or ZINCRBY player_id delta (incremental); atomic, no race conditions
-> - Global rank for player: ZREVRANK leaderboard player_id → O(log N); nearby players with ZREVRANGE rank±5
-> - Windowed leaderboards (daily/weekly): separate sorted sets per window with TTL; ZUNIONSTORE to merge; background expiry
-> - Scale: 100M players × 16 bytes (member + score) ≈ 1.6 GB; fits in single Redis instance; sharding by game_id for many games
-> - DB persistence: Redis is source of truth for ranking; persist to DB asynchronously for history and analytics
-> - Percentile calculation: ZCARD (total count) + ZRANK (position) → percentile = (total - rank) / total × 100
->
-> **Key takeaway:** Redis sorted sets are purpose-built for leaderboards — ZADD + ZREVRANK gives you real-time ranking with O(log N) updates and reads; no DB needed for real-time queries.
+---
+module: "System Design / HLD Problems"
+topic: "Real-Time Leaderboard"
+subtopic: "Redis sorted sets (skip list), tie-breaking, windowed boards, top-N caching, percentile and nearby queries"
+prerequisites: ["../../02-building-blocks/02-performance/01-caching-layer.md"]
+difficulty: "beginner"
+tags: ["hld", "leaderboard", "redis-sorted-set", "ranking", "real-time", "skip-list"]
+status: "unread"
+---
 
----
-module: 05-hld-problems
-topic: Easy
-status: unread
-tags: [05-hld-problems, system-design, easy, leaderboard, redis-sorted-set, ranking, real-time]
----
 # Design a Leaderboard
 
-> **Difficulty**: Easy | **Asked at**: Amazon, Riot Games, Robinhood, Stripe
-
----
-
-## Problem Statement
-
-Design a real-time leaderboard for a game or competition. Players have scores. The leaderboard shows the top-N players globally, and each player can see their own rank. Scores are updated continuously as players complete matches.
-
----
-
-## Functional Requirements
-
-1. **Update score**: Record a score update for a player (absolute set or incremental delta)
-2. **Top-N leaderboard**: Return the top 100 players globally, ordered by score
-3. **Player rank**: Given a player_id, return their current rank and score
-4. **Nearby players**: Return the 5 players above and below a given player on the leaderboard
-5. **Percentile**: Return what percentile a player is in (e.g., top 5%)
-
----
-
-## Non-Functional Requirements
-
-- **Scale**: 10M players, 1,000 score updates/sec, 50,000 leaderboard reads/sec
-- **Latency**: Score update < 5ms; top-N query < 10ms P99
-- **Freshness**: Leaderboard must reflect score updates within 1 second
-- **Availability**: 99.99% — leaderboard must be viewable even during DB maintenance
-
----
-
-## Core Entities
-
-| Entity | Key Fields |
-|--------|-----------|
-| `Player` | player_id, username, avatar_url |
-| `Score` | player_id, score, updated_at, season_id |
-| `LeaderboardEntry` | rank, player_id, username, score |
-
----
-
-## API Design
-
-```http
-POST /api/v1/scores
-Body: { "player_id": "p123", "score": 4500, "season_id": "s2026" }
-Response 200: { "new_rank": 1542, "previous_rank": 1891, "score": 4500 }
-
-GET /api/v1/leaderboard?season_id=s2026&limit=100
-Response 200: {
-  "leaderboard": [
-    { "rank": 1, "player_id": "p001", "username": "xXSniper", "score": 99999 },
-    { "rank": 2, "player_id": "p002", "username": "GodMode", "score": 98500 }
-  ],
-  "total_players": 10000000
-}
-
-GET /api/v1/players/{player_id}/rank?season_id=s2026
-Response 200: { "rank": 1542, "score": 4500, "percentile": 98.5, "nearby": [...] }
+```mermaid
+flowchart LR
+    G["Game Server"] -->|"POST /scores"| A["App Server"]
+    A -->|"ZADD / ZINCRBY"| R["Redis Sorted Set (leaderboard:season)"]
+    A -->|"publish score event"| K["Kafka"]
+    K --> D["PostgreSQL (history, audit)"]
+    K --> W["Window Consumers (weekly, regional)"]
+    W --> R2["Other Redis Sorted Sets"]
+    U["Reader"] -->|"GET top 100"| C["Cached top-100 string (TTL 1s)"]
+    C -->|"miss"| R
+    U -->|"GET my rank"| R
 ```
 
----
+## 1. The Problem & Intuition
 
-## High-Level Design
+Asked at Amazon, Riot Games, Robinhood and Stripe. Players have scores that change continuously; the system shows the global top-N, each player's own rank, and the players around them.
 
-```
-Score Update Request
-  │
-  ▼
-App Server
-  │
-  ├── Redis ZADD leaderboard:{season_id} score player_id
-  │    └── O(log N) → returns new rank immediately
-  │
-  └── PostgreSQL (async write via Kafka)
-       └── durable score history for reporting and audit
-  │
-  ▼
-Leaderboard Read:
-  Redis ZREVRANGE leaderboard:s2026 0 99 WITHSCORES → top 100
-  Redis ZREVRANK leaderboard:s2026 player_id → O(log N)
-  Redis ZSCORE leaderboard:s2026 player_id → O(1)
-```
+**Functional requirements:** update a score (absolute set or incremental delta); top 100 globally; a player's rank and score; 5 players above and below a given player; percentile (for example top 5%).
 
-**Redis Sorted Set** is the core data structure. It maintains members (player_ids) sorted by score, with O(log N) insert/update and O(log N) rank queries.
+**Non-functional requirements**
 
-Redis sorted set operations used:
-- `ZADD key score member` — set/update a player's score
-- `ZREVRANK key member` — get 0-indexed rank (highest score = rank 0)
-- `ZREVRANGE key start stop WITHSCORES` — get top-N players
-- `ZRANGEBYSCORE key min max` — get players in a score range
-- `ZCARD key` — total number of players
+- Scale: 10M players, 1,000 score updates/s, 50,000 leaderboard reads/s.
+- Latency: update under 5 ms, top-N under 10 ms P99.
+- Freshness: reflected within 1 second.
+- Availability: 99.99%, viewable even during DB maintenance.
 
-**PostgreSQL as audit store**: All score updates are written to PostgreSQL asynchronously (via Kafka) for historical analysis, season resets, and dispute resolution. Not on the hot path.
+**Why the naive design breaks.** In SQL, `SELECT ... ORDER BY score DESC LIMIT 100` is fine, but "what is my rank" is `SELECT COUNT(*) WHERE score > mine`, an index range count that grows with player count and runs under 1,000 writes/s hammering the same index. At 50K reads/s the database melts. We need one structure that supports ordered insert, rank lookup and range read, all in O(log N), kept in memory.
 
----
+## 2. First-Principles Mechanics
 
-## Deep Dive 1: Redis Sorted Set Internals
+### The Redis sorted set
 
-**Data structure**: Redis sorted set uses a **skip list** + **hash map**.
-- Skip list: ordered by score, enables range queries (ZRANGE) in O(log N + K) where K = result count
-- Hash map: maps member → score for O(1) ZSCORE lookup
+A sorted set is a **skip list** (ordered by score, O(log N + K) range reads) plus a **hash map** (member to score, O(1) `ZSCORE`). Operations used:
 
-**Memory**: 10M players × ~50 bytes per entry (8 bytes score + 36 bytes player_id + overhead) ≈ 500 MB. Fits in memory on a single Redis node. A 16 GB Redis instance handles 20× this size.
+| Command | Purpose | Cost |
+|---|---|---|
+| `ZADD key score member` | Set or update score | O(log N) |
+| `ZINCRBY key delta member` | Atomic increment, no race | O(log N) |
+| `ZREVRANK key member` | 0-indexed rank, highest score = 0 | O(log N) |
+| `ZREVRANGE key start stop WITHSCORES` | Top-N or neighbors | O(log N + K) |
+| `ZSCORE key member` | Player's score | O(1) |
+| `ZCARD key` | Total players | O(1) |
 
-**Score conflicts (tie-breaking)**: When two players have the same score, Redis sorts lexicographically by member name. This is non-ideal for games where tied scores should rank by who achieved it first. Solution: encode timestamp in the score as a fractional component:
-```
-score = integer_score + (1 - (timestamp / MAX_TIMESTAMP))
-```
-Higher integer score wins. Among ties, earlier timestamp wins (fractional part closer to 1).
+Redis is the source of truth for live ranking; PostgreSQL gets every score event asynchronously via Kafka for history, season resets and dispute resolution, off the hot path.
 
-Alternatively, use compound keys: `ZADD lb {score} {player_id}` and `ZADD lb_tiebreak {timestamp} {player_id}`. Query lb first; on ties, consult lb_tiebreak.
+### Tie-breaking
 
-> 🎯 **Staff signal:** The reason a sorted set is *the* answer — not a SQL `ORDER BY score LIMIT` — is the skip-list: it gives O(log N) rank/insert and O(log N + K) range reads in one structure, so "top 100" and "my rank" are both cheap on the write-heavy hot path a SQL index can't keep up with. The senior detail is *encoding the tiebreak into the score itself* (integer score + fractional inverse-timestamp) so ordering stays a single-key operation rather than a second query. Reaching for the skip-list's complexity guarantees, and folding the tiebreak into the sort key, is the signal.
+Equal scores sort lexicographically by member, which is arbitrary for games where the earlier achiever should win. Fold the tiebreak into the score: `score = integer_score + (1 - ts / MAX_TS)`. Higher integer wins; among ties the earlier timestamp has the larger fraction. Keep the fractional part within double precision (53 bits), for example use seconds relative to season start, and keep the integer part bounded. The alternative, a second sorted set of timestamps consulted on ties, costs an extra query.
 
----
+### Multiple and windowed leaderboards
 
-## Deep Dive 2: Multiple Leaderboards and Segmentation
+One sorted set per board, with the namespace encoding the dimension:
 
-**Problem**: A game needs multiple concurrent leaderboards: global all-time, current season, weekly, regional (North America vs Europe), by game mode.
-
-**Solution**: One Redis sorted set per leaderboard. Key naming convention:
-```
+```text
 leaderboard:global:alltime
 leaderboard:season:2026-q2
 leaderboard:weekly:2026-w26
@@ -150,88 +71,118 @@ leaderboard:region:na:weekly:2026-w26
 leaderboard:mode:ranked:season:2026-q2
 ```
 
-**Score updates fan out**: A single score update event is consumed by all relevant leaderboard consumers:
+A score event goes to Kafka and a consumer group fans it out to every relevant board, so adding "regional weekly" is a new key, not new write-path code. Resets are a property of the key: `EXPIREAT leaderboard:weekly:2026-w26 <next_monday_unix>` deletes the board automatically with no cron job and no half-deleted state. Dump finished seasons to S3 before expiry; keep only active boards in memory. `ZUNIONSTORE` merges windows when needed.
+
+### Read split: shared vs per-user
+
+The top-100 is read 50K times/s but changes rarely, so cache the materialized list as a plain string with a 1 s TTL: at most 1 s of staleness (invisible on a leaderboard) turns 50K range queries into 50K O(1) GETs. "My rank" and "nearby" are per-user and must hit the sorted set live. Apply staleness only where it is free.
+
+## 3. Worked Numerical / Trace Example
+
+```text
+Players:          10M
+Memory per entry: ~8 B score + ~36 B player_id + overhead ~ 50 B
+Sorted set:       10M * 50 B            = ~500 MB (a 16 GB instance holds ~30x that)
+Writes:           1,000 updates/s       -> trivial for one Redis (>100K ops/s capable)
+Reads:            50K/s; top-100 cached -> ~50K string GETs/s (single node ~100K ops/s)
+  rank/nearby:    assume 20% of reads   = 10K/s * 2 commands = 20K sorted-set ops/s
+Replicas:         1 primary + 2 replicas, reads spread -> ~7K ops/s per node
+Score history:    1,000/s * 100 B       = 100 KB/s = ~8.6 GB/day = ~3.1 TB/yr in PostgreSQL
+Percentile:       rank 1,541 (0-index) of 10M -> 100 * (1 - 1541/10,000,000) = 99.98
 ```
-Score event → Kafka → Consumer group:
-  - Update global leaderboard
-  - Update current season leaderboard
-  - Update weekly leaderboard (expires Monday)
-  - Update regional leaderboard
+
+Trace for `POST /scores {p123, 4500}`: `ZADD leaderboard:season:2026-q2 4500 p123` (O(log 10M), about 23 levels); `ZREVRANK` returns 1541 so new rank is 1542 (1-indexed); the event is published to Kafka; consumers update the weekly and regional boards and write history to PostgreSQL.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```http
+POST /api/v1/scores   {"player_id":"p123","score":4500,"season_id":"s2026"}
+  -> 200 {"new_rank":1542,"previous_rank":1891,"score":4500}
+GET  /api/v1/leaderboard?season_id=s2026&limit=100
+  -> 200 {"leaderboard":[{"rank":1,"player_id":"p001","username":"xXSniper","score":99999}],"total_players":10000000}
+GET  /api/v1/players/{player_id}/rank?season_id=s2026
+  -> 200 {"rank":1542,"score":4500,"percentile":98.5,"nearby":[...]}
 ```
-
-**Weekly leaderboard reset**: Use Redis key expiry. Set `EXPIREAT leaderboard:weekly:2026-w26 <next_monday_unix>`. When the key expires, the leaderboard is automatically deleted. New entries for the next week go to a new key. No manual cleanup needed.
-
-**Memory management**: Keep only active leaderboards (current season, last season for historical reference). Archive old leaderboards by dumping to S3 before expiry.
-
-> 🎯 **Staff signal:** The move worth naming is letting *Redis key-expiry be your reset mechanism* — `EXPIREAT` on the weekly key means the leaderboard deletes itself with zero cron jobs, zero cleanup queries, and no risk of a half-deleted state. A single score event fans out to N leaderboards via one consumer group, so adding "regional weekly" is a new key, not new write-path code. Framing resets and retention as *properties of the key namespace* rather than application logic — the DB does the lifecycle work — is the E5→E6 framing.
-
----
-
-## Deep Dive 3: High-Cardinality Rank and Percentile Queries
-
-**Problem**: "What percentile am I in?" requires knowing the total number of players and your rank.
 
 ```python
-def get_percentile(player_id, season_id):
-    rank = redis.zrevrank(f"leaderboard:{season_id}", player_id)  # 0-indexed
-    total = redis.zcard(f"leaderboard:{season_id}")
-    percentile = 100 * (1 - rank / total)
-    return round(percentile, 1)
+import json
+import time
+
+
+def key(season_id):
+    return f"leaderboard:{season_id}"
+
+
+def update_score(redis, season_id, player_id, score, ts, season_start, max_span=10**8):
+    # fold earlier-wins tiebreak into the score's fractional part
+    frac = 1 - (ts - season_start) / max_span
+    redis.zadd(key(season_id), {player_id: score + frac})
+
+
+def get_rank(redis, season_id, player_id):
+    r = redis.zrevrank(key(season_id), player_id)  # 0-indexed
+    return None if r is None else r + 1
+
+
+def get_percentile(redis, season_id, player_id):
+    rank = redis.zrevrank(key(season_id), player_id)
+    total = redis.zcard(key(season_id))
+    return round(100 * (1 - rank / total), 1)
+
+
+def get_nearby(redis, season_id, player_id, span=5):
+    rank = redis.zrevrank(key(season_id), player_id)
+    start = max(0, rank - span)
+    return redis.zrevrange(key(season_id), start, rank + span, withscores=True)
+
+
+def get_top100(redis, season_id):
+    cached = redis.get(f"top100:{season_id}")
+    if cached:
+        return json.loads(cached)
+    top = redis.zrevrange(key(season_id), 0, 99, withscores=True)
+    redis.set(f"top100:{season_id}", json.dumps(top), ex=1)  # 1 s TTL
+    return top
 ```
 
-`ZREVRANK` is O(log N). `ZCARD` is O(1). Both are fast enough to run on the hot path.
+Rate-limit updates to about 1/s per `player_id` with a token bucket (see [rate limiter](rate-limiter.md)); buffer extras and apply the highest score.
 
-**Nearby players**: Show 5 players above and below the current player:
-```python
-def get_nearby(player_id, season_id):
-    rank = redis.zrevrank(f"leaderboard:{season_id}", player_id)
-    start = max(0, rank - 5)
-    end = rank + 5
-    return redis.zrevrange(f"leaderboard:{season_id}", start, end, withscores=True)
-```
+## 5. Failure Modes, Tradeoffs & Reality
 
-**Top-N caching**: The top 100 leaderboard is read 50K times/sec but changes infrequently (only when top players' scores change). Cache the top-100 list in Redis with a 1-second TTL (as a string, not a sorted set). On cache miss, recompute from the sorted set.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Redis primary loss | Leaderboard empty or stale | In-memory only | Replicas plus AOF/RDB; rebuild from PostgreSQL/Kafka replay |
+| Top-100 stampede | Redis CPU spikes each second | Cache expiry with many readers | Single-flight refresh, jittered TTL |
+| Arbitrary tie order | Disputes over equal scores | Lexicographic member order | Fractional-timestamp tiebreak |
+| Out-of-order events | Rank flickers, older score overwrites newer | Late match results applied last | Version/sequence per player, `ZADD GT` or conditional update |
+| Hot key / single instance limit | Latency rises as boards grow | One huge sorted set on one node | Shard by game_id; for 1B players, bucket by score range |
+| Score spam | One player floods updates | No throttle | Per-player token bucket |
+| Memory growth | Eviction or OOM | Old boards never expire | `EXPIREAT`, archive to S3 |
 
-**Score update rate limiting**: A player can submit many score updates rapidly (e.g., 10 updates/second from multiple game sessions). Rate limit to 1 update/second per player_id using a Redis token bucket. Buffer additional updates in a per-player queue, apply the highest score.
+**What breaks first in practice:** the top-100 read path and durability. Reads are cheap to cache, but if Redis is the live source of truth, a failover that loses recent writes needs a Kafka replay to reconcile, and out-of-order or duplicate events silently corrupt ranks unless updates are idempotent.
 
-> 🎯 **Staff signal:** The trap is the top-100 read: 50K reads/sec against a sorted set that changes rarely. The senior fix is caching the *materialized* top-100 as a plain string with a 1-second TTL — you trade ≤1s of staleness (invisible on a leaderboard) to turn 50K sorted-set range queries into 50K O(1) string GETs. Contrast with "my rank / nearby," which *must* hit the sorted set live because it's per-user. Recognizing that reads split into a cacheable hot-shared view and an uncacheable per-user view — and applying staleness only where it's free — is the signal.
+## 6. Interview Angles
 
----
+**[Easy] What structure backs a Redis sorted set and what are its complexities?**
+A skip list plus a hash map: insert, update and rank are O(log N), range is O(log N + K), `ZSCORE` is O(1). Rank comes from `ZREVRANK`.
+**Cross-questions to expect:** How do you reset weekly boards? (`EXPIREAT` on a dated key.) Why not SQL?
+**Trap:** Computing rank with `COUNT(*) WHERE score > x` in a database.
 
-## Interviewer Questions by Level
+**[Medium] How do you handle ties and multiple concurrent leaderboards?**
+Encode the earlier-wins tiebreak into a fractional score so ordering stays a single-key operation, being mindful of double precision. For multiple boards, use one sorted set per dimension and fan out each Kafka event through a consumer group, expiring windowed keys.
+**Cross-questions to expect:** What is the memory footprint at 10M players? (About 500 MB.) How do you page results?
+**Trap:** Using a second query for tiebreaks on every read.
 
-**Junior**:
-- What data structure does Redis use for sorted sets? What are its time complexities?
-- How do you get a player's rank from a sorted set?
-- How do you handle weekly leaderboard resets?
+**[Hard] Design for 1 billion players, or a friends-only leaderboard, with out-of-order events.**
+One sorted set at 1B x 50 B is about 50 GB; shard by score range (top buckets small and exact, lower buckets approximate) and compute rank as the count of higher buckets plus in-bucket `ZREVRANK`. Friends-only boards are small: fetch each friend's score (`ZSCORE`/pipeline) and sort in the app, or keep per-user friend sets. For out-of-order events, carry a per-player sequence number and apply conditionally (Lua or `ZADD GT`), with Kafka replay for recovery.
+**Cross-questions to expect:** How do you keep a durable 5 ms write? (Redis first, async Kafka and DB.) How do you compute global rank across shards?
+**Trap:** Hash-sharding players across nodes, which breaks global rank and top-N because ordering is no longer in one structure.
 
-**Mid-level**:
-- How do you handle tie-breaking when two players have the same score?
-- How do you design multiple concurrent leaderboards (global, seasonal, weekly, regional)?
-- How does the Redis sorted set scale to 10M players? What's the memory footprint?
+## 7. Takeaways & Connections
 
-**Senior**:
-- At 1,000 score updates/sec, how do you ensure write durability while keeping update latency < 5ms?
-- How would you design a leaderboard for 1 billion players? Does Redis still work?
-- How would you implement a "relative leaderboard" that shows only friends of the current user (not global)?
-- Design the score update pipeline that handles out-of-order events (a match result arriving late).
+- A sorted set gives O(log N) update, rank and range in one in-memory structure; SQL cannot match it for live rank.
+- Fold tiebreaks into the score; let key expiry handle window resets.
+- Cache the shared top-100 for a second; serve per-user rank and nearby live.
+- Redis is the live ranking store; PostgreSQL via Kafka is durable history for replay.
 
----
-
-## Related
-
-**Concepts used in this design**
-
-- [Redis Internals](../../04-advanced-topics/03-internals/04-redis-internals.md)
-- [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md)
-- [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md)
-- [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md)
-
-**Practice next**
-
-- [Real-Time Gaming Leaderboard](../03-hard/realtime-gaming-leaderboard.md)
-- [Autocomplete](../01-easy/autocomplete.md)
-
-The real-time gaming variant adds hot-shard and tie-break handling.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [Redis internals](../../04-advanced-topics/03-internals/04-redis-internals.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Consistent hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Real-time gaming leaderboard (hard)](../03-hard/realtime-gaming-leaderboard.md), [Autocomplete](autocomplete.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Jenkins"
+subtopic: "Notes"
+status: unread
+---
 # Jenkins — Deep Theory Notes
 
 ```

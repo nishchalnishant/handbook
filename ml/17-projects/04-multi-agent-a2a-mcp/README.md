@@ -123,21 +123,21 @@ graph TD
     subgraph "Research Agent  (port 8001)"
         RA[Research Agent] --- RC[MCP Client]
     end
-    RC -- stdio/MCP --> NS[(notes-server)]
+    RC -- stdio/MCP --> NS["(notes-server)"]
 
     RA -- "A2A: POST /tasks (findings)" --> AA
 
     subgraph "Analysis Agent  (port 8002)"
         AA[Analysis Agent] --- AC[MCP Client]
     end
-    AC -- stdio/MCP --> SS[(stats-server)]
+    AC -- stdio/MCP --> SS["(stats-server)"]
 
     AA -- "A2A: POST /tasks (findings + analysis)" --> RPA
 
     subgraph "Report Agent  (port 8003)"
         RPA[Report Agent] --- RPC[MCP Client]
     end
-    RPC -- stdio/MCP --> FS[(filesystem-server)]
+    RPC -- stdio/MCP --> FS["(filesystem-server)"]
     RPC -- stdio/MCP --> NS
 ```
 
@@ -216,5 +216,5 @@ The final report lands at `output/quarterly_report.md`.
 
 ## Where to Next
 
-- [05-llms/applications/01-agentic-workflows.md](../../11-llm-applications/01-agentic-workflows.md) for the broader theory of agentic systems, tool use, and orchestration patterns this project is a hands-on instance of.
-- [12-projects/09-mcp-agent-system/](../../11-llm-applications/12-mcp.md) for a variant that explores additional MCP patterns (HITL approval servers, remote SSE servers, MCP Resources) without a true A2A layer — useful for seeing more MCP surface area once this project's A2A/MCP split is clear.
+- [05-llms/applications/01-agentic-workflows.md](../../11-llm-applications/README.md) for the broader theory of agentic systems, tool use, and orchestration patterns this project is a hands-on instance of.
+- [12-projects/09-mcp-agent-system/](../../11-llm-applications/README.md) for a variant that explores additional MCP patterns (HITL approval servers, remote SSE servers, MCP Resources) without a true A2A layer — useful for seeing more MCP surface area once this project's A2A/MCP split is clear.

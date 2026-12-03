@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Docker"
+subtopic: "Interview"
+status: unread
+---
 # Docker — Interview Prep
 
 ---
@@ -317,6 +323,8 @@ This guide distills the core technical requirements and high-stakes scenario dri
 
 ### 🏗️ Core Architecture & Fundamentals
 
+Docker's design is built around a client-server model, namespaces, and layered filesystems. These questions cover the internals interviewers probe at senior level.
+
 ### 1. Explain the Docker Client-Server Architecture
 Docker uses a **client-server architecture**.
 - **Docker Client:** The CLI tool where you run commands. It translates commands into REST API calls.
@@ -336,6 +344,8 @@ Docker uses a **client-server architecture**.
 ***
 
 ### 🛠️ Practical Operations & Lifecycle
+
+These questions cover day-to-day Docker operations, image management, volume handling, and production lifecycle workflows.
 
 ### 3. Explain the Container Lifecycle
 1. **Create:** Container is created but not started.
@@ -357,6 +367,8 @@ docker exec -it <container_id> bash
 
 ### 🚀 Advanced Scenarios & Troubleshooting
 
+These senior-level questions probe your ability to debug production incidents, resolve networking issues, and diagnose performance problems.
+
 ### 5. Will you lose data when a container exits?
 **No.** Data written to the container's writable layer persists until the container is *deleted* (`docker rm`). However, for production persistence, **Volumes** or **Bind Mounts** are mandatory to decoupled data from the container lifecycle.
 
@@ -374,6 +386,8 @@ Docker achieves isolation using **Linux Namespaces**:
 ***
 
 ### 📦 Docker Compose & Orchestration
+
+These questions cover multi-container orchestration with Docker Compose and the transition to Kubernetes.
 
 ### 7. What is Docker Compose?
 A tool for defining and running multi-container Docker applications using a `YAML` file. It allows you to manage the entire stack (web, db, cache) with a single command: `docker-compose up`.

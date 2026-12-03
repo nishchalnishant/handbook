@@ -1,3 +1,10 @@
+---
+module: "System Design / Interview Templates"
+topic: "Cheat Sheets"
+tags: ["system-design", "07-interview-templates"]
+status: "unread"
+---
+
 # Cheat Sheets
 
 Decision aids for the forks that come up in every interview. Skim before a loop, not during prep.

@@ -1,3 +1,13 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Design Patterns"
+subtopic: "Structural"
+tags: ["06-lld", "system-design", "design-patterns"]
+status: "unread"
+---
+
+# Flyweight Pattern
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,14 +22,6 @@
 >
 > **Key takeaway:** Only use Flyweight when you have a memory problem caused by a massive number of similar objects. It is the textbook solution for "design a text editor" (characters) or "design a game environment" (trees/particles).
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Structural
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
-# Flyweight Pattern
 
 > 🔵 **Java idiom:** Split intrinsic (shared, immutable) from extrinsic (context-supplied) state and pool the intrinsic objects, usually behind a factory with a `Map` cache. **JDK equivalent:** `Integer.valueOf()` caches −128..127 (why `Integer.valueOf(100) == Integer.valueOf(100)` but `valueOf(200) != valueOf(200)`); `String` interning in the string pool; `Boolean.valueOf()`. **Interview gotcha:** flyweights must be **immutable** (they're shared across contexts — a mutation leaks everywhere), and this is the classic reason `==` vs `.equals()` bites people on boxed `Integer`. Quantify the win: N glyphs/particles/tiles collapse to K distinct shared instances.
 

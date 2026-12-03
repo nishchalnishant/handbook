@@ -4,12 +4,18 @@ topic: Supervised Learning
 subtopic: ""
 status: unread
 tags: [classicalml, ml, supervised-learning]
+difficulty: "intermediate"
 ---
+
 # Supervised Learning
 
+## 1. The Problem & Intuition
+The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
+
 ---
 
-## Executive Summary & Cheatsheet
+## 2. First-Principles Mechanics
+
 
 ### Algorithm Table
 
@@ -47,9 +53,7 @@ tags: [classicalml, ml, supervised-learning]
 
 ---
 
-## Deep Dive
-
-## Linear Regression
+### Linear Regression
 
 **The problem**: find the simplest model that explains a continuous target from inputs, without memorizing the training data.
 
@@ -69,7 +73,7 @@ Use gradient descent when $n$ (features) is large — matrix inversion is $O(n^3
 
 ---
 
-## Logistic Regression
+### Logistic Regression
 
 **The problem**: linear regression outputs any real number, but probabilities must lie in $[0, 1]$. Using MSE for classification also gives a non-convex loss surface.
 
@@ -85,18 +89,15 @@ $$J(w) = -\frac{1}{m} \sum_{i=1}^{m} \left[ y^{(i)} \ln(\hat{y}^{(i)}) + (1 - y^
 
 **Key hyperparameters**: regularization strength `C` (inverse of λ), solver (`lbfgs` for small data, `saga` for large/sparse).
 
-```python
-from sklearn.linear_model import LogisticRegression
-model = LogisticRegression(C=1.0, max_iter=1000, solver='lbfgs')
-model.fit(X_train, y_train)
-probs = model.predict_proba(X_test)[:, 1]
-```
+
+The runnable pattern is in section 4.
+
 
 **What breaks**: non-linear decision boundaries (need polynomial features or a different model), severe class imbalance (use class weights or PR-AUC), unscaled features.
 
 ---
 
-## Support Vector Machines (SVM)
+### Support Vector Machines (SVM)
 
 **The problem**: many boundaries can separate two classes. Which generalizes best? A boundary that barely clears training points is fragile.
 
@@ -133,7 +134,7 @@ grid.fit(X_train, y_train)
 
 ---
 
-## Decision Trees
+### Decision Trees
 
 **The problem**: linear models can't capture thresholds — e.g., a value that's dangerous only above a cutoff. You need a model that partitions the input space into regions.
 
@@ -153,7 +154,6 @@ The split that maximizes information gain (equivalently minimizes weighted child
 
 ---
 
-## Tree-Based Ensembles
 
 ### Random Forest vs Gradient Boosting
 
@@ -195,7 +195,7 @@ shap.summary_plot(shap_values, X_test)
 
 ---
 
-## K-Nearest Neighbors (KNN)
+### K-Nearest Neighbors (KNN)
 
 **The problem**: you want a classifier (or regressor) that makes no assumptions about the shape of the decision boundary, requires no training phase, and naturally handles multi-class problems. But you need it to work well in practice — not just in theory.
 
@@ -262,7 +262,7 @@ for k in [3, 5, 7, 11, 15]:
 
 ---
 
-## Naive Bayes
+### Naive Bayes
 
 **The problem**: to classify a document, you want to ask "what class is most probable given these words?" But jointly modeling all possible word combinations is intractable — the number of combinations explodes exponentially with vocabulary size.
 
@@ -282,7 +282,7 @@ $$P(y | x_1, \ldots, x_n) \propto P(y) \prod_{i=1}^{n} P(x_i | y)$$
 
 ---
 
-## Regularization
+### Regularization
 
 **The problem**: a model with enough parameters can memorize the training set perfectly, achieving zero training loss. This memorization is useless for generalization — the model has learned the noise in the training data, not the signal.
 
@@ -318,7 +318,7 @@ enet  = ElasticNet(alpha=0.01, l1_ratio=0.5)      # l1_ratio: fraction of L1
 
 ---
 
-## XGBoost, LightGBM, and CatBoost — Deep Comparison
+### XGBoost, LightGBM, and CatBoost — Deep Comparison
 
 All three are gradient-boosted tree libraries. Each differs in how trees are grown, how they handle categorical features, and their computational tradeoffs.
 
@@ -419,7 +419,7 @@ where $T$ = number of leaves, $w_j$ = leaf scores. This penalizes tree complexit
 
 ---
 
-## Evaluation Metrics
+### Evaluation Metrics
 
 > This section covers the core metrics used daily. For comprehensive coverage — MCC, Brier score, ECE, NDCG, MAP, MRR, calibration curves, and statistical significance testing — see **[ml-evaluation-metrics.md](../04-evaluation/01-ml-evaluation-metrics.md)**.
 
@@ -457,7 +457,22 @@ print("ROC-AUC:", roc_auc_score(y_test, y_prob))
 
 ---
 
-## Common Failure Modes
+## 3. Worked Numerical / Trace Example
+
+Two classifiers with uncorrelated errors of $0.1$ each, combined by majority vote of three independent copies, err only when at least two are wrong: $3(0.1)^2(0.9) + (0.1)^3 = 0.028$. The ensemble error is under a third of the single-model error. Correlation between the copies eats that gain.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+from sklearn.linear_model import LogisticRegression
+model = LogisticRegression(C=1.0, max_iter=1000, solver='lbfgs')
+model.fit(X_train, y_train)
+probs = model.predict_proba(X_test)[:, 1]
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+### Common Failure Modes
 
 | Problem | Symptom | Fix |
 | :--- | :--- | :--- |
@@ -475,7 +490,9 @@ print("ROC-AUC:", roc_auc_score(y_test, y_prob))
 
 ---
 
-## Interview Angles
+## 6. Interview Angles
+
+### Interview Angles
 
 **Q: Derive the logistic regression gradient update and explain the connection to cross-entropy loss.**  
 A: Logistic regression models p(y=1|x) = σ(wᵀx) = 1/(1 + e^{-wᵀx}). The negative log-likelihood (cross-entropy loss) for n samples is L(w) = -Σ[y_i·log(σ(wᵀx_i)) + (1-y_i)·log(1-σ(wᵀx_i))]. Taking the gradient: ∂L/∂w = Σ(σ(wᵀx_i) - y_i)·x_i. This has a beautiful form: the gradient is simply the sum of (prediction - label) weighted by the input features. The prediction error directly tells you how to update each weight. Connection to cross-entropy: the log-likelihood of a Bernoulli distribution is exactly cross-entropy. So logistic regression is MLE under a Bernoulli likelihood assumption. The sigmoid function arises naturally from assuming log-odds are linear: log(p/(1-p)) = wᵀx → p = σ(wᵀx). When output is multi-class, generalize to softmax + categorical cross-entropy — same structure, multinomial MLE.
@@ -494,3 +511,12 @@ A: Classic class imbalance trap. If 95% of examples are negative class, a model 
 - *You switch to F1 to "fix" the metric. Why might F1 also mislead the product team here?* -> F1 weights precision and recall equally, but the product almost never values them equally -- a fraud team may accept 10 false alarms to catch one real fraud, or the opposite for a user-facing block. F1's implicit 1:1 cost is just as arbitrary as accuracy's. The right object is the cost-weighted decision at the *operating threshold* the product actually uses, not any threshold-free or equal-weight summary.
 
 **Trap:** treating this as a metric-selection problem. The metric is a symptom; the real question is what decision the model drives and what each error costs. "Useless" is a statement about the deployed decision, and no offline metric substitutes for eliciting the cost structure and evaluating at the threshold the product runs.
+
+## 7. Takeaways & Connections
+
+- Supervised Learning is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `03-classical-ml/01-supervised-learning.md`.

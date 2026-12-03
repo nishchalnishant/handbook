@@ -1,207 +1,207 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** How Apache Kafka achieves 10M+ messages/sec throughput and the production-grade reliability guarantees that separate it from a simple queue.
->
-> **Key topics:**
-> - **Append-only log + sequential I/O** — why Kafka is fast
-> - **Partitions, offsets, consumer groups** — how it scales
-> - **Replication (ISR), acks, min.insync.replicas** — how it stays durable under failure
-> - **Leader election** — how it recovers automatically
-> - **Log compaction** — how Kafka acts as a state store
-> - **Exactly-once semantics** — idempotent producers + transactional API
-> - **Zero-copy + page-cache batching** — why commodity hardware is enough
->
-> **Key takeaway:** Kafka is fast because it exploits sequential disk I/O and an append-only log. It is reliable because ISR + acks + min.insync.replicas give you tunable durability. Understanding the full acks/ISR model is the most-tested senior follow-up in any Kafka interview question.
+---
+module: "System Design / Advanced Topics"
+topic: "Apache Kafka Internals"
+subtopic: "Append-only log, partitions, ISR replication, acks, leader election, compaction, exactly-once"
+prerequisites: ["../../02-building-blocks/04-coordination/01-message-brokers.md", "../../02-building-blocks/03-data-partitioning/02-replication.md"]
+difficulty: "advanced"
+tags: ["kafka", "message-broker", "replication", "isr", "exactly-once", "internals"]
+status: "unread"
+---
 
----
-module: 04-advanced-topics
-status: unread
-tags: [04-advanced-topics, system-design, internals, message-brokers]
----
 # Apache Kafka Internals
 
----
-
-## Why Kafka is Fast: Sequential I/O
-
-Random disk writes (what an RDBMS does when updating an index) cap out at ~150 writes/sec on spinning disk. Sequential writes (appending to the end of a file) hit 100–150 MB/sec on the same hardware.
-
-Kafka exploits this by treating each partition as an **append-only log**: new messages are always written at the end, old messages are never modified. The OS page cache absorbs bursts, and the broker flushes to disk in large sequential batches. Combined with **zero-copy** (`sendfile()` syscall), the broker can deliver messages to consumers directly from the page cache without copying data through user space — this alone doubles throughput.
-
----
-
-## Topics, Partitions, Offsets
-
-A **Topic** is a logical stream. It is divided into **Partitions** (immutable, ordered logs stored on individual brokers). Messages in a partition are assigned monotonically increasing **Offsets**.
-
-```
-Topic: payments
-  Partition 0 (Leader: Broker 1) →  [0] [1] [2] [3] ...
-  Partition 1 (Leader: Broker 2) →  [0] [1] [2] ...
-  Partition 2 (Leader: Broker 3) →  [0] [1] ...
+```mermaid
+sequenceDiagram
+    participant P as "Producer"
+    participant L as "Leader (Broker 1)"
+    participant F2 as "Follower (Broker 2)"
+    participant F3 as "Follower (Broker 3)"
+    P->>L: "produce(batch, acks=all)"
+    L->>L: "append to active segment (page cache)"
+    F2->>L: "fetch"
+    F3->>L: "fetch"
+    L-->>P: "ack once ISR size >= min.insync.replicas and high watermark advances"
 ```
 
-**Key routing rule:** If a producer sets a message key, Kafka routes `hash(key) % num_partitions`. All events for the same key land on the same partition → strict per-key ordering.
+## 1. The Problem & Intuition
 
-**Consumer Groups:** Kafka assigns each partition to exactly one consumer in a group. `N` partitions and `N` consumers → perfect parallelism. `N` consumers but only 1 partition → `N-1` sit idle. Consumers commit offsets back to Kafka; on restart they resume from the committed offset.
+A traditional database handles an update by finding the row and rewriting a page in place: random I/O that tops out at a few hundred operations per second on spinning disks. A broker that must absorb millions of events per second, keep them for days, and let many independent consumers replay them cannot work that way. Kafka's answer is to give up random access entirely. Each partition is an **append-only log**: new messages go at the end, old messages are never modified, and consumers are just integer offsets into the log. Sequential appends reach 100 to 150 MB/s per spindle (far more on SSD), the OS page cache absorbs bursts and serves recent reads, and `sendfile()` zero-copy moves bytes from page cache to the socket without passing through user space.
 
----
+That design makes throughput cheap, but it moves the hard questions elsewhere: how is the log copied across brokers without losing acknowledged writes, who becomes leader when a broker dies, and how do retries avoid duplicates? Those are what interviews probe.
 
-## Replication: ISR + Acks + min.insync.replicas
+## 2. First-Principles Mechanics
 
-This is the section most candidates skip, and the section interviewers probe hardest.
+### Topics, partitions, segments, offsets
 
-### In-Sync Replicas (ISR)
+A **topic** is split into **partitions**, each an ordered, immutable log on one leader broker with replicas elsewhere. A partition is stored as **segment files** (`00000000000000000000.log` named by base offset) with sparse `.index` (offset to file position) and `.timeindex` files, so a seek is a binary search on the index followed by a short scan. Retention deletes whole segments, which is cheap. Ordering is guaranteed **only within a partition**.
 
-Each partition has one **leader** and zero or more **followers**. Followers continuously fetch from the leader. The **ISR** is the set of replicas that are caught up to the leader within `replica.lag.time.max.ms` (default: 10 seconds).
+With a message key the producer routes by `hash(key) % num_partitions`, so all events for one key share a partition and keep strict order. Changing the partition count later remaps keys, so size partitions up front.
 
-```
-Partition 0:
-  Leader  → Broker 1  (always in ISR)
-  Replica → Broker 2  (in ISR — lag < 10s)
-  Replica → Broker 3  (lagging — removed from ISR)
-```
+### Consumer groups
 
-A follower is kicked out of ISR if it falls behind. It is re-added once it catches up. The ISR set is stored in ZooKeeper (or KRaft in newer versions).
+Each partition is assigned to exactly one consumer in a group. With `N` partitions, up to `N` consumers work in parallel; extra consumers sit idle. Consumers commit offsets (to the internal `__consumer_offsets` topic) and resume from the committed offset after a restart. Different groups read the same log independently, which is what makes Kafka a replayable log rather than a queue.
 
-### Producer acks
+### Replication, ISR and the high watermark
 
-| `acks` value | Meaning | Durability | Throughput |
+Each partition has one leader and followers that **fetch** from it like consumers. The **ISR** (in-sync replica set) contains replicas caught up within `replica.lag.time.max.ms` (default 30 s in recent versions; older docs say 10 s). Lagging followers leave the ISR and rejoin after catching up. The **high watermark** is the highest offset replicated to all ISR members; consumers only see messages up to it, so a leader crash never exposes data that a new leader lacks.
+
+### acks and min.insync.replicas
+
+| `acks` | Meaning | Durability | Latency |
 |---|---|---|---|
-| `0` | Fire-and-forget — no acknowledgement | Lowest | Highest |
-| `1` | Leader writes to its local log and acks | Medium | Medium |
-| `all` (or `-1`) | Leader waits for all **ISR** replicas to confirm | Highest | Lowest |
+| `0` | Fire and forget | Lowest | Lowest |
+| `1` | Leader wrote to its local log | Medium (lost if leader dies before followers fetch) | Medium |
+| `all` / `-1` | All current ISR members have the message | Highest | Highest |
 
-`acks=all` alone is not enough. If the ISR has shrunk to 1 (the leader itself), `acks=all` gives no more durability than `acks=1`.
+`acks=all` alone is not enough: if the ISR has shrunk to just the leader, it is equivalent to `acks=1`. `min.insync.replicas` sets the floor; if the ISR is smaller, an `acks=all` produce fails with `NotEnoughReplicasException`, which is deliberate: fail loudly instead of pretending to be durable. Production pattern: `replication.factor=3`, `min.insync.replicas=2`, `acks=all`. One broker can die and writes continue; two dying makes writes fail rather than lose data.
 
-### min.insync.replicas
+### Leader election and KRaft
 
-This broker/topic config sets the minimum number of replicas that must acknowledge a write before the leader considers it committed. If the ISR size falls below this threshold and `acks=all`, the producer receives a `NotEnoughReplicasException` — this is intentional. It forces the producer to retry or fail fast rather than silently producing into a cluster that can't guarantee durability.
+Previously a ZooKeeper-elected **controller** picked a new leader from the ISR on broker failure and wrote it to ZooKeeper. In **KRaft** mode a Raft quorum of controller nodes stores cluster metadata (topics, partitions, ISR state) in an internal log, removing ZooKeeper and cutting failover from tens of seconds to a few. The Raft mechanics are covered in [Consensus algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md). With `unclean.leader.election.enable=false` (default) only ISR members can lead; setting it to `true` lets a lagging replica win, restoring availability but silently losing the messages it never fetched. Reserve it for metrics-style pipelines.
 
-**Production default pattern:**
-```
-replication.factor      = 3
-min.insync.replicas     = 2
-acks                    = all
-```
+### Log compaction and tiered storage
 
-This means: even if one broker dies, writes still succeed (ISR = 2, meets minimum). If two brokers die, writes fail loudly — better to surface the outage than lose data.
+Retention is either time/size based (delete old segments) or **compacted**: the cleaner keeps only the latest record per key, and a null value (**tombstone**) deletes the key. Reading a compacted topic from offset 0 rebuilds current state, which is how changelog and CDC topics work ([Change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md)). **Tiered storage** (Kafka 3.6+) offloads older segments to S3/GCS, decoupling retention from broker disk.
 
----
+### Delivery guarantees and exactly-once
 
-## Leader Election
+By default delivery is at-least-once: a producer retry after a timeout may write twice. The **idempotent producer** (`enable.idempotence=true`) attaches a producer ID and a per-partition sequence number; the broker drops duplicates of `(PID, partition, sequence)`. This is exactly-once per partition per producer session. The **transactional API** (stable `transactional.id`) makes a write to several partitions plus an offset commit atomic; consumers set `isolation.level=read_committed` to hide aborted or in-flight data.
 
-When a partition leader dies, Kafka must elect a new leader from the ISR.
+| Guarantee | Configuration |
+|---|---|
+| At-most-once | `acks=0`, no retries, or commit offset before processing |
+| At-least-once | `acks=all`, retries, commit offset after processing |
+| Exactly-once | idempotence + transactions + `read_committed` |
 
-**Pre-KRaft (ZooKeeper mode):**
-1. Broker detects leader is gone (missed heartbeat to ZK).
-2. ZooKeeper triggers a controller election among brokers.
-3. The elected controller picks the first ISR member as the new leader and writes it to ZK.
-4. All producers and consumers fetch updated metadata and reconnect.
+## 3. Worked Numerical / Trace Example
 
-**KRaft mode (Kafka 3.x+, ZK eliminated):**
-- A Raft quorum of controllers manages metadata (topic/partition/ISR state).
-- Removes ZooKeeper as a dependency, halves failure recovery time (~20s → <5s).
+### Partition sizing and storage
 
-**Unclean leader election (`unclean.leader.election.enable`):**
-- Default: `false`. Only ISR members can become leader.
-- If `true`: any replica (even lagging ones) can become leader. Risk: messages written since the replica fell behind are lost. Use only when availability is more important than data integrity (e.g., metrics pipelines).
+Requirement: 100,000 messages/s at 1 KB each, 7-day retention, replication factor 3.
 
----
+```text
+Ingest rate           : 100,000 x 1 KB                = 100 MB/s
+Per-partition budget  : ~10 MB/s producer (rule of thumb, measure your own)
+Partitions (produce)  : 100 / 10                      = 10
+Consumer side         : if one consumer handles 5 MB/s -> 100 / 5 = 20 partitions
+Choose                : max(10, 20) = 20, which also leaves 2x headroom on produce
 
-## Log Compaction
-
-Retention in Kafka has two modes:
-
-| Mode | Behavior | Use case |
-|---|---|---|
-| **Time/size-based** (default) | Messages older than `retention.ms` are deleted | Event streams (click events, logs) |
-| **Log compaction** | For each key, only the latest message value is retained | State stores, change data capture (CDC) |
-
-Log compaction makes Kafka behave like a key-value changelog. A consumer that reads the compacted topic from offset 0 gets the latest state of every key — useful for rebuilding caches or materializing views after a restart. Tombstones (value = null) signal key deletion.
-
-```
-Before compaction:
-  [k=user1, v=signup], [k=user2, v=signup], [k=user1, v=updated_email]
-
-After compaction:
-  [k=user2, v=signup], [k=user1, v=updated_email]
+Replication traffic   : leader receives 100 MB/s; 2 followers fetch -> 200 MB/s extra egress
+Cluster disk writes   : 100 x 3                       = 300 MB/s
+Storage for 7 days    : 100 MB/s x 86,400 x 7         = 60,480,000 MB = 60.48 TB
+With RF=3             : 60.48 x 3                     = 181.4 TB
+On 6 brokers          : 181.4 / 6                     = 30.2 TB each (plan for 70% fill -> ~43 TB disks)
 ```
 
----
+Partitions: 20 partitions x RF 3 = 60 replicas, 10 per broker on 6 brokers.
 
-## Exactly-Once Semantics
+### Acknowledgement trace with `acks=all`, `min.insync.replicas=2`
 
-By default, Kafka gives **at-least-once** delivery: if a producer retries after a network timeout, the message may be written twice.
+```text
+t0  ISR = {B1(leader), B2, B3}. Producer sends batch -> B1 appends at offsets 100-109.
+t1  B2 fetches, now has up to 109. B3 is slow.
+t2  High watermark = min(LEO of ISR) = 99 until B3 catches up.
+t3  B3 exceeds replica.lag.time.max.ms -> ISR = {B1, B2}. HW advances to 109. Producer acked.
+t4  B2 dies. ISR = {B1}, size 1 < min.insync.replicas 2 -> new produce fails with
+    NotEnoughReplicasException. No silent loss; consumers still read up to HW 109.
+t5  B1 dies (ISR was {B1}). With unclean election off, partition is OFFLINE until B1 returns.
+    With unclean on, B3 (missing 100-109) becomes leader and those 10 messages are lost.
+```
 
-### Idempotent Producer (`enable.idempotence=true`)
+## 4. Minimal Code / Config / Execution Pattern
 
-Each producer is assigned a **PID** (Producer ID) and a per-partition **sequence number**. The broker deduplicates retries: if the same (PID, partition, sequence) arrives twice, it is written once.
+```bash
+# Durable topic: 20 partitions, RF 3, no unclean election, 7-day retention
+kafka-topics.sh --bootstrap-server broker1:9092 --create --topic payments \
+  --partitions 20 --replication-factor 3 \
+  --config min.insync.replicas=2 \
+  --config unclean.leader.election.enable=false \
+  --config retention.ms=604800000
 
-This gives **exactly-once within a single partition session** (not across restarts without a stable `transactional.id`).
+# Compacted changelog topic
+kafka-topics.sh --bootstrap-server broker1:9092 --create --topic user-state \
+  --partitions 6 --replication-factor 3 --config cleanup.policy=compact
+```
 
-### Transactional API
-
-For **exactly-once across multiple partitions** (e.g., read from partition A, transform, write to partition B and commit offset atomically):
+Transactional consume-transform-produce loop with `confluent_kafka`:
 
 ```python
-producer = KafkaProducer(
-    bootstrap_servers="...",
-    transactional_id="my-unique-id"   # stable ID = survives restarts
-)
+from confluent_kafka import Consumer, Producer, TopicPartition
+
+consumer = Consumer({
+    "bootstrap.servers": "broker1:9092",
+    "group.id": "enricher",
+    "enable.auto.commit": False,
+    "isolation.level": "read_committed",
+})
+consumer.subscribe(["input"])
+
+producer = Producer({
+    "bootstrap.servers": "broker1:9092",
+    "transactional.id": "enricher-1",   # stable across restarts
+    "enable.idempotence": True,
+    "acks": "all",
+})
 producer.init_transactions()
 
-producer.begin_transaction()
-try:
-    producer.send("output-topic", key=b"k", value=b"v")
-    producer.send_offsets_to_transaction(offsets, consumer_group_id)
-    producer.commit_transaction()
-except Exception:
-    producer.abort_transaction()
+while True:
+    msg = consumer.poll(1.0)
+    if msg is None or msg.error():
+        continue
+    producer.begin_transaction()
+    try:
+        producer.produce("output", key=msg.key(), value=msg.value())
+        offsets = [TopicPartition(msg.topic(), msg.partition(), msg.offset() + 1)]
+        producer.send_offsets_to_transaction(offsets, consumer.consumer_group_metadata())
+        producer.commit_transaction()
+    except Exception:
+        producer.abort_transaction()
 ```
 
-The consumer must set `isolation.level=read_committed` to only read messages from committed transactions. Uncommitted messages are buffered at the consumer until the transaction commits or aborts.
+## 5. Failure Modes, Tradeoffs & Reality
 
-| Delivery guarantee | Config |
-|---|---|
-| At-most-once | `acks=0`, no retries |
-| At-least-once | `acks=all`, retries > 0, no idempotence |
-| Exactly-once | `enable.idempotence=true` + transactional API + `read_committed` |
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Acked data lost | Messages missing after leader crash | `acks=1`, or `acks=all` with `min.insync.replicas=1`, or unclean election | `acks=all`, `min.insync.replicas=2`, unclean election off |
+| Producer errors during broker loss | `NotEnoughReplicasException` | ISR below `min.insync.replicas` | Intended: restore brokers; retry with backoff |
+| Idle consumers | Group throughput flat after scaling out | Consumers exceed partition count | Add partitions (plan key remapping) |
+| Hot partition | One consumer lags, others idle | Skewed key distribution | Salt or composite keys, better partitioner |
+| Rebalance storms | Pauses, duplicate processing | Slow `poll`, session timeouts | Cooperative rebalancing, tune `max.poll.interval.ms`, static membership |
+| Duplicates downstream | Same event processed twice | At-least-once retry or crash before offset commit | Idempotent producer, transactions, idempotent consumers |
+| Order broken | Events for one entity processed out of order | Multiple partitions, or retries with `max.in.flight` greater than 5 without idempotence | Key by entity, enable idempotence |
 
----
+What breaks first in practice is rarely the broker disk; it is consumer lag from skewed keys or slow processing, followed by rebalance storms, and, for durability, misconfigured `acks`/`min.insync.replicas`. Under-replicated partitions and ISR shrink/expand churn are the early-warning metrics.
 
-## Tiered Storage (Kafka 3.6+)
+## 6. Interview Angles
 
-Older log segments are offloaded to object storage (S3/GCS). Brokers serve recent data from local disk; historical data is fetched on demand from object storage. This decouples storage capacity from broker memory/disk, enabling infinite retention at low cost — useful for audit logs, replay-on-demand architectures.
+**[Easy] Why is Kafka fast?**
+Sequential appends to a partition log, page-cache buffering with batched flushes, zero-copy `sendfile()` to consumers, batching and compression on the producer, and partitioning for horizontal parallelism.
+**Cross-questions to expect:** Why does sequential I/O matter on SSD? What is the page cache's role in durability?
+**Trap:** Saying Kafka fsyncs every message; it relies on replication for durability, not per-message fsync.
 
----
+**[Medium] A producer uses `acks=all`. Is data guaranteed not to be lost?**
+No. `acks=all` waits for the current ISR; if `min.insync.replicas` is 1 and the ISR shrank to just the leader, it equals `acks=1`. You need `acks=all`, `min.insync.replicas>=2`, replication factor 3, and unclean election disabled.
+**Cross-questions to expect:** What happens when ISR < min.insync.replicas? What is the high watermark?
+**Trap:** Believing `acks=all` means all replicas rather than all in-sync replicas.
 
-## Interview Questions to Practice
+**[Hard] Design 1M events/s where all events for a user are processed in order; how do you get exactly-once?**
+Partition by `user_id` so a user maps to one partition (order is per partition), size partitions from per-partition throughput (about 1 GB/s / 10 MB/s = 100, then headroom), one consumer per partition. For exactly-once in a consume-transform-produce pipeline use idempotent producers plus transactions that commit output and offsets atomically, with `read_committed` consumers. Side effects outside Kafka still need idempotent keys.
+**Cross-questions to expect:** What if one user is hot? What happens on a zombie producer (fencing via epoch on `transactional.id`)? What does adding partitions do to ordering?
+**Trap:** Claiming exactly-once extends to external databases without idempotency or an outbox ([Outbox pattern](../../09-patterns/README.md)).
 
-1. **"Kafka producer sets `acks=all`. Is data guaranteed not to be lost?"**
-   *No. `acks=all` waits for all in-sync replicas (ISR). If `min.insync.replicas=1` (or not set) and the ISR has shrunk to just the leader, it's functionally equivalent to `acks=1`. You need both `acks=all` AND `min.insync.replicas≥2` for meaningful durability.*
+**[Medium] How long does leader failover take, and what are the trade-offs?**
+With ZooKeeper, tens of seconds (controller election plus metadata propagation); with KRaft, a few seconds. Unclean election shortens unavailability at the cost of data loss; the default only elects ISR members.
+**Cross-questions to expect:** Where is ISR state stored? How does KRaft use Raft?
+**Trap:** Quoting failover times as constants; they depend on cluster size and timeouts.
 
-2. **"How does a Kafka consumer ensure it doesn't miss or double-process messages?"**
-   *It commits offsets after successful processing (at-least-once) or uses the transactional API to atomically commit the offset and the output write in one transaction (exactly-once). For at-most-once: commit before processing — if it crashes, the message is skipped.*
+## 7. Takeaways & Connections
 
-3. **"A partition leader crashes. How long does it take Kafka to recover, and what are the trade-offs?"**
-   *In ZK mode: ~20–30s to elect a new controller and propagate new leader metadata. In KRaft mode: ~5s. Trade-off: if `unclean.leader.election.enable=true`, recovery is faster but you may elect a lagging replica and lose messages. Default is false — only ISR members can lead.*
+- The log is the abstraction: append-only partitions, offsets as consumer state, retention by segment deletion.
+- Durability is a triple: `acks=all` + `min.insync.replicas=2` + RF 3 (plus unclean election off).
+- Ordering is per partition; partition count is a throughput and parallelism ceiling.
+- Exactly-once = idempotent producer + transactions + `read_committed`; it stops at Kafka's boundary.
+- Sizing: ingest rate / per-partition budget for partitions; rate x retention x RF for disk.
 
-4. **"You need to process 1M events/sec and guarantee that all events for user X are processed in order. How do you design this in Kafka?"**
-   *Partition by user_id (`hash(user_id) % num_partitions`). All user X events land in one partition, so strict ordering is preserved. Scale by increasing partition count; each consumer in the group handles one partition. Ordering is only guaranteed within a partition, not across them.*
+Related: [Message brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [Replication](../../02-building-blocks/03-data-partitioning/02-replication.md), [Consensus algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md), [Change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md), [Stream vs batch](12-stream-vs-batch.md), [ZooKeeper internals](10-zookeeper-internals.md).
 
-5. **"What is log compaction and when would you use it instead of time-based retention?"**
-   *Log compaction retains only the latest value per key. Use it for CDC / changelog topics where consumers need to reconstruct current state (e.g., a table snapshot). Time-based retention is for ephemeral streams where historical state doesn't matter.*
-
----
-
-## Applied In
-
-This concept is used by **2 problems** in this repo:
-
-**High-Level Design**
-
-- [Design an Ad Click Aggregator](../../05-hld-problems/03-hard/ad-click-aggregator.md)
-- [Design a Distributed Message Queue (Kafka)](../../05-hld-problems/03-hard/distributed-message-queue.md)
-
+Applied in: [Ad click aggregator](../../05-hld-problems/03-hard/ad-click-aggregator.md), [Distributed message queue](../../05-hld-problems/03-hard/distributed-message-queue.md).

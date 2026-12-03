@@ -1,3 +1,10 @@
+---
+module: "System Design / Reference"
+topic: "Reference"
+tags: ["system-design", "08-reference"]
+status: "unread"
+---
+
 # Reference
 
 > [!NOTE]
@@ -24,6 +31,6 @@ Quick reference material for system design and interviews.
 | **Cloud Services Cheat Sheet** | [cloud-services-cheat-sheet.md](cloud-services-cheat-sheet.md) | AWS / GCP / Azure service mappings to generic architectural components |
 | **ML System Design** | [ml-system-design.md](ml-system-design.md) | Core concepts for machine-learning system-design questions |
 | **Glossary** | [system-design-glossary.md](system-design-glossary.md) | Definitions of common system-design terms |
-| **Book Summaries** | [book-summaries/](book-summaries/) | Notes from DDIA, Head First Java, Head First OOA&D |
+| **Book Summaries** | [book-notes/](book-notes/) | Notes from DDIA, Head First Java, Head First OOA&D |
 
 The main [SUMMARY](../SUMMARY.md) lists these under **6. Reference** (via the 6.-reference folder).

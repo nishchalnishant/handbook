@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Progress"
+subtopic: "notes"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Progress
 
 Mark a drill done only when it compiles and every check prints PASS,

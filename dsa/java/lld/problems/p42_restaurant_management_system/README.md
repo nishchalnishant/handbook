@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design a Restaurant Management System"
+subtopic: "lld/problems/p42_restaurant_management_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design a Restaurant Management System
 
 > **Difficulty**: Medium  |  **Asked at**: OpenTable, Toast, Swiggy, DoorDash
@@ -22,7 +31,7 @@ Design a restaurant management system that handles dine-in table assignment/rese
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/06-additional-problems/42-design-restaurant-management.md`
+   `../../../../system-design/06-lld/06-problems/05-additional-problems/42-design-restaurant-management.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Why Java Feels Impossible When Python Doesn't"
+subtopic: "reference"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Why Java Feels Impossible When Python Doesn't
 
 You are not bad at Java. You are missing exactly four mental models that

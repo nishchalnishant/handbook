@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Ingress And Gateway Api"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 17 — Ingress and Gateway API
 
 ## 1. Learning Objectives

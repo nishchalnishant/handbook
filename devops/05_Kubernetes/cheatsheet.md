@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Kubernetes"
+subtopic: "Cheatsheet"
+status: unread
+---
 # Kubernetes — Cheatsheet
 
 ```
@@ -572,8 +578,6 @@ kubectl get pvc -A | grep -v Bound
 ```
 # Content from k8_interview_cheat_sheet.pdf
 
-## Page 1
-
 K8s Interview Questions and Answers 
  
 1. Can you please explain the architecture of Kubernetes. 
@@ -608,10 +612,7 @@ and it selects nodes for them to run.
  
  
 
-
 ***
-
-## Page 2
 
 ON Worker Node 
 1. Kubelet – It is like an agent that runs on each node in the cluster. It makes sure 
@@ -638,12 +639,8 @@ virtual hosting,
 1. Name based virtual hosting – it is used to access multiple services or websites 
 at the same IP Address. 
 
-
 ***
 
-## Page 3
-
- 
 You must have an ingress controller to satisfy an Ingress. Only creating an Ingress 
 resource has no effect. 
  
@@ -668,10 +665,7 @@ resource has no effect.
  
  
 
-
 ***
-
-## Page 4
 
 The following Ingress tells the backing load balancer to route requests based on the 
 Host header. 
@@ -688,13 +682,8 @@ hosts, host header name for example : https://website01.example.com
 And secret name that you have created using TLS certificate.     
  
 
-
 ***
 
-## Page 5
-
- 
- 
 3. Explain kubeconfig file of Kubernetes? 
 Ans: In the kubeconfig file there are three primary fields. 
 1. Cluster field – In the Cluster Field has details related to the URL of your 
@@ -714,10 +703,7 @@ information related to the authentication. And then authenticates with one of th
 cluster. 
  
 
-
 ***
-
-## Page 6
 
 What is the difference between Readyness probe and Liveness probe. 
 Readyness Probe – is used to determine whether pod is ready to accept the traffic or 
@@ -728,13 +714,8 @@ liveness probe fails, then automatically container move on with its restart poli
  
  
 
-
 ***
 
-## Page 7
-
- 
- 
 What is the difference between Deployments and StatefulSets. 
 Statefulsets is used for Stateful applications such as databases MongoDB, MySQL, each 
 replica of the pod will be using its own Volume, If you are deleting the statefulsets it will 
@@ -749,22 +730,15 @@ DaemonSet is a controller similar to ReplicaSet that ensures that the pod runs o
 nodes of the cluster. If a node is added/removed from a cluster, DaemonSet 
 automatically adds/deletes the pod. 
 
-
 ***
-
-## Page 8
 
 What is Autoscaling? 
 The Horizontal Pod Autoscaler automatically scales the number of Pods in replica set or 
 based on observed CPU utilization. 
  
 
-
 ***
 
-## Page 9
-
- 
 Explain EndPoints? 
 Endpoint tracks the IP Address of the pod, so that service can send traffic to the pod. 
 When we create the service the endpoints will also be created automatically. When a 
@@ -777,10 +751,7 @@ configuration files. We can mount configmaps as volume.
  
  
 
-
 ***
-
-## Page 10
 
 Below is the command to create configmap from literal. 
  
@@ -793,13 +764,8 @@ app.properties=dev.env.url
 How to mount configmaps as volume. 
  
 
-
 ***
 
-## Page 11
-
- 
- 
 What is Secrets? 
 Secret is used to store sensitive information in an encrypted format. like password, 
 token, keys. 
@@ -813,14 +779,8 @@ What are the types of secrets we can create?
 Create generic secrets. 
  
 
-
 ***
 
-## Page 12
-
- 
- 
- 
 Create secrets from file. 
 Create a file credentials.txt and write the db password into this file. 
 # echo “dbpassword” > credentials.txt 
@@ -830,10 +790,7 @@ Now create secrets from this file.
  
  
 
-
 ***
-
-## Page 13
 
 Create a secret using yaml file. 
  
@@ -842,15 +799,8 @@ Create secrets using string data, if you create secrets using stringdata the val
 username and password will be encoded automatically you don’t need to encode it and 
 put in yaml. 
 
-
 ***
 
-## Page 14
-
- 
- 
- 
- 
 What is Taint and Tolerations? 
 Taints are used to repel the pods from a specific node. If you applied taints on a node 
 you cannot schedule pods on that node unless it has a matching toleration. 
@@ -858,13 +808,8 @@ kubectl taint nodes node1 mysize=large:NoSchedule      to apply the taints.
 kubectl taint nodes node1 mysize=large:NoSchedule-     to remove the taints. 
  
 
-
 ***
 
-## Page 15
-
- 
- 
 You can see here pod5 has been deployed on worker01, because it has matching 
 tolerations. 
 What is NoExecute in Taint and Tolerations? 
@@ -877,13 +822,8 @@ kubectl taint nodes worker02 mysize=small:NoExecute      to apply the taints.
 When you apply the below configurations, pod will tolerate the node till 60 seconds 
 only, after 60 seconds it will be in terminated. 
 
-
 ***
 
-## Page 16
-
- 
- 
 Which are the deployment strategies available in Kubernetes? 
 1) Recreate  
 2) Rolling Update 
@@ -901,10 +841,7 @@ deploying version2.
  
  
 
-
 ***
-
-## Page 17
 
 What is Role? 
 Role is used to grant access to resources within a single namespace.  
@@ -920,15 +857,8 @@ namespace.
  
  
 
-
 ***
 
-## Page 18
-
- 
- 
- 
- 
 Now try to access the pods using zeal user. 
  
  
@@ -937,10 +867,7 @@ Now try to access the pods using zeal user.
  
  
 
-
 ***
-
-## Page 19
 
 Cluster Role and Cluster Role Binding 
 What is Cluster Role? 
@@ -962,10 +889,7 @@ cluster.
  
  
 
-
 ***
-
-## Page 20
 
 # vim clusterrolebinding.yaml  
  
@@ -980,10 +904,7 @@ You can see above zeal user can access the pods in all the namespaces.
  
  
 
-
 ***
-
-## Page 21
 
 What is Resource Quota? 
 There are two types of Resource Quota. 
@@ -997,25 +918,11 @@ Object Count is used to set limit of objects to be deploy within a namespace.
 Practicle: 
  
 
+***
 
 ***
 
-## Page 22
-
- 
-
-
 ***
-
-## Page 23
-
- 
- 
-
-
-***
-
-## Page 24
 
 What is Resource Limit? 
 Resource Limit is used to set cpu and memory limit to pods. When we create a pod by 
@@ -1034,10 +941,7 @@ Practicle:
  
  
 
-
 ***
-
-## Page 25
 
 What is the difference between PV and PVC. 
 PersistentVolume (PV) is a piece of storage and it is also a cluster resource that has been 
@@ -1051,10 +955,7 @@ you can use whole PV )).
  
  
 
-
 ***
-
-## Page 26
 
 What are the different types of Volumes? 
 EBS 
@@ -1083,10 +984,7 @@ Local
  
  
 
-
 ***
-
-## Page 27
 
 What is Security Context? 
 When you run a container, it runs with the UID 0, means root user, In-case of container 
@@ -1096,10 +994,7 @@ use security context which allows us to run container as non-root user.
  
  
 
-
 ***
-
-## Page 28
 
 KUBERNETES TROUBLESHOOTING 
 1. OOMKilled 
@@ -1111,10 +1006,7 @@ setting. This can be done by running kubectl edit deployment myDeployment -n
 mynamespace and editing the memory limit. 
  
 
-
 ***
-
-## Page 29
 
 2. Sudden Jumps in Load / Scale 
 If the application traffic is suddenly increases. You can scale your replicas by executing a 
@@ -1130,12 +1022,8 @@ You can check the history of deployment by executing.
 kubectl rollout history deployment myDeployment 
  
 
-
 ***
 
-## Page 30
-
- 
 4. Logs 
 You can check the logs of pod. 
 CrashloopBackoff 
@@ -1144,10 +1032,7 @@ again, and then crashing again)
  
 There can be many reasons for this error. 
 
-
 ***
-
-## Page 31
 
 1. Your Dockerfile doesn’t have a Command (CMD), so your pod will 
 immediately exit after starting. 
@@ -1179,12 +1064,8 @@ below parameters in deployment file.
           fsGroup: 0 
  
 
-
 ***
 
-## Page 32
-
- 
 Worker Node Failure Reason. 
 OutOfDisk -> You can check the Disk size if it full please increase. 
 MemoryPressure -> You can check the memory if it is full. 
@@ -1196,7 +1077,6 @@ Also you can check the certitficates of worker node if it is expired by executin
 command. 
 Openssl x509 –in  /var/lib/kubelet/worker-1.crt  -text 
  
-
 
 ***
 

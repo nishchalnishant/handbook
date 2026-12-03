@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "OOPS — corrected"
+subtopic: "notes"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # OOPS — corrected
 
 Same structure as `validating .md` so you can diff them section by section.

@@ -1,106 +1,109 @@
-# Algorithms — Google L3 Cheat Sheet
+---
+module: "03 · Algorithms"
+topic: "Algorithms Index & Quick Pattern Triggers"
+subtopic: "Study Order, One-Line Pattern Recognition, and L3 Must-Solve Problem List"
+prerequisites: ["../01-foundations/01-how-to-think.md", "../02-data-structures/README.md"]
+difficulty: "beginner"
+tags: ["algorithms", "index", "pattern-triggers", "roadmap"]
+status: "unread"
+---
+# Algorithms — Study Guide & Pattern Index
 
-## What this covers
+```mermaid
+flowchart LR
+    A["Core Linear Scans (01-04: Sort, 2-Ptr, Window, Binary Search)"] --> B["Recursive Search (05-06: Recursion & Backtracking)"]
+    B --> C["Optimization & State (07-08: Memo, Tabulation, DP Patterns)"]
+    C --> D["Structures & Paradigms (09-11: Greedy, Union-Find, Graphs)"]
+    D --> E["Specialized Toolkit (12-15: Strings, Bits, Math, Range Queries)"]
+```
 
-> [!abstract] In this file
-> **Covers:** Study order for every algorithm file, quick pattern triggers, and the must-solve list.
-> **You'll be able to:** Know which file to open for any algorithm topic and which problems to solve first.
-> **Prereqs:** None · **Pair with:** [DS index](../02-data-structures/README.md) · [L3 roadmap](../00-start-here/01-roadmap.md) · **Time:** 10 min
-> **Tiers:** ⚡ T1 must master · 🎯 T2 build fluency · 💤 T3 skip at L3 ([details](../00-start-here/01-roadmap.md#tier-legend))
+Study the algorithms module in numbered order—each lesson builds directly on the invariants of the previous ones. Pair every conceptual lesson with its matching problem set in [`04-practice/`](../04-practice/README.md) and review the cross-topic map in [Pattern Recognition Master Sheet](../05-review/01-pattern-sheet.md).
 
-**Sections:** [Index](#index) · [⚡ Quick Pattern Triggers — Algorithms](#-quick-pattern-triggers--algorithms) · [L3 Must-Solve Problems (algorithms)](#l3-must-solve-problems-algorithms)
+**Tier legend:** `⚡ T1` must master cold · `🎯 T2` build fluency · `💤 T3` skip at L3 / promote for L4+ ([roadmap details](../00-start-here/01-roadmap.md#tier-legend)).
 
 ---
 
-## Index
-
-Study in this order — each file builds on the previous one.
+## 1. Module Index (Study Order)
 
 | # | Topic | File | Tier |
-| :-- | :---- | :--- | :--- |
-| 1 | Sorting, QuickSelect | [Sorting](01-sorting.md) | `🎯 T2` |
+| :-- | :--- | :--- | :--- |
+| 1 | Sorting & QuickSelect | [Sorting & QuickSelect](01-sorting.md) | `🎯 T2` |
 | 2 | Two Pointers | [Two Pointers](02-two-pointers.md) | `⚡ T1` |
 | 3 | Sliding Window | [Sliding Window](03-sliding-window.md) | `⚡ T1` |
-| 4 | Binary Search (incl. on answer) | [Binary Search](04-binary-search.md) | `⚡ T1` |
-| 5 | Recursion | [Recursion](05-recursion.md) | `⚡ T1` |
-| 6 | Backtracking | [Backtracking](06-backtracking.md) | `⚡ T1` |
-| 7 | Recursion → Memo → Tabulation | [Recursion to DP](07-recursion-to-dp.md) | `⚡ T1` |
-| 8 | Dynamic Programming | [DP](08-dynamic-programming.md) | `⚡ T1` |
-| 9 | Greedy, Intervals, Sweep Line | [Greedy](09-greedy.md) | `🎯 T2` |
-| 10 | Union-Find (DSU) | [Union-Find](10-union-find.md) | `🎯 T2` |
-| 11 | Graph algorithms (Dijkstra, Bellman-Ford, MST, Eulerian) | [Graphs §3](../02-data-structures/11-graphs.md#3-weighted--advanced-algorithms) | `⚡ T1` / `🎯 T2` |
-| 12 | String algorithms (KMP, Z, rolling hash) | [String Algorithms](12-string-algorithms.md) | `🎯 T2` |
-| 13 | Bit manipulation | [Bits](13-bit-manipulation.md) | `🎯 T2` |
-| 14 | Math & number theory | [Math](14-math-and-number-theory.md) | `🎯 T2` |
-| 15 | Range queries (Fenwick / segment tree) | [Range Queries](15-range-queries.md) | `💤 T3` (prefix sums `⚡ T1`) |
-
-Practice problems for each file: [04-practice/algorithms](../04-practice/README.md).
+| 4 | Binary Search & Search on Answer | [Binary Search & Search on Answer](04-binary-search.md) | `⚡ T1` |
+| 5 | Recursion & Call-Stack Contracts | [Recursion & Call-Stack Contracts](05-recursion.md) | `⚡ T1` |
+| 6 | Backtracking & Search Pruning | [Backtracking & Search Pruning](06-backtracking.md) | `⚡ T1` |
+| 7 | Recursion to DP — Memoization & Tabulation | [Recursion to DP](07-recursion-to-dp.md) | `⚡ T1` |
+| 8 | Dynamic Programming — Patterns & State Design | [Dynamic Programming](08-dynamic-programming.md) | `⚡ T1` |
+| 9 | Greedy, Intervals & Sweep Line | [Greedy, Intervals & Sweep Line](09-greedy.md) | `🎯 T2` |
+| 10 | Union-Find (Disjoint Set Union) | [Union-Find](10-union-find.md) | `🎯 T2` |
+| 11 | Graph Algorithms — Shortest Paths, MST & DAGs | [Graph Algorithms](11-graph-algorithms.md) | `⚡ T1` / `🎯 T2` |
+| 12 | String Matching & Rolling Hash | [String Algorithms](12-string-algorithms.md) | `🎯 T2` |
+| 13 | Bit Manipulation | [Bit Manipulation](13-bit-manipulation.md) | `🎯 T2` |
+| 14 | Math & Number Theory | [Math & Number Theory](14-math-and-number-theory.md) | `🎯 T2` |
+| 15 | Range Queries (Prefix Sum, Fenwick, Segment Tree) | [Range Queries](15-range-queries.md) | `💤 T3` (prefix sums `⚡ T1`) |
 
 ---
 
-## ⚡ Quick Pattern Triggers — Algorithms
+## 2. Quick Pattern Triggers
 
-> Read this the morning of your interview. One-line recognition drills.
+Use this table for rapid interview-day recognition when reading a problem prompt for the first time.
 
-| If you see... | Algorithm | Critical detail |
+| If you see... | Algorithm | Critical invariant |
 | :--- | :--- | :--- |
-| "Shortest path" in unweighted graph | BFS | Mark visited before enqueue |
-| "Shortest path" weighted, no negatives | Dijkstra | Skip stale: `if d > dist[u]: continue` |
-| "Negative edge weights" | Bellman-Ford K+1 rounds | Use copy of dist array each round |
-| "Order tasks / prerequisites" | Kahn's Topo Sort | Cycle ⇔ `len(order) < n` |
-| "Maximize/minimize with feasibility" | Binary search on answer | Write `feasible(mid)`; min: `hi=mid` on feasible |
-| "Partition + pick items once" | 0/1 Knapsack | Inner loop W **backward** |
-| "Partition + reuse items" | Unbounded Knapsack | Inner loop W **forward** |
-| "Two sequences — align & match" | LCS DP | `dp[i][j] = dp[i-1][j-1] + 1` on match |
-| "All valid configurations / subsets" | Backtracking | `undo` after recurse; copy path at goal |
-| "Locally optimal = globally optimal" | Greedy | Prove with exchange argument |
-| "Sorted array, find target" | Binary Search `lo <= hi` | `mid = lo + (hi-lo)//2` prevents overflow |
-| "Connected components / cycle in undirected" | Union-Find | `union()` returns False on first cycle |
-| "XOR pair / single number" | XOR + bit trick | `a^a=0`; `a^0=a`; XOR all → singles survive |
-| "Touching interval boundary" | Greedy — sort by end | `>` vs `>=` — verify with one example |
-| "Count inversions / merge" | Merge Sort D&C | Count during merge step, not split |
-| "All paths" in a DAG | DFS backtrack, no visited set | DAG → no cycles → no infinite loops |
-| "State machine (hold / sell / cooldown)" | DP with states | Track all states at each step simultaneously |
+| "Shortest path" in unweighted graph | BFS | Mark visited **before** enqueue |
+| "Shortest path" weighted, non-negative edges | Dijkstra | Skip stale pops: `if d > dist[u]: continue` |
+| "Negative edge weights" or "at most K stops" | Bellman-Ford ($K+1$ rounds) | Snapshot `dist` array each round |
+| "Order tasks / prerequisites" | Kahn's Topological Sort | Cycle $\iff$ `len(order) < n` |
+| "Minimize max / maximize min" with feasibility | Binary Search on Answer | Monotone `feasible(mid)`; keep valid via `hi = mid` or upper-mid |
+| "Partition + pick items at most once" | 0/1 Knapsack | Inner capacity loop **backward** in 1D |
+| "Partition + reuse items unlimitedly" | Unbounded Knapsack | Inner capacity loop **forward**; coins outer for combinations |
+| "Two sequences — align & match" | LCS / Edit Distance DP | `dp[i][j] = 1 + dp[i-1][j-1]` on match; init borders |
+| "All valid configurations / subsets" | Backtracking | Choose $\to$ explore $\to$ undo; copy `path[:]` at goal |
+| "Locally optimal = globally optimal" | Greedy | Prove via exchange argument before coding |
+| "Sorted array, find target or boundary" | Binary Search | `mid = lo + (hi - lo) // 2`; align `<` vs `<=` with update step |
+| "Connected components / cycle in undirected graph" | Union-Find | `union()` returns `False` on first cycle edge |
+| "XOR pair / single unique element" | Bit Manipulation (XOR) | `a ^ a = 0`; `a ^ 0 = a`; partition by lowest differing bit |
+| "Touching interval boundary" | Greedy (sort by end) | Check `>=` vs `>` carefully on one tiny example |
+| "Count inversions / cross-half pairs" | Merge Sort D&C | Count `len(left) - i` during `_merge`, not split |
+| "All paths" in a DAG | DFS Backtracking (no visited) | Acyclic $\implies$ no infinite loops; still pop `path` |
+| "State machine (hold / sell / cooldown)" | Multi-State DP | Compute all next states from previous step's snapshot |
 
 ---
 
-## L3 Must-Solve Problems (algorithms)
+## 3. L3 Must-Solve Problems (Algorithms)
 
-Solve these **cold** before your loop.
+Master these **28** core problems cold before entering coding loops.
 
-| # | Problem | Topic | Pattern |
+| # | Problem | Topic | Core Pattern |
 | :- | :--- | :--- | :--- |
-| 1 | Two Sum II (Sorted) | Two Pointers | Converging |
-| 2 | 3Sum | Two Pointers | Sort + converging + dedup |
-| 3 | Container With Most Water | Two Pointers | Move shorter side |
-| 4 | Trapping Rain Water | Two Pointers / Stack | Two-pointer or monotonic stack |
-| 5 | Minimum Window Substring | Sliding Window | Variable window + freq map |
-| 6 | Sliding Window Maximum | Sliding Window | Monotonic deque |
-| 7 | Binary Search (exact) | Binary Search | `lo <= hi` template |
-| 8 | Search in Rotated Array | Binary Search | Determine sorted half first |
-| 9 | Koko Eating Bananas | Binary Search | BS on answer + `feasible()` |
-| 10 | Climbing Stairs | DP | Linear / Fibonacci |
-| 11 | Coin Change I | DP | Unbounded Knapsack — minimize |
-| 12 | Word Break | DP | Linear DP + HashSet |
-| 13 | Longest Common Subsequence | DP | LCS 2D table |
-| 14 | Maximal Square | DP | Grid DP — `min(up, left, diag) + 1` |
-| 15 | Subsets | Backtracking | Include/exclude + `start` index |
-| 16 | Combination Sum | Backtracking | Reuse allowed — pass `i` |
-| 17 | Word Search | Backtracking | Grid DFS + in-place mark |
-| 18 | Generate Parentheses | Backtracking | Count `open`/`close`; prune |
-| 19 | N-Queens | Backtracking | Constraint sets `cols, diag1, diag2` |
-| 20 | Course Schedule | Graph | Kahn's topo sort |
-| 21 | Word Ladder | Graph | BFS on implicit graph |
-| 22 | Pacific Atlantic Water Flow | Graph | Reverse BFS from borders |
-| 23 | Redundant Connection | Union-Find | First cycle-creating edge |
-| 24 | Cheapest Flights K Stops | Advanced Graph | Bellman-Ford K+1 rounds |
-| 25 | Merge Intervals | Greedy | Sort + sweep |
-| 26 | Insert Interval | Greedy | Three-phase scan |
-| 27 | Task Scheduler | Greedy | Freq formula |
-| 28 | Maximum Subarray | D&C / Kadane | Reset on negative |
+| 1 | [Two Sum II (Sorted)](../04-practice/algorithms/02-two-pointers.md) | Two Pointers | Converging opposite-end scan |
+| 2 | [3Sum](../04-practice/algorithms/02-two-pointers.md) | Two Pointers | Sort + converging inner scan + multi-level dedup |
+| 3 | [Container With Most Water](../04-practice/algorithms/02-two-pointers.md) | Two Pointers | Move shorter wall (`min` height bottleneck) |
+| 4 | [Trapping Rain Water](../04-practice/algorithms/02-two-pointers.md) | Two Pointers / Stack | Two-pointer `l_max`/`r_max` or monotonic stack |
+| 5 | [Minimum Window Substring](../04-practice/algorithms/03-sliding-window.md) | Sliding Window | Variable expand/shrink + `need`/`missing` counter |
+| 6 | [Sliding Window Maximum](../04-practice/algorithms/03-sliding-window.md) | Sliding Window | Monotonic decreasing index deque |
+| 7 | [Binary Search (Exact)](../04-practice/algorithms/04-binary-search.md) | Binary Search | `lo <= hi`, `mid = lo + (hi - lo) // 2` |
+| 8 | [Search in Rotated Sorted Array](../04-practice/algorithms/04-binary-search.md) | Binary Search | Identify sorted half (`nums[lo] <= nums[mid]`) first |
+| 9 | [Koko Eating Bananas](../04-practice/algorithms/04-binary-search.md) | Binary Search | Binary search on answer + ceiling-division `feasible()` |
+| 10 | [Climbing Stairs](../04-practice/algorithms/08-dynamic-programming.md) | Dynamic Programming | Linear / Fibonacci rolling variables |
+| 11 | [Coin Change](../04-practice/algorithms/08-dynamic-programming.md) | Dynamic Programming | Unbounded knapsack (`inf` sentinel + `min`) |
+| 12 | [Word Break](../04-practice/algorithms/08-dynamic-programming.md) | Dynamic Programming | Linear DP + word HashSet |
+| 13 | [Longest Common Subsequence](../04-practice/algorithms/08-dynamic-programming.md) | Dynamic Programming | Two-sequence 2D table (optimizes to 1D row) |
+| 14 | [Maximal Square](../04-practice/algorithms/08-dynamic-programming.md) | Dynamic Programming | Grid DP (`1 + min(up, left, diag)`) |
+| 15 | [Subsets](../04-practice/algorithms/06-backtracking.md) | Backtracking | Include/exclude with `start` index |
+| 16 | [Combination Sum](../04-practice/algorithms/06-backtracking.md) | Backtracking | Unbounded reuse — pass `i` instead of `i + 1` |
+| 17 | [Word Search](../04-practice/algorithms/06-backtracking.md) | Backtracking | Grid DFS + in-place `'#'` mark and restore |
+| 18 | [Generate Parentheses](../04-practice/algorithms/06-backtracking.md) | Backtracking | Track `open`/`close` counts; prune invalid branches |
+| 19 | [N-Queens](../04-practice/algorithms/06-backtracking.md) | Backtracking | Constraint sets (`cols`, `r+c`, `r-c`) or bitmasks |
+| 20 | [Course Schedule](../04-practice/algorithms/11-graph-algorithms.md) | Graphs | Kahn's topological sort or 3-color DFS |
+| 21 | [Word Ladder](../04-practice/algorithms/11-graph-algorithms.md) | Graphs | Shortest unweighted path via BFS on implicit graph |
+| 22 | [Pacific Atlantic Water Flow](../04-practice/algorithms/11-graph-algorithms.md) | Graphs | Reverse multi-source BFS/DFS from borders |
+| 23 | [Redundant Connection](../04-practice/algorithms/10-union-find.md) | Union-Find | First edge whose endpoints already share a root |
+| 24 | [Cheapest Flights Within K Stops](../04-practice/algorithms/11-graph-algorithms.md) | Graph Algorithms | Bellman-Ford ($K+1$ iterations) with temp array |
+| 25 | [Merge Intervals](../04-practice/algorithms/09-greedy.md) | Greedy | Sort by `start`; merge overlapping `max(end, next_end)` |
+| 26 | [Insert Interval](../04-practice/algorithms/09-greedy.md) | Greedy | Three-phase scan (before, overlap merge, after) |
+| 27 | [Task Scheduler](../04-practice/algorithms/09-greedy.md) | Greedy | Max-frequency bucket slot formula |
+| 28 | [Maximum Subarray](../04-practice/algorithms/08-dynamic-programming.md) | Kadane / D&C | Reset running sum when `x > cur + x` |
 
-> **Mock cadence:** Weeks 3-4, do **2 timed mocks per week** (35 min, one problem, talk out loud).
-
----
-
-*See individual topic sections above for full patterns, gotchas, and complexity analysis.*
+**Navigation:** [Data Structures Index](../02-data-structures/README.md) · [Practice Problem Index](../04-practice/README.md) · [Runnable Coding Labs](../labs/README.md) · [4-Week Roadmap](../00-start-here/01-roadmap.md)

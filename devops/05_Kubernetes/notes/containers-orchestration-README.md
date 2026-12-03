@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Kubernetes"
+subtopic: "Containers Orchestration Readme"
+status: unread
+---
 # Containers and Orchestration
 
 ```
@@ -109,15 +115,13 @@ If Docker is the "individual musician," Kubernetes is the Conductor of the orche
 * Kustomize: A template-free way to customize K8s manifests (YAML) for different environments (e.g., Dev, Staging, Production).
 * Istio: A Service Mesh that adds an extra layer of security, traffic management (like canary deployments), and observability to your microservices without changing a single line of code.
 
-
-
 This is Section 6: Containers & Orchestration (Docker & Kubernetes). For a mid-to-senior SRE/DevOps role, this is the most critical section. You must move beyond "how to write a Dockerfile" to "how to manage distributed systems at scale."
 
 In production, you aren't just running containers; you are managing their lifecycle, resource contention, and network connectivity across a cluster of nodes.
 
 ***
 
-#### 🔹 1. Improved Notes: Containers vs. Orchestration
+### 1. Internals: Containers vs. Orchestration
 
 **Docker Internals: Namespaces & Cgroups Redux**
 
@@ -339,9 +343,9 @@ If you are interviewing for a Senior or Staff position, answering questions abou
 
 **Continue your preparation with these advanced architectural modules:**
 
-1. `[NEW]` [Container Runtimes & Supply Chain Security](./Docker/container-runtimes-and-security.md): The shift from Docker to `containerd/CRI-O`, secure sandboxes (gVisor/Kata), and cryptographically signing images using Sigstore (SLSA).
-2. `[NEW]` [Enterprise Kubernetes Architecture](./Kubernetes/enterprise-kubernetes-architecture.md): Managing clusters-as-code (Cluster API), isolation limits, control plane scaling (etcd/Raft tuning), and Hard Multi-Tenancy via Virtual Clusters (`vcluster`).
-3. `[NEW]` [Advanced Networking & Security](./Kubernetes/advanced-networking-and-security.md): The eBPF revolution (replacing `kube-proxy` with Cilium), transitioning from Ingress to the Gateway API, sidecarless Service Meshes (Ambient/Cilium), and admission controllers (Kyverno / OPA Gatekeeper).
+1. `[NEW]` [Container Runtimes & Supply Chain Security](../../04_Docker/notes/container-runtimes-and-security.md): The shift from Docker to `containerd/CRI-O`, secure sandboxes (gVisor/Kata), and cryptographically signing images using Sigstore (SLSA).
+2. `[NEW]` [Enterprise Kubernetes Architecture](./enterprise-kubernetes-architecture.md): Managing clusters-as-code (Cluster API), isolation limits, control plane scaling (etcd/Raft tuning), and Hard Multi-Tenancy via Virtual Clusters (`vcluster`).
+3. `[NEW]` [Advanced Networking & Security](./k8s-networking.md): The eBPF revolution (replacing `kube-proxy` with Cilium), transitioning from Ingress to the Gateway API, sidecarless Service Meshes (Ambient/Cilium), and admission controllers (Kyverno / OPA Gatekeeper).
 
 ## System Design Perspective
 

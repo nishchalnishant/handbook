@@ -5,8 +5,12 @@ subtopic: Attacks and Defenses
 status: unread
 tags: [adversarial, robustness, fgsm, pgd, security, responsible-ai]
 prerequisites: [optimization, neural-networks, model-evaluation]
+difficulty: "intermediate"
 ---
+
 # Adversarial Robustness
+
+## 1. The Problem & Intuition
 
 **The problem**: a model with 99% test accuracy misclassifies an input that a human sees as
 unchanged. Add a perturbation invisible at 8-bit display precision, and a stop sign reads as a
@@ -20,13 +24,15 @@ Adversarial examples live there.
 
 > **Scope note.** This file covers adversarial examples against a *deployed model* — evasion at
 > inference. For LLM-specific attacks (jailbreaks, prompt injection), see
-> [`../16-interview-prep/llm-interview-notes/18-production-alignment-failures.md`](../16-interview-prep/llm-interview-notes/18-production-alignment-failures.md).
+> [`../16-interview-prep/llm-interview-notes/18-production-alignment-failures.md`](../16-interview-prep/llm-interview-notes/README.md).
 > For adversarial *training* as a fairness technique, see
 > [`01-privacy-and-fairness.md`](01-privacy-and-fairness.md) §9 — same word, different goal.
 
 ---
 
-## 1. The threat model comes first
+## 2. First-Principles Mechanics
+
+### 1. The threat model comes first
 
 You cannot say a model is "robust" without stating against what. Interviewers listen for whether
 you specify this unprompted.
@@ -43,7 +49,6 @@ imperceptibility, not a definition of it — and real attackers are not constrai
 
 ---
 
-## 2. Attacks
 
 ### FGSM — one step
 
@@ -55,13 +60,9 @@ whichever direction increases loss. One backward pass.
 The `sign` is what makes it an $\ell_\infty$ attack: every coordinate moves by exactly
 $\epsilon$, so the maximum per-pixel change is bounded regardless of gradient magnitude.
 
-```python
-def fgsm(model, x, y, eps):
-    x = x.clone().detach().requires_grad_(True)
-    loss = F.cross_entropy(model(x), y)
-    loss.backward()
-    return (x + eps * x.grad.sign()).clamp(0, 1).detach()
-```
+
+The runnable pattern is in section 4.
+
 
 ### PGD — iterative, and the one that matters
 
@@ -100,7 +101,6 @@ is required to attack a deployed model.**
 
 ---
 
-## 3. Defenses
 
 ### Adversarial training — the only one that reliably works
 
@@ -138,7 +138,23 @@ histories.
 
 ---
 
-## 4. Production notes
+## 3. Worked Numerical / Trace Example
+
+A score threshold of $0.5$ on a group with base rate $0.2$ and a group with base rate $0.5$ yields different false-positive rates even when the score distributions match within each class. Equalized odds asks both groups for the same FPR and FNR. One threshold cannot hit both rates when base rates differ.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+def fgsm(model, x, y, eps):
+    x = x.clone().detach().requires_grad_(True)
+    loss = F.cross_entropy(model(x), y)
+    loss.backward()
+    return (x + eps * x.grad.sign()).clamp(0, 1).detach()
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+### 4. Production notes
 
 - **Threat-model before mitigating.** For most business ML the realistic adversary manipulates
   *semantic* features (transaction structuring, keyword obfuscation), not $\ell_\infty$ pixel
@@ -152,7 +168,8 @@ histories.
 
 ---
 
-## Interview Angles
+## 6. Interview Angles
+
 
 ### Q: Why do adversarial examples exist at all? [Easy]
 
@@ -212,9 +229,11 @@ interviewer is testing whether you match the defense to the actual adversary.
 
 ---
 
-## Connections
+## 7. Takeaways & Connections
+
+### Connections
 
 - [../04-evaluation/05-model-interpretation.md](../04-evaluation/05-model-interpretation.md) — the other half of "can I trust this model"
 - [01-privacy-and-fairness.md](01-privacy-and-fairness.md) §9 — adversarial *training* for debiasing; §11 membership inference as a different attack surface
 - [../15-system-design/cases/05-fraud-detection.md](../15-system-design/cases/05-fraud-detection.md) — the adaptive-adversary setting end to end
-- [../16-interview-prep/llm-interview-notes/18-production-alignment-failures.md](../16-interview-prep/llm-interview-notes/18-production-alignment-failures.md) — jailbreaks and prompt injection
+- [../16-interview-prep/llm-interview-notes/18-production-alignment-failures.md](../16-interview-prep/llm-interview-notes/README.md) — jailbreaks and prompt injection

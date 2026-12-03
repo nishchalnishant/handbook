@@ -1,3 +1,12 @@
+---
+module: "dp-patterns"
+topic: "Recursion: The Foundation of Dynamic Programming"
+subtopic: "recursion"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 # Recursion: The Foundation of Dynamic Programming
 
 Recursion is a process where a function calls itself as a subroutine. This allows the function to be repeated several times, as it can call itself during its execution. Recursion is the "mother of all DP problems" because every DP solution can be first thought of as a recursive solution (top-down) before being optimized with memoization or converted to an iterative approach (bottom-up).

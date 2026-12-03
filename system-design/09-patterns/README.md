@@ -1,9 +1,10 @@
 ---
-module: 09-patterns
-topic: System Design Patterns
-status: unread
-tags: [09-patterns, system-design, distributed-patterns]
+module: "System Design / Patterns"
+topic: "System Design Patterns"
+tags: ["09-patterns", "system-design", "distributed-patterns"]
+status: "unread"
 ---
+
 # System Design Patterns
 
 > [!NOTE]

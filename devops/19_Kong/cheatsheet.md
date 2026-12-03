@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Kong"
+subtopic: "Cheatsheet"
+status: unread
+---
 # Kong Gateway Cheatsheet
 
 A quick reference for the Kong Admin API, decK declarative CLI, configuration parameters, and common plugin overrides.

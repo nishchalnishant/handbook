@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Drill 04 — Your first real class"
+subtopic: "drills/d04"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Drill 04 — Your first real class
 
 Stop writing static methods. This is the shift into object thinking,

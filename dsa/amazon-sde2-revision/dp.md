@@ -1,3 +1,12 @@
+---
+module: "amazon-sde2-revision"
+topic: "Dynamic Programming — Amazon SDE-2 Reference"
+subtopic: "dp"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "amazon-sde2-revision"]
+status: "unread"
+---
 # Dynamic Programming — Amazon SDE-2 Reference
 
 ---

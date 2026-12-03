@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "minesweeper", "flood-fill", "bfs", "dfs", "recursion"]
+status: "unread"
+---
+
+# Design Minesweeper
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** The recursion (Flood Fill) is the core algorithmic challenge. Ensure you check boundary conditions (`x < 0 || y >= N`) and only recurse on `HIDDEN` cells to prevent infinite loops.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, minesweeper, flood-fill, bfs, dfs, recursion]
----
-# Design Minesweeper
 
 > **Difficulty**: Medium
 > **Asked at**: Amazon, Google, Meta

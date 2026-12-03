@@ -1,3 +1,10 @@
+---
+module: "System Design / HLD Problems"
+topic: "HLD Interview Problems Catalog"
+tags: ["system-design", "05-hld-problems"]
+status: "unread"
+---
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >

@@ -1,389 +1,295 @@
 ---
-module: 01-data-structures
-topic: Heap
-tags: [data-structures, heap]
+module: "02 — Data Structures"
+topic: "Heaps & Priority Queues"
+subtopic: "Array Index Arithmetic, O(N) Heapify Proof, Top-K, K-Way Merge, Two-Heap Median & Lazy Deletion"
+prerequisites: ["01-array.md", "08-tree.md"]
+difficulty: "intermediate"
+tags: ["heap", "priority-queue", "top-k", "k-way-merge", "two-heaps", "lazy-deletion"]
+status: "unread"
 ---
-# Heap / Priority Queue — L3 Core
+# Heaps & Priority Queues
 
-← [Data structures index](README.md) · [Patterns master](../05-review/01-pattern-sheet.md)
+```mermaid
+flowchart TB
+    START["Repeated Extreme / Streaming Order"] --> Q{"What does the stream need?"}
+    Q -->|"Keep top K items (K << N)"| TOPK["Size-K Opposite-Polarity Heap (O(N log K))"]
+    Q -->|"Merge K sorted lists / arrays"| KWAY["K-Way Min-Heap Frontier (val, list_id, idx)"]
+    Q -->|"Running median of stream"| TWO["Two Heaps: Max-Heap (lo) + Min-Heap (hi)"]
+    Q -->|"Median / extremes with arbitrary deletes or updates"| LAZY["Heaps + Lazy Deletion Map + Logical Balance"]
+    Q -->|"Greedy scheduling / unlocked tasks"| SCHED["Sort by unlock threshold + Available Heap"]
 
-## What this covers
-
-> [!abstract] In this file
-> **Covers:** Binary heaps and priority queues: heapify cost, top-K, K-way merge, two-heap median, scheduling, heap-driven Dijkstra.
-> **You'll be able to:** Choose heap vs sort vs quickselect for top-K; handle max-heap in Python (negation / tuples); write two-heap median and K-way merge.
-> **Prereqs:** Arrays, tree · **Pair with:** [Heap problems](../04-practice/data-structures/10-heap.md) · **Time:** 1.5 h
-> **Tiers:** ⚡ T1 must master · 🎯 T2 build fluency · 💤 T3 skip at L3 ([details](../00-start-here/01-roadmap.md#tier-legend))
-
-**Sections:** [Core Idea](#core-idea) · [Theory & Mental Models](#theory--mental-models) · [1. Concept Overview](#1-concept-overview) · [2. Core Algorithms & Click Moments](#2-core-algorithms--click-moments) · [3. Common Interview Problems](#3-common-interview-problems) · [Interview Questions — Logic & Trickiness](#interview-questions--logic--trickiness) · [Quick Revision Triggers](#quick-revision-triggers) · [Flashcards](#flashcards)
-
----
-
-## Core Idea
-- **Root problem**: Repeatedly need the minimum (or maximum) from a changing set — a sorted array is too slow to update.
-- **Core insight**: Partial order (only parent ≤ children) is sufficient to find min in O(1) and maintain in O(log n) — no need for full sort.
-- **Invariant**: Every parent dominates (≤ in min-heap) both children; root is always the global minimum.
-- **Why it's fast**: The tree height is log n (complete binary tree), so any sift operation touches at most log n nodes.
-- **Where it breaks**: Arbitrary search is O(n) — heap does not support "find element X" efficiently; no way to iterate in sorted order without O(n log n) repeated extraction.
-
-### One-Page Map
-
-```
-[HEAP / PRIORITY QUEUE]
-├── WHY IT EXISTS
-│   ├── Problem it solves: repeatedly extract the current minimum (or maximum) without sorting all elements
-│   ├── Without it: re-sort after each extraction → O(N log N) per round; heap gives O(log N)
-│   └── Real-world analogy: ER triage — patients sorted by severity, most critical always served next
-├── WHAT IT IS (First Principles)
-│   ├── Core property: complete binary tree satisfying heap property at every node
-│   ├── Min-heap: parent ≤ both children → root is the global minimum
-│   ├── Max-heap: parent ≥ both children → root is the global maximum
-│   ├── Complete binary tree: all levels full except possibly last, filled left-to-right
-│   └── Memory model: stored as a flat array
-│       ├── parent(i) = (i - 1) // 2
-│       ├── left_child(i) = 2i + 1
-│       └── right_child(i) = 2i + 2
-├── HOW IT WORKS
-│   ├── Insert (push): append to end → sift-up (swap with parent while heap property violated)
-│   │   └── O(log N) — path length = height of complete binary tree
-│   ├── Extract-min/max (pop): swap root with last element → remove last → sift-down (swap with smaller child while violated)
-│   │   └── O(log N)
-│   ├── Peek (top): return root without removing → O(1)
-│   ├── Heapify (build from array): apply sift-down from N/2 → 0 → O(N) (not O(N log N))
-│   ├── Decrease-key: update value → sift-up → O(log N); required for Dijkstra
-│   └── Heap sort: heapify + N extractions → O(N log N) in-place, O(1) space
-├── KEY PATTERNS (L3)
-│   ├── K-th largest/smallest: min-heap of size K; push each element, pop if size > K → O(N log K)
-│   ├── Merge K sorted lists: min-heap of (value, list_index, element_index) → O(N log K)
-│   ├── Sliding window maximum: monotonic deque (not heap) → O(N)
-│   ├── Median of stream: two heaps (max-heap lower half + min-heap upper half) → O(log N) per insert, O(1) median
-│   └── Dijkstra shortest path: min-heap of (dist, node) → O((V + E) log V)
-├── COMPLEXITY
-│   ├── Time — push: O(log N), pop: O(log N), peek: O(1), build: O(N)
-│   └── Space: O(N) for array storage; O(1) extra for in-place heap sort
-└── WHEN TO USE vs ALTERNATIVES
-    ├── Use heap when: need repeated min/max extraction, streaming data, top-K queries
-    ├── Use sorted array when: data is static and you need binary search too
-    ├── Use BST (TreeMap) when: need min/max AND arbitrary search/delete by value
-    ├── Use monotonic deque when: sliding window min/max (O(N) vs O(N log N) heap)
-    └── Avoid heap when: need to find element by value (heap has no O(log N) search)
+    TOPK --> INV1["Invariant: min-heap keeps K largest; max-heap keeps K smallest"]
+    TWO --> INV2["Invariant: len(lo) - len(hi) in {0, 1} and max(lo) <= min(hi)"]
+    LAZY --> INV3["Invariant: discard stale tombstones only when surfacing at heap[0]"]
 ```
 
-Complete binary tree with the heap property: parent ≤ children (min-heap) or parent ≥ children (max-heap). The canonical data structure for "always extract the current best" in O(log N).
+## 1. The Problem & Intuition
+
+Many algorithms—from ER hospital triage and task scheduling to Dijkstra's shortest path—do not need all $N$ items sorted; they only need to **repeatedly read and pop the current minimum (or maximum)** while new items keep arriving. Maintaining a fully sorted array pays $O(N)$ shifting on every insertion; keeping an unsorted array pays $O(N)$ linear scanning on every extraction.
+
+A **Binary Heap** hits the sweet spot between unsorted chaos and total order by maintaining a **partial order**: every parent only needs to dominate its two children (`parent <= children` in a min-heap), while siblings have no ordering constraint against one another. Because the tree is kept **completely balanced** (filled level-by-level, left-to-right), its height is strictly $\lfloor \log_2 N \rfloor$. Reading the global extreme (`heap[0]`) is $O(1)$, and inserting or popping only repairs one root-to-leaf path in $O(\log N)$—with zero node pointers because the entire tree packs flat into a contiguous array.
 
 ---
 
-## Theory & Mental Models
+## 2. First-Principles Mechanics & Invariants
 
-**What it is:** A complete binary tree stored as an array where every parent satisfies the heap property with its children. Min-heap: parent ≤ both children (root = global minimum). Max-heap: parent ≥ both children (root = global maximum). Core invariant: heap property maintained after every insert/delete via sift-up/sift-down.
+### 1. Array-Backed Index Arithmetic & Sift Mechanics
+Because a complete binary tree has no gaps before the final leaf, nodes map 1-to-1 onto a 0-indexed array with trivial bit/integer arithmetic:
 
-**Why it exists:** Solves the problem of repeatedly extracting the current best (min or max) element from a dynamic set. Real-world analogy: a hospital triage queue — the most critical patient is always treated next, regardless of arrival order.
+$$\text{parent}(i) = \frac{i - 1}{2}, \qquad \text{left}(i) = 2i + 1, \qquad \text{right}(i) = 2i + 2$$
 
-**Memory layout:** Stored as a flat array (0-indexed): parent of `i` is at `(i-1)//2`; children are at `2i+1` and `2i+2`. This avoids pointer overhead and gives good cache locality for the top levels.
+All leaves occupy indices $\lfloor N/2 \rfloor$ through $N - 1$, so the last internal (non-leaf) node is at $(N // 2) - 1$. That compact layout gives heap roots strong CPU L1/L2 cache locality compared to pointer-based balanced BSTs.
 
-**Key invariants:**
-- Every parent satisfies the heap property with both children — not just one.
-- The tree is always complete (filled level-by-level, left to right) — this enables array storage.
-- After insert: append to end, sift up. After extract-root: move last element to root, sift down.
-- Build-heap from an unsorted array is O(N) — not O(N log N). Start from last non-leaf and sift down.
+- **`push` (`sift_up`):** Append the new item at index `N`, then swap upward with `(i - 1) // 2` while it beats its parent ($O(\log N)$).
+- **`pop` (`sift_down`):** Save `heap[0]`, move the final leaf `heap[-1]` into slot `0`, shrink the array, and swap downward with the *better* child until the heap property holds ($O(\log N)$).
+- **Python `heapq` specifics:** `heapq` provides a **min-heap only**. Simulate a max-heap by negating numeric priorities (`-val`), or wrap complex items in a class implementing `__lt__`. When pushing tuples `(priority, obj)` where `obj` (like `ListNode`) is non-comparable, always insert a monotonic integer tie-breaker `(priority, tie_id, obj)` to prevent `TypeError` on equal priorities.
 
-**Complexity at a glance:**
+### 2. Why Bottom-Up `heapify` Is $O(N)$, Not $O(N \log N)$
+Building a heap by calling `heappush` $N$ times pushes $N/2$ leaf elements up from maximum depth $\log_2 N$, costing $\Theta(N \log N)$. Instead, `heapq.heapify(arr)` works **bottom-up**: it skips all $N/2$ leaves (already trivial 1-node heaps) and runs `sift_down` from index $(N // 2) - 1$ down to $0$.
 
-| Operation | Time | Notes |
-| :--- | :--- | :--- |
-| Peek min/max | O(1) | Root of heap |
-| Insert | O(log N) | Sift up |
-| Extract min/max | O(log N) | Sift down |
-| Build heap | O(N) | Heapify from last non-leaf |
-| Arbitrary delete | O(log N) | Swap with last, sift down |
-| Search | O(N) | No ordering across siblings |
+Each node at height $h$ above the leaves performs at most $h$ swaps, and there are at most $\lceil N / 2^{h+1} \rceil$ nodes at height $h$. Summing across all heights $h = 1 \dots \lfloor \log_2 N \rfloor$:
 
-**When to reach for it:**
-- Top-K largest/smallest from a stream (heap of size K).
-- Dynamic median maintenance (two heaps: max-heap lower half + min-heap upper half).
-- Dijkstra's shortest path — always expand the lowest-cost unvisited node.
-- K-way merge of sorted lists/arrays.
-- Priority scheduling — always process the highest-priority available task.
+$$T(N) \le \sum_{h=1}^{\lfloor \log_2 N \rfloor} \frac{N}{2^{h+1}} \cdot h = \frac{N}{2} \sum_{h=1}^{\lfloor \log_2 N \rfloor} \frac{h}{2^h} < \frac{N}{2} \sum_{h=1}^{\infty} \frac{h}{2^h} = \frac{N}{2} \cdot 2 = O(N)$$
 
-> [!warning] Common mistakes
-> - Python's `heapq` is min-heap only — negate values to simulate max-heap; negate again on pop.
-> - Not including a unique tie-breaker in tuples — comparing non-comparable objects (e.g., `ListNode`) raises `TypeError`.
-> - Calling `heapq.heapify()` on a non-list or forgetting to call it after bulk construction with `append`.
-> - Using lazy deletion incorrectly — must check if the popped element is still valid before processing.
+*(Using the geometric derivative identity $\sum_{h=1}^{\infty} h x^h = \frac{x}{(1-x)^2}$ evaluated at $x = 1/2$.)* Intuitively, half the nodes never move ($h=0$), a quarter move at most once, and only the single root travels $\log_2 N$ steps.
 
----
+### 3. Pattern Playbook & Alternative Tradeoffs
 
-## 1. Concept Overview
+| Use Case | Structure Choice | Time / Space | Why Not Alternative? |
+|---|---|---|---|
+| **Top-$K$ Largest (Stream / Small $K$)** | **Min-heap** of size $K$ | $O(N \log K)$ / $O(K)$ | Evicts smallest of the top $K$; handles unbounded streams |
+| **$K$-th Largest (Static Array)** | QuickSelect (`partition`) | $O(N)$ avg, $O(N^2)$ worst / $O(1)$ | Faster average than heap, but mutates array and needs full data |
+| **Top-$K$ Frequent Elements** | Bucket Sort (or size-$K$ heap) | $O(N)$ / $O(N)$ | Frequency $\le N$, so bucket array avoids $\log K$ factor |
+| **Merge $K$ Sorted Lists** | Min-heap of size $K$ | $O(N \log K)$ / $O(K)$ | Pairwise sequential merge degrades to $O(NK)$ |
+| **Sliding Window Max/Min** | Monotonic Deque | $O(N)$ / $O(K)$ | Heap costs $O(N \log K)$; see [Queues & Deques](06-queue.md) |
+| **Dynamic Median + Deletions** | Two Heaps + Lazy Deletion | $O(N \log N)$ / $O(N)$ | `heapq` has no $O(\log N)$ arbitrary delete; lazy tombstones bridge the gap |
 
-### Array Representation (0-indexed)
+### 4. Two-Heap Median & The Lazy Deletion Invariant
+To answer `find_median()` in $O(1)$ as numbers stream in, partition elements at the median into two heaps:
+- `lo`: **max-heap** holding the smaller half,
+- `hi`: **min-heap** holding the larger half.
 
-| Relationship | Formula |
-| :--- | :--- |
-| Parent of i | `(i - 1) // 2` |
-| Left child of i | `2 * i + 1` |
-| Right child of i | `2 * i + 2` |
+Maintain two strict invariants after every insertion:
+1. **Order partition:** Every item in `lo` $\le$ every item in `hi` (`-lo[0] <= hi[0]`).
+2. **Size balance:** `len(lo) == len(hi)` or `len(lo) == len(hi) + 1`. (Achieved cleanly by pushing `num` to `lo`, popping `lo`'s max into `hi`, and popping `hi`'s min back to `lo` whenever `len(hi) > len(lo)`.)
 
-- **Insert**: Append, then bubble up — swap with parent while heap property violated. O(log N).
-- **Extract-min/max**: Swap root with last element, pop last, bubble down — swap with the better child. O(log N).
-- **Heapify (build from array)**: Start from last non-leaf, bubble each down. O(N) — not O(N log N).
-
-> [!TIP]
-> Python's `heapq` is a **min-heap only**. To simulate a max-heap, negate all values before pushing and negate again when popping. For objects, use `(-priority, item)` tuples so the tuple comparison sorts by priority first.
+**Now add deletions or value updates** (*Sliding Window Median*, *Stock Price Fluctuation*, *Food Rating System*): `heapq` cannot delete an element buried inside the array without an $O(N)$ scan (or maintaining an indexed binary heap with a position map). **Lazy deletion** solves this cleanly in $O(\log N)$ amortized time:
+- Keep a **tombstone counter** `delayed[x] += 1` (or validate against a source-of-truth map `truth[key] == val` in *Stock Price*).
+- **Critical Two-Heap Trap:** Tombstones sitting inside `lo` or `hi` inflate raw `len(lo)` and `len(hi)`! You **must** track a separate `balance` integer (`live_in_lo - live_in_hi`) using *logical* counts, adjust `balance` when adding/removing `out_val`, rebalance tops using `balance`, and **prune stale tops (`_prune(heap)`) right before reading `lo[0]` or `hi[0]`**.
 
 ---
 
-## 2. Core Algorithms & Click Moments
+## 3. Worked Step-by-Step Trace
 
-### Top-K Largest / Smallest
+### Part A: Bottom-Up `heapify([9, 4, 7, 1, 3, 6])` (Min-Heap)
+Length $N = 6$. Last internal node index = `6 // 2 - 1 = 2`. Process `i = 2, 1, 0`:
 
-> [!IMPORTANT]
-> **The Click Moment**: "Find the **K largest**" — OR — "find the **K most frequent**" — OR — "**K closest** points to origin" — OR — "**Kth** largest in a stream". If the constraint is K << N and you don't need a fully sorted result, a heap of size K beats full sort.
+| Step | Node `i` (val) | Children Indices (vals) | Swap Performed | Array State After |
+|---|---|---|---|---|
+| Init | — | — | Raw input | `[9, 4, 7, 1, 3, 6]` |
+| `1` | `i=2` (`7`) | left `5` (`6`), right `6` (OOB) | `7 > 6` $\to$ swap `idx 2 <-> 5` | `[9, 4, 6, 1, 3, 7]` |
+| `2` | `i=1` (`4`) | left `3` (`1`), right `4` (`3`) | Smallest child `1 < 4` $\to$ swap `idx 1 <-> 3` | `[9, 1, 6, 4, 3, 7]` |
+| `3a` | `i=0` (`9`) | left `1` (`1`), right `2` (`6`) | Smallest child `1 < 9` $\to$ swap `idx 0 <-> 1` | `[1, 9, 6, 4, 3, 7]` |
+| `3b` | `i=1` (`9`) | left `3` (`4`), right `4` (`3`) | Smallest child `3 < 9` $\to$ swap `idx 1 <-> 4` | `[1, 3, 6, 4, 9, 7]` |
 
-- **K largest** → **min-heap of size K**: maintain only the K largest seen so far. When the heap exceeds K, pop the current minimum (smallest of the K). O(N log K).
-- **K smallest** → **max-heap of size K** (negate in Python): same logic inverted.
+Check all parents: `1 <= (3, 6)`, `3 <= (4, 9)`, `6 <= 7`. Valid min-heap in 4 swaps!
+
+### Part B: Sliding Window Median with Lazy Deletion (`nums = [1, 3, -1, -3, 5]`, `k = 3`)
+
+Target invariant: `lo` holds $\lceil k/2 \rceil = 2$ live items, `hi` holds $1$ live item, logical `balance = live_lo - live_hi` stays `0` before balancing (target `balance >= 0` for odd $k$ means `lo` has 1 extra item, i.e., `balance == 1` when `lo` has 2 and `hi` has 1; let's trace `balance` relative to exact target parity!).
+Even simpler: maintain exact `live_lo - live_hi` and keep it in `{0, 1}` (for `k = 3`, after inserting 1 and removing 1, total live = 3, so `balance` must stabilize to `1`!).
+
+1. **Initial window `[1, 3, -1]`:**
+   - Insert `1` (`lo=[-1]`), `3` (`lo=[-1], hi=[3]`), `-1` (`lo=[-1, 1], hi=[3]`).
+   - Note `-lo[0] = 1`, `hi[0] = 3`. `balance = 2 - 1 = 1`.
+   - Window median = `-lo[0] = 1.0`.
+2. **Slide (`out = 1`, `in = -3`) $\to$ `[3, -1, -3]`:**
+   - Mark `delayed[1] = 1`. Was `1` in `lo`? Yes (`1 <= -lo[0] = 1`) $\to$ `balance -= 1` (`balance = 0`).
+   - Notice `1` is at `lo[0]`! Notice also `in = -3 <= 1` $\to$ push `-3` to `lo` (`lo=[-1, 3]`), `balance += 1` (`balance = 1`). Wait: since `1` was pushed down or stayed at `lo[0]` (actually `lo` as max-heap has `1` on top above `-1` and `-3`), `_prune(lo)` pops stale `1` (`delayed[1] -> 0`), leaving `lo = [1, 3]` (representing `-1, -3`)!
+   - `balance == 1` already! Live `lo = {-1, -3}`, `hi = {3}`. Median = `-lo[0] = -1.0`.
+3. **Slide (`out = 3`, `in = 5`) $\to$ `[-1, -3, 5]`:**
+   - Mark `delayed[3] = 1`. Since `3 > -lo[0]` (`-1`), `3` lived in `hi` $\to$ `balance += 1` (`balance = 2`).
+   - Push `in = 5` to `hi` (`5 > -lo[0]`) $\to$ `balance -= 1` (`balance = 1`). Now `hi = [3, 5]`.
+   - `_prune(hi)` sees `3` at `hi[0]` with `delayed[3] == 1` $\to$ pops `3` (`delayed[3] -> 0`), leaving `hi = [5]`.
+   - Live `lo = {-1, -3}`, `hi = {5}`, `balance = 1`. Median = `-lo[0] = -1.0`.
+
+Look how clean that invariant is: `1` and `3` were only popped once they surfaced to `heap[0]`, and `balance` prevented raw tombstones from triggering spurious rebalancing!
+
+---
+
+## 4. Minimal Code Pattern
 
 ```python
 import heapq
+from collections import defaultdict
+from itertools import count
+from typing import Any
+
 
 def top_k_largest(nums: list[int], k: int) -> list[int]:
     if k <= 0 or not nums:
         return []
-    heap: list[int] = []
+    if k >= len(nums):
+        return sorted(nums, reverse=True)
+    min_heap: list[int] = []
     for x in nums:
-        heapq.heappush(heap, x)
-        if len(heap) > k:
-            heapq.heappop(heap)  # remove the smallest of the k+1
-    return heap  # contains k largest, smallest is heap[0]
+        if len(min_heap) < k:
+            heapq.heappush(min_heap, x)
+        elif x > min_heap[0]:
+            heapq.heapreplace(min_heap, x)  # Faster single pop+push than push-then-pop
+    return sorted(min_heap, reverse=True)
 
-def kth_largest(nums: list[int], k: int) -> int:
-    return heapq.nlargest(k, nums)[-1]  # O(N log k); or use above and return heap[0]
-```
 
-> [!CAUTION]
-> **K > N edge case**: If `k > len(nums)`, return all elements sorted or raise an error — don't silently return fewer. Always validate `k` at the function boundary.
-
----
-
-### K-Way Merge
-
-> [!IMPORTANT]
-> **The Click Moment**: "Merge **K sorted** lists/arrays into one sorted output" — OR — "sorted output from K sources". A min-heap of size K stores one element per source; each pop gives the globally smallest remaining element.
-
-```python
-from typing import Iterator
-
-def k_way_merge(sorted_lists: list[list[int]]) -> list[int]:
-    heap: list[tuple[int, int, int]] = []  # (value, list_idx, element_idx)
-    for i, lst in enumerate(sorted_lists):
-        if lst:
-            heapq.heappush(heap, (lst[0], i, 0))
-
-    result = []
+def k_way_merge(lists: list[list[Any]]) -> list[Any]:
+    heap: list[tuple[Any, int, int, int]] = []
+    tie = count()
+    for list_idx, seq in enumerate(lists):
+        if seq:
+            heapq.heappush(heap, (seq[0], next(tie), list_idx, 0))
+    merged: list[Any] = []
     while heap:
-        val, i, j = heapq.heappop(heap)
-        result.append(val)
-        if j + 1 < len(sorted_lists[i]):
-            heapq.heappush(heap, (sorted_lists[i][j + 1], i, j + 1))
-    return result
-```
+        val, _, list_idx, elem_idx = heapq.heappop(heap)
+        merged.append(val)
+        nxt = elem_idx + 1
+        if nxt < len(lists[list_idx]):
+            heapq.heappush(heap, (lists[list_idx][nxt], next(tie), list_idx, nxt))
+    return merged
 
-> [!CAUTION]
-> **Python heap tie-breaking**: If two tuples have equal first elements, Python compares the second. If `list_idx` values are ints, comparison is fine. But if the second element is a non-comparable type (e.g., a `ListNode` object), Python will raise `TypeError`. Always include a unique tie-breaker (like a counter) as the second element.
 
-#### Common Variants & Twists
-1. **Find K Pairs with Smallest Sums `⚡ T1`**:
-   - **What (The Problem & Goal):** Given two sorted arrays, find the `K` pairs `(u, v)` (one from each array) with the smallest sums.
-   - **How (Intuition & Mental Model):** Seed the Min-Heap with `(nums1[i] + nums2[0], i, 0)` for all `i`. This avoids an O(N²) initial population. When popping the smallest pair `(i, j)`, immediately push the next pair in that row: `(nums1[i] + nums2[j+1], i, j+1)` if `j+1` is within bounds.
-2. **Kth Smallest Element in a Sorted Matrix `⚡ T1`**:
-   - **What (The Problem & Goal):** Find the $K^{th}$ smallest element in an $N \times N$ matrix where every row and every column is sorted.
-   - **How (Intuition & Mental Model):** Exactly the same logic as K-Way Merge. Seed the heap with the first element of each row `(matrix[i][0], i, 0)`. Pop `K-1` times, advancing the column index each time `(matrix[i][j+1], i, j+1)`. The $K^{th}$ popped element is the answer.
-
-### Custom Object Comparators
-
-> [!IMPORTANT]
-> **The Click Moment**: "I need to put **complex objects** (e.g., custom nodes) into a priority queue without using a messy tuple tie-breaker." — OR — "I need a **max-heap of objects**." Python's `heapq` relies entirely on the `<` operator (`__lt__`). By defining `__lt__` in a wrapper class, you control exactly how objects are prioritized.
-
-```python
-import heapq
-
-class Task:
-    def __init__(self, name: str, priority: int, duration: int):
-        self.name = name
-        self.priority = priority
-        self.duration = duration
-        
-    def __lt__(self, other: 'Task'):
-        # Max-heap by priority, then Min-heap by duration as tie-breaker
-        if self.priority != other.priority:
-            return self.priority > other.priority  # > makes it a max-heap for this field
-        return self.duration < other.duration      # < makes it a min-heap for this field
-
-def schedule_tasks(tasks: list[Task]) -> list[str]:
-    heapq.heapify(tasks)  # O(N) because __lt__ is defined
-    order = []
-    while tasks:
-        order.append(heapq.heappop(tasks).name)
-    return order
-```
-
-> [!TIP]
-> Writing a wrapper class with `__lt__` is often cleaner in interviews than juggling `(-priority, duration, counter, item)` tuples, especially when the priority logic has multiple tie-breaker levels.
-
----
-
-### Two Heaps — Dynamic Median
-
-> [!IMPORTANT]
-> **The Click Moment**: "Median of a **data stream**" — OR — "maintain the **median** as elements arrive" — OR — "find the **median** of a sliding window". Two heaps partition the data at the median: max-heap for the lower half, min-heap for the upper half.
-
-- **Invariant**: `|len(lo) - len(hi)| <= 1` and `max(lo) <= min(hi)`.
-- **Add**: Push to `lo` (max-heap), then rebalance by moving `lo`'s max to `hi` if it's larger. Rebalance sizes.
-- **Median**: If sizes equal → average of tops; else → top of the larger heap.
-
-> [!TIP]
-> Think of two piles of sorted rocks — a max-heap for the smaller half and a min-heap for the larger half. The median is always at the top of one of the piles. After each insertion you may need to shift the top rock from one pile to the other to keep the piles balanced. This is why every `add_num` call pushes to `lo` then immediately checks whether the max of `lo` crossed over into `hi`'s territory.
-
-```python
 class MedianFinder:
     def __init__(self):
-        self._lo: list[int] = []  # max-heap (negated)
-        self._hi: list[int] = []  # min-heap
+        self._lo: list[int] = []  # Max-heap (negated)
+        self._hi: list[int] = []  # Min-heap
 
     def add_num(self, num: int) -> None:
         heapq.heappush(self._lo, -num)
-        # Ensure every element in lo <= every element in hi
         heapq.heappush(self._hi, -heapq.heappop(self._lo))
-        # Rebalance so lo has >= elements as hi
-        if len(self._lo) < len(self._hi):
+        if len(self._hi) > len(self._lo):
             heapq.heappush(self._lo, -heapq.heappop(self._hi))
 
     def find_median(self) -> float:
         if len(self._lo) > len(self._hi):
             return float(-self._lo[0])
         return (-self._lo[0] + self._hi[0]) / 2.0
-```
 
-> [!TIP]
-> **Sliding Window Median (hard follow-up) `⚡ T1`**: Use two heaps + **lazy deletion**. Track invalid elements (those that have slid out of the window) in a counter. When they surface at the top of a heap during a pop, discard them instead. This avoids O(N) re-heapification per step.
 
-#### Common Variants & Twists
-1. **Sliding Window Median `⚡ T1`**:
-   - **What (The Problem & Goal):** Maintain the median as a fixed-size window slides across an array.
-   - **How (Intuition & Mental Model):** Use two heaps, but removing elements from the middle of a heap is O(N). Instead, use **lazy deletion**. Track invalid elements (those that have slid out of the window) in a Hash Map counter. When you pop from a heap, if the popped element is in the "invalid" map, discard it and pop again. This avoids O(N) re-heapification per step.
-2. **IPO (Maximize Capital) `⚡ T1`**:
-   - **What (The Problem & Goal):** Pick at most `K` projects to maximize capital. You can only start a project if your current capital `>=` its required capital.
-   - **How (Intuition & Mental Model):** A twist on two ordered structures. Sort projects by required capital. Iterate through the sorted projects and push the profit of all *currently affordable* projects into a Max-Heap. Pop the top of the Max-Heap (most profitable), add it to your capital, and repeat `K` times.
+def median_sliding_window(nums: list[int], k: int) -> list[float]:
+    lo: list[int] = []  # Max-heap (negated)
+    hi: list[int] = []  # Min-heap
+    delayed: dict[int, int] = defaultdict(int)
 
----
+    def prune(heap: list[int], sign: int) -> None:
+        while heap:
+            val = sign * heap[0]
+            if delayed[val] > 0:
+                delayed[val] -= 1
+                heapq.heappop(heap)
+            else:
+                break
 
-### Scheduling — Priority by Custom Key
+    for i in range(k):
+        heapq.heappush(lo, -nums[i])
+    for _ in range(k // 2):
+        heapq.heappush(hi, -heapq.heappop(lo))
 
-> [!IMPORTANT]
-> **The Click Moment**: "Tasks with **deadlines**" — OR — "assign work based on **priority**" — OR — "**Task Scheduler `⚡ T1`** with cooldown". Sort by deadline/profit, then use a heap to dynamically pick the best available option.
+    medians: list[float] = []
+    for i in range(k, len(nums) + 1):
+        medians.append(float(-lo[0]) if k % 2 else (-lo[0] + hi[0]) / 2.0)
+        if i == len(nums):
+            break
+        out_val, in_val = nums[i - k], nums[i]
+        delayed[out_val] += 1
+        # Track logical size balance: lo_live - hi_live delta
+        balance = -1 if out_val <= -lo[0] else 1
+        if in_val <= -lo[0]:
+            heapq.heappush(lo, -in_val)
+            balance += 1
+        else:
+            heapq.heappush(hi, in_val)
+            balance -= 1
+        if balance < 0:
+            heapq.heappush(lo, -heapq.heappop(hi))
+        elif balance > 0:
+            heapq.heappush(hi, -heapq.heappop(lo))
+        prune(lo, -1)
+        prune(hi, 1)
+    return medians
 
-```python
+
 def ipo_maximize_capital(k: int, w: int, profits: list[int], capital: list[int]) -> int:
-    # IPO: pick up to k projects to maximize capital; can only start if current capital >= required
-    projects = sorted(zip(capital, profits))  # sort by required capital
-    available: list[int] = []  # max-heap of profits (negated)
+    projects = sorted(zip(capital, profits))
+    available: list[int] = []
     i = 0
     for _ in range(k):
-        # Unlock all projects we can now afford
         while i < len(projects) and projects[i][0] <= w:
             heapq.heappush(available, -projects[i][1])
             i += 1
         if not available:
             break
-        w += -heapq.heappop(available)  # take most profitable available project
+        w += -heapq.heappop(available)
     return w
 ```
 
----
-
-## 3. Common Interview Problems
-
-### Easy
-- **[Kth Largest in Stream](../04-practice/data-structures/10-heap.md#kth-largest-element-in-a-stream--t1) `⚡ T1`** — Min-heap of size K; push and pop if overflows.
-- **[Last Stone Weight](../04-practice/data-structures/10-heap.md#last-stone-weight--t1) `⚡ T1`** — Max-heap; pop two, push difference if non-zero.
-
-### Medium
-- **[K Closest Points to Origin](../04-practice/data-structures/10-heap.md#k-closest-points-to-origin--t1) `⚡ T1`** — Max-heap of size K on squared distance (avoid sqrt).
-- **[Top K Frequent Elements](../04-practice/data-structures/02-hashing.md#top-k-frequent-elements--t1) `⚡ T1`** — Count with map; min-heap on `(freq, key)` of size K, or bucket sort.
-- **[Reorganize String](../04-practice/data-structures/10-heap.md#reorganize-string-lc-767--t1) `⚡ T1`** — Max-heap by frequency; place most frequent not equal to previous.
-- **[Task Scheduler](../04-practice/data-structures/06-queue.md#task-scheduler--t1) `⚡ T1`** — Math: `(max_freq - 1) * (n + 1) + count_of_max_freq`, capped at `len(tasks)`.
-- **[Find Median from Data Stream](../04-practice/algorithms/01-sorting.md#find-median-from-data-stream-lc-295--t1) `⚡ T1`** — Two heaps with rebalancing.
-
-### Hard
-- **[Merge K Sorted Lists](../04-practice/data-structures/10-heap.md#merge-k-sorted-lists--t1) `⚡ T1`** — K-way merge; handle empty lists; tie-break with list index.
-- **[Sliding Window Median](../04-practice/data-structures/10-heap.md#sliding-window-median--t1) `⚡ T1`** — Two heaps + lazy deletion counter.
-- **[IPO (Maximize Capital)](../04-practice/data-structures/10-heap.md#ipo-maximize-capital--t1) `⚡ T1`** — Sort by capital; max-heap of unlocked profits.
-- **[Furthest Building](../04-practice/data-structures/10-heap.md#furthest-building-you-can-reach--t1) `⚡ T1`** — Greedy: min-heap of climbs assigned ladders; fall back to bricks.
-- **[Smallest Range Covering K Lists](../04-practice/data-structures/10-heap.md#smallest-range-covering-elements-from-k-lists-heap-variant--t1) `⚡ T1`** — K-way merge tracking `[min, max]` of current window.
+For full problem walkthroughs and runnable exercises, see [Heap Practice](../04-practice/data-structures/10-heap.md) and [Lab 03: Trees, Tries & Heaps](../labs/03_trees_tries_heaps.py).
 
 ---
 
-## Interview Questions — Logic & Trickiness
+## 5. Failure Modes, Edge Cases & Complexity Traps
 
-| Question | Pattern | Click Moment | Core Logic | Trickiness / Gotchas |
-| :--- | :--- | :--- | :--- | :--- |
-| **Merge K Sorted Lists `⚡ T1`** | K-Way Merge (Min-Heap) | "Smallest among K heads" | Min-heap `(val, list_id, node)` | Tie-break: include `list_id` as second element to avoid comparing nodes. |
-| **Kth Largest Element `⚡ T1`** | "Rank without full sort" | QuickSelect O(N) avg or min-heap-K | QuickSelect mutates array; heap is cleaner for streams. Confirm if K can equal N. |
-| **Top K Frequent `⚡ T1`** | "K by frequency" | Count + min-heap-K, or bucket sort | Bucket sort is O(N) — prefer when K not given or K = N. |
-| **Find Median from Stream** | "Median as data arrives" | Two heaps: max-lo + min-hi | Even count → average of tops; ensure `lo` stays ≥ `hi` in size. |
-| **K Closest Points `⚡ T1`** | "Nearest K in Euclidean" | Max-heap-K on `x²+y²` | Use squared distance — avoids `sqrt` and float precision. |
-| **IPO `⚡ T1`** | "Max capital after K projects" | Sort by capital; max-heap of profits | Projects unlock incrementally as capital grows — pointer into sorted list. |
-| **Reorganize String `⚡ T1`** | "No two adjacent same char" | Max-heap by freq; place, then swap back | Impossible if `max_freq > (n+1)//2`. Handle tie when two chars have equal freq. |
-| **Task Scheduler `⚡ T1`** | "Min time with cooldown n" | `(max_f-1)*(n+1) + count_max_f`, cap at len | The cap: `max(formula, len(tasks))` — when variety fills the idle slots. |
-| **Sliding Window Median `⚡ T1`** | "Median in moving window of size k" | Two heaps + lazy deletion dict | Lazy delete: only remove from top when it surfaces, not immediately. |
-| **Smallest Range (K Lists)** | "Smallest range containing one from each list" | K-way merge + track global max | Advance the list with the current minimum; stop when any list exhausted. |
-| **Last Stone Weight** [E] | "Repeatedly smash two heaviest stones" | Max-heap; pop two, push difference if nonzero | Python has min-heap only — negate values to simulate max-heap. |
-| **Kth Largest in Stream** [E] | "Maintain Kth largest as elements arrive" | Min-heap of size K; root = Kth largest | Pop when size > K to keep only top K; root of min-heap is Kth largest. |
-| **Find Median from Stream** [M] | "Maintain median for dynamic insertions" | Max-heap (lower half) + min-heap (upper half); rebalance so sizes differ by ≤ 1 | Always push to max-heap first, then move max of max-heap to min-heap — ensures balance invariant. |
-| **Furthest Building You Can Reach `⚡ T1`** [M] | "Use bricks/ladders optimally to climb" | Min-heap of ladder-used jumps; swap smallest ladder for bricks when bricks run out | Greedily save ladders for largest jumps; min-heap tracks the smallest ladder jump currently used. |
-| **Single-Threaded CPU** [M] | "Process tasks: pick smallest duration at available time" | Sort by enqueue time; min-heap of `(duration, index)`; advance time if idle | If CPU idle, jump time to next task's enqueue time — don't simulate every second. |
-| **Maximum Performance of a Team** [M] | "Choose K engineers, maximize sum_speed × min_efficiency" | Sort by efficiency desc; sliding window with min-heap of size K on speed | When adding engineer i (efficiency = new min), pop smallest speed from heap to maintain size K. |
-| **K Closest Points to Origin `⚡ T1`** [M] | "Efficiently find K closest" | Max-heap of size K; pop if heap size > K | Alternatively: QuickSelect O(N) average — no sorting needed. Max-heap gives O(N log K). |
-| **Meeting Rooms II** [M] | "Minimum conference rooms needed" | Sort by start; min-heap of end times; pop if `end <= new_start` | Heap size = rooms in use at any point = answer at peak. |
-| **Ugly Number II `⚡ T1`** [M] | "Nth ugly number (factors only 2, 3, 5)" | Min-heap; push `n*2`, `n*3`, `n*5` on each pop; deduplicate | Use a visited set or three-pointer DP approach to avoid duplicates in heap. |
-| **Find K Pairs with Smallest Sums `⚡ T1`** [M] | "K smallest pairs (one from each sorted array)" | Min-heap seeded with `(nums1[i]+nums2[0], i, 0)`; expand column per row | Only seed first column; on pop `(i, j)`, push `(i, j+1)` — avoids O(N²) initial population. |
-| **Trapping Rain Water II `⚡ T1`** [H] | "3D trapped water in matrix" | Min-heap BFS from borders; propagate water level inward | Level at each cell = `max(border_height, parent_level)`; process border cells first. |
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Tuple tie-break `TypeError`** | `TypeError: '<' not supported between ListNode` | Equal priorities push Python to compare element 2 (`ListNode`) | Insert monotonic `next(tie)` counter as tuple index 1 |
+| **Raw `len(heap)` with lazy delete** | Skewed median or `IndexError` on empty heap | Tombstones still inside heap inflate `len(lo)` / `len(hi)` | Maintain logical `balance` counter; ignore physical `len()` |
+| **Unpruned `heap[0]` on read** | Returns stale deleted value as median/max | Forgot to call `prune(lo)` / `prune(hi)` after rebalancing | Always prune *both* tops before reading `lo[0]` / `hi[0]` |
+| **Wrong heap polarity in Top-$K$** | $O(N \log N)$ time & $O(N)$ memory instead of $O(N \log K)$ | Used max-heap of size $N$ for top-$K$ largest | Always pick **opposite polarity** of size $K$ (min-heap for $K$ largest) |
+| **Heap used for Sliding Window Max** | $O(N \log K)$ TLE on strict constraints | Ignored monotonic property | Use monotonic `deque` ($O(N)$); reserve heaps for median or non-monotonic updates |
+| **Missing `k <= 0` or `k > len` check** | Crash on `heap[0]` or silently truncated output | Assumed $1 \le k \le N$ without guarding boundary | Validate `k <= 0` and `k >= len(nums)` upfront |
+| **Assuming siblings are ordered** | Expects `heap[1] <= heap[2]` or sorted array | Confused partial heap invariant with BST inorder | Remember heap only orders parent vs child, never left vs right child |
+
+**What breaks first in interviews:** In *Sliding Window Median*, forgetting to prune `lo` *before* testing `in_val <= -lo[0]` is subtle—Wait: notice in our code above, `lo[0]` was just read for the previous window's median, so `lo[0]` is **guaranteed live** right before `out_val` is marked delayed! Always keep that exact ordering: **prune $\to$ read median $\to$ mark `out_val` $\to$ compare `in_val <= -lo[0]` $\to$ rebalance $\to$ prune**.
 
 ---
 
-## Quick Revision Triggers
+## 6. Interview Angles
 
-- If the problem says "top K largest/smallest" → think Min-Heap of size K; pop when size exceeds K; root = K-th largest.
-- If the problem says "median of a stream" → think Two Heaps; max-heap for lower half (negated in Python), min-heap for upper half; rebalance on every insert.
-- If the problem says "merge K sorted lists/arrays" → think K-Way Merge Heap; push `(value, list_idx, element_idx)` tuples with tie-breaking index.
-- If the problem says "shortest path in weighted graph" → think Dijkstra with min-heap; `(cost, node)` tuple; skip already-settled nodes.
-- If the problem says "scheduling with deadlines or priorities" → think Max-Heap of available tasks; unlock tasks as capacity grows.
-- If you need a max-heap in Python → negate values before pushing and negate again after popping; use `(-priority, counter, item)` for stability.
-- If the problem says "build heap from array" → use `heapq.heapify()` which is O(N) — not O(N log N).
+### Q1 (Easy): To find the $K$-th largest element in a stream, why use a min-heap of size $K$ rather than a max-heap of size $N$ or QuickSelect?
+**Answer:** A max-heap of all $N$ elements takes $O(N)$ memory and $O(\log N)$ per arrival—unusable on an unbounded stream. A **min-heap of size $K$** stores only the top $K$ survivors seen so far; its root `heap[0]` is the smallest of the top $K$ (which is by definition the $K$-th largest!), giving $O(1)$ query, $O(\log K)$ update, and $O(K)$ bounded memory. QuickSelect achieves $O(N)$ average time on a static in-memory array without allocating a heap, yet mutates the array, degrades to $O(N^2)$ on adversarial pivots without median-of-three/randomization, and cannot answer streaming updates incrementally.
 
-## See also
+**Cross-questions to expect:**
+- *What is the difference between `heappush` + `heappop` vs `heapq.heapreplace(heap, x)`?* -> `heapreplace` pops first and sifts down once (skipping an extra sift-up + sift-down), saving ~2x constant work whenever `x > heap[0]`; note `heappushpop(heap, x)` pushes first so it is safe even when `x <= heap[0]`.
+- *How do you compute K Closest Points to the Origin without floating-point precision error?* -> Use exact squared Euclidean distance $x^2 + y^2$ in a size-$K$ max-heap (negated); `sqrt` is strictly monotone for non-negative reals and completely unnecessary.
 
-- [Sorting](../03-algorithms/01-sorting.md) — QuickSelect vs heap for top-K; external merge sort using K-way merge
-- [Queue](06-queue.md) — priority queue vs FIFO; blocking queue for concurrency
-- [Graph](11-graphs.md) — Dijkstra's algorithm uses a min-heap
-- [Patterns Master](../05-review/01-pattern-sheet.md) — top-K and merge-K pattern triggers
+**Trap:** Using `heapreplace` unconditionally without checking `if x > min_heap[0]:`—Wait: `heapreplace` pops `heap[0]` *before* pushing `x`, so if `x < heap[0]`, you just threw away a top-$K$ element! Use `heappushpop` if skipping the `if x > min_heap[0]` branch.
 
-## Flashcards
+### Q2 (Medium): Prove why `heapq.heapify` runs in $O(N)$ time, and show how K-Way Merge beats pairwise merging on $K$ sorted arrays.
+**Answer:** Calling `heappush` $N$ times pushes the bottom half of the tree up through $\log_2 N$ levels ($\Theta(N \log N)$). Bottom-up `heapify` skips the $N/2$ leaf nodes entirely and runs `sift_down` from $(N // 2) - 1$ up to $0$. At height $h$, at most $N / 2^{h+1}$ nodes travel at most $h$ swaps, so total work is bounded by $\frac{N}{2} \sum_{h=1}^{\infty} h / 2^h = N = O(N)$. For merging $K$ sorted lists of total size $N$, pairwise sequential merging re-scans elements up to $K$ times ($O(NK)$), whereas a min-heap of size $K$ holding one active head per list selects each global minimum in $O(\log K)$, yielding $O(N \log K)$ total (or divide-and-conquer pairwise tree merge in $O(N \log K)$ without heap overhead).
 
-**Why does building a heap from a raw array of size N using heapify take O(N) time instead of O(N log N)?** #flashcard
-Heapify runs bottom-up (calling sift-down on all internal nodes from index $N//2$ down to 0). Since the work done at each node is proportional to its height in the tree, and most nodes reside near the bottom (where height is small), the summation of heights $\sum \frac{N}{2^{h+1}} \cdot h$ converges to $O(N)$.
+**Cross-questions to expect:**
+- *How does "Smallest Range Covering Elements from K Lists" extend K-Way Merge?* -> Maintain the exact same size-$K$ min-heap plus a running `cur_max` updated on every push; at each step `[heap[0], cur_max]` is a valid candidate interval, and the loop stops the instant any list runs empty.
+- *How does "Find K Pairs with Smallest Sums" avoid pushing $O(N^2)$ pairs?* -> Seed the heap with only the first column `(nums1[i] + nums2[0], i, 0)` (at most $K$ rows!) and on popping `(i, j)` push `(i, j + 1)`.
 
-**How does the Two-Heap pattern find the running median of a data stream in O(log N) insert and O(1) find time?** #flashcard
-Maintain a max-heap for the lower half of values and a min-heap for the upper half.
-- **Insert**: Push to max-heap, pop max-heap top and push to min-heap.
-- **Rebalance**: If `len(min_heap) > len(max_heap)`, pop min-heap top and push to max-heap. This keeps sizes balanced (max-heap size equal to or 1 larger than min-heap).
-- **Find**: If odd total size, median is the top of max-heap. If even, median is the average of both tops.
+**Trap:** Explaining `heapify` as "half the nodes are leaves so it's $O(N/2 \log N)$"—that is still $O(N \log N)$! The geometric series convergence $\sum h / 2^h = 2$ is the real reason.
 
-**What is the time and space complexity of using a min-heap of size K to find the K-th largest element in a stream of N elements?** #flashcard
-- **Time Complexity**: $O(N \log K)$ because we push each of the $N$ elements into the heap and pop when its size exceeds $K$ (taking $\log K$ time per element).
-- **Space Complexity**: $O(K)$ to store the $K$ largest elements.
+### Q3 (Hard): Walk through Sliding Window Median with Two Heaps and Lazy Deletion. What breaks its memory bound under millions of updates, and how do you fix it?
+**Answer:** Because `heapq` cannot delete arbitrary interior values in $O(\log k)$, we record departing elements in a `delayed` map and only pop them when they reach `lo[0]` or `hi[0]`, using a separate logical `balance` counter (`-1` if `out_val` belonged to `lo`, `+1` if to `hi`; inverted on `in_val`) so buried tombstones never corrupt rebalancing. The subtle catch in long-running streams (like *Stock Price Fluctuation* or a $10^7$-step sliding window) is **memory bloat**: if deleted entries sit deep inside a heap without ever surfacing to `heap[0]`, heap size can grow to $O(N_{\text{total}})$ instead of $O(k)$ live elements—degrading operations to $O(\log N_{\text{total}})$ and bloating RAM. The production fix is **periodic compaction**: whenever `len(heap) > 2 * live_count`, filter out dead entries against the `delayed`/source-of-truth map and re-`heapify` in $O(k)$ time, keeping amortized op cost $O(\log k)$ and space strictly $O(k)$.
 
-**How do you implement a Max-Heap in Python using the heapq module?** #flashcard
-Negate the priority values before pushing and negate them again after popping (e.g., `heapq.heappush(heap, -val)`). For custom objects, use tuples of the form `(-priority_value, counter, object)`.
+**Cross-questions to expect:**
+- *What alternative gives true $O(\log k)$ deletion without tombstones?* -> A balanced BST / `SortedList` (via `sortedcontainers` or C++ `std::multiset`) or an **indexed binary heap** storing `val -> list_of_heap_indices` so `sift_up`/`sift_down` updates positions on swap.
+- *How does the same lazy deletion pattern apply to Dijkstra's algorithm?* -> Python's `heapq` lacks `decrease-key`, so we push `(new_dist, v)` and ignore stale pops using `if d > dist[u]: continue`—matching $O((V + E) \log V)$ asymptotics cleanly.
 
-**Explain the mechanism and complexity of K-way merging of sorted arrays using a heap.** #flashcard
-Push the first element of each of the $K$ arrays into a min-heap as `(val, array_index, element_index)`. Pop the minimum element, append it to the result, and push the next element from the same `array_index` to the heap (incrementing `element_index`). Time: $O(N \log K)$ where $N$ is the total elements; Space: $O(K)$ for the heap.
+**Trap:** Rebalancing `lo` and `hi` based on `len(lo)` and `len(hi)` instead of logical `balance`—as soon as one tombstone stays buried in `lo`, `lo` can physically outnumber `hi` while holding fewer live elements, returning the wrong median!
+
+---
+
+## 7. Takeaways & Connections
+
+- **Key Takeaways:**
+  - Heaps store a complete binary tree in a flat array (`(i-1)//2`, `2i+1`, `2i+2`), giving $O(1)$ peek, $O(\log N)$ push/pop, and $O(N)$ bottom-up `heapify`.
+  - Top-$K$ uses an **opposite-polarity heap of size $K$**; K-Way Merge tracks one frontier item per source with a unique tie-breaker; Two Heaps partition a stream at the median.
+  - When `heapq` needs arbitrary deletes or updates, pair it with **lazy deletion** (a tombstone/truth map + logical `balance` + compaction if needed).
+- **Next & Related Topics:**
+  - Composing lazy-deletion heaps into real-time systems: [Design a Data Structure](12-design-a-data-structure.md)
+  - Monotonic deque alternative for sliding window extremes: [Queues, Deques & Monotonic Queue](06-queue.md)
+  - Dijkstra's priority queue & weighted graphs: [Graphs — Representations & Core Traversals](11-graphs.md) · [Graph Algorithms](../03-algorithms/11-graph-algorithms.md)
+  - QuickSelect vs Heap tradeoffs: [Sorting & QuickSelect](../03-algorithms/01-sorting.md)
+  - Practice problems & runnable lab: [Heap Practice](../04-practice/data-structures/10-heap.md) · [Lab 03: Trees, Tries & Heaps](../labs/03_trees_tries_heaps.py)

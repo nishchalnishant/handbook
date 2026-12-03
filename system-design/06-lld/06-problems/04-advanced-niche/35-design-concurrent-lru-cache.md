@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "concurrent-lru-cache", "striped-locking", "doubly-linked-list", "thread-safety"]
+status: "unread"
+---
+
+# Design Concurrent LRU Cache
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** This is the exact design of Java's pre-8 `ConcurrentHashMap`. Explain that an LRU requires *both* a map and a linked list to be updated atomically, which is why you can't just use a `ConcurrentHashMap` out of the box (you still need to lock the segment to update the linked list pointers).
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, concurrent-lru-cache, striped-locking, doubly-linked-list, thread-safety]
----
-# Design Concurrent LRU Cache
 
 > **Difficulty**: Hard
 > **Asked at**: Amazon, Google, Uber

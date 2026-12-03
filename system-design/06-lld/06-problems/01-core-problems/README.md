@@ -1,3 +1,10 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Core Problems (Tier 1)"
+tags: ["system-design", "06-lld"]
+status: "unread"
+---
+
 # Core Problems (Tier 1)
 
 Solve each of these from scratch at least three times. Between them they cover Singleton, Strategy, State, and Factory — the patterns that carry most LLD interviews.

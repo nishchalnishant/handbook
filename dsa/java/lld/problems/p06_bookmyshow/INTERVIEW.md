@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "BookMyShow — THE SCRIPT, run end to end"
+subtopic: "lld/problems/p06_bookmyshow"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # BookMyShow — THE SCRIPT, run end to end
 
 > Spoiler. Attempt Phases 1–4 in `ATTEMPT.md` first.

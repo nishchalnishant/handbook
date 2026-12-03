@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Gitops"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 24 — GitOps
 
 ## 1. Learning Objectives

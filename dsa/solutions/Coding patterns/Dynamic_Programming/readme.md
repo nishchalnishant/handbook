@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Dynamic Programming (DP) 💡"
+subtopic: "Coding patterns/Dynamic_Programming"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Dynamic Programming (DP) 💡
 
 ## Description

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Daemonsets"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 13 — DaemonSets
 
 ## 1. Learning Objectives

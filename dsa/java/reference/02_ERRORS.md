@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Decoding Java errors"
+subtopic: "reference"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Decoding Java errors
 
 Java error messages are long but formulaic. Learn the six you'll actually

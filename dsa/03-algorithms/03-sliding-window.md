@@ -1,374 +1,282 @@
 ---
-module: 02-algorithms
-topic: Sliding Window
-tags: [algorithms, sliding-window]
+module: "03 · Algorithms"
+topic: "Sliding Window"
+subtopic: "Fixed Windows, Variable Expand/Shrink Invariants, Match Counters, Exactly-K Subtraction, and Monotonic Deque"
+prerequisites: ["02-two-pointers.md", "../02-data-structures/02-hashing.md", "../02-data-structures/06-queue.md"]
+difficulty: "intermediate"
+tags: ["sliding-window", "monotonic-deque", "substring", "subarray", "at-most-k"]
+status: "unread"
 ---
 # Sliding Window
 
-← [Algorithms index](README.md) · [Patterns master](../05-review/01-pattern-sheet.md)
-
-## What this covers
-
-> [!abstract] In this file
-> **Covers:** Fixed and variable windows, frequency-map windows, the 'exactly K = atMost(K) − atMost(K−1)' trick, monotonic deque for window max/min.
-> **You'll be able to:** Write the expand-right / shrink-left template from memory; know when windows fail (negatives → prefix sum); handle 'exactly K' counts.
-> **Prereqs:** Arrays, hashing, two pointers · **Pair with:** [Sliding window problems](../04-practice/algorithms/03-sliding-window.md) · **Time:** 2 h
-> **Tiers:** ⚡ T1 must master · 🎯 T2 build fluency · 💤 T3 skip at L3 ([details](../00-start-here/01-roadmap.md#tier-legend))
-
-**Sections:** [Core Idea](#core-idea) · [When to Use](#when-to-use) · [Variant 1: Fixed-Size Window](#variant-1-fixed-size-window) · [Variant 2: Variable-Size Window (Expand Right, Shrink Left)](#variant-2-variable-size-window-expand-right-shrink-left) · [Extension: With Frequency Map](#extension-with-frequency-map) · [Extension: Monotonic Deque (Sliding Window Max/Min)](#extension-monotonic-deque-sliding-window-maxmin) · [Complexity Summary](#complexity-summary) · [Canonical Problems](#canonical-problems) · [Edge Cases](#edge-cases) · [Interview Questions — Logic & Trickiness](#interview-questions--logic--trickiness) · [Quick Revision Triggers](#quick-revision-triggers) · [Flashcards](#flashcards)
-
----
-
-## Core Idea
-
-- **Root problem**: Evaluate a property of every contiguous subarray in better than O(n²) time.
-- **Core insight**: Moving the window by one position changes exactly two elements (add right+1, remove left) — maintain state incrementally rather than recomputing.
-- **Invariant**: The window [left, right] always satisfies the problem constraint; the answer is extracted at each valid state.
-- **Why it works**: Each element enters the window once and leaves once → O(n) pointer movements total regardless of window size.
-- **Where it breaks**: Non-contiguous subsets, or constraints that are not monotone (adding more elements doesn't consistently worsen/improve) — the shrink step becomes ambiguous.
-
----
-
-### One-Page Map
-
-```
-[SLIDING WINDOW — MINDMAP]
-├── WHY IT EXISTS
-│   ├── Brute force subarray problems → O(N²) or O(N³)
-│   ├── Contiguous subarrays share overlap — recomputing from scratch wastes work
-│   └── Maintain a window state incrementally: add right element, remove left element
-├── WHAT IT IS
-│   ├── Core invariant: [left, right] window satisfies a constraint at all times
-│   ├── Right pointer expands window; left pointer shrinks it
-│   └── Answer is derived from window size, content, or running aggregate
-├── HOW IT WORKS
-│   ├── Fixed-size window (size K)
-│   │   ├── Step 1: build window for first K elements
-│   │   ├── Step 2: slide — add arr[right], remove arr[right-K]
-│   │   └── Step 3: record max/min/sum each step
-│   ├── Variable-size window — longest valid
-│   │   ├── Step 1: right++ always (expand)
-│   │   ├── Step 2: while constraint violated → left++ (shrink)
-│   │   └── Step 3: update ans = max(ans, right - left + 1)
-│   └── Variable-size window — shortest valid
-│       ├── Step 1: right++ (expand until valid)
-│       ├── Step 2: while valid → record ans, then left++ (shrink)
-│       └── Step 3: update ans = min(ans, right - left + 1)
-├── COMPLEXITY
-│   ├── Time:  O(N) — left and right each traverse array once
-│   └── Space: O(K) or O(charset) for frequency map
-└── TRIGGER PATTERNS (when to use)
-    ├── "Longest subarray/substring with at most K distinct" → variable window
-    ├── "Maximum sum subarray of size K" → fixed window
-    ├── "Minimum window substring containing all chars of T" → shortest valid
-    ├── "Exactly K" → convert to atMost(K) - atMost(K-1)
-    ├── "No repeating characters" → window + last-seen index map
-    └── "Permutation of pattern in string" → fixed window with freq map
+```mermaid
+flowchart TD
+    IN["Contiguous Subarray / Substring Problem"] --> Q1{"Are values negative in a sum target?"}
+    Q1 -->|"Yes (not monotone)"| PS["Prefix Sum + Hash Map or Kadane (Not Window!)"]
+    Q1 -->|"No (monotone constraint)"| Q2{"Fixed window size K?"}
+    Q2 -->|"Yes, max/min per window"| DQ["Monotonic Deque of Indices O(N)"]
+    Q2 -->|"Yes, sum / anagram / freq"| FW["Fixed Window: +arr[i] -arr[i-k] O(N)"]
+    Q2 -->|"No (variable size)"| Q3{"Constraint is Exactly K?"}
+    Q3 -->|"Yes"| EX["atMost(K) - atMost(K - 1)"]
+    Q3 -->|"No (longest or shortest valid)"| VW["Expand right -> Shrink left while invalid / valid"]
 ```
 
-> [!warning] Common mistakes
-> - "Exactly K" is hard — reframe as difference of two at-most problems
-> - Char frequency map: decrement on left exit, only shrink when map invalid
-> - Negative numbers invalidate fixed-window sum assumption → use Kadane's instead
-> - Right pointer is inclusive — window length = right - left + 1
-> - For character windows, reset is O(charset) not O(1) — account for it
+## 1. The Problem & Intuition
 
-## When to Use
+Brute-forcing every contiguous subarray `[left..right]` inspects $O(N^2)$ pairs and spends $O(N)$ per pair recomputing sums or character counts, ballooning to $O(N^3)$. Yet adjacent subarrays `[left..right]` and `[left..right+1]` share nearly every element: moving a boundary by one slot changes **only one incoming or outgoing element**. Maintaining an incremental aggregate (`sum`, `Counter`, `matches`, or a `deque`) drops recomputation to $O(1)$ per move.
 
-**Trigger keywords:** contiguous subarray or substring, longest / shortest with constraint, maximum/minimum sum of size K, "at most K distinct", "exactly K", contains all characters of T.
-
-**Use when:** brute force is O(n²) or O(n³) by re-examining every subarray from scratch — sliding window amortizes to O(n) by reusing computation.
+Sliding window works if and only if the window constraint is **monotone under expansion**: adding an element on the right moves you consistently toward validity (for shortest-window problems like *Minimum Window Substring*) or consistently toward invalidity (for longest-window problems like *At Most K Distinct*). When negative numbers enter a subarray-sum problem, adding a negative number shrinks the sum back down, destroying monotonicity—which is why negative subarray sums immediately switch to **Prefix Sum + Hash Map** or **Kadane's Algorithm**.
 
 ---
 
-## Variant 1: Fixed-Size Window
+## 2. First-Principles Mechanics & Invariants
 
-**Use for:** max/min/average of every window of size K, find all anagrams of P in S.
+### Window Taxonomy & Amortized $O(N)$ Proof
+
+| Variant | Window Invariant `[left..right]` | When Answer Updates | Space | Canonical Problems |
+| :--- | :--- | :--- | :--- | :--- |
+| **Fixed Window** | `right - left + 1 == k` once `i >= k - 1` | Every step after window hits size `k` | $O(1)$ or $O(|\Sigma|)$ | Max Sum Size $K$, Find All Anagrams, Permutation in String |
+| **Variable — Longest Valid** `⚡ T1` | Shrink `left` *while invalid* until `[left..right]` is valid | **After** inner `while` loop restores validity | $O(|\Sigma|)$ | Longest No-Repeat Substring, Longest $K$ Distinct, Max Consecutive Ones III, Char Replacement |
+| **Variable — Shortest Valid** `⚡ T1` | Expand `right` until valid; shrink `left` *while valid* | **Inside** inner `while` loop before popping `left` | $O(|\Sigma|)$ | Minimum Window Substring, Minimum Size Subarray Sum |
+| **Exactly-K Wrapper** | Non-monotone directly; decompose into two monotone windows | $\text{atMost}(K) - \text{atMost}(K - 1)$ | $O(|\Sigma|)$ | Subarrays with $K$ Different Integers, Binary Subarrays With Sum |
+| **Monotonic Deque** `⚡ T1` | Deque stores window indices in strictly decreasing value order | `nums[dq[0]]` once `i >= k - 1` | $O(K)$ | Sliding Window Maximum, Jump Game VI |
+
+**Why is a nested `while` inside `for right in range(n)` still $O(N)$?** Because `left` starts at `0` and only ever increments (`left += 1`). Across the entire execution of the outer loop, `right` steps $N$ times and `left` steps at most $N$ times total—giving at most $2N$ pointer movements amortized, not $N$ inner iterations per outer step.
+
+### Three High-Signal Mechanics
+
+1. **`matches == required` Counter for Anagrams/Minimum Window:** Comparing two `Counter` dicts takes $O(|\Sigma|)$ work per step. Instead, maintain `matches` (how many distinct target characters currently have `window[ch] == need[ch]`) and update it in $O(1)$ when `ch` enters or leaves (`len(need)` required matches). In `Minimum Window Substring`, tracking `missing = len(t)` achieves the same $O(1)$ validity check: decrement `missing` only when `need[ch] > 0` before decrementing `need[ch]`.
+2. **Why `Longest Repeating Character Replacement` (`LC 424`) Never Shrinks `max_freq`:** A window `[left..right]` can become all identical characters using $\le k$ flips iff `(right - left + 1) - max_freq <= k`. Keeping `max_freq` as the historical peak frequency (even if `left` drops a copy of that character) is valid because our objective is maximizing length: a shorter window with a smaller `max_freq` can never beat the best length already recorded; only a strictly larger `max_freq` later can widen the window further!
+3. **Why `Exactly K` Needs Two Passes:** Suppose `k = 2` distinct characters and the window has `"aab"`. Adding `'c'` makes it `"aabc"` (3 distinct $\to$ invalid, must shrink), yet `"aab"` was valid too, and shrinking `left` stops too early or misses inner valid subarrays ending at `right`. By contrast, every valid window of $\le K$ distinct characters contributes `right - left + 1` valid subarrays ending at `right`, and subtracting $\text{atMost}(K - 1)$ isolates `== K` cleanly in $O(N)$.
+
+---
+
+## 3. Worked Step-by-Step Trace
+
+### Trace A: Variable Window Shrink on `Minimum Window Substring`
+
+Input: `s = "ADOBECODEBANC"`, `t = "ABC"` (`need = {A:1, B:1, C:1}`, `missing = 3`).
+
+| `right` | `s[right]` | `need` After Add | `missing` | Inner Shrink (`need[s[left]] < 0` or pop to continue) | `best` Window |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `0..4` | `A..E` | `{A:0, B:0, C:1, D:-1, O:-1, E:-1}` | `1` | Not valid yet (`missing > 0`) | `""` |
+| `5` | `'C'` | `{A:0, B:0, C:0, ...}` | **`0`** | `need['A']==0` (can't shrink); record **`"ADOBEC"`** (len 6); advance `left=1` (`need['A']=1, missing=1`) | `"ADOBEC"` |
+| `6..9` | `O..E` | `{A:1, B:-1, C:0, ...}` | `1` | Waiting for `'A'` | `"ADOBEC"` |
+| `10` | `'A'` | `{A:0, B:-1, C:0, ...}` | **`0`** | Shrink `left` past `D,O,B,E,C`? Stops at `left=5` (`'C'`, `need['C']==0`) $\to$ `"CODEBA"` (len 6); advance `left=6` (`missing=1`) | `"ADOBEC"` |
+| `11` | `'N'` | `{..., C:1, N:-1}` | `1` | Waiting for `'C'` | `"ADOBEC"` |
+| `12` | `'C'` | `{A:0, B:0, C:0, O:-1, D:-1, E:-1, N:-1}` | **`0`** | Shrink `left=6..8` (`O,D,E` `<0`), stops at `left=9` (`'B'`, `need['B']==0`) $\to$ **`"BANC"`** (len 4)! | **`"BANC"`** |
+
+Notice how `need[ch] < 0` marks surplus characters we can safely discard from `left` without losing validity, while `need[s[left]] == 0` identifies the tightest minimal boundary.
+
+### Trace B: Monotonic Decreasing Deque on `Sliding Window Maximum`
+
+Input: `nums = [1, 3, -1, -3, 5, 3, 6, 7]`, `k = 3`. Deque `dq` holds **indices** sorted by strictly decreasing `nums[idx]`.
+
+| `i` | `val` | Expired Front Check (`dq[0] < i-2`) | Dominated Back Pops (`nums[dq[-1]] <= val`) | `dq` Indices (Values) | Window Max (`i >= 2`) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `0` | `1` | — | — | `[0]` (`[1]`) | — |
+| `1` | `3` | — | Pop `0` (`1 <= 3`) | `[1]` (`[3]`) | — |
+| `2` | `-1` | `1 >= 0` (ok) | — | `[1, 2]` (`[3, -1]`) | **`3`** |
+| `3` | `-3` | `1 >= 1` (ok) | — | `[1, 2, 3]` (`[3, -1, -3]`) | **`3`** |
+| `4` | `5` | `1 < 2` $\to$ pop `1` | Pop `3` (`-3 <= 5`), pop `2` (`-1 <= 5`) | `[4]` (`[5]`) | **`5`** |
+| `5` | `3` | `4 >= 3` (ok) | — | `[4, 5]` (`[5, 3]`) | **`5`** |
+| `6` | `6` | `4 >= 4` (ok) | Pop `5` (`3 <= 6`), pop `4` (`5 <= 6`) | `[6]` (`[6]`) | **`6`** |
+| `7` | `7` | `6 >= 5` (ok) | Pop `6` (`6 <= 7`) | `[7]` (`[7]`) | **`7`** |
+
+---
+
+## 4. Minimal Code Pattern
 
 ```python
-def fixed_window(arr, k):
-    # Build initial window
+from collections import Counter, defaultdict, deque
+
+
+def max_sum_fixed_window(arr: list[int], k: int) -> int:
+    """Maximum sum over any contiguous subarray of fixed size k."""
+    if k <= 0 or k > len(arr):
+        return 0
     window_sum = sum(arr[:k])
     best = window_sum
-
     for i in range(k, len(arr)):
-        window_sum += arr[i]       # add incoming element
-        window_sum -= arr[i - k]   # remove outgoing element
+        window_sum += arr[i] - arr[i - k]
         best = max(best, window_sum)
-
     return best
-```
 
-**Anagram / frequency match template:**
-```python
-from collections import Counter
 
-def find_anagrams(s, p):
-    result = []
+def find_anagrams(s: str, p: str) -> list[int]:
+    """All start indices of anagrams of p in s using O(1) match counter."""
+    if len(p) > len(s):
+        return []
     need = Counter(p)
-    window = Counter(s[:len(p)])
-    if window == need:
-        result.append(0)
-
-    for i in range(len(p), len(s)):
-        # Add right
-        window[s[i]] += 1
-        # Remove left
-        left = s[i - len(p)]
-        window[left] -= 1
-        if window[left] == 0:
-            del window[left]
-        if window == need:
-            result.append(i - len(p) + 1)
-
-    return result
-```
-
-**Complexity:** O(n) time, O(k) or O(|alphabet|) space.
-
----
-
-## Variant 2: Variable-Size Window (Expand Right, Shrink Left)
-
-**Use for:** longest substring without repeating chars, longest substring with at most K distinct chars, minimum window substring, smallest subarray with sum ≥ target.
-
-```python
-def variable_window(s, condition_fn):
-    left = 0
-    best = 0
-    window_state = {}  # or Counter, or int
-
-    for right in range(len(s)):
-        # Expand: add s[right] to window
-        # ... update window_state ...
-
-        # Shrink: while window is invalid
-        while not condition_fn(window_state):
-            # Remove s[left] from window
-            # ... update window_state ...
-            left += 1
-
-        # Window [left..right] is valid
-        best = max(best, right - left + 1)
-
-    return best
-```
-
-**Longest Substring Without Repeating Characters: `⚡ T1`**
-```python
-def length_of_longest_substring(s):
-    seen = {}
-    left = 0
-    best = 0
+    window: dict[str, int] = defaultdict(int)
+    matches, required = 0, len(need)
+    result: list[int] = []
+    k = len(p)
 
     for right, ch in enumerate(s):
-        if ch in seen and seen[ch] >= left:
-            left = seen[ch] + 1  # jump left past the duplicate
-        seen[ch] = right
+        window[ch] += 1
+        if ch in need and window[ch] == need[ch]:
+            matches += 1
+        if right >= k:
+            out = s[right - k]
+            if out in need and window[out] == need[out]:
+                matches -= 1
+            window[out] -= 1
+        if matches == required:
+            result.append(right - k + 1)
+    return result
+
+
+def length_of_longest_substring(s: str) -> int:
+    """Longest substring without repeating characters: jump left past duplicate."""
+    last_seen: dict[str, int] = {}
+    left = best = 0
+    for right, ch in enumerate(s):
+        if ch in last_seen and last_seen[ch] >= left:
+            left = last_seen[ch] + 1
+        last_seen[ch] = right
         best = max(best, right - left + 1)
-
     return best
-```
 
-**At Most K Distinct Characters:**
-```python
-def longest_k_distinct(s, k):
-    from collections import defaultdict
-    freq = defaultdict(int)
-    left = 0
-    best = 0
 
+def longest_k_distinct(s: str, k: int) -> int:
+    """Longest substring with at most k distinct characters."""
+    if k <= 0:
+        return 0
+    freq: dict[str, int] = defaultdict(int)
+    left = best = 0
     for right, ch in enumerate(s):
         freq[ch] += 1
-        while len(freq) > k:          # window invalid: more than k distinct
-            freq[s[left]] -= 1
-            if freq[s[left]] == 0:
-                del freq[s[left]]
+        while len(freq) > k:
+            lch = s[left]
+            freq[lch] -= 1
+            if freq[lch] == 0:
+                del freq[lch]
             left += 1
         best = max(best, right - left + 1)
-
     return best
-```
 
-**Minimum Window Substring: `⚡ T1`**
-```python
-from collections import Counter
 
-def min_window(s, t):
+def subarrays_with_k_distinct(nums: list[int], k: int) -> int:
+    """Exactly K distinct integers = atMost(K) - atMost(K - 1)."""
+    def at_most(bound: int) -> int:
+        if bound <= 0:
+            return 0
+        freq: dict[int, int] = defaultdict(int)
+        left = total = 0
+        for right, val in enumerate(nums):
+            freq[val] += 1
+            while len(freq) > bound:
+                freq[nums[left]] -= 1
+                if freq[nums[left]] == 0:
+                    del freq[nums[left]]
+                left += 1
+            total += right - left + 1  # subarrays ending at right
+        return total
+
+    return at_most(k) - at_most(k - 1)
+
+
+def min_window(s: str, t: str) -> str:
+    """Minimum Window Substring: O(|s| + |t|) time, O(|alphabet|) space."""
+    if not s or not t or len(t) > len(s):
+        return ""
     need = Counter(t)
-    missing = len(t)   # total chars still needed
-    best = ""
+    missing = len(t)
     left = 0
+    best_start, best_len = 0, float("inf")
 
     for right, ch in enumerate(s):
         if need[ch] > 0:
             missing -= 1
         need[ch] -= 1
-
-        if missing == 0:             # valid window
-            # Shrink from left
-            while need[s[left]] < 0:
-                need[s[left]] += 1
-                left += 1
-            # s[left] is now a required char — record window
-            if not best or right - left + 1 < len(best):
-                best = s[left:right+1]
-            # Slide: remove s[left] to look for next window
-            need[s[left]] += 1
-            missing += 1
-            left += 1
-
-    return best
-```
-
-**Complexity:** O(n) time (each element enters and leaves window once), O(|alphabet|) space.
-
----
-
-## Extension: With Frequency Map
-
-When the window constraint involves character/element frequency (anagrams, permutations, "contains all of T"):
-
-```python
-# Pattern: use a "match" counter to avoid comparing full dicts each step
-def count_with_matches(s, p):
-    need = Counter(p)
-    window = {}
-    matches = 0                 # how many chars have exactly the right count
-    required = len(need)        # distinct chars we need to satisfy
-
-    left = 0
-    for right, ch in enumerate(s):
-        window[ch] = window.get(ch, 0) + 1
-        if ch in need and window[ch] == need[ch]:
-            matches += 1
-
-        while matches == required:
-            # window is valid — record result here
+        while missing == 0:
+            if right - left + 1 < best_len:
+                best_start = left
+                best_len = right - left + 1
             lch = s[left]
-            window[lch] -= 1
-            if lch in need and window[lch] < need[lch]:
-                matches -= 1
+            need[lch] += 1
+            if need[lch] > 0:
+                missing += 1
             left += 1
-```
+    return "" if best_len == float("inf") else s[best_start : best_start + int(best_len)]
 
----
 
-## Extension: Monotonic Deque (Sliding Window Max/Min)
-
-For "maximum in every window of size K" in O(n):
-
-```python
-from collections import deque
-
-def max_sliding_window(nums, k):
-    dq = deque()   # stores indices; front = max of current window
-    result = []
-
+def max_sliding_window(nums: list[int], k: int) -> list[int]:
+    """Monotonic decreasing index deque: O(N) time, O(K) space."""
+    if not nums or k <= 0:
+        return []
+    dq: deque[int] = deque()
+    result: list[int] = []
     for i, val in enumerate(nums):
-        # Remove elements outside window
         if dq and dq[0] < i - k + 1:
             dq.popleft()
-
-        # Maintain decreasing order: pop smaller elements from back
-        while dq and nums[dq[-1]] < val:
+        while dq and nums[dq[-1]] <= val:
             dq.pop()
-
         dq.append(i)
-
         if i >= k - 1:
             result.append(nums[dq[0]])
-
     return result
 ```
 
-**Why it works:** The deque always stores indices in decreasing order of their values. The front is always the max of the current window.
+Full walkthroughs and harder variations live in [Sliding Window Problems](../04-practice/algorithms/03-sliding-window.md) and [Queue & Monotonic Deque](../02-data-structures/06-queue.md).
 
 ---
 
-## Complexity Summary
+## 5. Failure Modes, Edge Cases & Complexity Traps
 
-| Variant | Time | Space |
-|---------|------|-------|
-| Fixed-size | O(n) | O(1) or O(k) |
-| Variable-size | O(n) amortized | O(window size) |
-| Monotonic deque | O(n) | O(k) |
+| Failure Mode / Edge Case | Symptom | Root Cause | Fix |
+| :--- | :--- | :--- | :--- |
+| **Negative numbers in sum window** | Skips valid subarrays or never shrinks properly | Adding a negative element decreases sum, breaking monotonicity | Use **Prefix Sum + Hash Map** (`prefix[j] - target`) or **Kadane's** |
+| **Stale `last_seen[ch] < left` jump** | `left` jumps *backward* in `LC 3`, creating duplicate chars in window | Character was seen before current `left` | Guard `if ch in last_seen and last_seen[ch] >= left:` (or `left = max(left, last_seen[ch] + 1)`) |
+| **Zero-count keys left in `freq` dict** | `len(freq)` stops shrinking (`> k` stays true forever) | Decrementing `freq[s[left]] -= 1` leaves key with value `0` | Always `del freq[lch]` when count hits `0` (or track `distinct` counter) |
+| **Single window for `"Exactly K"`** | Under-counts inner valid windows ending at `right` | Equality is non-monotone under expansion/shrink | Compute `at_most(k) - at_most(k - 1)` |
+| **Comparing `Counter` dicts inside loop** | $O(N \cdot |\Sigma|)$ instead of true $O(N)$ | `window == need` scans all alphabet keys every iteration | Track integer `matches` vs `len(need)` |
+| **Storing values instead of indices in deque** | Cannot tell when maximum expired past `i - k + 1` | Duplicate values make expiration ambiguous | Always store **indices** inside `dq`, reading `nums[dq[0]]` |
+| **Edge inputs (`k > len(arr)`, no match)** | `IndexError` or returns `inf` | Missing early guard or sentinel check | Return `""` / `0` / `[]` cleanly when `k > n` or `best_len == inf` |
 
-> [!note] Why variable-size is O(n), not O(n²)
-> `right` advances n times and `left` only ever moves forward, so it advances at most n times **in total** across all iterations — the inner `while` is 2n pointer moves amortized, not n per outer step. Same argument for the monotonic deque: each index is pushed once and popped at most once.
-
----
-
-## Canonical Problems
-
-| Problem | Variant | Key Insight | Gotcha |
-|---------|---------|-------------|--------|
-| Max Sum Subarray of Size K | Fixed | Simple add/remove | Remember to handle `k > len(arr)` |
-| Find All Anagrams in S | Fixed | Fixed window = len(p); compare Counter dicts or use match count | Counter comparison is O(26) — use match counter for clarity |
-| Longest Substring No Repeat | Variable | Jump left to `seen[ch]+1` when dup found | Only jump if `seen[ch] >= left` (char may be outside window) |
-| Longest Substring K Distinct | Variable | Shrink when `len(freq) > k` | Don't forget to delete key when count hits 0 |
-| Minimum Window Substring | Variable | Track `missing` count; shrink greedily | Shrink until `s[left]` is a required char, then record |
-| Smallest Subarray Sum ≥ Target | Variable | Shrink while sum ≥ target to minimize length | Initialize best to float('inf'), check for no-solution case |
-| Max Sliding Window | Monotonic deque | Deque front = current max | Pop from front when index out of window range |
-| Permutation in String | Fixed | Fixed window = len(s1); frequency match | Same as anagram; use match-count trick to avoid full comparison |
+**What breaks first in interviews:** Jumping `left = last_seen[ch] + 1` without checking `last_seen[ch] >= left` (sending `left` backward on `"abba"`!) and attempting a single sliding window on an array with negative integers or an `"exactly K"` requirement.
 
 ---
 
-## Edge Cases
+## 6. Interview Angles
 
-- **k > len(arr):** Fixed window — return early or handle empty result.
-- **No valid window exists:** Variable window — return `""` or `0` or `float('inf')` depending on problem.
-- **All same characters:** Anagram problems — window always matches; verify logic handles this.
-- **Single character string:** Works naturally; verify `left` doesn't go negative.
-- **Unicode / case sensitivity:** Clarify with interviewer. `s.lower()` if case-insensitive.
-- **"Exactly K" problems:** `exactly(k) = at_most(k) - at_most(k-1)` — key trick for "exactly K distinct" variants.
+### Rapid Problem-Trigger Reference
 
----
+| Problem | Pattern | Click Moment / Gotcha |
+| :--- | :--- | :--- |
+| **Longest Substring Without Repeat** (`LC 3`) `⚡ T1` | Variable Jump | Only jump `left` if `last_seen[ch] >= left` |
+| **Minimum Window Substring** (`LC 76`) `⚡ T1` | Variable Shortest | Track `missing`; record inside `while missing == 0:` before popping `left` |
+| **Longest Repeating Char Replacement** (`LC 424`) `⚡ T1` | Variable Longest | Valid iff `(right - left + 1) - max_freq <= k`; `max_freq` never needs decrement |
+| **Max Consecutive Ones III** (`LC 1004`) `⚡ T1` | Variable Longest | Count zeros in window; shrink while `zeros > k` |
+| **Find All Anagrams / Permutation in String** (`LC 438` / `567`) `⚡ T1` | Fixed Window | Size `len(p)`; update `matches` in $O(1)$ |
+| **Subarrays with K Different Integers** (`LC 992`) `⚡ T1` | `atMost` Trick | `atMost(K) - atMost(K - 1)`; each valid `right` adds `right - left + 1` |
+| **Sliding Window Maximum** (`LC 239`) `⚡ T1` | Monotonic Deque | Store **indices**; pop expired front, pop `<= val` from back |
+| **Min Size Subarray Sum** (`LC 209`) `🎯 T2` | Variable Shortest | Works *only* because all numbers are positive |
 
-## Interview Questions — Logic & Trickiness
+### Q1 (Easy): Why is a variable sliding window with a `while` loop inside a `for` loop $O(N)$ rather than $O(N^2)$—and when could a sliding window actually take $O(N \cdot |\Sigma|)$?
+- **Answer:** Both `left` and `right` are monotonically non-decreasing over `[0, N]`. Each element enters the window once when `right` passes it and leaves at most once when `left` passes it, capping total inner-loop iterations across the whole run at $N$ (giving $\le 2N$ pointer steps). However, if each step compares two full frequency maps (`window == need`), every iteration pays $O(|\Sigma|)$ dictionary work, making total time $O(N \cdot |\Sigma|)$—avoided by maintaining a scalar `matches` counter.
+- **Cross-questions to expect:**
+  - *In `Minimum Window Substring`, why slice `s[best_start : best_start + best_len]` only at the end instead of `best = s[left : right + 1]` inside the loop?* $\to$ Slicing strings inside the loop copies $O(N)$ characters repeatedly, risking $O(N^2)$ work in the worst case; storing `(best_start, best_len)` keeps the loop strictly $O(N)$.
+- **Trap:** Copying `s[left : right + 1]` inside the inner `while` loop when the alphabet/window is large.
 
-| Question | Variant | Click moment | Core logic | Gotchas |
-| :--- | :--- | :--- | :--- | :--- |
-| **Longest Substring Without Repeat** | Variable | Jump `left` past last index of char | `while s[right] in seen: left = max(left, seen[c]+1)` | Only jump if char is **inside** window. |
-| **Minimum Window Substring `⚡ T1`** | Variable + freq | Expand until valid; shrink while valid | Track `have` vs `need` per character | Shrink only when window still valid; record on valid shrink. |
-| **Longest Repeating Char Replacement** | Variable | Window valid if `len - max_freq <= k` | Track max frequency in window | Answer uses max freq seen — OK if max_freq drops on shrink. |
-| **Subarray Sum ≥ Target** | Variable | Shrink while sum ≥ target | Greedy shrink minimizes length | Return 0 or -1 if no window; all-positive enables this variant. |
-| **Sliding Window Maximum `⚡ T1`** | Monotonic deque | Front = max; pop expired indices | Each index in/out deque once | Store **indices** in deque, not values. |
-| **Find All Anagrams `⚡ T1`** | Fixed | Window size = len(p) | Match frequency or match-count | Fixed window — slide by one char at a time. |
-| **Permutation in String `⚡ T1`** | Fixed | Same as anagram | `have == need` when all chars satisfied | Clarify if permutation must be contiguous (yes). |
-| **Subarrays with K Distinct** | At-most trick | `exactly(K) = atMost(K) - atMost(K-1)` | Two passes with helper | "Exactly K" is not monotonic — never use one sliding window for exactly. |
+### Q2 (Medium): Why does Sliding Window fail on `"subarray sum == K"` when the array contains negative numbers, and why can't a single window solve `"subarrays with exactly K distinct"`?
+- **Answer:** A sliding window requires monotonicity: expanding `right` must monotonically push the window toward or past the constraint so shrinking `left` can restore it unambiguously. With negative numbers, expanding `right` might decrease a sum below `K` and then a later element raises it back, meaning shrinking `left` could prematurely discard a longer valid subarray that only becomes valid after absorbing a future negative value—so you must use Prefix Sums + Hash Map ($O(N)$). Similarly, `"exactly K distinct"` is non-monotone because once a window has `K` distinct elements, both expanding (could keep `K` if duplicate) and shrinking can produce valid subarrays; decomposing it into `atMost(K) - atMost(K - 1)` restores monotonicity on both subproblems.
+- **Cross-questions to expect:**
+  - *If all elements are non-negative (zeros allowed), does `"subarray sum == K"` work with `atMost(K) - atMost(K - 1)`?* $\to$ Yes! Since prefix sums are non-decreasing, `sum <= K` is monotone, so `atMost(K) - atMost(K - 1)` counts exact-sum subarrays in $O(N)$ time and $O(1)$ space (beating a $O(N)$-space hash map).
+- **Trap:** Trying to handle negatives by adding special `if nums[right] < 0` patches inside a sliding window—it cannot recover skipped subarrays cleanly.
 
-Walkthroughs: problem-deep-dives.md. String windows: [03-string.md](../02-data-structures/03-string.md).
-
----
-
-## Quick Revision Triggers
-
-- **Contiguous + longest/shortest with constraint** → sliding window (variable unless fixed size given).
-- **Fixed size K** → add on enter, subtract on leave; O(n).
-- **Negatives in numeric subarray sum** → prefix sum + map, **not** sliding window ([01-array.md](../02-data-structures/01-array.md)).
-- **Max/min in each window** → monotonic deque ([06-queue.md](../02-data-structures/06-queue.md)).
-- **Exactly K distinct** → at-most(K) − at-most(K−1).
+### Q3 (Hard): In *Longest Repeating Character Replacement* (`LC 424`), why don't we recompute `max_freq` when shrinking `left`? And in *Sliding Window Maximum*, why pop `<= val` instead of `< val`?
+- **Answer:** In `LC 424`, a window is valid when `window_len - max_freq <= k`. Even if the outgoing character at `left` dropped the true maximum frequency inside the current window, any shorter or equal-length window with a smaller `max_freq` cannot beat the `best` length already discovered. Our answer only improves when a future character pushes `max_freq` strictly *higher* than our historical peak, so keeping `max_freq` monotonically non-decreasing is provably exact and avoids a 26-letter scan on every shrink. In *Sliding Window Maximum*, popping `<= val` (rather than `< val`) removes older indices that have equal or smaller values—since the newer index `i` is both at least as large **and** expires later, the older index can never become the maximum of any future window.
+- **Cross-questions to expect:**
+  - *Can *Longest Repeating Character Replacement* return the actual substring in $O(N)$ if asked?* $\to$ Yes: track `(best_start, best_len)` whenever `right - left + 1` beats `best_len`; because `best_len` only increases at genuinely valid windows where `max_freq` just reached a new peak, the recorded `(best_start, best_len)` slice is always a valid window!
+- **Trap:** Decreasing `max_freq` by scanning the 26-bucket frequency array inside the shrink loop (slows down by $26\times$) or leaving stale `dq` entries when `val == nums[dq[-1]]` in problems asking for the *rightmost* index.
 
 ---
 
-## See also
+## 7. Takeaways & Connections
 
-- [02-two-pointers.md](02-two-pointers.md) — opposite-end scans; often combined with windows on strings
-- [03-string.md](../02-data-structures/03-string.md) — KMP, Rabin-Karp (pattern matching, not window)
-- [`02-data-structures/03-string.md`](../02-data-structures/03-string.md) — anagram / window canonical problems
-- [`02-data-structures/01-array.md`](../02-data-structures/01-array.md) — prefix sum when window fails
-- [`05-review/01-pattern-sheet.md`](../05-review/01-pattern-sheet.md) — sliding window triggers
-
----
-
-## Flashcards
-
-**Contiguous subarray/substring with constraint — what technique, and why?** #flashcard
-variable sliding window: expand right, shrink left while invalid.
-
-**Exactly K distinct subarrays — what technique, and why?** #flashcard
-atMost(K) - atMost(K-1); do not use one window for "exactly".
-
-**Sliding window maximum — what technique, and why?** #flashcard
-monotonic deque of indices; O(n) because each index pushed/popped once.
+- **Sliding Window = Two Same-Direction Pointers + Monotone Invariant**; every element enters once and leaves once for amortized $O(N)$.
+- **Switch patterns instantly on triggers:** negatives in sum $\to$ Prefix Sum / Kadane; `"exactly K"` $\to$ `atMost(K) - atMost(K - 1)`; window extreme $\to$ Monotonic Index Deque.
+- **Next:** [Binary Search & Search on Answer](04-binary-search.md) replaces linear scans over monotone predicates with $O(\log N)$ probes.
+- **Practice & Related:** [Sliding Window Problems](../04-practice/algorithms/03-sliding-window.md) · [Lab 01 — Sliding Window & Prefix Hashing](../labs/01_arrays_window_prefix.py) · [Lab 02 — Monotonic Deque Max](../labs/02_stack_deque_linkedlist_lru.py) · [Arrays](../02-data-structures/01-array.md) · [Strings](../02-data-structures/03-string.md) · [Queues & Monotonic Deque](../02-data-structures/06-queue.md)

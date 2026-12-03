@@ -1,4 +1,7 @@
 ---
+module: "Observability & SRE"
+topic: "Distributed Tracing & OpenTelemetry"
+status: "unread"
 description: Distributed tracing internals, OpenTelemetry, Jaeger, trace analysis, and production observability for senior engineers.
 ---
 

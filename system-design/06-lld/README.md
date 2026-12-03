@@ -1,3 +1,10 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Low-Level Design (LLD) Interview Problems"
+tags: ["system-design", "06-lld"]
+status: "unread"
+---
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >

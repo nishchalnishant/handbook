@@ -1,173 +1,134 @@
-# Jenkins & CI/CD Automation
+---
+module: "DevOps"
+topic: "Jenkins CI/CD"
+subtopic: "Module overview"
+prerequisites: ["../05_Kubernetes/README.md"]
+difficulty: "intermediate"
+tags: [jenkins, pipeline, ci-cd, groovy, agents, declarative, jcasc, shared-libraries]
+status: "unread"
+---
 
-```
-Jenkins & CI/CD Automation
-├── Architecture
-│   ├── Controller — UI, scheduling, plugin management, no builds
-│   ├── Agents — workers (physical, VM, Docker, K8s pod)
-│   └── JENKINS_HOME — jobs/, credentials.xml, plugins/
-├── Job Types
-│   ├── Freestyle — legacy point-and-click, not versioned
-│   └── Pipeline — Jenkinsfile in Git (Pipeline as Code)
-├── Pipeline Syntax
-│   ├── Declarative — structured pipeline{} block, validated
-│   └── Scripted — Groovy node{} DSL, full flexibility
-├── Shared Libraries
-│   ├── vars/ — global steps callable in Jenkinsfiles
-│   ├── src/ — Groovy helper classes
-│   └── resources/ — non-Groovy files (scripts, templates)
-├── Dynamic Agents
-│   ├── Docker agents — clean container per build
-│   ├── Kubernetes pods — ephemeral, spin up/destroy per job
-│   └── EC2 Fleet / AWS — on-demand cloud instances
-├── CI/CD Flow
-│   ├── Webhook/Poll SCM → Checkout → Build/Test
-│   ├── Artifact Storage — Nexus, Artifactory, S3
-│   └── Deploy → Staging → Production (with gates)
-├── Security & Credentials
-│   ├── Credentials Store — withCredentials() binding
-│   ├── JCasC — YAML-based controller config in Git
-│   └── RBAC — role-based access, folder scoping
-├── Troubleshooting
-│   ├── JVM Heap — G1GC, -Xms4G -Xmx8G
-│   ├── Build history — buildDiscarder logRotator
-│   └── Plugin conflicts — test updates in staging
-└── Best Practices
-    ├── ThinBackup / rsync JENKINS_HOME to S3
-    ├── Prometheus + Grafana for build metrics
-    └── Blue/Green, Canary deployment patterns
+# Jenkins CI/CD
+
+Jenkins is a pluggable CI/CD automation server whose core strength is programmable pipelines checked directly into source control (`Jenkinsfile`). Its critical architectural invariant is clean separation between the **Controller** (orchestration, UI, plugin state, scheduling — zero build executors) and ephemeral **Build Agents** (isolated Kubernetes pods or disposable VMs) managed declaratively via JCasC (`jenkins.yaml`) and shared libraries.
+
+```mermaid
+flowchart TD
+    A["Git Push / Webhook"] --> B["Jenkins Controller (numExecutors: 0)"]
+    B -->|"Kubernetes Cloud Plugin"| C["Spawn Ephemeral Agent Pod"]
+    C --> D["Checkout + Unit Test Container"]
+    D --> E["Kaniko / BuildKit Image Push"]
+    E --> F["Deploy / GitOps PR Update"]
+    F -->|"Terminate Pod"| B
+    B -->|"Notify"| G["Slack / PR Status Check"]
 ```
 
-## First Principles
+## 1. The Problem & Intuition
 
-- Code changes need to be built and tested consistently — doing it manually by hand is error-prone and slow. You need something watching the repo and reacting automatically.
-- A single server running all builds becomes a bottleneck and a single point of failure. Separate the "coordinator" (controller) from the "workers" (agents) so builds scale horizontally.
-- Pipelines defined in click-through UIs can't be code-reviewed, versioned, or rolled back. Defining the pipeline in a Jenkinsfile in the repo solves all three.
-- Dozens of teams writing their own pipeline logic leads to duplication and inconsistency. Extract common steps (build, scan, deploy) into a Shared Library once, version it, and let teams consume it.
-- Static agents sitting idle cost money and accumulate state that causes "works on my machine" failures. Ephemeral agents (Docker/K8s pods) are created fresh per build and destroyed immediately after.
-- Credentials hardcoded in pipelines leak into logs and version history. A dedicated Credentials Store with masked injection at runtime is the only safe pattern.
+Legacy Jenkins installations fail reliably for three avoidable reasons: builds run directly on the controller (`numExecutors > 0`), starving JVM memory and letting arbitrary repo code inspect host credentials; configuration drifts through years of undocumented UI clicks until nobody dares upgrade the controller; and teams copy-paste 300-line Groovy files across 80 repositories so changing one registry host means touching 80 repos by hand. Defining the controller via **JCasC**, building inside **ephemeral Kubernetes pod agents**, and centralizing logic inside versioned **Shared Libraries** removes all three failure modes.
 
-Jenkins is the industry-standard automation server. While newer tools exist, Jenkins remains the most powerful and flexible "Swiss Army Knife" for building, testing, and deploying software.
+## 2. First-Principles Mechanics
 
-#### 1. The Jenkins Architecture
-Jenkins uses a **Controller-Agent** (formerly Master-Slave) architecture:
-*   **Controller:** The central "Brain." It manages the UI, configuration, and coordinates the scheduling of jobs.
-*   **Agents:** The "Muscle." These are separate machines (or Docker containers) that actually run the build steps.
-*   **Why split?** To ensure the Controller isn't bogged down by heavy builds and to allow builds to run on different OS environments (Linux, Windows, Mac).
+- **Controller vs. Ephemeral Agents:** The Controller owns metadata, job queues, plugin bindings, and UI — keeping `numExecutors: 0` guarantees untrusted PR scripts never execute on the controller JVM host. Kubernetes Agents spin up fresh container pods per pipeline run (`agent { kubernetes { ... } }`) and self-destruct cleanly afterward, eliminating polluted `~/.m2` or `node_modules` leftovers.
+- **Declarative vs. Scripted DSL:** Declarative (`pipeline { agent; stages; post }`) validates syntax before execution, enforces structured restart-from-stage recovery, and catches typos early. Scripted (`node { ... }`) permits full Groovy control flow, reserved cleanly for helper functions inside `vars/` Shared Libraries (`script { }` blocks sparingly).
+- **Versioned Shared Libraries (`vars/*.groovy`):** Central Git repos expose standardized steps (`buildAndPushImage()`) callable across every service repo (`@Library('platform-pipelines@v2.3.0') _`). Pinning immutable tags (never mutable `@main`) stops a platform refactor from breaking 100 service pipelines mid-release.
+- **JCasC (Jenkins Configuration as Code):** Serializes security realm (SSO/OIDC), RBAC matrix, Kubernetes pod templates, and credential bindings inside one version-controlled `jenkins.yaml` reloaded idempotently at boot.
 
-#### 2. Types of Jobs
-1.  **Freestyle:** Legacy way to build jobs via a point-and-click UI. Hard to version and maintain.
-2.  **Pipeline (The Modern Way):** "Pipeline as Code." The entire build process is defined in a `Jenkinsfile`, which lives in your Git repository.
+| Component | Legacy Anti-Pattern | Production Pattern | Blast-Radius Gain |
+|---|---|---|---|
+| **Executors** | Builds running on Controller | `numExecutors: 0` + K8s dynamic Pod agents | Isolates credentials & JVM heap from PR workloads |
+| **Controller Config** | Manual plugin clicks in UI ("snowflake") | Declarative **JCasC** `jenkins.yaml` + pinned `plugins.txt` | Rebuild identical controller cleanly in `< 5` minutes |
+| **Shared Groovy** | Copy-pasted Jenkinsfiles or `@main` lib | Semantic-tagged `@Library('core@v1.4.2')` | Zero-surprise rollouts across microservices |
+| **Build History** | Unlimited logs retained on EBS | `buildDiscarder(numToKeepStr: '15')` + artifact offload | Prevents controller disk & OOM failures |
 
-#### 3. Pipeline Syntax
-*   **Declarative (Recommended):** A structured, easy-to-read syntax. Great for 90% of use cases.
-*   **Scripted:** Uses Groovy script. Highly flexible but complex and harder to maintain.
+## 3. Worked Numerical / Trace Example
 
-#### 4. Shared Libraries
-For large organizations, you don't want to copy-paste the same code into 100 `Jenkinsfiles`. **Shared Libraries** allow you to write reusable Groovy functions (e.g., "buildDockerImage") once and use them across the entire company.
+Size a **Jenkins Controller + Ephemeral Kubernetes Agent pool** for a 120-engineer organization:
+- Peak commit rate: `180 builds/hour` during `10:00–12:00` release window, median build duration = `6 minutes` (`0.1 hour`).
+- **Concurrency needed (Little's Law $L = \lambda \cdot W$):**
+  $$L = 180 \times 0.1 = \mathbf{18}\text{ concurrent agent pods average (budget } \approx 26\text{ peak)}$$
+- Suppose each agent pod requests `2 vCPU / 4 GiB RAM` (`~0.1 vCPU` overhead). Rather than idling `26 * 2 = 52 vCPU` VM agents 24/7 (`100%` daily cost), running `Karpenter`/`Cluster Autoscaler` over `m5.2xlarge` (`8 vCPU / 32 GiB`, `4 pods/node`) autoscales smoothly between `1` node overnight (`USD 0.38/hr`) and `7` spot nodes at peak — cutting monthly CI runner cost by **~70%** while maintaining `<20s` queue time!
+- Controller JVM sizing: `1` stateless pod (`numExecutors: 0`, `-Xms2g -Xmx4g -XX:+UseG1GC`) handles 18–30 concurrent CPS pipelines smoothly so long as `buildDiscarder` limits retained build XML logs and heavy test reports offload to object storage.
 
-***
+## 4. Minimal Configuration Pattern
 
-#### 🔹 1. Improved Notes: Enterprise Jenkins
-*   **Dynamic Agents:** Instead of keeping servers running 24/7, Jenkins can spin up a Docker container or an AWS EC2 instance only when a build starts, and destroy it when finished. This saves massive amounts of money.
-*   **Plugins:** Jenkins' strength is its ecosystem. From Git and Docker to Slack and Jira, there is a plugin for everything. **But beware:** Too many plugins ("Plugin Hell") can make Jenkins slow and unstable.
+Declarative Jenkinsfile with Kubernetes ephemeral pod agent, pinned shared library tag, timeout, and concurrency cap:
 
-#### 🔹 2. Interview View (Q&A)
-*   **Q:** What is the difference between a `Stage` and a `Step`?
-*   **A:** A `Stage` is a logical block of the pipeline (e.g., "Build", "Test", "Deploy"). A `Step` is a single command inside that stage (e.g., `sh 'npm install'`).
-*   **Q:** How do you secure credentials in Jenkins?
-*   **A:** Never hardcode passwords. Use the **Jenkins Credentials Store**. You can then inject them into your pipeline using the `credentials()` helper, which masks the output in the logs.
-
-***
-
-#### 🔹 3. Architecture & Design: The CI/CD Flow
-1.  **Poll SCM / Webhook:** Jenkins detects a change in Git.
-2.  **Checkout:** Jenkins pulls the code to an Agent.
-3.  **Build & Test:** Unit tests and compilation.
-4.  **Artifact Storage:** Store the binary (JAR, Docker Image) in a repository (Nexus, Artifactory).
-5.  **Deploy:** Push the change to Staging/Prod.
-
-***
-
-#### 🔹 4. Commands & Configs (Power User)
 ```groovy
-// A simple Declarative Jenkinsfile
+@Library('platform-pipelines@v2.4.1') _
+
 pipeline {
-    agent any
-    stages {
-        stage('Build') {
-            steps {
-                sh 'mvn clean package'
-            }
-        }
-        stage('Test') {
-            steps {
-                sh 'mvn test'
-            }
-        }
+  agent {
+    kubernetes {
+      yaml """
+        apiVersion: v1
+        kind: Pod
+        spec:
+          containers:
+          - name: gradle
+            image: gradle:8.5-jdk21-alpine
+            command: ["sleep"]
+            args: ["99d"]
+            resources:
+              requests: { cpu: "1", memory: "2Gi" }
+              limits:   { memory: "2Gi" }
+      """
+      defaultContainer 'gradle'
     }
+  }
+
+  options {
+    timeout(time: 25, unit: 'MINUTES')
+    disableConcurrentBuilds(abortPrevious: true)
+    buildDiscarder(logRotator(numToKeepStr: '15', artifactNumToKeepStr: '5'))
+  }
+
+  stages {
+    stage('Test') {
+      steps {
+        sh 'gradle test --no-daemon'
+        junit 'build/test-results/**/*.xml'
+      }
+    }
+    stage('Publish') {
+      when { branch 'main' }
+      steps {
+        publishImmutableImage(service: 'orders-api', sha: env.GIT_COMMIT.take(8))
+      }
+    }
+  }
+
+  post {
+    failure { notifySlack(channel: '#ci-alerts', status: 'FAILED') }
+  }
 }
 ```
 
-***
+## 5. Failure Modes, Edge Cases & Reality
 
-#### 🔹 5. Troubleshooting & Debugging
-*   **Scenario:** Jenkins is slow or "hanging."
-*   **Fix:** Check the **Java Heap Memory**. Jenkins runs on the JVM. If the heap is too small, it will spend all its time doing Garbage Collection. Increase `Xmx` settings in the Jenkins config.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Controller `OutOfMemoryError`** | UI freezes globally; builds stall | Too many retained `program.dat` CPS states, plugins, or executors on controller | Keep `numExecutors: 0`, set `-Xmx4g` G1GC + `-XX:+HeapDumpOnOutOfMemoryError`, prune builds |
+| **Non-serializable Groovy crash** | `java.io.NotSerializableException` mid-stage | Iterators (`each {}`, non-serializable helper objects) captured across CPS suspension points | Put imperative data crunching inside `@NonCPS` helper methods |
+| **Shared library breaks all builds** | 40 unrelated PRs suddenly turn red | Teams imported `@main` instead of tagged release (`@v2.4.1`) | Enforce version tag pinning + automated smoke test suite on library PRs |
+| **Static agent disk 100% full** | Docker/Maven pulls fail abruptly on persistent node | Static VM executors accumulate dangling images & workspaces | Migrate to ephemeral K8s pod agents + scheduled `docker system prune` |
 
-***
+*What breaks first in practice:* Unbounded **retained build records plus giant JUnit/coverage artifacts stored directly on `JENKINS_HOME`** — causing slow controller boot times (`5–10 min` reading XML) long before CPU saturates.
 
-#### 🔹 6. Production Best Practices
-*   **Backup:** Use the `ThinBackup` plugin or simply back up the `JENKINS_HOME` directory.
-*   **Infrastructure as Code:** Use **JCasC (Jenkins Configuration as Code)** to manage Jenkins settings in a YAML file.
-*   **Monitoring:** Integrate Jenkins with Prometheus and Grafana to track build success rates and queue times.
+## 6. Interview Angles
 
-***
+- **[Easy]** Why should a production Jenkins controller always have `numExecutors: 0`?
+  - *Answer:* Executing pipeline shells on the controller lets jobs exhaust controller CPU/RAM (crashing UI & scheduling for the entire org) and exposes controller filesystem/credential stores (`JENKINS_HOME`) to any repository script. All builds belong on isolated ephemeral agents.
+- **[Medium]** Compare `agent any`, `agent none`, and `agent { kubernetes { ... } }`, and explain CPS `@NonCPS` pitfalls.
+  - *Answer:* `agent any` holds one executor for the whole pipeline lifetime; `agent none` skips global allocation so each stage chooses its minimal runtime image cleanly; `kubernetes` spawns dynamic isolated multi-container pods per build. Because Jenkins persists Declarative CPS execution state to disk between steps (`program.dat`), loops holding non-serializable Java objects throw `NotSerializableException` unless isolated inside a `@NonCPS` helper method or simple C-style `for` loops.
+- **[Hard]** Your Jenkins controller hits `OutOfMemoryError` daily during peak merge windows with 30 concurrent builds. Walk through your diagnosis and architecture fix.
+  - *Answer:* Add `-XX:+HeapDumpOnOutOfMemoryError` and analyze heap retention (`Eclipse MAT`) to confirm whether retained build objects, large console logs, or plugin memory leaks dominate. Immediately disable controller executors, lower `BuildDiscarder` history, tune `-Xmx` + G1GC, and audit plugins (`<50` essential vs `200+` stale). Long term, eliminate manual controller state via **JCasC (`jenkins.yaml`)** + ephemeral Kubernetes agents, offload logs/artifacts externally (S3/Nexus), or shard large orgs across team controllers.
+- **Cross-questions to expect:** How does JCasC reload safely without losing active credential bindings (`secrets plugin / Vault provider`)? How would you migrate pipelines gradually from Jenkins to GitHub Actions or GitLab CI?
+- **Trap:** Pinning `@Library('shared-lib@main')` without semantic tags — allowing one platform team commit to break every repository in the organization simultaneously.
 
-#### 🔹 Cheat Sheet / Quick Revision
-| **Concept** | **Purpose** | **DevOps Context** |
-| :--- | :--- | :--- |
-| `Trigger` | Starts the job | Usually a GitHub Webhook on a code push. |
-| `Agent` | Where the work happens | Usually a Docker container to ensure a clean environment. |
-| `Artifact` | The output of a build | A ZIP, JAR, or Docker image ready for deployment. |
-| `Post` | Actions after build | Sending a Slack notification on failure. |
+## 7. Takeaways & Connections
 
-***
-
-This is Section 6: Jenkins. For a senior role, you should focus on **Blue/Green Deployments**, **Canary Analysis**, and **Pipeline-as-Code** best practices.
-
-## System Design Perspective
-
-**Pipeline scalability:**
-- A single Jenkins controller can queue hundreds of jobs but executes none itself. Throughput scales by adding agents, not by upgrading the controller.
-- Kubernetes pod agents are the gold standard: each job gets its own Pod with the exact toolchain it needs (Maven container, Docker-in-Docker container, security scanner container). 50 concurrent jobs = 50 Pods.
-- Use `disableConcurrentBuilds(abortPrevious: true)` for PR pipelines — cancels the stale run immediately when a new commit pushes, reclaiming executor slots.
-
-**Agent/runner architecture trade-offs:**
-
-| Agent Type | Pros | Cons |
-|:---|:---|:---|
-| Static VM/physical | Simple, fast startup | Idle cost, state accumulates, hard to scale |
-| Docker agent | Clean per build, fast | Requires Docker on agent, layer cache management |
-| K8s pod agent | Ephemeral, auto-scales, multi-container | Cold start ~10-30s, requires K8s cluster |
-| EC2 Fleet | Scales to cloud capacity | Startup latency 2-5min, cost management |
-
-**Failure recovery:**
-- Controller on K8s PersistentVolume: Pod crash → K8s reschedules → remounts volume → Jenkins resumes in seconds.
-- JCasC in Git: if the controller is irreversibly lost, provision a fresh controller, install plugins, apply JCasC YAML — fully recovered in minutes without manual click-through.
-- Failed builds must not block deploys of other services: use separate pipeline jobs per microservice, not a monolithic pipeline.
-
-**Parallel execution strategies:**
-- `parallel {}` block runs stages simultaneously on separate agents. Use for independent workloads: unit tests, integration tests, and linting can all run in parallel.
-- Dynamic parallel (Scripted pipeline loop) generates parallel branches at runtime — useful for deploying to N regions simultaneously.
-- `failFast true` stops all parallel branches the moment one fails, saving compute on long multi-branch runs.
-
-**Caching strategies:**
-- Dependency caches (`~/.m2`, `~/.gradle`, `node_modules`) belong on the agent, not in the workspace. Mount a PVC or use a cache volume shared across pod agents via `ReadWriteMany`.
-- `stash`/`unstash` passes build outputs between stages that run on different agents — avoids re-downloading artifacts.
-- Docker layer cache: use BuildKit with a registry cache (`--cache-from`, `--cache-to`) so image layers are reused across builds even on ephemeral agents.
-
-**Security boundaries:**
-- Controller should have `numExecutors: 0` — it never runs builds, preventing agent-level exploits from reaching the controller filesystem.
-- Credentials are stored AES-256 encrypted in `credentials.xml`; the encryption key lives in `master.key`. Back up both together.
-- Groovy sandbox restricts pipeline scripts to a safe subset — escalation requires admin approval, preventing arbitrary code from reading controller secrets.
+- Enforce **Controller = orchestrator only (`numExecutors: 0`)**, defined identically via **JCasC**, executing builds on **ephemeral Kubernetes pod agents**.
+- Tag Shared Libraries semantically (`@vX.Y.Z`) and offload artifacts/logs from `JENKINS_HOME`.
+- **Deepen:** [Jenkins as Code (JCasC)](notes/jenkins-as-code-jcasc.md) · [Platform engineering for CI/CD](notes/platform-engineering-for-cicd.md) · [Interview Q&A](interview.md)
+- **Next module:** [07 — GitHub Actions](../07_GitHub_Actions/README.md)

@@ -608,7 +608,7 @@ training and add no parameters; learned encodings typically fit the training dis
 slightly better but are hard-capped at the maximum trained length. Modern long-context models
 mostly use neither — RoPE rotates Q and K rather than adding to the embedding, which is what
 makes context extension by interpolation possible. See
-[10-llms/07-context-window-extension.md](../../10-llms/07-context-window-extension.md).
+[10-llms/07-context-window-extension.md](../../10-llms/README.md).
 
 ### 3.8 Beam search
 
@@ -750,7 +750,7 @@ def topk_cosine(query, docs, k=10, docs_are_normalized=False):
 scale — and pre-normalizing the document matrix once rather than per query. The scaling
 answer: at N = 10 million, exact search stops being viable and you move to an ANN index
 (HNSW, IVF-PQ), accepting approximate recall for a large latency win. See
-[11-llm-applications/02-rag.md](../../11-llm-applications/02-rag.md).
+[11-llm-applications/02-rag.md](../../11-llm-applications/README.md).
 
 ### 4.6 Leak-free rolling aggregates
 

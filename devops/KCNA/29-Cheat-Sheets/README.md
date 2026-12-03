@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Cheat Sheets"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 29 — Cheat Sheets
 
 ## 1. Learning Objectives

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design a Pub-Sub Messaging System — my attempt"
+subtopic: "lld/problems/p23_pub_sub_messaging_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design a Pub-Sub Messaging System — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

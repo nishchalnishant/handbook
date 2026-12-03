@@ -1,373 +1,219 @@
-> [!NOTE]
-> ** 5-Minute Summary**
->
-> **What this covers:** How engineers debug failures in distributed microservices — the Three Pillars of Observability (Logs, Metrics, Traces) and how to wire them together with OpenTelemetry.
->
-> **Key topics:**
-> - Why debugging a microservice failure is like finding a broken link in a chain
-> - Logs: structured events at a point in time
-> - Metrics: numerical measurements over time (the graphs you watch)
-> - Traces: end-to-end request journeys across multiple services
-> - OpenTelemetry: the industry standard for capturing all three
-> - Practical: how to debug a P0 incident using traces + logs
->
-> **Key takeaway:** Distributed Tracing with a tool like Jaeger/Tempo is the defining skill that separates a senior engineer from a junior one. If something goes wrong at 3 AM, traces tell you exactly which service and which line of code caused a 2,000ms latency spike.
-
 ---
-module: 04-advanced-topics/02-system-reliability
-status: unread
-tags: [observability, tracing, telemetry, opentelemetry, jaeger, prometheus, monitoring]
+module: "System Design / Advanced Topics"
+topic: "Distributed Tracing & OpenTelemetry"
+subtopic: "Traces and spans, W3C context propagation, head vs tail sampling, OTel SDK and Collector, correlating telemetry"
+prerequisites: ["01-observability.md"]
+difficulty: "intermediate"
+tags: ["tracing", "opentelemetry", "jaeger", "tempo", "sampling", "context-propagation", "observability"]
+status: "unread"
 ---
 
-# Distributed Tracing & Telemetry — System Design Guide
+# Distributed Tracing & OpenTelemetry
 
-## Why Should I Care?
-
-Imagine your monolith breaks. You SSH in, look at one log file, find the error. Done.
-
-Now imagine your microservice architecture breaks. A user reports that checking out takes 8 seconds. Your order flows through: **API Gateway → Auth Service → Order Service → Inventory Service → Payment Service → Notification Service**.
-
-Which service is slow? Where is the bottleneck? A log file from the Order Service tells you nothing about what the Payment Service did.
-
-This is the core problem that **Distributed Tracing** solves. It's what allows Netflix, Uber, and Google to debug failures across hundreds of services — and it's a senior engineer's most powerful debugging tool.
-
----
-
-## The Three Pillars of Observability
-
-A system is **observable** if you can answer any question about its internal state by examining its outputs. There are exactly three types of outputs that matter:
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                    OBSERVABILITY                                     │
-│                                                                     │
-│   LOGS          METRICS          TRACES                       │
-│  "What happened" "How much/fast"    "How did it flow"               │
-│  at this moment  over time          across services                 │
-└─────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    S["Services (OTel SDK)"] -->|"OTLP"| C["OTel Collector (receive, process, batch, export)"]
+    C --> T["Traces: Jaeger / Tempo"]
+    C --> M["Metrics: Prometheus"]
+    C --> L["Logs: Loki / Elasticsearch"]
+    T --> G["Grafana (unified view)"]
+    M --> G
+    L --> G
+    G --> P["Alerts to on-call"]
 ```
 
----
+## 1. The Problem & Intuition
 
-## Pillar 1: Logs — "The Event Journal"
+In a monolith you SSH in, open one log file, find the error. In a microservice system, a user reports that checkout takes 8 seconds. The request crossed **API Gateway, Auth, Order, Inventory, Payment, Notification**. The Order service log says "I waited"; it says nothing about what Payment did. Per-service metrics show everything is "a bit slow", and aggregated dashboards cannot attribute one slow request to one hop.
 
-**Analogy:** A ship's log book. Every significant event gets an entry with a timestamp. If something goes wrong, you read the log book to reconstruct what happened.
+Distributed tracing solves this the way a parcel tracking number does: the request gets an identifier at the entry point, every service scans it as the request passes, and afterwards you have a complete timeline with durations per hop. That is what lets large organizations debug failures across hundreds of services. This lesson is the tracing half of observability; metrics, logs, RED/USE and SLOs are in [Observability](01-observability.md).
 
-A log is a **timestamped, immutable record of a discrete event**.
+## 2. First-Principles Mechanics
 
-### Structured vs Unstructured Logs
+### Traces, spans, and attributes
 
-**Bad (unstructured):** Hard to query at scale.
-```
-2024-01-15 14:23:01 ERROR Failed to process order for user 42 - timeout after 5000ms
-```
+A **trace** is the end-to-end record of one request, identified by a globally unique `trace_id`. It is a tree of **spans**, each one unit of work (a service handler, a DB query, an outbound call) with a `span_id`, a `parent_span_id`, a start time and duration, a status (OK/error), and attributes (`user.id`, `http.status_code`, `db.statement`). The tree shape is reconstructed from parent IDs.
 
-**Good (structured JSON):** Queryable, filterable, joinable.
-```json
-{
-  "timestamp": "2024-01-15T14:23:01.234Z",
-  "level": "ERROR",
-  "service": "order-service",
-  "trace_id": "abc123def456",
-  "span_id": "7890ghij",
-  "user_id": 42,
-  "order_id": "ord_9876",
-  "event": "order_processing_failed",
-  "error": "timeout",
-  "duration_ms": 5000,
-  "downstream": "payment-service"
-}
+```text
+TRACE trace_id = abc123
+|- API Gateway            (0 -> 5 ms)
+|  `- Auth Service        (1 -> 12 ms)
+|     `- Redis lookup     (2 -> 3 ms)
+|- Order Service          (12 -> 450 ms)
+|  |- DB read product     (15 -> 25 ms)
+|  `- Payment Service     (30 -> 440 ms)   <- bottleneck
+|     |- Stripe API call  (35 -> 430 ms)   <- root cause
+|     `- DB write payment (430 -> 438 ms)
+`- Notification Service   (450 -> 460 ms)
 ```
 
-The `trace_id` field is the critical link — it lets you find all log lines from all services that participated in a single user request.
+### Context propagation
 
-### Log Levels (Standard)
+Spans emitted by different processes only assemble into a tree if each hop passes the context onward. The caller **injects** the context into outgoing request headers; the callee **extracts** it, creates a child span (same `trace_id`, new `span_id`, parent set to the caller's span) and injects again for its own downstream calls. The W3C Trace Context standard defines the header:
 
-| Level | When to use | Example |
-|---|---|---|
-| `DEBUG` | Detailed dev debugging. Never in prod. | "Entering calculateTotal() with 3 items" |
-| `INFO` | Normal business events | "Order ord_9876 created for user 42" |
-| `WARN` | Unexpected but handled | "Payment retry attempt 2/3 for order ord_9876" |
-| `ERROR` | Failures that need investigation | "Payment failed after 3 retries — order suspended" |
-| `FATAL` | System is in unrecoverable state | "Database connection pool exhausted — shutting down" |
-
-### Production Log Stack
-
-```
-Services (emit JSON logs)
-    ↓
-Log Shipper (Fluentd / Filebeat)
-    ↓
-Log Aggregator (Elasticsearch / Loki)
-    ↓
-Visualization (Kibana / Grafana)
-    ↓
-Alerting (PagerDuty when ERROR rate spikes)
+```text
+traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+             ver  trace_id (32 hex)               parent span (16 hex) flags (sampled)
 ```
 
----
+The older Zipkin B3 headers (`X-B3-TraceId`, `X-B3-SpanId`, `X-B3-ParentSpanId`) carry the same idea; OpenTelemetry with W3C `traceparent` is now the default. Propagation breaks wherever context is not forwarded: message queues (put the context in message headers), thread pools and async callbacks (carry the context object), and third-party proxies that strip unknown headers.
 
-## Pillar 2: Metrics — "The Dashboard Gauges"
+### Sampling
 
-**Analogy:** The gauges on a car dashboard. Speedometer, fuel gauge, temperature — all give you aggregated, numerical summaries. You don't read the engine's event log to know you're going 60 mph.
+Tracing everything is expensive in storage and processing, so you sample.
 
-A metric is a **numerical measurement sampled over time**.
+| Strategy | Decided | Pros | Cons |
+|---|---|---|---|
+| **Head-based** | At the first service; the decision propagates in the `sampled` flag | Cheap, simple, low overhead | Blind to which requests will turn out slow or failing |
+| **Tail-based** | After all spans arrive (Collector/Honeycomb/Jaeger) | Always keep errors and slow traces | Must buffer all spans of a trace; more memory and complexity |
 
-### The 4 Metric Types (RED + USE)
+A common policy: keep roughly 1% of ordinary traffic and 100% of errors and requests above p99 latency (tail sampling), so rare failures are never sampled away.
 
-**RED Method (for request-driven services):**
-| Metric | What it measures | Example |
-|---|---|---|
-| **R**ate | Requests per second | `order_service_requests_total` |
-| **E**rror | Failed requests / total | `order_service_errors_total / order_service_requests_total` |
-| **D**uration | Request latency distribution | `order_service_request_duration_p99` |
+### OpenTelemetry (OTel)
 
-**USE Method (for resources):**
-| Metric | What it measures | Example |
-|---|---|---|
-| **U**tilization | % resource in use | `cpu_utilization = 78%` |
-| **S**aturation | Queue depth / backlog | `thread_pool_queue_depth = 450` |
-| **E**rrors | Error count | `disk_io_errors_total` |
+Every vendor once had its own SDK (Zipkin, Jaeger, Datadog, New Relic), so switching backend meant rewriting instrumentation. OpenTelemetry, a CNCF project, is a vendor-neutral standard and SDK for traces, metrics, and logs: instrument once with the SDK, ship over OTLP to the **OTel Collector** (receive, process, batch, export), and fan out to any backend. Auto-instrumentation libraries create spans for common frameworks, HTTP clients, and DB drivers, so most child spans appear without code.
 
-### SLI, SLO, SLA — The Three Tiers of Promise
+| Tool | Role |
+|---|---|
+| Jaeger, Grafana Tempo, Zipkin | Open-source trace backends (Tempo integrates with Grafana; Zipkin is older and simpler) |
+| Prometheus | De facto metrics backend |
+| Loki, Elasticsearch | Log stores |
+| Grafana | Dashboards across metrics, traces, logs |
+| Datadog APM, AWS X-Ray, Cloud Trace, New Relic | Managed/commercial |
 
-```
-SLI (Service Level Indicator)    — The actual measurement
-    "Our p99 latency is 180ms"
+### Correlating the three signals
 
-SLO (Service Level Objective)    — The internal target
-    "We aim for p99 latency < 200ms, 99.9% of time"
+The value is the hop between signals: a metric alert gives the time window, a trace filtered by latency in that window gives the slow span, and a log query on that `trace_id` gives the error text. Put `trace_id` and `span_id` into every structured log line, and (where supported) attach exemplars to latency histograms so a metric bucket links straight to a representative trace.
 
-SLA (Service Level Agreement)    — The contractual promise to customers
-    "We guarantee 99.9% uptime. Violation = service credits"
-```
+## 3. Worked Numerical / Trace Example
 
-**Real SLI calculation:**
-```
-Availability SLI = (successful requests / total requests) × 100
+**Reading the trace above.** Payment Service ran 30 to 440 ms (410 ms). Its child Stripe call ran 35 to 430 ms, so Stripe = 395 ms, 96% of Payment's time (395/410) and 90% of the Order Service span (12 to 450 ms = 438 ms; 395/438). The DB write of 8 ms and the Redis lookup of 1 ms are noise. The fix target is the Stripe call, not the database.
 
-If out of 1,000,000 requests, 999,100 succeeded:
-SLI = (999,100 / 1,000,000) × 100 = 99.91%
-This meets a 99.9% SLO
-```
+**Debugging narrative at 02:34.**
+1. Alert: Order service p99 > 500 ms for 5 min pages on-call.
+2. Grafana: latency and error rate rose together at 02:34.
+3. Tempo: filter traces > 500 ms in that window; trace `abc123` took 2,400 ms with the Payment span at 2,100 ms.
+4. Loki: `trace_id="abc123" AND service="payment-service"` returns "Stripe webhook timeout after 2000ms. Retry 3/3."
+5. Root cause in about 3 minutes: Stripe partial outage plus retries added about 2 s per request. Fix: cut timeout from 2,000 ms to 500 ms and add a circuit breaker.
 
-### Production Metrics Stack
+**Sampling cost.** 10,000 req/s, 20 spans per trace at about 500 B per span = 10 KB per trace. 100% tracing: 10,000 x 10 KB = 100 MB/s = 8.64 TB/day. 1% head sampling: 1 MB/s = 86.4 GB/day. A 1-in-1,000 failure produces 10 failing requests/s, but head sampling keeps only 0.1 of them per second, so any specific failure may be missing; tail sampling keeps all 10/s of them.
 
-```
-Services (instrument with Prometheus client libraries)
-    ↓
-Prometheus (scrapes /metrics endpoint every 15s)
-    ↓
-Alertmanager (fires PagerDuty when SLO breached)
-    ↓
-Grafana (dashboards — the graphs engineers watch)
-```
+## 4. Minimal Code / Config / Execution Pattern
 
----
-
-## Pillar 3: Distributed Tracing — "The Request's Journey Map"
-
-**Analogy:** UPS package tracking. When you ship a package, it gets a tracking number. Every time it's scanned — warehouse → truck → sorting facility → delivery truck → your door — a record is created. At the end, you have a complete timeline of the package's journey.
-
-Distributed tracing does exactly this for **a user's request as it flows across microservices**.
-
-### Core Concepts
-
-**Trace:** The complete end-to-end record of a single request, from entry to exit. Identified by a globally unique `trace_id`.
-
-**Span:** A single unit of work within a trace (e.g., one service's processing, one DB query). Identified by a `span_id`. Spans can be nested (parent-child relationships).
-
-```
-TRACE: trace_id = "abc123"
-│
-├── SPAN: API Gateway (0ms → 5ms)
-│   └── SPAN: Auth Service (1ms → 12ms)
-│       └── SPAN: Redis lookup (2ms → 3ms)
-│
-├── SPAN: Order Service (12ms → 450ms)
-│   ├── SPAN: DB query — read product (15ms → 25ms)
-│   └── SPAN: Payment Service (30ms → 440ms) ←  BOTTLENECK
-│       ├── SPAN: Stripe API call (35ms → 430ms) ← ROOT CAUSE
-│       └── SPAN: DB write — save payment (430ms → 438ms)
-│
-└── SPAN: Notification Service (450ms → 460ms)
-```
-
-In this trace, the Stripe API call took **395ms** — that's your root cause.
-
-### How Context Propagation Works
-
-Each service passes the trace context to the next service via HTTP headers:
-
-```
-API Gateway → Order Service:
-  Header: traceparent: 00-abc123def456-7890abcd-01
-                           ↑              ↑        ↑
-                        trace_id       parent_id  flags
-
-Order Service → Payment Service:
-  Header: traceparent: 00-abc123def456-ef123456-01
-                           ↑              ↑
-                     same trace_id   new span_id
-```
-
-The `trace_id` stays the same. The `span_id` changes for each service.
-
----
-
-## OpenTelemetry — The Industry Standard
-
-Previously, every tracing tool (Zipkin, Jaeger, Datadog, New Relic) had its own SDK. Switching providers meant rewriting all your instrumentation code.
-
-**OpenTelemetry (OTel)** is the CNCF-backed open standard that provides a single, vendor-neutral SDK for all three pillars:
-
-```
-Your Service Code
-   ↓
-OpenTelemetry SDK (instrument once)
-   ↓
-OTel Collector (receives, processes, exports)
-   ↓
-   ├── Traces → Jaeger / Tempo / Datadog
-   ├── Metrics → Prometheus / Datadog
-   └── Logs → Elasticsearch / Loki / Datadog
-```
-
-### Code Example — Instrumenting a Service
+Instrumenting a service with the OTel Python SDK (manual spans around business logic; HTTP clients are auto-instrumented separately):
 
 ```python
 from opentelemetry import trace
+from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+from opentelemetry.trace import StatusCode
 
+provider = TracerProvider(resource=Resource.create({"service.name": "order-service"}))
+provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint="otel-collector:4317")))
+trace.set_tracer_provider(provider)
 tracer = trace.get_tracer("order-service")
+
 
 def process_order(order_id: str, user_id: int):
     with tracer.start_as_current_span("process_order") as span:
         span.set_attribute("order.id", order_id)
         span.set_attribute("user.id", user_id)
-
         try:
-            product = fetch_product(order_id)         # child span auto-created
-            payment = charge_payment(user_id, product) # child span auto-created
-            span.set_attribute("payment.status", "success")
+            product = fetch_product(order_id)
+            charge_payment(user_id, product)
             return {"status": "confirmed"}
-        except PaymentException as e:
-            span.record_exception(e)
-            span.set_status(trace.StatusCode.ERROR, str(e))
+        except Exception as exc:
+            span.record_exception(exc)
+            span.set_status(StatusCode.ERROR, str(exc))
             raise
 ```
 
-The `with tracer.start_as_current_span(...)` block automatically:
-- Creates a span with a start timestamp.
-- Injects the trace context into outgoing HTTP calls.
-- Records the end timestamp and any exceptions.
+Manual propagation across a queue (where auto-instrumentation does not reach):
 
-### Popular Tooling
+```python
+from opentelemetry.propagate import inject, extract
 
-| Tool | Type | Use Case |
-|---|---|---|
-| **Jaeger** | Open source traces | Self-hosted distributed tracing |
-| **Grafana Tempo** | Open source traces | Integrates tightly with Grafana stack |
-| **Zipkin** | Open source traces | Simpler, older, still common |
-| **Prometheus** | Open source metrics | The de facto standard metrics backend |
-| **Grafana** | Visualization | Dashboards for metrics + traces + logs |
-| **Datadog** | Commercial all-in-one | Fully managed, expensive, powerful |
-| **New Relic** | Commercial all-in-one | Similar to Datadog |
+def publish(queue, payload):
+    headers = {}
+    inject(headers)                 # writes traceparent
+    queue.send(payload, headers=headers)
 
----
-
-## Correlating Logs, Metrics, and Traces
-
-The true power of observability is connecting all three:
-
-```
-1. METRICS alert fires:
-   "Order service p99 latency > 500ms for last 5 minutes" → PagerDuty page
-
-2. Engineer opens GRAFANA:
-   Sees latency spike at 02:34 AM. Error rate also spiked.
-
-3. Drills into TRACES (Tempo/Jaeger):
-   Filters traces > 500ms at 02:34 AM.
-   Finds trace_id: "abc123" taking 2,400ms.
-   Sees: Payment Service span took 2,100ms.
-
-4. Drills into LOGS (Elasticsearch):
-   Queries: trace_id="abc123" AND service="payment-service"
-   Finds: "Stripe webhook timeout after 2000ms. Retry 3/3."
-
-5. Root cause found in 3 minutes:
-   Stripe had a partial outage. Retries added 2s per request.
-   Fix: reduce timeout from 2000ms to 500ms, use circuit breaker.
+def consume(message):
+    ctx = extract(message.headers)  # restores parent context
+    with tracer.start_as_current_span("handle_message", context=ctx):
+        ...
 ```
 
----
+Collector config with tail sampling that keeps errors, slow traces, and 1% of the rest:
 
-## Production Observability Architecture
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                          SERVICES                                   │
-│  [Order Svc] [Payment Svc] [Notification Svc] [Auth Svc]           │
-│   ↓ OTel SDK   ↓ OTel SDK    ↓ OTel SDK        ↓ OTel SDK          │
-└─────────────────────────────────────────────────────────────────────┘
-                         ↓ OTLP Protocol
-┌─────────────────────────────────────────────────────────────────────┐
-│                     OTel COLLECTOR                                  │
-│          (receive → process → batch → export)                       │
-└─────────────────────────────────────────────────────────────────────┘
-       ↓ Traces          ↓ Metrics         ↓ Logs
-┌──────────────┐  ┌──────────────┐  ┌──────────────┐
-│    Jaeger    │  │  Prometheus  │  │     Loki      │
-│   (traces)   │  │  (metrics)   │  │    (logs)     │
-└──────────────┘  └──────────────┘  └──────────────┘
-       ↓                ↓                  ↓
-┌─────────────────────────────────────────────────────────────────────┐
-│                       GRAFANA                                       │
-│         (unified dashboards, alerts, on-call integration)           │
-└─────────────────────────────────────────────────────────────────────┘
-                         ↓ Alerts
-                  ┌──────────────┐
-                  │  PagerDuty   │
-                  └──────────────┘
+```yaml
+receivers:
+  otlp:
+    protocols:
+      grpc: {}
+processors:
+  batch: {}
+  tail_sampling:
+    decision_wait: 10s
+    policies:
+      - {name: errors, type: status_code, status_code: {status_codes: [ERROR]}}
+      - {name: slow, type: latency, latency: {threshold_ms: 500}}
+      - {name: baseline, type: probabilistic, probabilistic: {sampling_percentage: 1}}
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls: {insecure: true}
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [tail_sampling, batch]
+      exporters: [otlp/tempo]
 ```
 
----
+## 5. Failure Modes, Tradeoffs & Reality
 
-## Common Interview Questions
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Broken trace (orphan spans) | Trace stops at a queue or async hop | Context not injected/extracted there | Propagate via message headers and context objects |
+| Rare errors missing | The one failing request has no trace | Head sampling discarded it | Tail sampling for errors and slow requests |
+| Tracing overhead | Added latency, CPU, huge bills | Sampling 100%, synchronous export | Batch export, sampling, drop low-value spans |
+| Unattributed latency | Gaps between child spans | Uninstrumented queueing, GC, locks | Add spans around waits; record queue time |
+| Collector overload | Dropped spans under load | Single Collector, tail-sampler buffering | Scale Collectors; trace-ID-aware load balancing so a trace lands on one instance |
+| Sensitive data in attributes | PII in traces | Raw payloads set as attributes | Allow-list attributes; scrub in Collector |
+| Vendor lock-in | Painful backend migration | Proprietary SDK | OTel SDK and OTLP |
 
-**Q: How would you debug a slow API in a microservices architecture?**
-A: First, check metrics (Prometheus/Grafana) to identify the time window and which service's latency/error rate spiked. Then pull distributed traces (Jaeger) from that time window filtered by high latency. The trace's span breakdown shows exactly which service and operation was slow. Finally, pull structured logs for that `trace_id` to get the error details.
+**What breaks first in practice:** propagation, not backends. Teams deploy Jaeger or Tempo in a day, then spend weeks hunting hops (queues, cron jobs, a legacy service) that drop the header, leaving traces that start in the middle. Tail sampling's buffering is the next surprise: all spans of one trace must reach the same Collector instance, so naive round-robin load balancing silently fragments traces.
 
-**Q: What's the difference between a metric and a log?**
-A: Metrics are aggregated numerical measurements sampled over time (e.g., "request rate = 1,200 rps"). Logs are discrete, immutable records of individual events ("user 42 failed login at 14:23:01"). Metrics tell you *something is wrong*. Logs tell you *what specifically happened*.
+## 6. Interview Angles
 
-**Q: What is OpenTelemetry and why does it matter?**
-A: OTel is a vendor-neutral, open-source standard for instrumenting applications to emit traces, metrics, and logs. Before OTel, you'd use different SDKs for Datadog, Jaeger, and Prometheus. With OTel, you instrument once and can switch backends without changing application code.
+**[Easy] What is a `trace_id` and why does it matter?**
+A globally unique ID assigned at the entry point and propagated through every hop. Stamped on every span and log line, it lets you pull all spans and logs for one request across any number of services.
+**Cross-questions to expect:** Span vs trace? Who generates the ID? What changes per hop?
+**Trap:** Saying span_id and trace_id are the same; the trace_id is constant, span_id is new per unit of work.
 
-**Q: What is a `trace_id` and why is it important?**
-A: A globally unique identifier assigned to a single user request at the entry point (API Gateway). Every service logs this ID with every log line and span. It's the "correlation key" that lets you find all logs and trace spans from a single request, even across 10 different services.
+**[Medium] How would you debug a slow API in a microservice architecture?**
+Metrics first: find the window and which service's latency or errors rose. Then traces in that window filtered by high latency; the span breakdown names the slow service and operation. Finally logs for that `trace_id` for the specific error. Mitigate before root-causing if a deploy correlates.
+**Cross-questions to expect:** What if the trace is incomplete? How do you handle a slow span with no children? Where does sampling hurt?
+**Trap:** Starting with logs across all services.
 
----
+**[Medium] Head-based vs tail-based sampling?**
+Head decides at the first service and is cheap but blind to outcome; tail buffers whole traces and keeps errors and slow ones, at the cost of memory and routing complexity. Use tail sampling when rare failures matter, plus a small baseline for normal traffic.
+**Cross-questions to expect:** How do you scale a tail sampler? What is the decision wait?
+**Trap:** Claiming 1% head sampling will still catch every error.
 
-> [!TIP]
-> **Senior Engineer Signal**
-> Mentioning "distributed tracing with OpenTelemetry" in a system design interview is an immediate senior-level signal. It demonstrates you understand that building a system is only half the job — **you also need to be able to debug it at 3 AM**.
+**[Hard] How does context propagate through Kafka and async workers, and what breaks?**
+The producer injects `traceparent` into message headers; the consumer extracts it and starts a span as a child (or uses span links for fan-in/batch consumers, since one batch has many parents). In-process async needs the context object carried explicitly across threads. Breaks happen at proxies stripping headers and at consumers that start a fresh trace.
+**Cross-questions to expect:** Child vs link? How do retries appear in a trace? How do you keep trace-ID-aware routing in the Collector tier?
+**Trap:** Assuming auto-instrumentation covers queues in every language.
 
-> [!TIP]
-> **Quick Stack Cheat Sheet**
-> - **Traces** → Jaeger (open source) or Datadog APM (commercial)
-> - **Metrics** → Prometheus + Grafana (open source) or Datadog (commercial)
-> - **Logs** → Elasticsearch + Kibana (ELK) or Grafana Loki + Grafana
-> - **All three, vendor-neutral collection** → OpenTelemetry Collector
+## 7. Takeaways & Connections
 
----
-
-## Applied In
-
-This concept is used by **1 problem** in this repo:
-
-**High-Level Design**
-
-- [Design a Metrics Monitoring System (Prometheus + Grafana)](../../05-hld-problems/03-hard/metrics-monitoring-system.md)
-
+- Traces answer "where"; propagation is the hard part, backends are the easy part.
+- Instrument once with OpenTelemetry, send OTLP to a Collector, choose backends later.
+- Sample: head for cheap baseline, tail for errors and slow requests; budget storage (1% of 10K req/s at 10 KB/trace is about 86 GB/day).
+- Link signals by `trace_id` in logs and exemplars on metrics.
+- Related: [Observability](01-observability.md), [Chaos Engineering](02-chaos-engineering.md), [Incident Response](06-incident-response.md), [Microservices](../01-distributed-architecture/03-microservices.md), [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).
+- Applied in: [Design a Metrics Monitoring System](../../05-hld-problems/03-hard/metrics-monitoring-system.md). Ops depth: [DevOps Observability & SRE](../../../devops/15_Observability_and_SRE/README.md).

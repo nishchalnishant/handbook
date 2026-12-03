@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Minesweeper — my attempt"
+subtopic: "lld/problems/p25_minesweeper"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Minesweeper — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

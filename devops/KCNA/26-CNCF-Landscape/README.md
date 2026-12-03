@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Cncf Landscape"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 26 — CNCF Landscape
 
 ## 1. Learning Objectives

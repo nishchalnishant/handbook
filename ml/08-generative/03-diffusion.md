@@ -5,11 +5,15 @@ subtopic: DDPM / DDIM
 status: unread
 tags: [generative, diffusion, ddpm, ddim, latent-diffusion, score-matching, flow-matching, classifier-free-guidance, dit, interview-framing]
 prerequisites: [probability, neural-networks, gan, autoencoders]
+difficulty: "intermediate"
 ---
+
 # Diffusion Models
 
-### What the interviewer is actually testing
-Whether you understand the closed-form forward process and why it enables efficient training. The competency: explain why "predict the noise" produces stable training that GANs could never achieve, and what DDIM does differently from DDPM.
+## 1. The Problem & Intuition
+The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
+
+## 2. First-Principles Mechanics
 
 ### The reasoning structure
 
@@ -18,6 +22,37 @@ The key insight that makes diffusion models tractable: the forward process (addi
 $$q(x_t \mid x_0) = \mathcal{N}\left(\sqrt{\bar{\alpha}_t}\, x_0,\; (1-\bar{\alpha}_t) I\right), \quad \bar{\alpha}_t = \prod_{s=1}^{t}(1-\beta_s)$$
 
 This is what enables training at scale: for any batch element, sample a random timestep $t$, corrupt $x_0$ by the right amount in one operation, and train the denoiser.
+
+### The unifying view: score matching and flow matching
+
+Three framings describe the same object; interviewers use them interchangeably.
+
+**Denoising = score estimation.** The score is the gradient of the log-density, $\nabla_x \log p(x)$ — it points toward higher-probability regions. The noise-prediction network is a rescaled score estimator:
+
+$$\nabla_{x_t} \log p(x_t) = -\frac{\epsilon_\theta(x_t, t)}{\sqrt{1-\bar\alpha_t}}$$
+
+So "predict the noise" and "learn the score" are the same training objective. This matters because it explains *why* sampling works: the reverse process is Langevin-style ascent on a learned score field. Song & Ermon's score-based SDE framing showed DDPM and score matching are discretizations of one continuous-time SDE, and that every SDE has a corresponding **probability-flow ODE** with identical marginals — which is exactly what DDIM solves.
+
+**Flow matching** (the framing behind Stable Diffusion 3 and most recent systems) generalizes further: instead of a noising process, pick *any* path between noise and data and regress the velocity field along it. Rectified flow takes the straight-line path $x_t = (1-t)x_0 + t\epsilon$, and the training target becomes the constant velocity $\epsilon - x_0$. Straight paths are the point — a straight trajectory is exactly what an ODE solver integrates accurately in few steps, so few-step sampling comes from the *path design* rather than from a post-hoc distillation.
+
+**Why the field moved this way:** DDPM's variance schedule is one arbitrary choice of path. Flow matching makes the path a design variable, and straighter paths mean fewer function evaluations.
+
+### Conditioning mechanics
+
+Worth knowing concretely, because production questions land here:
+
+- **Classifier guidance** required a separate classifier trained on noisy images. Effectively dead.
+- **Classifier-free guidance (CFG)** trains one model that sees the condition dropped ~10% of the time, then extrapolates at inference: $\tilde\epsilon = \epsilon_\theta(x_t, \varnothing) + w\,(\epsilon_\theta(x_t, c) - \epsilon_\theta(x_t, \varnothing))$. Costs **two forward passes per step** — the single biggest inference-cost line item, and the first thing to interrogate in a latency budget.
+- **Cross-attention** injects text embeddings at multiple U-Net (or DiT) depths — the mechanism through which prompts actually reach the image.
+- **ControlNet / adapters** add spatial conditioning (pose, depth, edges) by cloning encoder blocks with zero-initialized connections, leaving base weights frozen. Structurally the same trick as LoRA's zero-init: the model starts as an exact copy of the original and learns a delta.
+
+### Architecture: U-Net → DiT
+
+Early diffusion used a convolutional U-Net with attention at low resolutions. Current systems use **Diffusion Transformers (DiT)** — patchify the latent, run a plain transformer, condition via adaLN-zero. The motivation is scaling behavior: DiT follows clean scaling laws where U-Nets plateau, and it lets diffusion inherit the entire transformer infrastructure stack (FlashAttention, sequence parallelism, established scaling recipes). Sora and SD3 are both DiT-based.
+
+---
+
+## 3. Worked Numerical / Trace Example
 
 ### The pattern in action
 
@@ -39,47 +74,32 @@ DDIM: reframes the reverse process as an ODE (deterministic). The same trained m
 **The current state of the speed gap:**
 DDIM: 20-50 steps. Consistency models: 1-4 steps. Latent diffusion (Stable Diffusion): denoises in a compressed latent space (64×64 instead of 512×512), reducing per-step cost by ~64×. The single-step advantage of GANs has been largely closed.
 
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+def alpha_bar(betas: list[float], t: int) -> float:
+    value = 1.0
+    for beta in betas[:t]:
+        value *= 1.0 - beta
+    return value
+
+betas = [0.02] * 5
+print(round(alpha_bar(betas, 5), 4))
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
 ### Common traps
 
 **Trap: saying diffusion models are slow without qualification.**
 The 1000-step requirement was DDPM-specific. DDIM showed the trained model works with far fewer steps. The framing to use in an interview: "Inference speed was the limitation, and it's been addressed through ODE-based sampling (DDIM), latent space diffusion, and consistency models. The remaining tradeoff is one-step generation quality vs multi-step generation quality — not whether multi-step is required at all."
 
-### The unifying view: score matching and flow matching
+## 6. Interview Angles
 
-Three framings describe the same object; interviewers use them interchangeably.
+### What the interviewer is actually testing
 
-**Denoising = score estimation.** The score is the gradient of the log-density, $\nabla_x \log p(x)$ — it points toward higher-probability regions. The noise-prediction network is a rescaled score estimator:
+Whether you understand the closed-form forward process and why it enables efficient training. The competency: explain why "predict the noise" produces stable training that GANs could never achieve, and what DDIM does differently from DDPM.
 
-$$\nabla_{x_t} \log p(x_t) = -\frac{\epsilon_\theta(x_t, t)}{\sqrt{1-\bar\alpha_t}}$$
-
-So "predict the noise" and "learn the score" are the same training objective. This matters because it explains *why* sampling works: the reverse process is Langevin-style ascent on a learned score field. Song & Ermon's score-based SDE framing showed DDPM and score matching are discretizations of one continuous-time SDE, and that every SDE has a corresponding **probability-flow ODE** with identical marginals — which is exactly what DDIM solves.
-
-**Flow matching** (the framing behind Stable Diffusion 3 and most recent systems) generalizes further: instead of a noising process, pick *any* path between noise and data and regress the velocity field along it. Rectified flow takes the straight-line path $x_t = (1-t)x_0 + t\epsilon$, and the training target becomes the constant velocity $\epsilon - x_0$. Straight paths are the point — a straight trajectory is exactly what an ODE solver integrates accurately in few steps, so few-step sampling comes from the *path design* rather than from a post-hoc distillation.
-
-**Why the field moved this way:** DDPM's variance schedule is one arbitrary choice of path. Flow matching makes the path a design variable, and straighter paths mean fewer function evaluations.
-
-### The likelihood connection
-
-Diffusion is a hierarchical VAE with a fixed, non-learned encoder. The forward noising process is the encoder; the latents $x_1 \dots x_T$ have the same dimensionality as the data; the denoiser is the decoder. The training loss is the ELBO, and $\mathcal{L}_\text{simple}$ is that ELBO with the per-timestep weighting dropped — a reweighting that trades likelihood for sample quality.
-
-This is a common interview thread: *"is diffusion a latent variable model?"* Yes — and the reason it avoids the VAE's blurriness is that the encoder is fixed, so there is no posterior-collapse mechanism and no encoder/decoder co-adaptation.
-
-### Conditioning mechanics
-
-Worth knowing concretely, because production questions land here:
-
-- **Classifier guidance** required a separate classifier trained on noisy images. Effectively dead.
-- **Classifier-free guidance (CFG)** trains one model that sees the condition dropped ~10% of the time, then extrapolates at inference: $\tilde\epsilon = \epsilon_\theta(x_t, \varnothing) + w\,(\epsilon_\theta(x_t, c) - \epsilon_\theta(x_t, \varnothing))$. Costs **two forward passes per step** — the single biggest inference-cost line item, and the first thing to interrogate in a latency budget.
-- **Cross-attention** injects text embeddings at multiple U-Net (or DiT) depths — the mechanism through which prompts actually reach the image.
-- **ControlNet / adapters** add spatial conditioning (pose, depth, edges) by cloning encoder blocks with zero-initialized connections, leaving base weights frozen. Structurally the same trick as LoRA's zero-init: the model starts as an exact copy of the original and learns a delta.
-
-### Architecture: U-Net → DiT
-
-Early diffusion used a convolutional U-Net with attention at low resolutions. Current systems use **Diffusion Transformers (DiT)** — patchify the latent, run a plain transformer, condition via adaLN-zero. The motivation is scaling behavior: DiT follows clean scaling laws where U-Nets plateau, and it lets diffusion inherit the entire transformer infrastructure stack (FlashAttention, sequence parallelism, established scaling recipes). Sora and SD3 are both DiT-based.
-
----
-
-## Interview Angles
 
 ### Q: Why is the closed-form forward process the thing that makes diffusion trainable? [Medium]
 
@@ -165,7 +185,15 @@ worth more and cost nothing to test.
 
 ---
 
-## Connections
+## 7. Takeaways & Connections
+
+### The likelihood connection
+
+Diffusion is a hierarchical VAE with a fixed, non-learned encoder. The forward noising process is the encoder; the latents $x_1 \dots x_T$ have the same dimensionality as the data; the denoiser is the decoder. The training loss is the ELBO, and $\mathcal{L}_\text{simple}$ is that ELBO with the per-timestep weighting dropped — a reweighting that trades likelihood for sample quality.
+
+This is a common interview thread: *"is diffusion a latent variable model?"* Yes — and the reason it avoids the VAE's blurriness is that the encoder is fixed, so there is no posterior-collapse mechanism and no encoder/decoder co-adaptation.
+
+### Connections
 
 - [02-gans.md](02-gans.md) — what diffusion displaced, and the one regime where it didn't
 - [01-autoencoders.md](01-autoencoders.md) — latent diffusion denoises in an autoencoder's latent space

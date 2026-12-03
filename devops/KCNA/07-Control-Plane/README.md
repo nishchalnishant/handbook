@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Control Plane"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 07 — The Control Plane (Deep Dive)
 
 ## 1. Learning Objectives

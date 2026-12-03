@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "notification-system", "observer", "strategy", "chain-of-responsibility"]
+status: "unread"
+---
+
+# Design Notification System
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** The key to this problem is extensibility. When the interviewer asks "How do we add WhatsApp notifications?", you should just need to add a `WhatsAppStrategy` class without modifying core logic.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, notification-system, observer, strategy, chain-of-responsibility]
----
-# Design Notification System
 
 > **Difficulty**: Medium
 > **Asked at**: Amazon, Uber, LinkedIn

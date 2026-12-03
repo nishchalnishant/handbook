@@ -4,18 +4,24 @@ topic: Architectures
 subtopic: Rnn Lstm Gru
 status: unread
 tags: [deeplearning, ml, components-rnn-lstm-gru]
+difficulty: "intermediate"
 ---
+
 # RNN, LSTM, and GRU
 
+## 1. The Problem & Intuition
+
 ---
 
-## TL;DR
+### TL;DR
 
 Vanilla RNNs process sequences step-by-step with a shared hidden state, but gradients vanish or explode through long sequences. LSTMs fix this with a gated cell state that acts as a direct gradient highway. GRUs simplify LSTMs to two gates with comparable performance. Both are largely superseded by Transformers for parallelizable tasks, but remain relevant for streaming, on-device inference, and as the conceptual foundation for SSMs (Mamba).
 
 ---
 
-## Vanilla RNN
+## 2. First-Principles Mechanics
+
+### Vanilla RNN
 
 **The problem**: process a variable-length sequence while maintaining context. A feedforward network sees one timestep at a time and has no memory.
 
@@ -39,7 +45,7 @@ $$\hat{y}_t = W_y h_t + b_y$$
 
 ---
 
-## Vanishing and Exploding Gradients
+### Vanishing and Exploding Gradients
 
 **The mathematical cause**: the repeated gradient product is governed by the eigenvalues of $W_h$:
 
@@ -59,9 +65,9 @@ $$\text{if } \|\nabla\|_2 > \tau, \quad \nabla \leftarrow \frac{\tau}{\|\nabla\|
 
 Clips the global gradient norm, not individual parameter gradients. Standard threshold: $\tau = 1.0$ to $5.0$.
 
-```python
-torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-```
+
+The runnable pattern is in section 4.
+
 
 **Orthogonal initialization** (vanishing gradients mitigation): initialize $W_h$ as an orthogonal matrix. Orthogonal matrices have all eigenvalues with $|\lambda| = 1$, so the product $W_h^T$ neither grows nor shrinks. Helps at initialization; does not prevent drift during training.
 
@@ -71,7 +77,7 @@ torch.nn.init.orthogonal_(rnn.weight_hh_l0)
 
 ---
 
-## LSTM (Long Short-Term Memory)
+### LSTM (Long Short-Term Memory)
 
 **The core insight**: introduce a second state — the **cell state** $c_t$ — that flows through time with only additive updates (not multiplicative). Gates are learned sigmoid functions that control what information is written, erased, or read.
 
@@ -118,7 +124,7 @@ For $d_h = 256$, $d_x = 128$: $4 \times 256 \times 385 = 394,240$. Roughly 4x a 
 
 ---
 
-## GRU (Gated Recurrent Unit)
+### GRU (Gated Recurrent Unit)
 
 **The core insight**: simplify LSTM by merging cell state and hidden state, and combining the forget and input gates into a single update gate. Fewer parameters, often comparable performance.
 
@@ -154,7 +160,7 @@ $$h_t = (1 - z_t) \odot h_{t-1} + z_t \odot \tilde{h}_t$$
 
 ---
 
-## Bidirectional RNNs
+### Bidirectional RNNs
 
 **The problem**: a standard RNN at position $t$ can only see tokens $1, \ldots, t$. For tasks like NER or sentiment classification, the word at position $t$ often depends on future context.
 
@@ -182,7 +188,7 @@ rnn = nn.LSTM(input_size=128, hidden_size=256, bidirectional=True)
 
 ---
 
-## Stacked / Deep RNNs
+### Stacked / Deep RNNs
 
 **The motivation**: a single RNN layer learns one level of temporal abstraction. Stacking allows hierarchical representations — lower layers capture local patterns, higher layers capture longer-range structure.
 
@@ -203,7 +209,7 @@ nn.LSTM(input_size=128, hidden_size=256, num_layers=4, dropout=0.3)
 
 ---
 
-## RNN vs Transformer
+### RNN vs Transformer
 
 | Dimension | RNN / LSTM | Transformer |
 |---|---|---|
@@ -223,7 +229,7 @@ nn.LSTM(input_size=128, hidden_size=256, num_layers=4, dropout=0.3)
 
 ---
 
-## Modern Successors
+### Modern Successors
 
 **Why Transformers replaced RNNs**: the parallelism advantage is decisive during training. On modern GPU/TPU hardware, sequential operations destroy utilization. A Transformer training on a 512-token sequence is ~512x more parallelizable than an LSTM on the same sequence.
 
@@ -246,7 +252,7 @@ The current landscape: Transformers dominate most tasks; Mamba/SSMs are promisin
 
 ---
 
-## Practical Considerations
+### Practical Considerations
 
 **Weight initialization**:
 - $W_x$: Xavier/Glorot initialization (`nn.init.xavier_uniform_`)
@@ -285,7 +291,28 @@ The RNN only processes actual tokens; no wasted compute on padding positions.
 
 ---
 
-## Interview Questions
+## 3. Worked Numerical / Trace Example
+
+Scores $q\cdot k$ of $(2, 0, -2)$ divided by $\sqrt{d_k}$ with $d_k = 4$ become $(1, 0, -1)$. Softmax weights are proportional to $(e^{1}, e^{0}, e^{-1}) \approx (2.718, 1, 0.368)$, which normalize to about $(0.665, 0.245, 0.090)$. Without the $\sqrt{d_k}$ scale the same dots of $(4, 0, -4)$ would collapse the mass onto the first key.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### Interview Questions
 
 **Q1: Why do vanilla RNNs fail on long sequences, and how does the LSTM cell state fix this?**
 
@@ -326,3 +353,12 @@ SSMs have a dual form: as a recurrence during inference ($h_t = \bar{A} h_{t-1} 
 **Q7: What happens if you initialize the hidden state of an LSTM with the final hidden state from the previous batch (stateful LSTM)? When is this useful and what are the pitfalls?**
 
 Useful for: processing very long sequences (e.g., audio, long documents) that are chunked into fixed-length windows. The model sees a continuous stream rather than independent chunks. Pitfalls: (a) batch order must be consistent — all sequences in a batch must have their chunks presented in the right order; (b) gradient flow is still truncated at chunk boundaries unless you also carry the computation graph (expensive); (c) at evaluation, you must reset state at sequence boundaries carefully to avoid contamination between independent sequences.
+
+## 7. Takeaways & Connections
+
+- RNN, LSTM, and GRU is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `06-architectures/01-rnn-lstm-gru.md`.

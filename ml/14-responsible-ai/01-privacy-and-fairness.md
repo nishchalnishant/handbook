@@ -4,10 +4,14 @@ topic: Ml
 subtopic: Privacy And Fairness
 status: unread
 tags: [interviewprep, ml, ml-privacy-and-fairness, interview-framing]
+difficulty: "intermediate"
 ---
+
 # Privacy and Fairness in Machine Learning
 
-## What This File Is For
+## 1. The Problem & Intuition
+
+### What This File Is For
 
 Two things happened that should not have happened.
 
@@ -25,13 +29,9 @@ The structure for each topic:
 
 ---
 
-# 1. Why ML Systems Fail People
+## 2. First-Principles Mechanics
 
-## What the interviewer is actually testing
-
-Whether you can reason about failure modes before they occur — not just fix them after. Senior practitioners anticipate where standard ML practice generates harms. Junior practitioners react after harm is visible.
-
-## The reasoning structure
+### The reasoning structure
 
 Three failure mechanisms account for most privacy and fairness harms:
 
@@ -41,33 +41,7 @@ Three failure mechanisms account for most privacy and fairness harms:
 
 **Feedback loops.** A predictive policing model sends more officers to flagged neighborhoods. More officers generate more arrests in those neighborhoods. The next model trains on that data and flags the same neighborhoods more strongly. The loop amplifies an initial skew until it is structurally self-reinforcing.
 
-## The pattern in action
-
-The COMPAS recidivism risk tool, used across US courts, assigned risk scores predicting re-offense. ProPublica's 2016 analysis found:
-- Black defendants were nearly twice as likely to be falsely flagged as high-risk (false positive rate: 44.9% vs 23.5%)
-- White defendants were more likely to be falsely classified as low-risk (false negative rate: 47.7% vs 28.0%)
-
-Northpointe (the COMPAS vendor) responded: the tool is calibrated — for a given risk score, the actual re-offense rate is the same across races.
-
-Both claims were true. They are measuring different things. They cannot both be satisfied simultaneously when base rates differ between groups.
-
-## Common traps
-
-**"We didn't include protected attributes."** Proxy features do the work anyway. The fix is not excluding race — it is testing whether outcomes correlate with race.
-
-**"Our model is accurate."** Accurate on average does not mean accurate for your most vulnerable users. Always disaggregate metrics by relevant groups.
-
-**"Fairness is a post-deployment concern."** Fairness problems are data problems. They exist in training data before a model is ever trained. Auditing post-deployment is too late to prevent harm from the initial deployment.
-
----
-
-# 2. Data Privacy Fundamentals
-
-## What the interviewer is actually testing
-
-Whether you understand that "removing PII" is not privacy. Anonymization is a claim that requires verification, not a property that removing a name column confers.
-
-## The reasoning structure
+### The reasoning structure
 
 **The re-identification problem.** Latanya Sweeney (2000) showed that 87% of Americans can be uniquely identified by three fields: ZIP code, date of birth, and sex. None of these are direct PII. Each is a quasi-identifier. Their combination is identifying.
 
@@ -86,36 +60,11 @@ A dataset can contain no direct PII and still be re-identifiable by linking quas
 - Storage limitation: personal data cannot be retained indefinitely, creating challenges for models trained on historical records
 - Right to erasure: individuals can request deletion of their data
 
-## The pattern in action
-
-Netflix released an "anonymized" dataset of user movie ratings for a prize competition. Researchers linked it to public IMDb ratings and re-identified 99% of records, exposing viewing history including politically sensitive films.
-
-The dataset contained no names. It contained a unique behavioral fingerprint.
-
-**What this means for ML practice:**
-- Anonymization requires k-anonymity (each record indistinguishable from at least k-1 others), l-diversity, t-closeness, or formal differential privacy guarantees
-- Simply removing identifying columns is not anonymization
-- Every dataset released from a company should be treated as potentially re-identifiable
-
-## Common traps
-
-**"We removed the name column."** Re-identification via quasi-identifier combinations. You need formal privacy guarantees, not column deletion.
-
-**"Our data is internal — not released publicly."** Internal datasets can be accessed by engineers, vendors, or breach attackers. Privacy-preserving techniques protect against internal exposure too.
-
-**"The model doesn't output individual records."** Models memorize training data. LLMs reproduce text verbatim. Privacy attacks against the model are privacy attacks against the training data.
-
----
-
-# 3. Machine Unlearning and the Right to Be Forgotten
+### 3. Machine Unlearning and the Right to Be Forgotten
 
 > This covers the unlearning algorithms (exact retraining, influence functions, SISA). For how an erasure request flows through a production system end-to-end (registry lookup, influence thresholding, audit-log pseudonymization, GDPR Article 17 vs. financial retention conflicts) see [model-governance.md §5](../13-production-ml/03-model-governance.md#5-regulatory-compliance).
 
-## What the interviewer is actually testing
-
-Whether you can translate a legal requirement (GDPR right to erasure) into a technical problem and reason about its difficulty honestly. This is a signal that you have thought about ML systems in production legal environments.
-
-## The reasoning structure
+### The reasoning structure
 
 **The problem.** If Person X's data was in your training set and they request erasure, deleting their database record does not erase the model's learned parameters that were shaped by their data. Retraining from scratch works but costs O(entire training run). Neither option is practical at scale.
 
@@ -129,38 +78,7 @@ Whether you can translate a legal requirement (GDPR right to erasure) into a tec
 
 **3. SISA training (Sharded, Isolated, Sliced, and Aggregated).** Partition the training set into shards. Train a sub-model on each shard. Final predictions are aggregated from sub-models. When erasure is requested for a data point in shard k, only retrain the sub-model on shard k. Cost: O(1/num_shards × full training run) per erasure. Correct for the affected shard. Requires architectural forethought before training.
 
-## The pattern in action
-
-A healthcare platform trains a diagnostic model on patient records. A patient exercises GDPR right to erasure.
-
-**What they cannot do:** delete the database row and declare compliance. The model's weights are shaped by that patient's records.
-
-**What they can do (SISA):**
-1. Before training: partition patient records into 100 shards of ~1% each
-2. Train 100 sub-models, one per shard
-3. Final prediction = majority vote or average across sub-models
-4. Erasure request: identify which shard contains the patient, retrain that sub-model only
-5. Cost per erasure: approximately 1% of full training run
-
-**Verifying unlearning:** run membership inference attacks against the updated model on the erased examples. If they are indistinguishable from non-training examples, unlearning succeeded.
-
-## Common traps
-
-**"We deleted the data so we're compliant."** The model still contains that data's influence. Regulators are increasingly aware of this.
-
-**"We'll just retrain when someone asks."** This works for small models. For a 70B parameter model trained for months, retraining on each erasure request is not a viable operational plan.
-
-**"Approximate unlearning is fine."** It may not satisfy regulators who require a verifiable guarantee. The verification gap between approximate unlearning and actual erasure is an open problem.
-
----
-
-# 4. Differential Privacy
-
-## What the interviewer is actually testing
-
-Whether you can state the formal guarantee, explain what epsilon means intuitively, and know when DP is the right tool vs. when it is security theater. Many candidates can define DP; fewer can explain why the formal definition is the right one.
-
-## The reasoning structure
+### The reasoning structure
 
 **The motivating question.** You want to learn statistics about a population without learning anything about individuals. Is this possible?
 
@@ -183,48 +101,7 @@ P[M(D) ∈ S] ≤ e^ε · P[M(D') ∈ S]
 
 **Composition.** Running k ε-differentially private mechanisms gives total privacy loss at most k·ε (basic composition). Advanced composition gives √(2k ln(1/δ)) · ε for (ε,δ)-DP. The budget depletes with each query. You cannot run unlimited private queries.
 
-## The pattern in action
-
-**Laplace mechanism for numeric queries:**
-
-```
-M(D) = f(D) + Lap(sensitivity / ε)
-```
-
-Sensitivity = maximum change in f(D) from adding/removing one person.
-
-Average income query, values in [0, 200K], n = 10,000 people:
-- sensitivity = 200K / 10,000 = 20
-- ε = 1 → scale = 20/1 = 20 → standard deviation ≈ 28K
-- ε = 10 → scale = 2 → standard deviation ≈ 2.8K
-
-With n=10,000, the mean is robust enough that ε=10 adds imperceptible noise. Privacy cost: an observer cannot determine with confidence whether any specific person's income was in the dataset.
-
-**Gaussian mechanism for (ε,δ)-DP:**
-
-```
-M(D) = f(D) + N(0, σ² · I)
-```
-
-Provides (ε,δ)-DP: the guarantee fails with probability δ (e.g., 10⁻⁵). Useful for vector-valued queries (gradient updates in DP-SGD).
-
-## Common traps
-
-**"We used ε=100 so it's differentially private."** Technically true, practically meaningless. e^100 ≈ 2.7 × 10^43. The bound allows the output distribution to change by an astronomical factor. DP with large ε is privacy theater.
-
-**"DP protects against all privacy attacks."** DP bounds information leakage about individuals. It does not prevent membership inference (you can still learn statistical information), re-identification via external data, or model inversion. It bounds, it does not eliminate.
-
-**Forgetting composition.** Running 100 ε=1 mechanisms gives total privacy loss up to ε=100. You must track the privacy budget.
-
----
-
-# 5. DP-SGD: Private Machine Learning
-
-## What the interviewer is actually testing
-
-Whether you can extend DP from simple statistics to iterative optimization, and whether you understand why each step of DP-SGD is necessary — not just what the steps are.
-
-## The reasoning structure
+### The reasoning structure
 
 **The problem with standard SGD.** Each gradient step uses a minibatch of training examples. The gradient aggregates information from that minibatch. A single example with extreme features can dominate the gradient update, and an observer watching the gradient updates can infer information about individual examples.
 
@@ -249,31 +126,7 @@ Whether you can extend DP from simple statistics to iterative optimization, and 
 - Small batch sizes (noise-to-signal ratio is higher)
 - Tight ε requirements (more noise needed)
 
-## The pattern in action
-
-Google trained a language model on Gboard keyboard data using DP-SGD. The data is sensitive (what people type). The deployed model needed to predict next words without any individual user's typing being recoverable.
-
-Setting: ε=0.0065 per user per day (very tight, strong DP). The noise made training significantly noisier than standard SGD. But for federated keyboard prediction, a slightly less accurate model with strong privacy guarantees is the correct engineering tradeoff.
-
-Libraries: **Opacus** (PyTorch) and **TF Privacy** compute per-sample gradients efficiently using vectorized Jacobian computation. Without these, DP-SGD requires batch_size × forward passes per step, making it unusable.
-
-## Common traps
-
-**"Per-sample gradients are just gradients on a batch of size 1."** Conceptually yes, but implementing it as a loop of batch-size-1 forward passes is 32× slower than a vectorized computation. Opacus uses hooks to extract per-sample gradients without this overhead.
-
-**"We clipped gradients so we have DP."** Clipping alone bounds sensitivity but provides no privacy. You also need calibrated noise. Both steps are required.
-
-**Ignoring the privacy cost of hyperparameter tuning.** Every training run you do while selecting ε, batch size, and noise level consumes privacy budget. Tuning hyperparameters burns DP budget even before the final model is trained.
-
----
-
-# 6. Federated Learning
-
-## What the interviewer is actually testing
-
-Whether you understand when the architecture of federated learning provides value, and whether you can reason about its failure modes under real-world conditions (non-IID data, stragglers, communication cost).
-
-## The reasoning structure
+### The reasoning structure
 
 **The motivating problem.** Standard ML collects all data centrally, trains, then deploys. This works when data can be collected. It fails when:
 - Data is legally or contractually impossible to centralize (HIPAA, GDPR, inter-hospital data sharing)
@@ -293,40 +146,7 @@ Each round t:
 
 The key insight: averaging weight updates from local SGD approximates SGD on the union of all data, without ever centralizing that data.
 
-## The pattern in action
-
-**The non-IID problem is the central challenge.** Standard ML assumes training data is IID — drawn independently from the same distribution. Federated data violates this by construction.
-
-Hospital A's patients are sicker (referral center). Hospital B's patients reflect a regional population. Hospital C sees mostly pediatric cases. Local models trained on these datasets will drift toward their local distributions. Averaging locally drifted models produces a global model that may be worse than centralizing the data.
-
-**Mitigations:**
-- **FedProx**: add proximal term to local objective: minimize L_local(w) + (μ/2)‖w - w_t‖² — penalizes diverging from the global model
-- **SCAFFOLD**: control variates that correct for client drift — each client tracks a local correction term
-- **FedNova**: normalizes updates by number of local steps before aggregation — removes scale differences between clients
-
-**Communication cost at scale.** A 100M parameter model sends 400MB of float32 weights per round. With 10,000 clients per round and 1,000 rounds, total communication is 4 petabytes. **Gradient compression** (top-k sparse gradients, quantization to 8-bit or lower) reduces this by 10–100×.
-
-**Stragglers.** If round t waits for all K selected clients, one slow client blocks the round. Solutions: partial participation (proceed when 80% respond), asynchronous FL (accept updates as they arrive — but stale updates from slow clients can hurt convergence).
-
-**Secure aggregation.** The server sees individual client updates in standard FedAvg. Bonawitz et al. (2017) developed secure aggregation using pairwise random masks: clients mask their updates, masks cancel in the sum, server learns only the aggregate. Even the server cannot recover individual updates.
-
-## Common traps
-
-**"Federated learning is private because the server never sees raw data."** The server sees gradient updates, which can leak information about local data. Gradient inversion attacks can approximately reconstruct training data from gradients. Federated learning is a step toward privacy, not sufficient for it.
-
-**"Non-IID is a minor issue."** In practice, non-IID data causes FedAvg to diverge or converge to a poor optimum on many tasks. It is the main accuracy challenge in federated learning.
-
-**Ignoring communication cost in design.** At 10M mobile clients, naive FedAvg is infeasible. Communication budget must be a first-class constraint in the system design.
-
----
-
-# 7. Fairness Metrics
-
-## What the interviewer is actually testing
-
-Whether you know the formal definitions AND can reason about which metric is appropriate for a given harm. Anyone can recite demographic parity. The test is whether you can explain why the COMPAS case required equalized odds rather than demographic parity, or why calibration alone was insufficient.
-
-## The reasoning structure
+### The reasoning structure
 
 **Start from the harm, not the metric.**
 
@@ -367,33 +187,7 @@ d_prediction(Ŷ(x), Ŷ(x')) ≤ L · d_input(x, x')
 ```
 Similar individuals should receive similar predictions. Hard to operationalize — requires defining a task-specific similarity metric.
 
-## The pattern in action
-
-**Loan approval model.** Group A: default rate = 5%. Group B: default rate = 15%.
-
-**Demographic parity** forces equal approval rates. But approving the same fraction of both groups means either approving high-risk B applicants or rejecting low-risk A applicants. It ignores the base rate difference.
-
-**Equalized odds** requires: of creditworthy applicants (Y=0, will not default), approve at equal rates across groups; of non-creditworthy applicants (Y=1, will default), reject at equal rates. This is what equal treatment actually means given base rate differences.
-
-**Calibration** alone (the COMPAS vendor's defense) means: when the model says 70% risk, it is right 70% of the time for both groups. True but insufficient — if A's true risk is lower, calibration does not prevent the model from assigning higher scores to A members through proxy features.
-
-## Common traps
-
-**"We'll just check if group approval rates are equal."** That is demographic parity, which ignores base rates. Equal rates with different base rates either over-approves high-risk applicants or under-approves low-risk ones.
-
-**Treating fairness as a post-hoc threshold adjustment.** If the model's scores are biased by proxy features, adjusting thresholds compensates but does not fix the root cause. Features that encode protected attributes via proxies corrupt the entire score.
-
-**Picking a fairness metric before defining the harm.** The metric should follow from the harm. Define who is harmed, how, and then choose the metric that captures that harm. Starting from the metric produces solutions to the wrong problem.
-
----
-
-# 8. The Impossibility Theorems
-
-## What the interviewer is actually testing
-
-Whether you can explain why fairness is inherently a value choice, not a technical optimization. This distinguishes candidates who understand fairness from those who have memorized fairness definitions.
-
-## The reasoning structure
+### The reasoning structure
 
 **Chouldechova (2017) and Kleinberg et al. (2016)** independently proved:
 
@@ -412,34 +206,7 @@ Equal FPR: among those who do not re-offend, the fraction flagged as high-risk s
 
 You cannot equalize FPR and FNR simultaneously when base rates differ. Calibration + equal FPR + equal FNR requires equal base rates. When base rates differ, you must choose.
 
-## The pattern in action
-
-**Criminal justice (COMPAS).** Different people weight the harms differently:
-- Prioritize equal FPR: false detention is the primary harm. Reduce false positives equally across groups.
-- Prioritize equal FNR: public safety harm is the primary concern. Reduce missed re-offenders equally.
-- Prioritize calibration: if the model says 70% risk, that should be true for both groups so decision-makers get accurate information.
-
-These are ethical stances, not technical positions. The data cannot resolve them.
-
-**Medical screening.** A cancer screening model. False negative = missed cancer (patient dies). False positive = unnecessary biopsy (patient inconvenienced). For most cancers, minimizing FNR is ethically dominant. Choose equal opportunity (equal TPR) over demographic parity or equal FPR.
-
-## Common traps
-
-**"We just need better data."** The impossibility result holds for any dataset where base rates differ. Better data does not change the mathematical constraint.
-
-**"We'll satisfy all fairness criteria."** This is the core impossibility — you cannot. Every fairness criterion involves a choice about whose errors to prioritize. Pretending otherwise is either confusion or dishonesty.
-
-**Not naming the ethical choice explicitly.** A model deployed in production implies a fairness criterion, even if no one chose it deliberately. The implicit choice is usually "maximize overall accuracy," which typically harms minority groups with lower representation. Making the choice explicit is a requirement for responsible deployment.
-
----
-
-# 9. Bias Mitigation
-
-## What the interviewer is actually testing
-
-Whether you understand which stage of the pipeline each technique affects, and why attacking bias at the right stage matters. Many candidates jump to adversarial debiasing without checking if the problem is in the data.
-
-## The reasoning structure
+### The reasoning structure
 
 Bias has three origins — and the mitigation should match:
 
@@ -477,43 +244,14 @@ Disadvantage: more complex; sensitive to λ; adversarial training can be unstabl
 Advantage: can be applied to any existing model without retraining.
 Disadvantage: separate thresholds for groups requires knowing group membership at decision time. Can violate individual fairness (two similar individuals from different groups get different treatment).
 
-## The pattern in action
+### 10. Fairness in LLMs
 
-Facial recognition with 35% error on dark-skinned women. Tracing the failure:
-
-1. Training data: 86.2% of images in benchmark datasets were light-skinned (IJB-A, Adience — actual measured figures from Buolamwini/Gebru).
-2. Model: minimized average error. Average error was excellent. Per-group error was not measured.
-3. Deployment: used in high-stakes contexts (law enforcement matching) without per-group evaluation.
-
-Mitigation sequence:
-1. Pre-processing: augment training data with dark-skinned face images (both collected and synthetic)
-2. In-processing: weight loss function by inverse group frequency during training
-3. Evaluation: mandate disaggregated metrics (accuracy per demographic subgroup) as a deployment gate — do not deploy until per-group accuracy is acceptable
-4. Post-processing: raise the match confidence threshold (lower FPR at the cost of FNR) for high-stakes identification use cases
-
-## Common traps
-
-**Threshold optimization as the universal fix.** Changing thresholds does not fix a model that encodes protected attributes in its representations. The scores themselves are biased. Threshold changes reduce one type of error for one group while potentially worsening it for another.
-
-**Adversarial debiasing as the silver bullet.** Adversarial training removes the linear ability of an adversary to predict the protected attribute from the representation. Nonlinear relationships may persist. Downstream accuracy loss can be significant. Run careful ablations before committing to this approach.
-
-**Not measuring what you fixed.** After applying any mitigation, measure the relevant fairness metric on a held-out test set. And measure the accuracy cost. The goal is explicit knowledge of the tradeoff, not hoping the mitigation worked.
-
----
-
-# 10. Fairness in LLMs
-
-> **See also:** [`../16-interview-prep/llm-interview-notes/10-ai-safety-ethics-and-responsible-ai-what.md`](../16-interview-prep/llm-interview-notes/10-ai-safety-ethics-and-responsible-ai-what.md)
+> **See also:** [`../16-interview-prep/llm-interview-notes/10-ai-safety-ethics-and-responsible-ai-what.md`](../16-interview-prep/llm-interview-notes/README.md)
 > covers the behavioural side — guardrails, prompt injection, content-moderation calibration —
-> and [`../16-interview-prep/llm-interview-notes/17-advanced-alignment-and-reasoning.md`](../16-interview-prep/llm-interview-notes/17-advanced-alignment-and-reasoning.md)
+> and [`../16-interview-prep/llm-interview-notes/17-advanced-alignment-and-reasoning.md`](../16-interview-prep/llm-interview-notes/README.md)
 > covers RLHF/DPO/Constitutional AI. This section stays with the fairness mathematics.
 
-
-## What the interviewer is actually testing
-
-Whether you can extend fairness reasoning beyond classification models to generative systems, where the failure modes are different and the measurement is harder.
-
-## The reasoning structure
+### The reasoning structure
 
 **Standard fairness metrics do not transfer directly.** Equalized odds requires a label Y. LLMs generate free text — what is Y? The failure modes of generative models are:
 - **Stereotyped completions**: "The engineer walked to her..." → model completes differently based on whether name suggests male/female
@@ -525,38 +263,7 @@ Whether you can extend fairness reasoning beyond classification models to genera
 
 **RLHF amplifies annotator biases.** RLHF trains the model to produce outputs that human raters prefer. If raters systematically prefer responses about certain groups (cultural familiarity, language quality), the model learns those preferences. The model can amplify annotator biases rather than correct them.
 
-## The pattern in action
-
-**Measuring LLM bias (practical approach):**
-
-1. **Counterfactual probing**: construct pairs of prompts that are identical except for a protected attribute reference. Compare outputs. The WinoBias benchmark does this for gender and profession.
-2. **Embedding bias tests**: WEAT (Word Embedding Association Test) measures whether word embeddings associate certain concepts with certain groups beyond ground truth rates.
-3. **Toxicity probing**: prompt with text about different groups; measure toxicity of completion using a classifier.
-
-**Mitigations:**
-- Diverse annotator pools: geographic, cultural, linguistic diversity in RLHF annotation reduces single-culture skew
-- Explicit fairness criteria in annotation guidelines: annotators are instructed on what constitutes biased output
-- Constitutional AI: use AI feedback grounded in explicit principles rather than relying on potentially biased human preferences alone
-- Red-teaming: systematic adversarial testing before deployment to surface differential quality across groups
-- Output filtering: detect and filter stereotyped or biased outputs post-generation (last resort; does not fix the model)
-
-## Common traps
-
-**"The LLM is just reflecting reality."** Statistical regularities in training data reflect historical biases, not ground truth distributions. The model learns what was written about groups, not what is true about groups. These differ substantially for historically marginalized groups.
-
-**"We added diversity to our RLHF pool."** Annotator diversity is necessary but not sufficient. The annotation rubric also needs to explicitly address fairness. Without that, a diverse pool may still exhibit consistent biases on certain questions.
-
-**No systematic evaluation.** LLM bias cannot be assessed by manual inspection of a few outputs. It requires systematic probing across hundreds of test cases per group, using validated benchmarks and adversarial prompts.
-
----
-
-# 11. Model Auditing and Membership Inference
-
-## What the interviewer is actually testing
-
-Whether you understand how to operationalize privacy and fairness concerns into concrete measurement processes, and whether you know the specific attacks that reveal privacy violations.
-
-## The reasoning structure
+### The reasoning structure
 
 **Auditing is not just metrics computation.** A fairness audit answers: what harms could this model cause, for whom, and at what rate? It requires disaggregated evaluation, adversarial testing, and reasoning about deployment context.
 
@@ -572,7 +279,145 @@ Whether you understand how to operationalize privacy and fairness concerns into 
 - Output calibration: well-calibrated models produce consistent confidence regardless of training membership
 - Limiting output precision: returning only the top class (not probabilities) reduces the signal available to attackers
 
-## The pattern in action
+## 3. Worked Numerical / Trace Example
+
+### The pattern in action
+
+The COMPAS recidivism risk tool, used across US courts, assigned risk scores predicting re-offense. ProPublica's 2016 analysis found:
+- Black defendants were nearly twice as likely to be falsely flagged as high-risk (false positive rate: 44.9% vs 23.5%)
+- White defendants were more likely to be falsely classified as low-risk (false negative rate: 47.7% vs 28.0%)
+
+Northpointe (the COMPAS vendor) responded: the tool is calibrated — for a given risk score, the actual re-offense rate is the same across races.
+
+Both claims were true. They are measuring different things. They cannot both be satisfied simultaneously when base rates differ between groups.
+
+### The pattern in action
+
+Netflix released an "anonymized" dataset of user movie ratings for a prize competition. Researchers linked it to public IMDb ratings and re-identified 99% of records, exposing viewing history including politically sensitive films.
+
+The dataset contained no names. It contained a unique behavioral fingerprint.
+
+**What this means for ML practice:**
+- Anonymization requires k-anonymity (each record indistinguishable from at least k-1 others), l-diversity, t-closeness, or formal differential privacy guarantees
+- Simply removing identifying columns is not anonymization
+- Every dataset released from a company should be treated as potentially re-identifiable
+
+### The pattern in action
+
+A healthcare platform trains a diagnostic model on patient records. A patient exercises GDPR right to erasure.
+
+**What they cannot do:** delete the database row and declare compliance. The model's weights are shaped by that patient's records.
+
+**What they can do (SISA):**
+1. Before training: partition patient records into 100 shards of ~1% each
+2. Train 100 sub-models, one per shard
+3. Final prediction = majority vote or average across sub-models
+4. Erasure request: identify which shard contains the patient, retrain that sub-model only
+5. Cost per erasure: approximately 1% of full training run
+
+**Verifying unlearning:** run membership inference attacks against the updated model on the erased examples. If they are indistinguishable from non-training examples, unlearning succeeded.
+
+### The pattern in action
+
+**Laplace mechanism for numeric queries:**
+
+```
+M(D) = f(D) + Lap(sensitivity / ε)
+```
+
+Sensitivity = maximum change in f(D) from adding/removing one person.
+
+Average income query, values in [0, 200K], n = 10,000 people:
+- sensitivity = 200K / 10,000 = 20
+- ε = 1 → scale = 20/1 = 20 → standard deviation ≈ 28K
+- ε = 10 → scale = 2 → standard deviation ≈ 2.8K
+
+With n=10,000, the mean is robust enough that ε=10 adds imperceptible noise. Privacy cost: an observer cannot determine with confidence whether any specific person's income was in the dataset.
+
+**Gaussian mechanism for (ε,δ)-DP:**
+
+```
+M(D) = f(D) + N(0, σ² · I)
+```
+
+Provides (ε,δ)-DP: the guarantee fails with probability δ (e.g., 10⁻⁵). Useful for vector-valued queries (gradient updates in DP-SGD).
+
+### The pattern in action
+
+Google trained a language model on Gboard keyboard data using DP-SGD. The data is sensitive (what people type). The deployed model needed to predict next words without any individual user's typing being recoverable.
+
+Setting: ε=0.0065 per user per day (very tight, strong DP). The noise made training significantly noisier than standard SGD. But for federated keyboard prediction, a slightly less accurate model with strong privacy guarantees is the correct engineering tradeoff.
+
+Libraries: **Opacus** (PyTorch) and **TF Privacy** compute per-sample gradients efficiently using vectorized Jacobian computation. Without these, DP-SGD requires batch_size × forward passes per step, making it unusable.
+
+### The pattern in action
+
+**The non-IID problem is the central challenge.** Standard ML assumes training data is IID — drawn independently from the same distribution. Federated data violates this by construction.
+
+Hospital A's patients are sicker (referral center). Hospital B's patients reflect a regional population. Hospital C sees mostly pediatric cases. Local models trained on these datasets will drift toward their local distributions. Averaging locally drifted models produces a global model that may be worse than centralizing the data.
+
+**Mitigations:**
+- **FedProx**: add proximal term to local objective: minimize L_local(w) + (μ/2)‖w - w_t‖² — penalizes diverging from the global model
+- **SCAFFOLD**: control variates that correct for client drift — each client tracks a local correction term
+- **FedNova**: normalizes updates by number of local steps before aggregation — removes scale differences between clients
+
+**Communication cost at scale.** A 100M parameter model sends 400MB of float32 weights per round. With 10,000 clients per round and 1,000 rounds, total communication is 4 petabytes. **Gradient compression** (top-k sparse gradients, quantization to 8-bit or lower) reduces this by 10–100×.
+
+**Stragglers.** If round t waits for all K selected clients, one slow client blocks the round. Solutions: partial participation (proceed when 80% respond), asynchronous FL (accept updates as they arrive — but stale updates from slow clients can hurt convergence).
+
+**Secure aggregation.** The server sees individual client updates in standard FedAvg. Bonawitz et al. (2017) developed secure aggregation using pairwise random masks: clients mask their updates, masks cancel in the sum, server learns only the aggregate. Even the server cannot recover individual updates.
+
+### The pattern in action
+
+**Loan approval model.** Group A: default rate = 5%. Group B: default rate = 15%.
+
+**Demographic parity** forces equal approval rates. But approving the same fraction of both groups means either approving high-risk B applicants or rejecting low-risk A applicants. It ignores the base rate difference.
+
+**Equalized odds** requires: of creditworthy applicants (Y=0, will not default), approve at equal rates across groups; of non-creditworthy applicants (Y=1, will default), reject at equal rates. This is what equal treatment actually means given base rate differences.
+
+**Calibration** alone (the COMPAS vendor's defense) means: when the model says 70% risk, it is right 70% of the time for both groups. True but insufficient — if A's true risk is lower, calibration does not prevent the model from assigning higher scores to A members through proxy features.
+
+### The pattern in action
+
+**Criminal justice (COMPAS).** Different people weight the harms differently:
+- Prioritize equal FPR: false detention is the primary harm. Reduce false positives equally across groups.
+- Prioritize equal FNR: public safety harm is the primary concern. Reduce missed re-offenders equally.
+- Prioritize calibration: if the model says 70% risk, that should be true for both groups so decision-makers get accurate information.
+
+These are ethical stances, not technical positions. The data cannot resolve them.
+
+**Medical screening.** A cancer screening model. False negative = missed cancer (patient dies). False positive = unnecessary biopsy (patient inconvenienced). For most cancers, minimizing FNR is ethically dominant. Choose equal opportunity (equal TPR) over demographic parity or equal FPR.
+
+### The pattern in action
+
+Facial recognition with 35% error on dark-skinned women. Tracing the failure:
+
+1. Training data: 86.2% of images in benchmark datasets were light-skinned (IJB-A, Adience — actual measured figures from Buolamwini/Gebru).
+2. Model: minimized average error. Average error was excellent. Per-group error was not measured.
+3. Deployment: used in high-stakes contexts (law enforcement matching) without per-group evaluation.
+
+Mitigation sequence:
+1. Pre-processing: augment training data with dark-skinned face images (both collected and synthetic)
+2. In-processing: weight loss function by inverse group frequency during training
+3. Evaluation: mandate disaggregated metrics (accuracy per demographic subgroup) as a deployment gate — do not deploy until per-group accuracy is acceptable
+4. Post-processing: raise the match confidence threshold (lower FPR at the cost of FNR) for high-stakes identification use cases
+
+### The pattern in action
+
+**Measuring LLM bias (practical approach):**
+
+1. **Counterfactual probing**: construct pairs of prompts that are identical except for a protected attribute reference. Compare outputs. The WinoBias benchmark does this for gender and profession.
+2. **Embedding bias tests**: WEAT (Word Embedding Association Test) measures whether word embeddings associate certain concepts with certain groups beyond ground truth rates.
+3. **Toxicity probing**: prompt with text about different groups; measure toxicity of completion using a classifier.
+
+**Mitigations:**
+- Diverse annotator pools: geographic, cultural, linguistic diversity in RLHF annotation reduces single-culture skew
+- Explicit fairness criteria in annotation guidelines: annotators are instructed on what constitutes biased output
+- Constitutional AI: use AI feedback grounded in explicit principles rather than relying on potentially biased human preferences alone
+- Red-teaming: systematic adversarial testing before deployment to surface differential quality across groups
+- Output filtering: detect and filter stereotyped or biased outputs post-generation (last resort; does not fix the model)
+
+### The pattern in action
 
 **Training data extraction from LLMs (Carlini et al., 2021).** GPT-2 was prompted with the beginning of memorized sequences. With careful prompting (using prefix text that appeared in training), researchers extracted:
 - Full names and email addresses of individuals
@@ -593,7 +438,121 @@ Models memorize when sequences appear repeatedly in training data. Deduplication
 - Outcome disparity tracking (are error rates changing over time for any group?)
 - Feedback loop detection (do the model's predictions affect the distribution of future inputs?)
 
-## Common traps
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import math
+
+def log_loss(y: int, p: float) -> float:
+    p = min(max(p, 1e-8), 1 - 1e-8)
+    return -(y * math.log(p) + (1 - y) * math.log(1 - p))
+
+print(round(log_loss(1, 0.8), 4))
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+### Common traps
+
+**"We didn't include protected attributes."** Proxy features do the work anyway. The fix is not excluding race — it is testing whether outcomes correlate with race.
+
+**"Our model is accurate."** Accurate on average does not mean accurate for your most vulnerable users. Always disaggregate metrics by relevant groups.
+
+**"Fairness is a post-deployment concern."** Fairness problems are data problems. They exist in training data before a model is ever trained. Auditing post-deployment is too late to prevent harm from the initial deployment.
+
+---
+
+### Common traps
+
+**"We removed the name column."** Re-identification via quasi-identifier combinations. You need formal privacy guarantees, not column deletion.
+
+**"Our data is internal — not released publicly."** Internal datasets can be accessed by engineers, vendors, or breach attackers. Privacy-preserving techniques protect against internal exposure too.
+
+**"The model doesn't output individual records."** Models memorize training data. LLMs reproduce text verbatim. Privacy attacks against the model are privacy attacks against the training data.
+
+---
+
+### Common traps
+
+**"We deleted the data so we're compliant."** The model still contains that data's influence. Regulators are increasingly aware of this.
+
+**"We'll just retrain when someone asks."** This works for small models. For a 70B parameter model trained for months, retraining on each erasure request is not a viable operational plan.
+
+**"Approximate unlearning is fine."** It may not satisfy regulators who require a verifiable guarantee. The verification gap between approximate unlearning and actual erasure is an open problem.
+
+---
+
+### Common traps
+
+**"We used ε=100 so it's differentially private."** Technically true, practically meaningless. e^100 ≈ 2.7 × 10^43. The bound allows the output distribution to change by an astronomical factor. DP with large ε is privacy theater.
+
+**"DP protects against all privacy attacks."** DP bounds information leakage about individuals. It does not prevent membership inference (you can still learn statistical information), re-identification via external data, or model inversion. It bounds, it does not eliminate.
+
+**Forgetting composition.** Running 100 ε=1 mechanisms gives total privacy loss up to ε=100. You must track the privacy budget.
+
+---
+
+### Common traps
+
+**"Per-sample gradients are just gradients on a batch of size 1."** Conceptually yes, but implementing it as a loop of batch-size-1 forward passes is 32× slower than a vectorized computation. Opacus uses hooks to extract per-sample gradients without this overhead.
+
+**"We clipped gradients so we have DP."** Clipping alone bounds sensitivity but provides no privacy. You also need calibrated noise. Both steps are required.
+
+**Ignoring the privacy cost of hyperparameter tuning.** Every training run you do while selecting ε, batch size, and noise level consumes privacy budget. Tuning hyperparameters burns DP budget even before the final model is trained.
+
+---
+
+### Common traps
+
+**"Federated learning is private because the server never sees raw data."** The server sees gradient updates, which can leak information about local data. Gradient inversion attacks can approximately reconstruct training data from gradients. Federated learning is a step toward privacy, not sufficient for it.
+
+**"Non-IID is a minor issue."** In practice, non-IID data causes FedAvg to diverge or converge to a poor optimum on many tasks. It is the main accuracy challenge in federated learning.
+
+**Ignoring communication cost in design.** At 10M mobile clients, naive FedAvg is infeasible. Communication budget must be a first-class constraint in the system design.
+
+---
+
+### Common traps
+
+**"We'll just check if group approval rates are equal."** That is demographic parity, which ignores base rates. Equal rates with different base rates either over-approves high-risk applicants or under-approves low-risk ones.
+
+**Treating fairness as a post-hoc threshold adjustment.** If the model's scores are biased by proxy features, adjusting thresholds compensates but does not fix the root cause. Features that encode protected attributes via proxies corrupt the entire score.
+
+**Picking a fairness metric before defining the harm.** The metric should follow from the harm. Define who is harmed, how, and then choose the metric that captures that harm. Starting from the metric produces solutions to the wrong problem.
+
+---
+
+### Common traps
+
+**"We just need better data."** The impossibility result holds for any dataset where base rates differ. Better data does not change the mathematical constraint.
+
+**"We'll satisfy all fairness criteria."** This is the core impossibility — you cannot. Every fairness criterion involves a choice about whose errors to prioritize. Pretending otherwise is either confusion or dishonesty.
+
+**Not naming the ethical choice explicitly.** A model deployed in production implies a fairness criterion, even if no one chose it deliberately. The implicit choice is usually "maximize overall accuracy," which typically harms minority groups with lower representation. Making the choice explicit is a requirement for responsible deployment.
+
+---
+
+### Common traps
+
+**Threshold optimization as the universal fix.** Changing thresholds does not fix a model that encodes protected attributes in its representations. The scores themselves are biased. Threshold changes reduce one type of error for one group while potentially worsening it for another.
+
+**Adversarial debiasing as the silver bullet.** Adversarial training removes the linear ability of an adversary to predict the protected attribute from the representation. Nonlinear relationships may persist. Downstream accuracy loss can be significant. Run careful ablations before committing to this approach.
+
+**Not measuring what you fixed.** After applying any mitigation, measure the relevant fairness metric on a held-out test set. And measure the accuracy cost. The goal is explicit knowledge of the tradeoff, not hoping the mitigation worked.
+
+---
+
+### Common traps
+
+**"The LLM is just reflecting reality."** Statistical regularities in training data reflect historical biases, not ground truth distributions. The model learns what was written about groups, not what is true about groups. These differ substantially for historically marginalized groups.
+
+**"We added diversity to our RLHF pool."** Annotator diversity is necessary but not sufficient. The annotation rubric also needs to explicitly address fairness. Without that, a diverse pool may still exhibit consistent biases on certain questions.
+
+**No systematic evaluation.** LLM bias cannot be assessed by manual inspection of a few outputs. It requires systematic probing across hundreds of test cases per group, using validated benchmarks and adversarial prompts.
+
+---
+
+### Common traps
 
 **Auditing at deployment and then never again.** Distribution shift can introduce new fairness violations after deployment, especially in systems with feedback loops. Auditing must be continuous.
 
@@ -616,3 +575,58 @@ DP bounds the change in output distribution when any single training example is 
 **If asked why removing protected attributes is insufficient for fairness:**
 
 Proxy features encode protected attributes through correlations present in the data. ZIP code predicts race in US cities due to historical segregation. Name frequency distributions predict gender and ethnicity. College attended predicts socioeconomic background. The model learns these correlations whether or not the protected attribute is included. The solution is to test for disparate outcomes by group, not to remove attributes.
+
+## 6. Interview Angles
+
+### What the interviewer is actually testing
+
+Whether you can reason about failure modes before they occur — not just fix them after. Senior practitioners anticipate where standard ML practice generates harms. Junior practitioners react after harm is visible.
+
+### What the interviewer is actually testing
+
+Whether you understand that "removing PII" is not privacy. Anonymization is a claim that requires verification, not a property that removing a name column confers.
+
+### What the interviewer is actually testing
+
+Whether you can translate a legal requirement (GDPR right to erasure) into a technical problem and reason about its difficulty honestly. This is a signal that you have thought about ML systems in production legal environments.
+
+### What the interviewer is actually testing
+
+Whether you can state the formal guarantee, explain what epsilon means intuitively, and know when DP is the right tool vs. when it is security theater. Many candidates can define DP; fewer can explain why the formal definition is the right one.
+
+### What the interviewer is actually testing
+
+Whether you can extend DP from simple statistics to iterative optimization, and whether you understand why each step of DP-SGD is necessary — not just what the steps are.
+
+### What the interviewer is actually testing
+
+Whether you understand when the architecture of federated learning provides value, and whether you can reason about its failure modes under real-world conditions (non-IID data, stragglers, communication cost).
+
+### What the interviewer is actually testing
+
+Whether you know the formal definitions AND can reason about which metric is appropriate for a given harm. Anyone can recite demographic parity. The test is whether you can explain why the COMPAS case required equalized odds rather than demographic parity, or why calibration alone was insufficient.
+
+### What the interviewer is actually testing
+
+Whether you can explain why fairness is inherently a value choice, not a technical optimization. This distinguishes candidates who understand fairness from those who have memorized fairness definitions.
+
+### What the interviewer is actually testing
+
+Whether you understand which stage of the pipeline each technique affects, and why attacking bias at the right stage matters. Many candidates jump to adversarial debiasing without checking if the problem is in the data.
+
+### What the interviewer is actually testing
+
+Whether you can extend fairness reasoning beyond classification models to generative systems, where the failure modes are different and the measurement is harder.
+
+### What the interviewer is actually testing
+
+Whether you understand how to operationalize privacy and fairness concerns into concrete measurement processes, and whether you know the specific attacks that reveal privacy violations.
+
+## 7. Takeaways & Connections
+
+- Privacy and Fairness in Machine Learning is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `14-responsible-ai/01-privacy-and-fairness.md`.

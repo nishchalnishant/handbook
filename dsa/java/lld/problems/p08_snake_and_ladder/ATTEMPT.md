@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Snake and Ladder — my attempt"
+subtopic: "lld/problems/p08_snake_and_ladder"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Snake and Ladder — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

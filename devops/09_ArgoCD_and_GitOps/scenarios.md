@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "ArgoCD and GitOps"
+subtopic: "Scenarios"
+status: unread
+---
 # ArgoCD and GitOps — Production Scenarios
 
 ```

@@ -1,250 +1,178 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a booking system (hotels/flights) — preventing double-booking with inventory locking, idempotent reservations, and consistent availability search.
->
-> **Key design decisions:**
-> - Inventory locking: SELECT FOR UPDATE on inventory row during booking transaction; pessimistic locking prevents concurrent double-booking
-> - Optimistic locking alternative: version field on inventory row; CAS (compare-and-swap) on update; retry on conflict; better throughput
-> - Idempotency: idempotency key per booking attempt; prevents duplicate charge if client retries after timeout
-> - Two-step booking: hold → confirm flow; hold locks inventory for 10 min; confirm completes payment + booking; release if not confirmed
-> - Availability search: read replicas or separate search index (Elasticsearch) for fast availability queries; don't hit primary DB for reads
-> - Payment flow: payment processed outside booking DB transaction to avoid holding DB lock during payment processing (300ms+ latency)
-> - Overbooking prevention: DB constraint (CHECK inventory ≥ 0) + unique constraint on (room_id, date, booking_id) as last line of defense
->
-> **Key takeaway:** Two-step hold → confirm prevents double-booking without holding locks during payment processing; idempotency keys prevent duplicate charges on retry.
+---
+module: "System Design / HLD Problems"
+topic: "Booking System (Hotels / Flights)"
+subtopic: "Hold-then-confirm reservation, optimistic vs pessimistic locking, Redis pre-filter, cancellation saga"
+prerequisites: ["../../02-building-blocks/04-coordination/02-distributed-locks.md"]
+difficulty: "intermediate"
+tags: ["hld", "booking", "reservation", "optimistic-locking", "overbooking", "idempotency", "saga"]
+status: "unread"
+---
 
----
-module: 05-hld-problems
-topic: Easy
-status: unread
-tags: [05-hld-problems, system-design, easy, booking, reservation, optimistic-locking, overbooking]
----
 # Design a Booking System (Hotels / Flights)
 
-> **Difficulty**: Easy | **Asked at**: Amazon, Booking.com, Expedia, Airbnb
+```mermaid
+sequenceDiagram
+    participant C as "Client"
+    participant S as "Search Service"
+    participant B as "Booking Service"
+    participant R as "Redis (hold TTL 10m)"
+    participant P as "PostgreSQL"
+    participant Pay as "Payment Service"
+    C->>S: "GET /search (ES then availability SQL)"
+    C->>B: "POST /reserve"
+    B->>P: "UPDATE inventory (CAS on version)"
+    B->>R: "SET hold:res123 EX 600"
+    B-->>C: "reservation_id, expires_at"
+    C->>B: "POST /confirm (payment_token, Idempotency-Key)"
+    B->>Pay: "charge (outside DB transaction)"
+    B->>P: "booking CONFIRMED, delete hold"
+```
 
----
+## 1. The Problem & Intuition
 
-## Problem Statement
+Asked at Amazon, Booking.com, Expedia and Airbnb. Users search for availability, view listings and reserve a room or seat; two users must never get the same unit for the same dates.
 
-Design a booking system for hotels or flights. Users search for availability, view listings, and complete a reservation. The system must prevent double-booking (two users cannot book the same seat/room for the same dates).
+**Functional requirements:** search availability by dates and criteria; reserve; cancel (releasing inventory); view booking; staff manage inventory.
 
----
+**Non-functional requirements**
 
-## Functional Requirements
+- Scale: 10M searches/day and 1M bookings/day, about 12 bookings/s average and 100/s at peak.
+- Consistency: double-booking is a hard failure, so the reservation write needs ACID.
+- Latency: search under 200 ms, booking under 500 ms P99.
+- Availability: 99.99% for search, 99.9% for booking.
+- Hot-item spikes: a concert or sports sale can send 10,000 attempts/s at a single inventory item.
 
-1. **Search availability**: Find available rooms/seats for given dates and criteria
-2. **Reserve**: Book a specific room/seat for given dates; prevent double-booking
-3. **Cancel**: Cancel an existing booking; release the inventory
-4. **View booking**: Retrieve booking details and status
-5. **Inventory management**: Hotel/airline staff can manage available inventory
+**Why the naive design breaks.** The classic race: two users both read `available_count = 1`, both pass the check, both write. A second naive option is to hold a database lock while charging the card, but payment takes 300 ms or more, so the row lock is held across an external network call and throughput on a hot row collapses to a few requests per second. The fix is to separate "claiming inventory" (fast, local, ACID) from "taking money" (slow, external, retryable).
 
----
+## 2. First-Principles Mechanics
 
-## Non-Functional Requirements
+### Two-step hold then confirm
 
-- **Scale**: 10M searches/day, 1M bookings/day → 12 bookings/sec average, 100/sec peak (flash sales)
-- **Consistency**: Double-booking is a hard failure — ACID guarantees required for the reservation write
-- **Latency**: Search < 200ms, booking < 500ms P99
-- **Availability**: 99.99% for search; 99.9% for booking (can tolerate brief downtime)
-- **Peak handling**: Sports event or concert sales spike can generate 10,000 booking attempts/second for a single inventory item
+1. **Reserve (hold):** atomically decrement inventory in PostgreSQL and create a reservation with a 10-minute TTL (Redis key plus an `expires_at` column).
+2. **Confirm:** process payment outside any DB lock. On success mark the booking CONFIRMED and clear the hold. On failure or expiry, release the hold by incrementing `available_count`.
 
----
+Users get time to pay, and no database lock is held during payment.
 
-## Core Entities
+### Choosing concurrency control by contention
 
-| Entity | Key Fields |
-|--------|-----------|
-| `Property` | property_id, name, type (hotel/flight), location, amenities |
-| `Inventory` | inventory_id, property_id, unit (room_number/seat), date_range, available_count, price |
-| `Booking` | booking_id, user_id, inventory_id, check_in, check_out, status (PENDING/CONFIRMED/CANCELLED), total_price |
-| `User` | user_id, email, payment_method_id |
-| `Reservation Lock` | inventory_id, date_range, expires_at (TTL 10 min) — temporary hold during checkout |
+| Option | Mechanism | Strength | Weakness |
+|---|---|---|---|
+| Optimistic (version CAS) | `UPDATE ... WHERE version = :v AND available_count >= 1`; 0 rows affected means someone won | No lock between read and write, fails fast | Doomed retries pile up under heavy contention |
+| Pessimistic | `SELECT ... FOR UPDATE` | Always correct | Serializes a hot row; the lock queue becomes the outage |
+| Redis atomic DECR pre-filter + optimistic DB write | Lua check-and-decrement sheds sold-out traffic before Postgres | About 10x less DB contention in flash sales | Redis count can drift; DB remains the authority |
 
----
+Recommendation: optimistic locking for normal traffic; Redis pre-filter plus optimistic locking for flash sales. Last lines of defense are DB constraints: `CHECK (available_count >= 0)` and a unique constraint on `(inventory_id, stay_date, booking_id)`.
 
-## API Design
+### Search versus source of truth
+
+Search filters (location, amenities, geo, price) go to Elasticsearch, fed from PostgreSQL by CDC (Debezium to Kafka to ES indexer; see [change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md)). ES narrows to candidate `property_id`s in under 10 ms, then one SQL query reads authoritative availability for only those. Never trust the ES index for availability: it is seconds stale, and a stale "available" is a double-book. Popular weekends can be cached in Redis for 30 s and invalidated on any booking or cancellation.
+
+### Cancellation as a local transaction plus a compensating saga
+
+Cancel and inventory release happen in one local ACID transaction (set status CANCELLED, increment `available_count`, insert a `refund_request`). The refund is a separate, idempotent, retried step by the payment service; its failure never rolls back the cancellation. This is the reverse of the booking saga (see [saga pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md)). Store the cancellation policy on the booking at creation (for example full refund over 7 days before check-in, 50% within 7 days, none under 24 hours) and apply it at cancel time.
+
+## 3. Worked Numerical / Trace Example
+
+```text
+Bookings:        1M / day
+Avg QPS:         1e6 / 86,400            = ~11.6 -> ~12/s
+Peak:            ~100/s (flash sale), per hot item up to 10,000 attempts/s
+Searches:        10M / day = ~116/s avg; peak 5x = ~580/s
+Booking row:     ~300 B -> 1M * 300 B    = 300 MB/day = ~110 GB/yr
+Inventory rows:  1,000 rooms * 365 days  = 365K rows per property
+                 100K properties         = 36.5M rows * ~100 B = ~3.7 GB (fits in RAM / one primary)
+Holds in Redis:  100/s * 600 s TTL       = ~60K live keys (negligible)
+```
+
+Flash sale trace, 1,000 seats and 100,000 users: Redis `inventory:evt42` starts at 1000. The Lua script admits the first 1,000 requests and rejects the other 99,000 in under a millisecond, so Postgres sees about 1,000 CAS writes instead of 100,000. Each admitted request creates a 10-minute hold; unpaid holds expire and a sweeper returns count to both Redis and Postgres.
+
+## 4. Minimal Code / Config / Execution Pattern
 
 ```http
-GET /api/v1/search?location=NYC&check_in=2026-07-01&check_out=2026-07-03&guests=2
-Response 200: { "results": [{ "property_id": "h123", "available": true, "price": 150, "rating": 4.5 }] }
-
-POST /api/v1/bookings/reserve
-Body: { "inventory_id": "inv456", "check_in": "2026-07-01", "check_out": "2026-07-03", "user_id": "u789" }
-Response 200: { "reservation_id": "res123", "expires_at": "2026-06-29T12:10:00Z", "price": 300 }
-# Holds inventory for 10 minutes while user completes payment
-
-POST /api/v1/bookings/confirm
-Body: { "reservation_id": "res123", "payment_token": "tok_abc" }
-Response 201: { "booking_id": "bk999", "status": "CONFIRMED" }
-
+GET  /api/v1/search?location=NYC&check_in=2026-07-01&check_out=2026-07-03&guests=2
+POST /api/v1/bookings/reserve   {"inventory_id":"inv456","check_in":"2026-07-01","check_out":"2026-07-03","user_id":"u789"}
+     -> 200 {"reservation_id":"res123","expires_at":"2026-06-29T12:10:00Z","price":300}
+POST /api/v1/bookings/confirm   {"reservation_id":"res123","payment_token":"tok_abc"}   Idempotency-Key: <uuid>
+     -> 201 {"booking_id":"bk999","status":"CONFIRMED"}
 DELETE /api/v1/bookings/{booking_id}
-Response 200: { "refund_amount": 300, "status": "CANCELLED" }
+     -> 200 {"refund_amount":300,"status":"CANCELLED"}
 ```
 
----
-
-## High-Level Design
-
-```
-Client
-  │
-  ▼
-Load Balancer
-  │
-  ├── Search Service → Elasticsearch (fast full-text + geo search)
-  │                 → PostgreSQL (availability query on inventory table)
-  │
-  ├── Booking Service → PostgreSQL (ACID transactions for reservation)
-  │                   → Redis (reservation TTL locks)
-  │                   → Payment Service (async)
-  │
-  └── Inventory Service → PostgreSQL (inventory management)
-                        → Cache invalidation → Redis
-
-PostgreSQL: Source of truth for inventory and bookings
-Elasticsearch: Read replica of property data for search
-Redis: Temporary reservation locks (TTL = 10 minutes)
-```
-
-**Two-phase booking**:
-1. **Reserve** (hold): Create a reservation lock in Redis with a 10-minute TTL. Decrement `available_count` tentatively in PostgreSQL via a transaction.
-2. **Confirm** (commit): Process payment. On success, mark booking CONFIRMED in PostgreSQL, remove Redis lock. On failure or timeout, release hold (increment `available_count` back).
-
-This prevents double-booking while allowing users time to complete payment.
-
----
-
-## Deep Dive 1: Preventing Double-Booking
-
-**Problem**: Two users simultaneously try to book the last available room. Without coordination, both might read `available_count = 1`, both pass the availability check, and both complete the booking — resulting in a double-booking.
-
-**Option 1: Optimistic locking**:
 ```sql
--- Read inventory with version
-SELECT available_count, version FROM inventory WHERE inventory_id = 'inv456';
--- returns: available_count=1, version=42
+CREATE TABLE inventory (
+  inventory_id    TEXT PRIMARY KEY,
+  property_id     TEXT NOT NULL,
+  stay_date       DATE NOT NULL,
+  available_count INT  NOT NULL CHECK (available_count >= 0),
+  price_cents     INT  NOT NULL,
+  version         INT  NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_inv_search ON inventory (property_id, stay_date, available_count);
 
--- Write with version check
+CREATE TABLE bookings (
+  booking_id      TEXT PRIMARY KEY,
+  user_id         TEXT NOT NULL,
+  inventory_id    TEXT NOT NULL REFERENCES inventory(inventory_id),
+  status          TEXT NOT NULL CHECK (status IN ('PENDING','CONFIRMED','CANCELLED')),
+  idempotency_key TEXT NOT NULL UNIQUE,
+  expires_at      TIMESTAMPTZ,
+  total_cents     INT NOT NULL
+);
+
+-- Optimistic reserve: 0 rows affected means lost the race
 UPDATE inventory
 SET available_count = available_count - 1, version = version + 1
 WHERE inventory_id = 'inv456' AND version = 42 AND available_count >= 1;
--- If 0 rows affected → another user booked first → retry or reject
 ```
-No lock held between read and write. Fails fast on conflict. Good for low contention.
 
-**Option 2: Pessimistic locking**:
-```sql
-BEGIN;
-SELECT available_count FROM inventory WHERE inventory_id = 'inv456' FOR UPDATE;
--- Row is locked; other transactions wait
-UPDATE inventory SET available_count = available_count - 1 WHERE inventory_id = 'inv456';
-COMMIT;
-```
-Guarantees correctness but creates a serialization bottleneck for high-demand inventory.
-
-**Option 3: Redis-based lock with Lua** (for flash sales):
 ```lua
--- Atomic check-and-decrement
-if redis.call('GET', key) > 0 then
-  redis.call('DECR', key)
-  return 1  -- success
-else
-  return 0  -- sold out
+-- Redis pre-filter: atomic check-and-decrement (KEYS[1] = stock key)
+local n = tonumber(redis.call('GET', KEYS[1]) or '0')
+if n > 0 then
+  redis.call('DECR', KEYS[1])
+  return 1
 end
+return 0
 ```
-Redis serves as a fast pre-filter. Only requests that pass Redis proceed to PostgreSQL. Reduces DB contention 10×.
 
-**Recommendation**: Optimistic locking for normal booking. Redis pre-filter + optimistic locking for flash sales.
+The `UNIQUE` idempotency key means a client retrying `/confirm` after a timeout hits the same row instead of charging twice.
 
-> 🎯 **Staff signal:** The senior framing is picking your concurrency control *by contention level*, not by reflex. Optimistic (version-CAS) wins under normal load because conflicts are rare and losers fail fast; the moment you hit flash-sale contention on one hot inventory row, `SELECT FOR UPDATE` serializes thousands of requests and the lock queue *becomes* the outage — the same failure mode as ticketmaster. The two-tier answer — Redis atomic DECR as a fast pre-filter to shed sold-out traffic before it ever reaches Postgres — is what shows you know optimistic locking alone still hammers the DB with doomed retries under a spike.
+## 5. Failure Modes, Tradeoffs & Reality
 
----
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Double-booking | Two confirmations for one room | Read-check-write without CAS or lock | Version CAS plus `CHECK (available_count >= 0)` |
+| Lock-queue meltdown | Booking latency in seconds on a hot item | `FOR UPDATE` serializing 10K attempts/s | Redis pre-filter, optimistic CAS |
+| Duplicate charge | Customer billed twice | Client retries confirm after timeout | Idempotency key, unique constraint |
+| Phantom unavailable | Rooms stay held after abandonment | Hold never released | TTL expiry plus sweeper job incrementing count |
+| Stale search | Shows available, booking fails | ES index lag from CDC | ES for filtering only; confirm via SQL |
+| Cancelled but not refunded | Booking cancelled, money not returned | External refund failed | Queue refund with retries and idempotency; reconcile |
+| Redis/DB drift | Redis says sold out, DB has stock | Crash between DECR and DB write | Treat DB as authority, periodic reconcile |
 
-## Deep Dive 2: Search and Availability Queries
+**What breaks first in practice:** the hot inventory row. Average load (12 bookings/s) is trivial; one popular item under 10,000 attempts/s is what takes down a lock-based design, followed by hold-expiry bugs that leak inventory.
 
-**Problem**: Search queries combine multiple filters (location, dates, price range, amenities, room type). Availability must reflect real-time inventory, including in-progress reservations.
+## 6. Interview Angles
 
-**Search (Elasticsearch)**: Property data (name, description, amenities, location, rating) is indexed in Elasticsearch. Full-text search and geo queries run in < 10ms. Updated asynchronously from PostgreSQL via Change Data Capture (Debezium → Kafka → ES indexer).
+**[Easy] How does optimistic locking prevent double-booking?**
+Read the row with its version, then update with `WHERE version = :v AND available_count >= 1`. Only one concurrent writer matches; the other gets 0 rows affected and retries or is rejected, with no lock held between read and write.
+**Cross-questions to expect:** When is pessimistic better? What does the 10-minute hold do?
+**Trap:** Checking `available_count` in application code and then updating without a conditional write.
 
-**Availability query (PostgreSQL)**:
-```sql
-SELECT i.inventory_id, i.price, i.available_count
-FROM inventory i
-WHERE i.property_id = ANY(:property_ids)
-  AND i.check_in >= :check_in
-  AND i.check_out <= :check_out
-  AND i.available_count > 0;
-```
-Index: `(property_id, check_in, check_out, available_count)`. For hotels with 365 days of inventory × 1,000 rooms, this table has 365K rows per property — manageable.
+**[Medium] Payment fails after the hold is created. What happens?**
+Payment runs outside the DB transaction. On failure, mark the reservation failed and release the hold (increment `available_count`); if the client never returns, the TTL plus a sweeper does it. Idempotency keys make a retried confirm safe.
+**Cross-questions to expect:** What if payment succeeds but the confirm write fails? (Reconcile via payment webhook.) How do you size the TTL?
+**Trap:** Wrapping the payment call inside the inventory transaction.
 
-**Combining search results**: Run Elasticsearch query first → get property_ids → run availability SQL for those properties. Two-step allows each system to do what it's best at.
+**[Hard] 100,000 users try to buy the last 1,000 seats at once. Design for it.**
+Put a virtual queue or Redis Lua DECR in front to admit only 1,000 requests and shed the rest in microseconds. Admitted requests create holds with optimistic CAS in Postgres. Reconcile Redis against Postgres periodically, with Postgres authoritative. Optionally support configurable overbooking by raising the cap above physical capacity for airline-style models.
+**Cross-questions to expect:** How do you keep Redis consistent with Postgres? How do you make admission fair? How do you support a configurable overbooking rate?
+**Trap:** Using `SELECT FOR UPDATE` on the single hot row, which makes the lock queue the outage.
 
-**Cache for popular date ranges**: Cache availability for popular weekends (Labor Day, New Year's) in Redis with a 30-second TTL. Invalidate on any booking or cancellation.
+## 7. Takeaways & Connections
 
-> 🎯 **Staff signal:** The insight is *splitting the query across two stores by access pattern* — Elasticsearch for fuzzy/geo/full-text filtering (which SQL does badly) to narrow to candidate property_ids, then Postgres for the authoritative, real-time availability count (which ES's near-real-time index can't be trusted for). Name why the order matters: you let ES prune the search space cheaply, then pay for the precise transactional read only on the survivors. The failure to avoid is trusting the CDC-fed ES index for availability — it's seconds stale, and a stale "available" causes a double-book. Search vs. source-of-truth separation is the E5→E6 line.
+- Separate claiming inventory (fast, ACID) from charging (slow, external) with a hold-then-confirm flow.
+- Pick concurrency control by contention: optimistic normally, Redis pre-filter for spikes; DB constraints are the final guard.
+- Elasticsearch is for filtering, Postgres is the source of truth for availability.
+- Cancellation is a local transaction plus an idempotent compensating refund.
 
----
-
-## Deep Dive 3: Handling Cancellations and Refunds
-
-**Problem**: A user cancels a booking. Inventory must be released. Refund must be processed. These operations must be atomic — no partial state.
-
-**Cancellation flow**:
-1. User calls `DELETE /bookings/{booking_id}`
-2. Application fetches booking → validates cancellation eligibility (within cancellation window)
-3. Begin PostgreSQL transaction:
-   - Update `booking.status = CANCELLED`
-   - Increment `inventory.available_count`
-   - Insert `refund_request` row
-4. Commit transaction
-5. Async: Payment service processes refund (asynchronous — may take minutes for bank processing)
-
-**Saga pattern for refunds**: The booking confirmation saga has two steps: (1) confirm booking, (2) charge payment. Cancellation is the reverse saga: (1) cancel booking, (2) refund payment. If the refund fails, the booking remains cancelled but a compensating transaction is queued for retry.
-
-**Partial refunds**: Cancellation policies vary (full refund > 7 days before check-in, 50% refund within 7 days, no refund < 24 hours). Store the policy on the booking at time of creation. Apply at cancellation time.
-
-**Inventory release timing**: When a booking is cancelled, should the room immediately become bookable again? Yes — release inventory atomically in the same transaction as the cancellation. Another user can book it immediately.
-
-> 🎯 **Staff signal:** The senior move is recognizing the cancellation spans two consistency domains — your DB (release inventory) and an external payment processor (issue refund) — that can't share a transaction, so a naive "cancel and refund" is a distributed-write with no atomicity. The right shape is a compensating-transaction saga: commit the booking-cancel + inventory-release in one local ACID transaction, then enqueue the refund as an idempotent, retried step whose failure never rolls back the cancellation. Name the specific correctness bug you're preventing: releasing inventory in the *same* transaction means the seat is instantly rebookable, but the refund being *eventually* consistent means you never let a failed bank call strand a cancelled-but-not-refunded booking. Separating the atomic local step from the retriable external step is the E5→E6 line.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**:
-- What is double-booking and why is it a problem?
-- How does optimistic locking prevent double-booking?
-- What is the purpose of the 10-minute reservation hold?
-
-**Mid-level**:
-- Walk me through the complete booking flow from search to confirmed booking.
-- How do you handle the case where payment fails after the reservation hold is created?
-- How do you design the availability query for a hotel with 1,000 rooms over 365 days?
-
-**Senior**:
-- A Taylor Swift concert goes on sale and 100,000 users simultaneously try to book the last 1,000 seats. How does your system handle this?
-- How do you ensure the inventory count in Redis stays consistent with PostgreSQL?
-- Design a cancellation flow that handles partial refunds and ensures the payment refund is eventually consistent.
-- How would you support overbooking (like airlines do intentionally) at a configurable rate?
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md)
-- [Two-Phase Commit](../../09-patterns/01-data-consistency/02-two-phase-commit.md)
-- [Saga Pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md)
-- [PostgreSQL Internals](../../04-advanced-topics/03-internals/06-postgresql-internals.md)
-
-**Practice next**
-
-- [Hotel Booking](../03-hard/hotel-booking.md)
-- [Payment System](../03-hard/payment-system.md)
-
-Hotel booking scales this; payments handle the money leg.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [Distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [Two-phase commit](../../09-patterns/01-data-consistency/02-two-phase-commit.md), [Saga pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md), [PostgreSQL internals](../../04-advanced-topics/03-internals/06-postgresql-internals.md), [Hotel booking (hard)](../03-hard/hotel-booking.md), [Payment system (hard)](../03-hard/payment-system.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

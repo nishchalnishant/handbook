@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "AWS"
+subtopic: "Tips And Tricks"
+status: unread
+---
 # AWS Tips & Tricks
 
 ```

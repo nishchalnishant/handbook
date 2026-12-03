@@ -1,6 +1,15 @@
+---
+module: "DevOps"
+topic: "DevOps Summary"
+subtopic: "Reference"
+status: unread
+---
 * [Table of contents](SUMMARY.md)
 
 * [DevOps Interview Handbook](README.md)
+* [Cheatsheet](CHEATSHEET.md)
+* [Flowcharts](FLOWCHARTS.md)
+* [Flashcards](FLASHCARDS.md)
 * [Syllabus & Roadmap](roadmap.md)
 * [Learning Path](Learning_Path/README.md)
   * [Complete CI/CD Lifecycle](Learning_Path/ci-cd-lifecycle.md)
@@ -227,6 +236,7 @@
   * [Scenarios & Troubleshooting](16_Platform_Engineering_and_FinOps/scenarios.md)
 
 * 17 MLOps
+  * [Overview](17_MLOps/README.md)
   * [00 Start Here](17_MLOps/00_start-here.md)
   * [01 ML Basics for DevOps](17_MLOps/01_ml-basics-for-devops.md)
   * [02 ML Lifecycle & Artifacts](17_MLOps/02_ml-lifecycle-and-artifacts.md)
@@ -262,7 +272,7 @@
 * [General Scenario-Based Drills](Interview_Prep/scenario-drills.md)
 
 * Cross-Cutting Resources
-  * [DevOps, MLOps, and Cloud Glossary](glossary.md)
+  * [DevOps, MLOps, and Cloud Glossary](GLOSSARY.md)
   * [4-Year Interview Glossary](interview-glossary-4-years.md)
   * [System Design Problems](system-design.md)
   * [Behavioral & Leadership Interview](behavioral.md)

@@ -1,3 +1,10 @@
+---
+module: "System Design / Foundations"
+topic: "Core Concepts"
+tags: ["system-design", "01-foundations"]
+status: "unread"
+---
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >

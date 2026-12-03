@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Oop Fundamentals"
+tags: ["06-lld", "system-design", "oop-fundamentals"]
+status: "unread"
+---
+
+# Java OOPs
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** Java interfaces + abstract classes define contracts for LLD; use `record` for immutable value objects and DTOs; private fields with public getters/setters give controlled encapsulation without exposing internal state.
 
----
-module: 06-lld
-topic: Oop Fundamentals
-status: unread
-tags: [06-lld, system-design, oop-fundamentals]
----
-# Java OOPs
 
 Here is a Java OOPs Revision Guide focused on the absolute fundamentals: Syntax, Classes, and Objects. Use this as your cheat sheet to understand how a Java OOP file is structured and how to bring your LLD code to life.
 

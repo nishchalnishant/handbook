@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Heaps (Priority Queue) ODEN"
+subtopic: "Coding patterns/Heaps"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Heaps (Priority Queue) ODEN
 
 ## Description

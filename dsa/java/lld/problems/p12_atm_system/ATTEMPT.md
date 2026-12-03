@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design an ATM System — my attempt"
+subtopic: "lld/problems/p12_atm_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design an ATM System — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

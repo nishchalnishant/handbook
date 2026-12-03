@@ -5,20 +5,16 @@ subtopic: Flow Matching / Consistency Models / Video Diffusion
 status: unread
 tags: [generative, flow-matching, rectified-flow, consistency-models, distillation, diffusion-transformer, video-generation]
 prerequisites: [probability, neural-networks, diffusion]
+difficulty: "intermediate"
 ---
+
 # Frontier Generative Models
 
-### What the interviewer is actually testing
+## 1. The Problem & Intuition
+The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
 
-Whether you've kept up past DDPM/DDIM — that you know diffusion's training objective and
-sampling cost have both moved since 2020, and that today's production image/video systems
-(SD3, FLUX, Sora-class models) are not "DDPM with a bigger U-Net." The competency: explain flow
-matching as a distinct training objective from noise-prediction, explain how consistency models
-get to 1-4 steps, and place both in the systems that actually ship.
+## 2. First-Principles Mechanics
 
----
-
-## 1. Flow matching / rectified flow
 
 ### The reasoning structure
 
@@ -69,7 +65,6 @@ lets you pick the path, and picking a straight one is what buys the speed.
 
 ---
 
-## 2. Consistency models and distillation
 
 ### The problem being solved
 
@@ -122,7 +117,7 @@ a trajectory vs. per-step noise/velocity regression).
 
 ---
 
-## 3. Where production systems actually sit
+### 3. Where production systems actually sit
 
 SD3, FLUX, and Sora-class video models combine two choices that are each independently covered
 elsewhere in this repo and worth keeping separate in an interview answer:
@@ -146,7 +141,7 @@ interactive products.
 
 ---
 
-## 4. Video generation as diffusion over time
+### 4. Video generation as diffusion over time
 
 Video generation is conceptually "diffusion/flow matching, plus a temporal axis" — but that
 addition is where most of the real engineering difficulty lives.
@@ -173,7 +168,43 @@ a reshaped tensor.
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+A 4-d input reconstructed with MSE $(0.0, 0.1, 0.0, 0.3)$ has loss $(0 + 0.01 + 0 + 0.09)/4 = 0.025$. A VAE adds KL between $q(z\mid x) = \mathcal{N}(0, 1)$ and the unit normal, which is $0$ when the encoder already matches the prior, so the ELBO penalty does not fight the reconstruction.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import math
+
+def log_loss(y: int, p: float) -> float:
+    p = min(max(p, 1e-8), 1 - 1e-8)
+    return -(y * math.log(p) + (1 - y) * math.log(1 - p))
+
+print(round(log_loss(1, 0.8), 4))
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### What the interviewer is actually testing
+
+Whether you've kept up past DDPM/DDIM — that you know diffusion's training objective and
+sampling cost have both moved since 2020, and that today's production image/video systems
+(SD3, FLUX, Sora-class models) are not "DDPM with a bigger U-Net." The competency: explain flow
+matching as a distinct training objective from noise-prediction, explain how consistency models
+get to 1-4 steps, and place both in the systems that actually ship.
+
+---
+
 
 ### Q: How is flow matching different from DDPM, mechanically? [Medium]
 
@@ -220,7 +251,9 @@ production systems typically land at 4-8 steps rather than 1.
 
 ---
 
-## Connections
+## 7. Takeaways & Connections
+
+### Connections
 
 - [03-diffusion.md](03-diffusion.md) — the DDPM/DDIM objective and ODE reframing that flow
   matching generalizes and consistency models distill

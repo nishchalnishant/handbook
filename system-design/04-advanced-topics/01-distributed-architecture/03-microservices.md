@@ -1,75 +1,126 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Microservices architecture in depth — the real trade-offs, the service mesh pattern, inter-service communication, and how to handle the hard problems (distributed transactions, tracing, deployment).
->
-> **Key topics:**
-> - **Monolith vs Microservices** — when to split, when to stay
-> - **Inter-service communication** — synchronous (REST/gRPC) vs asynchronous (events)
-> - **Service mesh** — what Istio/Envoy actually do and why you need them at scale
-> - **Circuit breaker** — preventing cascading failures
-> - **Distributed transactions** — Saga pattern (choreography vs orchestration)
-> - **API gateway** — edge concerns vs service mesh concerns
-> - **Service discovery** — how services find each other in a dynamic fleet
->
-> **Key takeaway:** Microservices solve an organizational scaling problem. They create distributed systems problems in return. The service mesh and Saga pattern are how mature teams manage that complexity.
+---
+module: "System Design / Advanced Topics"
+topic: "Microservices Architecture"
+subtopic: "Monolith vs microservices, database-per-service, sync and async communication, service discovery, service mesh, circuit breaker, deployment patterns"
+prerequisites: ["01-distributed-systems.md", "02-distributed-concepts.md"]
+difficulty: "intermediate"
+tags: ["microservices", "service-mesh", "circuit-breaker", "service-discovery", "saga", "deployment"]
+status: "unread"
+---
 
----
-module: 04-advanced-topics
-status: unread
-tags: [04-advanced-topics, system-design, microservices]
----
 # Microservices Architecture
 
----
-
-## Monolith vs Microservices
-
-A **monolith** bundles all business logic into a single deployable unit. A **microservices** architecture splits it into independently deployable services, each owning its own data store.
-
-### When Microservices Win
-
-- **Team scale:** >30–50 engineers stepping on each other's code. Separate services = separate team ownership, separate deploys.
-- **Independent scaling:** Checkout needs 100× more capacity than User Settings on Black Friday. With a monolith, you scale everything. With microservices, you scale only what's hot.
-- **Polyglot runtime:** ML recommendation service in Python, video processing in Go, core business logic in Java.
-- **Fault isolation:** A bug in the Recommendation service should not take down the Checkout service.
-
-### When a Monolith Wins
-
-- Startup/early product (< 10 engineers). You don't understand your domain boundaries yet.
-- Monoliths are faster to develop, easier to debug (single process, single stack trace), and simpler to deploy.
-- Rule: **start with a modular monolith**. Extract services when team size, deploy frequency, or scaling needs demand it.
-
----
-
-## The Database-per-Service Rule
-
-The critical invariant: **each service owns its data exclusively**. No other service may read or write its tables directly.
-
-```
-✓ Correct:
-  Order Service → [orders DB]
-  Payment Service → [payments DB]
-  Payment Service calls Order Service API to read order data
-
-✗ Wrong:
-  Payment Service → [orders DB directly] ← coupling, schema changes break payment
+```mermaid
+flowchart LR
+    U["Client"] -->|"HTTPS (north-south)"| G["API Gateway"]
+    G -->|"gRPC"| O["Order Service"]
+    O -->|"mTLS via sidecar (east-west)"| P["Payment Service"]
+    O -->|"event: order.placed"| K["Kafka"]
+    K --> I["Inventory Service"]
+    K --> E["Email Service"]
+    O --> OD["orders DB"]
+    P --> PD["payments DB"]
 ```
 
-Sharing a DB converts microservices into a distributed monolith — you've added network latency without gaining independent deployability.
+## 1. The Problem & Intuition
 
----
+A monolith with 80 engineers means every release is a negotiation: one team's migration blocks another's deploy, one memory leak in the recommendation code takes down checkout, and Black Friday forces you to scale the whole binary because only checkout is hot. Microservices attack this by splitting the system into independently deployable services, each owning its data. They solve an **organizational** scaling problem, and they pay for it by turning in-process function calls into network calls, with all the failure modes in [Why Distribution Is Hard](01-distributed-systems.md): latency, partial failure, and no shared transaction.
 
-## Inter-Service Communication
+So the real skill is not drawing boxes; it is knowing when to split and which of the new problems you must pay to solve. The rest of this lesson follows that bill: data ownership, communication style, discovery, cross-cutting network concerns (the mesh), cascading failure (the circuit breaker), and safe releases.
 
-### Synchronous: REST and gRPC
+## 2. First-Principles Mechanics
 
-**REST (HTTP/JSON):** Simple, widely supported. Every language has HTTP clients. Works well for request-response patterns where the caller needs the result before proceeding.
+### When to split, and when not to
 
-**gRPC (Protocol Buffers over HTTP/2):** Binary serialization (4–10× smaller than JSON), bidirectional streaming, strongly typed IDL (`.proto` files generate client + server stubs). Use when:
-- High throughput / low latency between internal services
-- Streaming (server-push events, bidirectional chat)
-- Type safety across service boundaries is critical
+| Favors microservices | Favors a (modular) monolith |
+|---|---|
+| 30-50+ engineers blocking each other on deploys and schemas | Early product, under ~10 engineers |
+| Components with very different scaling shapes (checkout vs settings) | Domain boundaries still unclear |
+| Polyglot needs (ML in Python, video in Go, core in Java) | Debuggability: one process, one stack trace |
+| Fault isolation (recommendations must not kill checkout) | Simpler deployment and operations |
+
+Rule: start with a modular monolith and extract services when team size, deploy frequency, or scaling needs demand it. To migrate incrementally, see [Strangler Fig](../../09-patterns/03-migration-and-pitfalls/01-strangler-fig.md); for the common ways it goes wrong, see [Anti-Patterns](../../09-patterns/03-migration-and-pitfalls/02-anti-patterns.md).
+
+### Database per service
+
+The invariant: each service owns its data exclusively; nobody else reads or writes its tables. If Payment queries the orders DB directly, any schema change in Orders breaks Payment, and you have built a **distributed monolith**: network latency without independent deployability. Cross-service reads go through APIs or events, and cross-service writes need a saga rather than a global transaction.
+
+### Synchronous vs asynchronous communication
+
+- **Synchronous (REST or gRPC):** caller needs the answer before proceeding. REST is simple and browser-friendly; gRPC (Protobuf over HTTP/2) gives compact binary payloads, streaming, and typed stubs for internal calls. Trade-offs are in [gRPC vs REST vs GraphQL](08-grpc-rest-graphql.md).
+- **Asynchronous (events):** the producer publishes `order.placed` to a broker; Inventory, Email, and Analytics subscribe independently. Gains loose coupling, fan-out, and temporal decoupling (consumers can be down and catch up). Costs: no immediate response, harder tracing, eventual consistency. Use it when the caller does not need the result, there are multiple consumers, or the operation is retriable. Details in [Event-Driven Architecture](04-event-driven-architecture.md).
+
+### Distributed transactions in one paragraph
+
+There is no ACID transaction across service databases. A **saga** chains local transactions, each followed by an event or command, and runs compensating actions (release stock, refund payment) if a later step fails. Choreography sagas are decoupled but their flow is implicit; orchestration sagas keep an explicit state machine at the price of a coordinator. Every step must be idempotent. Canonical treatment: [Saga Pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md); the heavyweight alternative is [Two-Phase Commit](../../09-patterns/01-data-consistency/02-two-phase-commit.md); making the "update DB and publish event" step atomic is the [Outbox Pattern](../../09-patterns/01-data-consistency/01-outbox-pattern.md); read/write separation is in [CQRS and Event Sourcing](../../09-patterns/02-architecture-and-scaling/01-cqrs-event-sourcing.md).
+
+### Service discovery
+
+Instances start and stop constantly, so static IPs fail.
+
+- **Client-side:** the caller asks a registry (Consul, etcd, ZooKeeper) for healthy instances and load-balances itself.
+- **Server-side:** the caller uses a stable name (`payment-service.internal`) and the platform resolves it (Kubernetes Service, ALB, Envoy). This is the Kubernetes model: each Service gets a DNS record `<service>.<namespace>.svc.cluster.local`, and kube-proxy spreads traffic across healthy pods. See [Service Discovery](../../02-building-blocks/01-networking/04-service-discovery.md).
+
+### Service mesh
+
+With 5-10 services, per-service retry and timeout code is tolerable. At 100+ services, every one needs retries, timeouts, mTLS, tracing, and circuit breaking, and re-implementing them per language is expensive and inconsistent. A **service mesh** moves this into a sidecar proxy (Envoy) beside each instance; the app talks to localhost and the sidecar handles the network. Istio is the control plane; Envoy is the data plane. The sidecar provides mTLS identity and encryption with zero app changes, per-route retries and timeouts, circuit breaking, trace-header propagation, and traffic shaping (canary splits).
+
+| Concern | API Gateway | Service Mesh |
+|---|---|---|
+| Traffic | External clients to services (north-south) | Service to service (east-west) |
+| Auth | JWT/OAuth validation | mTLS identity, fine-grained policy |
+| Rate limiting | Yes (per IP or API key) | Rarely |
+| Routing | URL to service | Canary, retries, traffic shaping |
+| TLS | Termination at the edge | mTLS pod to pod |
+| Tracing | Edge span | Full propagation |
+
+They are complementary: gateway at the edge ([API Gateway](../../02-building-blocks/01-networking/03-api-gateway.md)), mesh inside.
+
+### Circuit breaker
+
+Without one, a slow Payment service makes every Order call block until timeout. Threads pile up, Order itself becomes slow, and the failure cascades up the call chain. A circuit breaker watches the failure rate; past a threshold it **opens**, and calls fail immediately. After a reset window it goes **half-open** and lets a probe through; success closes it, failure re-opens it.
+
+```text
+CLOSED (normal) -> OPEN (fail fast) -> HALF-OPEN (probe) -> CLOSED
+```
+
+Fallbacks when open: cached or default response, queue for later, or graceful degradation ("payment unavailable, try again shortly"). Pair it with [Bulkheads](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md) so one dependency cannot consume all threads, and with [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).
+
+### Deployment patterns
+
+- **Blue-green:** two full environments; flip traffic atomically, roll back by flipping back. Zero downtime, instant rollback, double the cost.
+- **Canary:** send 1-5% of traffic to the new version, watch error rate and latency, widen gradually, roll back automatically on SLO breach.
+- **Feature flags:** ship code dark and enable per user, region, or percentage without redeploying.
+
+More in [Deployment Safety](../02-system-reliability/04-deployment-safety.md).
+
+## 3. Worked Numerical / Trace Example
+
+### Why one slow dependency kills the caller (Little's law)
+
+Order Service has a pool of 200 worker threads and receives 100 req/s, each needing one Payment call.
+
+```text
+Healthy: Payment latency 50 ms
+  concurrency = rate * latency = 100 * 0.05 = 5 threads busy (2.5% of pool)
+
+Payment hangs, client timeout 30 s
+  concurrency = 100 * 30 = 3000 threads wanted > 200 available
+  pool saturates after 200 / 100 = 2 seconds
+  from then on EVERY endpoint on Order Service is blocked, not just checkout
+
+With circuit breaker (opens after 5 consecutive failures) and 500 ms timeout
+  worst-case concurrency = 100 * 0.5 = 50 threads, then breaker opens
+  open circuit: calls return in ~0 ms, concurrency ~0
+```
+
+### Canary rollout numbers
+
+100 pods, canary weight 5%: 5 pods' worth of traffic hits v2. If 2% of v2 requests fail versus 0.1% for v1, the blended error rate is `0.95*0.1% + 0.05*2% = 0.195%`, which is easy to miss on a fleet dashboard but obvious when compared per version. This is why canary analysis must segment metrics by version.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Protobuf contract for an internal service call:
 
 ```protobuf
 // payment.proto
@@ -85,83 +136,54 @@ message ChargeRequest {
 }
 ```
 
-**When to use which:**
-- External-facing APIs → REST (browser/mobile clients don't speak gRPC natively without grpc-web)
-- Internal service-to-service → gRPC (performance + type safety)
+Circuit breaker around an HTTP call (pybreaker):
 
-### Asynchronous: Event-Driven
+```python
+import pybreaker
+import requests
 
-Services emit events to a message broker (Kafka, SQS). Other services subscribe. Producer doesn't wait for consumers.
+payment_breaker = pybreaker.CircuitBreaker(
+    fail_max=5,        # trip after 5 consecutive failures
+    reset_timeout=30,  # half-open probe after 30 s
+)
 
-```
-Order Service → "order.placed" event → Kafka
-    ├─ Inventory Service (decrements stock)
-    ├─ Email Service (sends confirmation)
-    └─ Analytics Service (records conversion)
-```
 
-**Pros:** Loose coupling, fan-out, temporal decoupling (consumers can be down and catch up).
-**Cons:** No immediate response, harder to trace, eventual consistency.
-
-Use async when: the caller doesn't need the result, multiple downstream consumers, operations that can be retried.
-
----
-
-## Service Discovery
-
-In a dynamic fleet, service instances start and stop constantly. Services can't rely on static IPs.
-
-### Client-Side Discovery
-
-Services query a registry (Consul, etcd, Zookeeper) to get the list of healthy instances, then load-balance themselves.
-
-```
-Order Service → Consul: "where is Payment Service?"
-→ Consul: ["10.0.1.5:8080", "10.0.1.6:8080"]
-→ Order Service picks one via round-robin
+@payment_breaker
+def call_payment_service(order_id):
+    return requests.post(
+        "http://payment-service/charge",
+        json={"order_id": order_id},
+        timeout=0.5,   # always bound the wait
+    )
 ```
 
-### Server-Side Discovery (via Load Balancer)
+Orchestrated saga skeleton (compensate on failure):
 
-Services call a well-known DNS name (`payment-service.internal`). The platform (Kubernetes service, AWS ALB, Envoy) resolves it to a healthy backend.
-
-```
-Order Service → payment-service.internal:8080
-→ Kubernetes Service → one of the payment pods
-```
-
-In Kubernetes, this is the standard model. `kube-proxy` manages service-to-pod routing; services reference each other by DNS name.
-
----
-
-## Service Mesh
-
-At small scale (5–10 services), direct HTTP/gRPC calls work fine. At large scale (100+ services), cross-cutting concerns multiply: every service needs retries, timeouts, mTLS, tracing, circuit breaking. Writing this logic in every service is expensive and inconsistent.
-
-A **service mesh** moves this logic into a sidecar proxy (Envoy) that runs alongside every service instance. The service's code talks only to localhost; the sidecar handles all network concerns.
-
-```
-[Order Service Pod]                    [Payment Service Pod]
-  App (localhost:3000)                   App (localhost:3000)
-  Envoy sidecar (:15001) ←──mTLS──────→ Envoy sidecar (:15001)
+```python
+class OrderSagaOrchestrator:
+    def execute(self, order_id):
+        inventory_txn = None
+        try:
+            inventory_txn = self.inventory.reserve(order_id)
+            self.payment.charge(order_id)
+            self.order.confirm(order_id)
+        except PaymentError:
+            if inventory_txn is not None:
+                self.inventory.release(inventory_txn)   # compensating transaction
+            self.order.cancel(order_id)
+            raise
 ```
 
-**What the sidecar handles:**
-- **mTLS:** Mutual TLS between all services — identity verification + encryption in transit, with zero code changes to the application.
-- **Retries + timeouts:** Configurable per-route: retry 3 times on 503, timeout after 500ms.
-- **Circuit breaking:** Stop sending to a service that's failing (see below).
-- **Distributed tracing:** Automatically propagate trace headers and emit spans.
-- **Traffic shaping:** Canary deploys (send 5% of traffic to v2 of a service).
-
-**Istio** is the most common service mesh control plane; **Envoy** is the data plane (the sidecar proxy).
+Istio canary: 5% to v2:
 
 ```yaml
-# Istio VirtualService: canary deploy — 5% to v2
 apiVersion: networking.istio.io/v1alpha3
 kind: VirtualService
 metadata:
   name: payment-service
 spec:
+  hosts:
+  - payment-service
   http:
   - route:
     - destination:
@@ -174,148 +196,48 @@ spec:
       weight: 5
 ```
 
----
+## 5. Failure Modes, Tradeoffs & Reality
 
-## Circuit Breaker
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Distributed monolith | Releases must be coordinated across teams | Shared database or chatty synchronous chains | Database per service, async events, coarser service boundaries |
+| Cascading failure | One slow service freezes upstream callers | Unbounded timeouts, thread pool exhaustion | Timeouts, circuit breakers, bulkheads |
+| Retry storm | Load multiplies during an outage | Every layer retries without budgets | Retry budgets, jittered backoff, retry only at one layer |
+| Inconsistent data | Order confirmed, no stock reserved | No cross-service transaction | Saga with compensations, outbox for atomic publish |
+| Untraceable requests | Cannot find where a request failed | No correlation IDs across hops | Distributed tracing, trace-header propagation (mesh or SDK) |
+| Mesh overhead | Added latency and operational load | Sidecar per pod, control-plane complexity | Adopt only at scale (20+ services); measure added p99 |
+| Premature split | Slow delivery, constant cross-team calls | Boundaries drawn before the domain is understood | Modular monolith first; extract along proven seams |
 
-Without a circuit breaker, if Payment Service is slow or down, every call from Order Service blocks waiting for a timeout. Under load, Order Service accumulates threads waiting for Payment — it runs out of threads, becomes slow itself, and cascades up the call chain. This is how one slow service takes down an entire system.
+**What breaks first in practice:** not the mesh or the saga but the boundaries. Teams split by technical layer or by guess, and then every feature touches five services and a shared schema. The first operational pain after that is cascading latency through synchronous call chains, which multiplies availability losses (five 99.9% services in series are about 99.5%).
 
-A **circuit breaker** monitors failure rate. When it exceeds a threshold, the breaker **trips open** — subsequent calls to Payment Service fail immediately (fail-fast) without waiting. After a timeout, it enters **half-open**: allows a probe request through. If the probe succeeds, it closes.
+## 6. Interview Angles
 
-```
-States:
-  CLOSED (normal) → OPEN (failing, fail-fast) → HALF-OPEN (probing) → CLOSED
-```
+**[Easy] When would you choose microservices over a monolith?**
+When team size (roughly 30+) causes constant deploy and schema conflicts, or components have very different scaling and isolation needs. Early on, a modular monolith is faster to build and debug. Microservices solve an organizational problem and introduce distributed-systems problems in return.
 
-```python
-# Using pybreaker
-import pybreaker
+**Cross-questions to expect:** What is a distributed monolith? How would you decompose gradually? (Strangler fig.)
 
-payment_breaker = pybreaker.CircuitBreaker(
-    fail_max=5,       # trip after 5 consecutive failures
-    reset_timeout=30  # try again after 30s
-)
+**Trap:** Presenting microservices as inherently better or more performant.
 
-@payment_breaker
-def call_payment_service(order_id):
-    return requests.post("http://payment-service/charge", json={"order_id": order_id})
-```
+**[Medium] A slow downstream service is causing cascading failures. Fix it.**
+Bound every call with a timeout, add a circuit breaker that opens at a failure threshold (say 5 failures in 10 s) so calls fail fast with a fallback, then half-open to probe recovery. Add bulkheads so the dependency has its own thread pool. This prevents caller thread exhaustion, which Little's law shows is `rate * latency`.
 
-**Fallback strategies when the circuit is open:**
-- Return a cached/default response
-- Queue the request for later (async processing)
-- Return a graceful degradation (show "payment unavailable, try again in a moment")
+**Cross-questions to expect:** What fallback would you return for payments? How do you avoid retries amplifying the load? Where does the breaker live, in code or in the mesh?
 
----
+**Trap:** Adding retries without a circuit breaker or budget, which worsens the outage.
 
-## Distributed Transactions: The Saga Pattern
+**[Hard] Design checkout across inventory, payment, and order services with no global transaction.**
+Use a saga: reserve inventory, charge payment, confirm order, each a local transaction with an idempotent compensation (release stock, refund). Orchestrate if you need an auditable state machine; choreograph for simple 2-3 step flows. Publish events via the transactional outbox so state change and event are atomic, and make consumers idempotent because delivery is at-least-once. Accept that intermediate states ("pending") are visible, since sagas lack isolation.
 
-In a monolith, a transaction spans multiple tables atomically (ACID). In microservices, there is no global transaction across service databases. The Saga pattern coordinates multi-service operations as a sequence of local transactions with compensating rollbacks.
+**Cross-questions to expect:** What if a compensation fails? (Retry until success; it must be idempotent and eventually succeed or page a human.) Why not 2PC? (Blocking coordinator, locks held across services, poor availability.)
 
-### Example: Order Placement
+**Trap:** Promising atomic rollback; sagas only offer eventual consistency with compensation.
 
-A successful order requires: reserve inventory → charge payment → confirm order. Any step can fail.
+## 7. Takeaways & Connections
 
-### Choreography Saga
-
-Services react to events from each other. No central coordinator.
-
-```
-Order Service → "order.created" event
-  → Inventory Service: reserve stock → "stock.reserved" event
-    → Payment Service: charge card → "payment.completed" event
-      → Order Service: mark order confirmed
-
-Failure at Payment:
-  → Payment Service → "payment.failed" event
-    → Inventory Service: compensating transaction → release stock
-      → Order Service: cancel order → notify user
-```
-
-**Pros:** No SPOF (no coordinator), services are decoupled.
-**Cons:** Hard to track global saga state, complex failure paths, difficult to add new steps.
-
-### Orchestration Saga
-
-A central Saga Orchestrator manages the sequence. It calls each service and handles failures.
-
-```python
-class OrderSagaOrchestrator:
-    def execute(self, order_id):
-        try:
-            inventory_txn = self.inventory.reserve(order_id)
-            payment_txn = self.payment.charge(order_id)
-            self.order.confirm(order_id)
-        except PaymentError:
-            self.inventory.release(inventory_txn)   # compensating transaction
-            self.order.cancel(order_id)
-            raise
-```
-
-**Pros:** Single place to see/manage saga state. Easy to add steps.
-**Cons:** Orchestrator is a SPOF and can become a bottleneck.
-
-**When to use which:** Choreography for simple 2–3 step flows; orchestration for complex business processes where the state machine needs to be visible and auditable.
-
----
-
-## API Gateway vs Service Mesh: Responsibilities
-
-These are complementary, not competing.
-
-| Concern | API Gateway | Service Mesh |
-|---|---|---|
-| Who uses it | External clients (browser, mobile) → services | Service → service (east-west) |
-| Auth/authZ | Yes (JWT validation, OAuth) | mTLS identity; fine-grained policy in Istio |
-| Rate limiting | Yes (per client IP / API key) | Rarely (better at edge) |
-| Routing | URL → service mapping | Traffic shaping, canary, retries |
-| SSL termination | Yes (north-south) | mTLS (east-west, pod-to-pod) |
-| Tracing | Edge span | Full distributed trace propagation |
-
-In a mature microservices deployment: API Gateway at the edge handles external traffic; service mesh handles internal traffic.
-
----
-
-## Deployment Patterns
-
-### Blue-Green Deployment
-
-Two identical production environments (blue = current, green = new). Switch traffic from blue to green atomically. Rollback = switch back.
-
-- Zero downtime, instant rollback.
-- Cost: runs two full production environments simultaneously.
-
-### Canary Deployment
-
-New version receives a small percentage of traffic (1%–5%). Monitor error rate and latency. Gradually increase to 100% if healthy.
-
-```yaml
-# Istio canary: 5% to v2
-- destination: { subset: v1 }  weight: 95
-- destination: { subset: v2 }  weight: 5
-```
-
-Automatic rollback if SLO breach detected.
-
-### Feature Flags
-
-Ship the code to all users, but gate the feature behind a flag (LaunchDarkly, Flipt). Enable per user/region/percentage without redeploying.
-
----
-
-## Interview Questions to Practice
-
-1. **"When would you choose microservices over a monolith?"**
-   *When the team is large enough (30+ engineers) that people are constantly blocked by others' deploys or schema changes. Or when different components have dramatically different scaling needs (checkout vs recommendation engine). Early product: always start with a modular monolith. Microservices solve an organizational problem; they introduce distributed systems problems in return.*
-
-2. **"How do you handle a distributed transaction across 3 microservices without a global DB transaction?"**
-   *Use the Saga pattern. Each service executes a local transaction and emits an event (choreography) or is called by an orchestrator. If any step fails, compensating transactions undo previous steps. Example: reserve inventory → charge payment → confirm order. If payment fails, compensating transaction releases inventory. The key is each step must be idempotent and have a compensating action.*
-
-3. **"What is a service mesh and why do you need it?"**
-   *A service mesh (Istio + Envoy) moves network concerns — retries, timeouts, mTLS, circuit breaking, distributed tracing — into sidecar proxies that run alongside every service. Services don't implement these themselves; the sidecar handles it transparently. You need it when you have 20+ services and the cost of maintaining network resilience logic in every service's codebase becomes prohibitive.*
-
-4. **"A slow downstream service is causing cascading failures. How do you fix it?"**
-   *Implement a circuit breaker. Monitor failure rate to the downstream service. When failures exceed a threshold (e.g., 5 in 10 seconds), trip the circuit open — all subsequent calls fail immediately with a fallback response instead of waiting for the timeout. After a reset window, allow a probe request through. If it succeeds, close the circuit. This prevents thread pool exhaustion in the caller service.*
-
-5. **"How do services discover each other in a Kubernetes cluster?"**
-   *Kubernetes creates a DNS record for every Service object: `<service-name>.<namespace>.svc.cluster.local`. Services call each other by this DNS name. kube-proxy on each node intercepts traffic to the Service's ClusterIP and distributes it across healthy pods. For external-to-cluster traffic, an Ingress controller (Nginx, ALB Ingress) acts as the L7 API gateway.*
+- Microservices trade in-process simplicity for team autonomy; pay that price only when the organization needs it.
+- Database-per-service is non-negotiable; shared databases create a distributed monolith.
+- Synchronous for answers, asynchronous for fan-out; use the mesh for uniform network policy and the gateway for the edge.
+- Circuit breakers, timeouts, and bulkheads are what keep one slow service from becoming an outage.
+- Cross-service consistency comes from sagas plus outbox plus idempotent consumers.
+- Next: [Event-Driven Architecture](04-event-driven-architecture.md), [gRPC vs REST vs GraphQL](08-grpc-rest-graphql.md), [Kubernetes and Containers](06-kubernetes-containers.md), [Observability](../02-system-reliability/01-observability.md), [Tracing](../02-system-reliability/03-telemetry-tracing.md).

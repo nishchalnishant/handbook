@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design an Airline Management System — my attempt"
+subtopic: "lld/problems/p43_airline_management_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design an Airline Management System — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

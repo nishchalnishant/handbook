@@ -1,161 +1,166 @@
 ---
-module: 02-algorithms
-topic: Range Queries
-tags: [algorithms, fenwick, segment-tree, prefix-sum, range-queries]
+module: "03 — Algorithms"
+topic: "Range Queries (Prefix Sum, Fenwick Tree, Segment Tree)"
+subtopic: "1D & 2D Prefix Sums, Coordinate Compression, Fenwick Tree (BIT) & Binary Lifting, Iterative & Lazy Segment Trees, Sparse Table, and Merge-Sort Pair Counting"
+prerequisites: ["../02-data-structures/01-array.md", "01-sorting.md", "04-binary-search.md"]
+difficulty: "advanced"
+tags: ["algorithms", "range-queries", "prefix-sum", "fenwick", "bit", "segment-tree", "lazy-propagation", "sparse-table"]
+status: "unread"
 ---
-# Range Queries — Prefix Sums, Fenwick, Segment Trees
+# Range Queries (Prefix Sum, Fenwick Tree, Segment Tree)
 
-← [Algorithms index](README.md) · [Patterns master](../05-review/01-pattern-sheet.md)
+> **Interview Calibration:** **1D/2D Prefix Sums** and **Difference Arrays** are **`⚡ T1`** must-masters at every level. **Merge-sort pair counting** and **`SortedList` / `bisect` sweeps** are **`🎯 T2`**. **Fenwick Trees (`BIT`)**, **Lazy Segment Trees**, and **Sparse Tables** are **`💤 T3`** at L3 and promoted to **`🎯 T2`** for L4/SDE-2+ and hard-round interviews.
 
-> 💤 T3 at L3 — promoted to 🎯 T2 for L4/SDE-2+ and hard-round companies. At L3 prefer prefix sums / sorting + binary search / heap.
-
-## What this covers
-
-> [!abstract] In this file
-> **Covers:** Choosing a range-query structure; prefix sums (1D/2D); coordinate compression; Fenwick tree (point update, range-update/point-query, k-th); iterative and lazy segment trees; sparse table; merge-sort counting; `SortedList` and its `bisect.insort` fallback.
-> **You'll be able to:** Pick the lightest structure that fits the update/query mix, code a Fenwick in 8 lines, and offer a merge-sort or sorted-list alternative when a segment tree is overkill.
-> **Prereqs:** Arrays, binary search, heaps, merge sort · **Pair with:** [Range Queries problems](../04-practice/algorithms/15-range-queries.md) · **Time:** 2 h
-> **Tiers:** ⚡ T1 must master · 🎯 T2 build fluency · 💤 T3 skip at L3 ([details](../00-start-here/01-roadmap.md#tier-legend))
-
-**Sections:** [Core Idea](#core-idea) · [Decision Table](#decision-table) · [Theory & Mental Models](#theory--mental-models) · [1. Prefix Sums & Coordinate Compression](#1-prefix-sums--coordinate-compression) · [2. Fenwick Tree (BIT)](#2-fenwick-tree-bit) · [3. Segment Trees](#3-segment-trees) · [4. Sparse Table](#4-sparse-table) · [5. L3-Friendly Alternatives](#5-l3-friendly-alternatives) · [Interview Questions — Logic & Trickiness](#interview-questions--logic--trickiness) · [Quick Revision Triggers](#quick-revision-triggers) · [Flashcards](#flashcards)
-
----
-
-## Core Idea
-- **Root problem**: Answer many "aggregate over `[l, r]`" queries while the array changes. Recomputing is O(n) per query; a static prefix array is O(1) but dies on the first update.
-- **Core insight**: Store aggregates over *power-of-two-aligned blocks*. Any range decomposes into O(log n) blocks, and any point belongs to O(log n) blocks, so both query and update touch O(log n) nodes.
-- **Invariant**: Every node stores the aggregate of exactly the interval it owns (Fenwick: `(i - lowbit(i), i]`; segment tree: a dyadic interval). Update must refresh all owners of the changed point.
-- **Where it breaks**: Fenwick needs an invertible operation (sum, xor) for range queries — min/max need a segment tree. Lazy propagation requires that the update composes (add, assign) and can be applied to a node's aggregate in O(1).
-
-### First-Principles Map
-
-```
-[RANGE QUERIES — MINDMAP]
-├── WHY IT EXISTS
-│   └── Problem class: interleaved updates and range aggregates; n, q up to 1e5 forbids O(n) per op
-├── WHAT IT IS
-│   ├── Prefix sum: P[i] = a[0]+..+a[i-1]; sum(l..r) = P[r+1] - P[l]
-│   ├── Fenwick: tree[i] covers (i - lowbit(i), i]; i += i & -i climbs, i -= i & -i descends
-│   └── Segment tree: binary tree, node = merge(left, right); leaves = elements
-├── HOW IT WORKS
-│   ├── Query: decompose [l, r] into O(log n) canonical blocks and merge them
-│   ├── Update: touch every block containing the point (log n)
-│   └── Lazy: park a pending range-update tag on a node, push it down only when a query/update must go deeper
-├── COMPLEXITY
-│   └── Build O(n) · point/range op O(log n) · space n (Fenwick, iterative seg) or 4n (recursive seg)
-├── WHEN TO USE
-│   ├── "Range sum, point updates" -> Fenwick
-│   ├── "Range min/max/gcd, point updates" -> iterative segment tree
-│   ├── "Range add + range sum" -> lazy segment tree (or two Fenwicks)
-│   └── "Count elements smaller/larger after/before me" -> Fenwick over compressed values, or merge sort
-└── COMMON MISTAKES
-    ├── Fenwick index 0 -> infinite loop (`0 & -0 == 0`); always 1-index
-    ├── Half-open vs inclusive bounds mixed between build and query
-    └── Forgetting to compress values/coordinates before indexing a BIT
+```mermaid
+flowchart TD
+    RQ["Range Query Problem"] --> UPD{"Are elements updated dynamically?"}
+    UPD -->|"No (Static Array)"| INV1{"Is Operation Invertible (sum / xor)?"}
+    INV1 -->|"Yes"| PS["Prefix Sum 1D/2D O(1) Query (T1)"]
+    INV1 -->|"No (min / max / gcd)"| SPT["Sparse Table O(1) Query (T3)"]
+    UPD -->|"Offline Queries Known Upfront"| OFF["Difference Array / Merge Sort / Sweep + BIT (T2)"]
+    UPD -->|"Yes (Online Updates & Queries)"| RNG{"Range Updates Needed?"}
+    RNG -->|"Point Update + Invertible (sum/xor)"| BIT["Fenwick Tree (BIT) O(log N) (T3/L4 T2)"]
+    RNG -->|"Point Update + Non-Invertible (min/max)"| ISEG["Iterative Segment Tree 2N O(log N) (T3)"]
+    RNG -->|"Range Update + Range Query"| LSEG["Lazy Segment Tree 4N O(log N) (T3)"]
 ```
 
----
+## 1. The Problem & Intuition
 
-## Decision Table
+Suppose you must answer $Q = 10^5$ queries asking for the sum or minimum over arbitrary subarrays `[l, r]` of an array of length $N = 10^5$. Scanning `[l, r]` directly takes $O(N)$ per query—$10^{10}$ operations total. A **Prefix Sum array** solves static range sums in $O(1)$ per query (`P[r + 1] - P[l]`), yet breaks down the instant a single element updates, because rebuilding `P` forces an $O(N)$ cascade across every suffix entry.
 
-| Situation | Reach for | Cost |
-| :--- | :--- | :--- |
-| Static array, range sum | Prefix sum (`⚡ T1`) | O(n) build, O(1) query |
-| Static array, range min/max/gcd | Sparse table | O(n log n) build, O(1) query |
-| Static 2D, rectangle sum | 2D prefix sum (`⚡ T1`) | O(mn) build, O(1) query |
-| Point update + range sum | Fenwick | O(log n) each |
-| Range add + point query | Fenwick over difference array | O(log n) each |
-| Range add + range sum | Lazy segment tree (or two Fenwicks) | O(log n) each |
-| Range min/max/custom merge + updates | Segment tree | O(log n) each |
-| Count smaller/larger elements (order statistics) | Fenwick over compressed ranks; `SortedList` + `bisect`; merge sort | O(n log n) total |
-| Intervals / calendar / skyline | Sorted list + bisect, sweep line + heap; segment tree if heavy | O(n log n) |
+**Hierarchical power-of-two blocking** resolves the tension between $O(1)$ static reads and $O(1)$ raw writes. By organizing aggregates into nested dyadic or binary-indexed blocks, *every single element* belongs to at most $O(\log N)$ blocks, and *every arbitrary range* `[l, r]` decomposes cleanly into at most $O(\log N)$ pre-aggregated blocks. Both point updates and range queries drop simultaneously to $O(\log N)$—cutting $10^{10}$ operations down to $\sim 1.7 \times 10^6$. Always reach for the **lightest structure** that solves the update/query mix: static problems stop at Prefix Sums (`⚡ T1`), offline pair-counting stops at Merge Sort (`🎯 T2`), and only genuinely interleaved online mutations need a Fenwick Tree or Segment Tree (`💤 T3` / L4 `🎯 T2`).
 
-Rule of thumb: pick the **leftmost** row that fits. If queries are offline, sorting + Fenwick or merge sort almost always replaces a segment tree.
+## 2. First-Principles Mechanics & Complexity
 
----
+### Static Foundations: 1D/2D Prefix Sums, Difference Arrays & Sparse Table
 
-## Theory & Mental Models
+- **1D & 2D Prefix Sums (`⚡ T1`):** Pad `p` with a leading row/column of zeros (`len = n + 1`) so `left == 0` never needs special-casing. In 2D, inclusion-exclusion builds `p[i+1][j+1] = g[i][j] + p[i][j+1] + p[i+1][j] - p[i][j]` (subtracting `p[i][j]` because both top and left boxes already include it), and rectangular queries invert the signs: `p[r2+1][c2+1] - p[r1][c2+1] - p[r2+1][c1] + p[r1][c1]`. Pair 1D prefix sums with a hash map of seen prefixes to solve *Subarray Sum Equals K* in $O(N)$.
+- **Difference Array (`⚡ T1`):** For offline batch range additions before final reads, mark `diff[l] += v` and `diff[r + 1] -= v`, then take one prefix sum in $O(N + Q)$.
+- **Sparse Table (`💤 T3`):** For static *idempotent* operations (`min`, `max`, `gcd`, where overlapping elements do not change the answer: $\min(x, x) = x$), precompute `st[j][i]` covering `[i, i + 2^j)` in $O(N \log N)$. Any `[l, r]` query overlaps two blocks of size $2^k$ ($k = \lfloor \log_2(r - l + 1) \rfloor$) in **$O(1)$**. Cannot handle `sum`!
 
-**Fenwick = binary-representation ladder.** `i & -i` isolates the lowest set bit. `tree[i]` owns the last `lowbit(i)` elements ending at `i`. A prefix query clears one set bit per step (at most log n); an update adds the lowbit per step, climbing to every owner.
+### Fenwick Tree (Binary Indexed Tree / BIT) (`💤 T3` / L4 `🎯 T2`)
 
-**Segment tree = tournament bracket.** Each internal node is the merge of its children. Iterative layout (size `2n`): leaves at `[n, 2n)`, node `i` has children `2i, 2i+1`, root at 1. Works for any `n` (not only powers of two) and for non-commutative merges if left/right accumulators are kept separate.
+A Fenwick tree is an implicit binary ladder indexed strictly from **`1` to `N`** (never `0`, because `0 & -0 == 0` loops forever). Let `lowbit(i) = i & -i` denote the value of `i`'s lowest set bit. Each bucket `tree[i]` stores the sum of the **`lowbit(i)` elements ending at `i`**, i.e., the half-open interval `(i - lowbit(i), i]`:
+- **`prefix(i)` (sum of `[1..i]`):** Peel off the lowest set bit (`s += tree[i]; i -= i & -i`) until `i == 0`. Every number has at most $\lfloor \log_2 N \rfloor + 1$ set bits, taking $O(\log N)$ steps.
+- **`add(i, delta)` (point delta update):** Climb to every interval that strictly contains `i` by adding its own lowbit (`tree[i] += delta; i += i & -i`) until `i > n`. Note that updating an array element to a new value requires passing the **delta** (`new_val - nums[i]`).
+- **`range(l, r)`:** Requires an **invertible** operation (`sum`, `xor`) so `prefix(r) - prefix(l - 1)` cancels `[1..l-1]` cleanly—meaning Fenwick cannot support arbitrary range `min` or `max` queries.
+- **Advanced BIT extensions:**
+  - *Range add + point query:* Store a difference array inside one BIT (`add(l, v); add(r + 1, -v)`); point value at `i` is `prefix(i)`.
+  - *Order statistics (`kth` smallest):* Maintain element counts in a BIT (often over **1-based coordinate-compressed ranks** mapping sparse values $\le 10^9$ into `1..U`), then **binary-lift** from the highest power of two down to `1` (`if pos + pw <= n and tree[pos + pw] < k: pos += pw; k -= tree[pos]`) in $O(\log N)$.
+  - *Range add + range sum:* Maintain two BITs `(B1, B2)` (`prefix(i) = B1.prefix(i) * i - B2.prefix(i)`), though a Lazy Segment Tree is usually cleaner to code in interviews.
 
-**Lazy propagation = deferred paperwork.** A node fully covered by an update records the tag and fixes only its own aggregate (`sum += v * length`). Children are updated only when a later operation must descend through the node (`push`).
+### Segment Tree & Lazy Propagation (`💤 T3`)
 
-**Offline beats online.** If all queries are known upfront, sort/compress and sweep: counting "pairs (i<j) with relation" is merge sort or Fenwick, no tree-of-intervals needed.
+- **Iterative Bottom-Up Segment Tree (`2N` memory):** Store the $N$ leaves at indices `[n, 2n)` and build internal nodes backward from `n - 1` down to `1` (`t[i] = op(t[2*i], t[2*i + 1])`). Works for **any** associative merge (`min`, `max`, `gcd`, custom structs like max subarray sum) regardless of whether $N$ is a power of two. Keeping distinct `resl` and `resr` accumulators during `[l, r)` ascent even preserves order for non-commutative merges!
+- **Recursive Lazy Segment Tree (`4N` memory):** Range updates like *"add `+v` to every element in `[l, r]`"* would touch $O(N)$ leaves if pushed eagerly. **Lazy propagation** parks deferred paperwork in a `lazy[o]` tag whenever `[lo, hi]` lies completely inside `[l, r]`, updating `sum[o] += v * (hi - lo + 1)` and returning immediately. Only when a *later* query or partial update must descend below node `o` does `_push(o)` flush `lazy[o]` down to `2o` and `2o + 1`. *(Gotcha: if the update is range **assign** rather than range add, `0` could mean "assign 0" instead of "empty", so initialize `lazy` with `None`!)*
 
-| Structure | Build | Update | Query | Space | Supports |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Prefix sum | O(n) | O(n) | O(1) | n | invertible ops, static |
-| Sparse table | O(n log n) | rebuild | O(1) | n log n | idempotent ops (min, max, gcd), static |
-| Fenwick | O(n) | O(log n) | O(log n) | n | invertible ops (sum, xor) |
-| Segment tree | O(n) | O(log n) | O(log n) | 2n / 4n | any associative merge |
-| Lazy segment tree | O(n) | O(log n) range | O(log n) | 4n | range updates that compose |
+### L3-Friendly Alternatives (Merge Sort Counting & `SortedList`)
 
----
+When all queries are offline or ask *"for each `i`, count `j > i` satisfying some relation"* (`Count of Smaller Numbers After Self`, `Reverse Pairs`, `Count of Range Sum`), **Merge Sort split-and-count** solves the problem in $O(N \log N)$ without coordinate compression or trees—counting cross-half pairs before merging sorted subarrays of indices or prefix sums. For dynamic interval booking (`My Calendar I / II`, `Sliding Window Median`), `sortedcontainers.SortedList` gives $O(\log N)$ queries, though interviewers may prohibit third-party libraries; keep an explicit `bisect.insort` fallback ready and state its $O(N)$ list-shift worst case (fast `memmove` up to $\sim 10^5$, swap to Fenwick + compression if $N$ scales further).
 
-## 1. Prefix Sums & Coordinate Compression
+| Structure | Build | Point / Range Update | Query | Space | Supports |
+|---|---|---|---|---|---|
+| **Prefix Sum (`1D`/`2D`)** `⚡ T1` | $O(N)$ / $O(MN)$ | $O(N)$ rebuild | $O(1)$ | $O(N)$ / $O(MN)$ | Invertible ops (`sum`, `xor`), static |
+| **Sparse Table** `💤 T3` | $O(N \log N)$ | Rebuild | $O(1)$ | $O(N \log N)$ | Idempotent ops (`min`, `max`, `gcd`), static |
+| **Fenwick Tree (BIT)** `💤 T3` | $O(N)$ | $O(\log N)$ point | $O(\log N)$ | $O(N)$ | Invertible ops (`sum`, `xor`) + `kth` order stats |
+| **Iterative Segment Tree** `💤 T3` | $O(N)$ | $O(\log N)$ point | $O(\log N)$ | $O(2N)$ | Any associative merge (`min`, `max`, `gcd`, structs) |
+| **Lazy Segment Tree** `💤 T3` | $O(N)$ | $O(\log N)$ range | $O(\log N)$ | $O(4N)$ | Composable range updates + range queries |
+| **Merge Sort / Sweep + BIT** `🎯 T2` | $O(N \log N)$ | — | $O(N \log N)$ total | $O(N)$ | Offline inversion/pair counting, range counts |
+
+## 3. Worked Step-by-Step Trace
+
+### Trace A: 2D Prefix Sum Inclusion-Exclusion
+
+Given `grid = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]` (`3 x 3`), `p` (`4 x 4`) fills row-by-row:
+- `p[1][1] = 1`, `p[1][2] = 3`, `p[1][3] = 6`
+- `p[2][1] = 5`, `p[2][2] = 5 + 3 + 5 - 1 = 12`, `p[2][3] = 6 + 6 + 12 - 3 = 21`
+- `p[3][1] = 12`, `p[3][2] = 8 + 12 + 12 - 5 = 27`, `p[3][3] = 9 + 21 + 27 - 12 = 45`.
+Query `rect(1, 1, 2, 2)` (bottom-right `[[5, 6], [8, 9]]`, sum `28`):
+`p[3][3] - p[1][3] - p[3][1] + p[1][1] = 45 - 6 - 12 + 1 = 28`. Adding `p[1][1]` cancels the double subtraction of top-left cell `1`.
+
+### Trace B: Fenwick Tree (`i & -i`) Ownership, `add(3, +5)`, and `prefix(7)`
+
+Let 1-indexed array `a[1..8] = [3, 2, -1, 6, 5, 4, -3, 3]`. Each bucket `tree[i]` owns `(i - (i & -i), i]`:
+
+| `i` | Binary | `lowbit(i) = i & -i` | Owned Range `(i - lowbit, i]` | Initial `tree[i]` |
+|---|---|---|---|---|
+| `1` | `0001` | `1` | `(0, 1]` = `[1]` | `3` |
+| `2` | `0010` | `2` | `(0, 2]` = `[1..2]` | `5` (`3+2`) |
+| `3` | `0011` | `1` | `(2, 3]` = `[3]` | `-1` |
+| `4` | `0100` | `4` | `(0, 4]` = `[1..4]` | `10` (`3+2-1+6`) |
+| `5` | `0101` | `1` | `(4, 5]` = `[5]` | `5` |
+| `6` | `0110` | `2` | `(4, 6]` = `[5..6]` | `9` (`5+4`) |
+| `7` | `0111` | `1` | `(6, 7]` = `[7]` | `-3` |
+| `8` | `1000` | `8` | `(0, 8]` = `[1..8]` | `19` (`10+9-3+3`) |
+
+1. **Point update `add(3, +5)` (adding `5` to `a[3]`):**
+   - `i = 3 (0011)`: `tree[3] = -1 + 5 = 4`; next `i = 3 + 1 = 4 (0100)`.
+   - `i = 4 (0100)`: `tree[4] = 10 + 5 = 15`; next `i = 4 + 4 = 8 (1000)`.
+   - `i = 8 (1000)`: `tree[8] = 19 + 5 = 24`; next `i = 8 + 8 = 16 > 8` $\to$ stop!
+2. **Query `prefix(7)` (sum of `a[1..7]` after the update):**
+   - `i = 7 (0111)`: `s += tree[7] (-3)` $\to$ `i = 7 - 1 = 6 (0110)` *(peels `(6, 7]`)*.
+   - `i = 6 (0110)`: `s += tree[6] (9)` $\to$ `i = 6 - 2 = 4 (0100)` *(peels `(4, 6]`)*.
+   - `i = 4 (0100)`: `s += tree[4] (15)` $\to$ `i = 4 - 4 = 0` *(peels `(0, 4]`)*.
+   Total: `-3 + 9 + 15 = 21` (matching `3 + 2 + 4 + 6 + 5 + 4 - 3 = 21`!).
+
+### Trace C: Lazy Segment Tree (`a = [1, 2, 3, 4]`)
+
+Tree nodes: `o=1` (`[0..3]`, `s=10`), `o=2` (`[0..1]`, `s=3`), `o=3` (`[2..3]`, `s=7`), leaves `o=4..7` (`[1, 2, 3, 4]`), `z = [0]*16`:
+1. **`add(0, 1, +10)`:** Starts at `o=1 ([0..3])`, splits to `o=2 ([0..1])` and `o=3 ([2..3])`. `o=3` is outside `[0..1]`, returns. `o=2` satisfies `0 <= 0 and 1 <= 1` (fully covered!): `_apply(2, 0, 1, 10)` sets `s[2] = 3 + 10 * 2 = 23` and `z[2] = 10`, returning *without visiting leaves `4, 5`*! Parent `o=1` pulls up `s[1] = 23 + 7 = 30`.
+2. **`sum(1, 3)`:** Visits `o=1`, descends to `o=2 ([0..1])` which only **partially** overlaps `[1..3]`. Before recursing, `_push(2)` flushes `z[2] = 10` down: `s[4] = 1 + 10 = 11`, `s[5] = 2 + 10 = 12`, and resets `z[2] = 0`. Leaf `o=5 ([1..1])` returns `12`, while `o=3 ([2..3])` is fully covered and immediately returns `s[3] = 7` $\implies$ `12 + 7 = 19`.
+
+## 4. Minimal Code Pattern
 
 ```python
-def build_prefix(a):
+from bisect import bisect_left, bisect_right, insort
+
+
+def build_prefix(a: list[int]) -> list[int]:
     p = [0] * (len(a) + 1)
     for i, x in enumerate(a):
         p[i + 1] = p[i] + x
     return p
 
-def build_prefix_2d(g):
+
+def build_prefix_2d(g: list[list[int]]) -> list[list[int]]:
     m, n = len(g), len(g[0])
     p = [[0] * (n + 1) for _ in range(m + 1)]
     for i in range(m):
         for j in range(n):
-            p[i+1][j+1] = g[i][j] + p[i][j+1] + p[i+1][j] - p[i][j]
+            p[i + 1][j + 1] = g[i][j] + p[i][j + 1] + p[i + 1][j] - p[i][j]
     return p
 
-def rect(p, r1, c1, r2, c2):       # inclusive corners
-    return p[r2+1][c2+1] - p[r1][c2+1] - p[r2+1][c1] + p[r1][c1]
-```
 
-**Coordinate compression**: map values to dense ranks so a BIT of size `#distinct` can index them. Use 1-based ranks.
+def rect_sum(p: list[list[int]], r1: int, c1: int, r2: int, c2: int) -> int:
+    return p[r2 + 1][c2 + 1] - p[r1][c2 + 1] - p[r2 + 1][c1] + p[r1][c1]
 
-```python
-def compress(vals):
-    s = sorted(set(vals))
-    return {v: i + 1 for i, v in enumerate(s)}, s
-```
 
-#### Common Variants & Twists
-- Subarray sum equals k: prefix sums + hash map of seen prefixes (no tree needed).
-- Difference array: `diff[l] += v; diff[r+1] -= v`, then prefix-sum once — offline range add in O(n + q).
-- XOR prefix works the same (invertible).
+def compress(vals: list[int]) -> tuple[dict[int, int], list[int]]:
+    sorted_unique = sorted(set(vals))
+    return {v: i + 1 for i, v in enumerate(sorted_unique)}, sorted_unique  # 1-indexed
 
----
 
-## 2. Fenwick Tree (BIT)
-
-Point update, prefix/range sum, and `kth` (find the k-th smallest in a multiset of counts) by binary lifting. All indices 1-based.
-
-```python
 class BIT:
-    def __init__(self, n):
+    def __init__(self, n: int) -> None:
         self.n = n
         self.t = [0] * (n + 1)
 
-    def add(self, i, d):           # 1-indexed point add
+    def add(self, i: int, delta: int) -> None:  # 1-indexed point add
         while i <= self.n:
-            self.t[i] += d
+            self.t[i] += delta
             i += i & -i
 
-    def prefix(self, i):           # sum of [1..i]
+    def prefix(self, i: int) -> int:  # sum of [1..i]
         s = 0
         while i > 0:
             s += self.t[i]
             i -= i & -i
         return s
 
-    def range(self, l, r):         # sum of [l..r]
+    def range_sum(self, l: int, r: int) -> int:  # inclusive [l..r]
         return self.prefix(r) - self.prefix(l - 1)
 
-    def kth(self, k):              # smallest i with prefix(i) >= k; all values >= 0, 1 <= k <= total
+    def kth(self, k: int) -> int:  # smallest 1-based idx with prefix(idx) >= k
         pos = 0
         pw = 1 << self.n.bit_length()
         while pw:
@@ -165,270 +170,225 @@ class BIT:
                 k -= self.t[nxt]
             pw >>= 1
         return pos + 1
-```
 
-**Range add + point query**: store the difference array in a BIT; point value = prefix sum of the diffs.
 
-```python
-class RangeAddPointQuery:          # BIT over the difference array
-    def __init__(self, n):
-        self.b = BIT(n + 1)
-    def add(self, l, r, v):        # add v to [l..r], 1-indexed
-        self.b.add(l, v)
-        self.b.add(r + 1, -v)
-    def get(self, i):
-        return self.b.prefix(i)
-```
+class RangeAddPointQueryBIT:
+    def __init__(self, n: int) -> None:
+        self.bit = BIT(n + 1)
 
-**Range add + range sum** with Fenwick: maintain two BITs `B1, B2` over the difference array; `prefix(i) = B1.prefix(i) * i - B2.prefix(i)` where each range add `v` on `[l, r]` does `B1.add(l, v); B1.add(r+1, -v); B2.add(l, v*(l-1)); B2.add(r+1, -v*r)`. Say it, don't code it, unless asked; use a lazy segment tree otherwise.
+    def add_range(self, l: int, r: int, v: int) -> None:  # 1-indexed inclusive [l..r]
+        self.bit.add(l, v)
+        self.bit.add(r + 1, -v)
 
-**Order statistics**: counts in a BIT over compressed values; `kth(k)` returns the compressed rank of the k-th smallest; map back through the sorted list.
+    def get(self, i: int) -> int:
+        return self.bit.prefix(i)
 
-#### Common Variants & Twists
-- Inversion count / count smaller after self: iterate, `prefix(rank-1)` then `add(rank, 1)`.
-- Fenwick of max (prefix max, values only increase) works; arbitrary updates and arbitrary ranges do not.
-- 2D Fenwick: nested loops over both indices; O(log m log n) per op.
 
----
-
-## 3. Segment Trees
-
-### Iterative (bottom-up), size 2n
-
-Generic over `(op, identity)`. Query is **half-open** `[l, r)`; update is a point assignment.
-
-```python
 class SegTree:
-    def __init__(self, data, op, e):
-        self.n, self.op, self.e = len(data), op, e
-        self.t = [e] * self.n + list(data)
+    def __init__(self, data: list, op, identity) -> None:
+        self.n = len(data)
+        self.op = op
+        self.e = identity
+        self.t = [identity] * self.n + list(data)
         for i in range(self.n - 1, 0, -1):
-            self.t[i] = op(self.t[2*i], self.t[2*i+1])
+            self.t[i] = op(self.t[2 * i], self.t[2 * i + 1])
 
-    def update(self, i, v):        # 0-indexed point assign
+    def update(self, i: int, val) -> None:  # 0-indexed point assign
         i += self.n
-        self.t[i] = v
+        self.t[i] = val
         while i > 1:
             i >>= 1
-            self.t[i] = self.op(self.t[2*i], self.t[2*i+1])
+            self.t[i] = self.op(self.t[2 * i], self.t[2 * i + 1])
 
-    def query(self, l, r):         # half-open [l, r)
+    def query(self, l: int, r: int):  # half-open [l, r)
         resl = resr = self.e
-        l += self.n; r += self.n
+        l += self.n
+        r += self.n
         while l < r:
             if l & 1:
-                resl = self.op(resl, self.t[l]); l += 1
+                resl = self.op(resl, self.t[l])
+                l += 1
             if r & 1:
-                r -= 1; resr = self.op(self.t[r], resr)
-            l >>= 1; r >>= 1
+                r -= 1
+                resr = self.op(self.t[r], resr)
+            l >>= 1
+            r >>= 1
         return self.op(resl, resr)
-```
 
-```python
-st = SegTree(nums, lambda a, b: a + b, 0)        # range sum
-mn = SegTree(nums, min, float("inf"))            # range min
-```
 
-### Recursive with lazy propagation (range add, range sum)
-
-Inclusive bounds `[l, r]`; arrays sized `4n`.
-
-```python
 class LazySeg:
-    def __init__(self, a):
+    def __init__(self, a: list[int]) -> None:
         self.n = len(a)
         self.s = [0] * (4 * self.n)
         self.z = [0] * (4 * self.n)
         self._build(1, 0, self.n - 1, a)
 
-    def _build(self, o, lo, hi, a):
+    def _build(self, o: int, lo: int, hi: int, a: list[int]) -> None:
         if lo == hi:
-            self.s[o] = a[lo]; return
+            self.s[o] = a[lo]
+            return
         mid = (lo + hi) // 2
-        self._build(2*o, lo, mid, a); self._build(2*o+1, mid+1, hi, a)
-        self.s[o] = self.s[2*o] + self.s[2*o+1]
+        self._build(2 * o, lo, mid, a)
+        self._build(2 * o + 1, mid + 1, hi, a)
+        self.s[o] = self.s[2 * o] + self.s[2 * o + 1]
 
-    def _apply(self, o, lo, hi, v):
+    def _apply(self, o: int, lo: int, hi: int, v: int) -> None:
         self.s[o] += v * (hi - lo + 1)
         self.z[o] += v
 
-    def _push(self, o, lo, hi):
+    def _push(self, o: int, lo: int, hi: int) -> None:
         if self.z[o]:
             mid = (lo + hi) // 2
-            self._apply(2*o, lo, mid, self.z[o])
-            self._apply(2*o+1, mid+1, hi, self.z[o])
+            self._apply(2 * o, lo, mid, self.z[o])
+            self._apply(2 * o + 1, mid + 1, hi, self.z[o])
             self.z[o] = 0
 
-    def add(self, l, r, v, o=1, lo=0, hi=None):    # inclusive [l, r]
-        if hi is None: hi = self.n - 1
-        if r < lo or hi < l: return
+    def add(self, l: int, r: int, v: int, o: int = 1, lo: int = 0, hi: int | None = None) -> None:
+        if hi is None:
+            hi = self.n - 1
+        if r < lo or hi < l:
+            return
         if l <= lo and hi <= r:
-            self._apply(o, lo, hi, v); return
+            self._apply(o, lo, hi, v)
+            return
         self._push(o, lo, hi)
         mid = (lo + hi) // 2
-        self.add(l, r, v, 2*o, lo, mid); self.add(l, r, v, 2*o+1, mid+1, hi)
-        self.s[o] = self.s[2*o] + self.s[2*o+1]
+        self.add(l, r, v, 2 * o, lo, mid)
+        self.add(l, r, v, 2 * o + 1, mid + 1, hi)
+        self.s[o] = self.s[2 * o] + self.s[2 * o + 1]
 
-    def sum(self, l, r, o=1, lo=0, hi=None):
-        if hi is None: hi = self.n - 1
-        if r < lo or hi < l: return 0
-        if l <= lo and hi <= r: return self.s[o]
+    def query_sum(self, l: int, r: int, o: int = 1, lo: int = 0, hi: int | None = None) -> int:
+        if hi is None:
+            hi = self.n - 1
+        if r < lo or hi < l:
+            return 0
+        if l <= lo and hi <= r:
+            return self.s[o]
         self._push(o, lo, hi)
         mid = (lo + hi) // 2
-        return self.sum(l, r, 2*o, lo, mid) + self.sum(l, r, 2*o+1, mid+1, hi)
-```
+        return self.query_sum(l, r, 2 * o, lo, mid) + self.query_sum(l, r, 2 * o + 1, mid + 1, hi)
 
-For range **assign** the tag needs a sentinel (`None`) because "assign 0" differs from "no tag"; for range add + range max, `apply` does `mx += v` (no length factor).
 
-#### Common Variants & Twists
-- Dynamic (sparse) segment tree: create children on demand over a huge coordinate range (My Calendar III, Falling Squares).
-- Segment tree storing `(sum, prefix_max, ...)` tuples for custom merges (max subarray sum in a range).
-- Merge-sort tree / persistent tree: name them, don't code them.
-
----
-
-## 4. Sparse Table
-
-Static range minimum in O(1) by overlapping two power-of-two blocks. Only valid for idempotent operations (min, max, gcd); not sum.
-
-```python
 class SparseMin:
-    def __init__(self, a):
+    def __init__(self, a: list[int]) -> None:
         self.st = [list(a)]
         j = 1
         while (1 << j) <= len(a):
-            prev, h = self.st[-1], 1 << (j - 1)
-            self.st.append([min(prev[i], prev[i + h]) for i in range(len(a) - (1 << j) + 1)])
+            prev, half = self.st[-1], 1 << (j - 1)
+            self.st.append([min(prev[i], prev[i + half]) for i in range(len(a) - (1 << j) + 1)])
             j += 1
 
-    def query(self, l, r):         # inclusive
+    def query(self, l: int, r: int) -> int:  # inclusive [l, r]
         j = (r - l + 1).bit_length() - 1
         return min(self.st[j][l], self.st[j][r - (1 << j) + 1])
-```
 
----
 
-## 5. L3-Friendly Alternatives
-
-### Merge sort counting
-
-Count, for each element, how many elements to its right are smaller — the same split-and-count idea solves inversions, Reverse Pairs and Count of Range Sum in O(n log n) with no tree.
-
-```python
-def count_smaller(nums):
+def count_smaller_after_self(nums: list[int]) -> list[int]:
     n = len(nums)
     res = [0] * n
     idx = list(range(n))
-    def sort(lo, hi):              # sorts idx[lo:hi] by nums value
-        if hi - lo <= 1: return
+
+    def sort(lo: int, hi: int) -> None:
+        if hi - lo <= 1:
+            return
         mid = (lo + hi) // 2
-        sort(lo, mid); sort(mid, hi)
-        merged, j = [], mid
+        sort(lo, mid)
+        sort(mid, hi)
+        merged: list[int] = []
+        j = mid
         for i in range(lo, mid):
             while j < hi and nums[idx[j]] < nums[idx[i]]:
-                merged.append(idx[j]); j += 1
+                merged.append(idx[j])
+                j += 1
             res[idx[i]] += j - mid
             merged.append(idx[i])
         merged.extend(idx[j:hi])
         idx[lo:hi] = merged
+
     sort(0, n)
     return res
+
+
+class FallbackSortedList:
+    def __init__(self, it=()) -> None:
+        self.a = sorted(it)
+
+    def add(self, x) -> None:
+        insort(self.a, x)  # O(N) memmove shift; fine up to ~1e5
+
+    def remove(self, x) -> None:
+        i = bisect_left(self.a, x)
+        if i == len(self.a) or self.a[i] != x:
+            raise ValueError(x)
+        del self.a[i]
+
+    def bisect_left(self, x) -> int:
+        return bisect_left(self.a, x)
+
+    def bisect_right(self, x) -> int:
+        return bisect_right(self.a, x)
+
+    def __getitem__(self, i: int):
+        return self.a[i]
+
+    def __len__(self) -> int:
+        return len(self.a)
 ```
 
-### SortedList and the `bisect.insort` fallback
+Run the interactive range-queries lab in [`06_strings_bits_range_queries.py`](../labs/06_strings_bits_range_queries.py) and practice full solutions for *Count of Smaller Numbers After Self*, *Reverse Pairs*, *The Skyline Problem*, *My Calendar I–III*, and *Sliding Window Median* in [Range Queries Practice](../04-practice/algorithms/15-range-queries.md).
 
-`sortedcontainers.SortedList` gives O(log n)-ish `add`, `remove`, `bisect_left`, indexing. It is on LeetCode but **not guaranteed in an interview**; ask, otherwise use the fallback below. Its `insert`/`del` are O(n) element shifts (a fast `memmove`), fine to roughly 1e5 elements, but state the O(n) worst case aloud and offer Fenwick-over-compressed-values if n is larger.
+## 5. Failure Modes, Edge Cases & Complexity Traps
 
-```python
-try:
-    from sortedcontainers import SortedList
-except ImportError:
-    class SortedList:
-        def __init__(self, it=()): self.a = sorted(it)
-        def add(self, x): insort(self.a, x)                     # O(n) shift, tiny constant
-        def remove(self, x):
-            i = bisect_left(self.a, x)
-            if i == len(self.a) or self.a[i] != x: raise ValueError(x)
-            del self.a[i]
-        def bisect_left(self, x): return bisect_left(self.a, x)
-        def bisect_right(self, x): return bisect_right(self.a, x)
-        def __getitem__(self, i): return self.a[i]
-        def __len__(self): return len(self.a)
-```
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **0-indexing a Fenwick Tree** | Infinite loop in `add` / `prefix` | `0 & -0 == 0` never advances | Strictly 1-index Fenwick arrays (`1..N`, array size `N + 1`) |
+| **Passing value instead of delta to `BIT.add`** | Corrupt sums after updates | Fenwick accumulates increments rather than overwriting | Keep `nums[i]` copy and call `bit.add(i + 1, new_val - nums[i])` |
+| **Querying `rank` instead of `rank - 1`** | Overcounts equal elements as strictly smaller | Duplicates map to the same compressed rank | Query `bit.prefix(rank - 1)` for `<`, then call `bit.add(rank, 1)` |
+| **Missing coordinate compression** | `MemoryError` or `IndexError` | Values up to $\pm 10^9$ or negatives cannot index an array | Map `sorted(set(vals))` (plus `0` for prefix sums!) to `1..U` first |
+| **Fenwick for `min`/`max` or Sparse Table for `sum`** | Wrong query outputs | `min`/`max` lack subtraction inverse; `sum` breaks idempotent overlap | Use `SegTree` for dynamic `min`/`max`; use Prefix Sum for static `sum` |
+| **Lazy assign `z[o] = 0` sentinel clash** | Assigning `0` is ignored on `_push` | `0` conflated with "no pending assignment tag" | Use `None` as the sentinel (`if self.z[o] is not None:`) for range assignment |
+| **Half-open `[l, r)` vs inclusive `[l, r]` drift** | Off-by-1 boundary bugs | Mixing iterative `SegTree` (`[l, r)`) with `LazySeg` (`[l, r]`) | State interval convention explicitly at the top of the class |
 
----
+**What breaks first in interviews:** Forgetting to include the empty prefix `0` before coordinate-compressing prefix sums (`Count of Range Sum`), or mixing `new_val` vs `delta = new_val - old_val` in `Range Sum Query - Mutable`.
 
-## Interview Questions — Logic & Trickiness
+## 6. Interview Angles
 
-| Question | Pattern | Click Moment | Core Logic | Trickiness / Gotchas |
-| :--- | :--- | :--- | :--- | :--- |
-| **Range Sum Query - Immutable `⚡ T1`** | Prefix sum | "No updates" | `P[r+1] - P[l]` | Off-by-one: prefix length is `n+1`. |
-| **Range Sum Query - Mutable `🎯 T2`** | Fenwick / seg tree | "Point update + range sum" | BIT delta update, `prefix(r) - prefix(l-1)` | Update by **delta**, not by value; keep a copy of `nums`. |
-| **Count of Smaller Numbers After Self `🎯 T2`** | Fenwick + compression / merge sort | "Count of smaller to my right" | Scan right-to-left; query `rank-1`; add `rank` | Strictly smaller means query `rank-1`, not `rank`. Duplicates share a rank. |
-| **Reverse Pairs `🎯 T2`** | Merge sort | "i<j and a[i] > 2·a[j]" | Count across halves *before* merging | Use `x > 2*y` in ints; do not count during the merge itself. |
-| **Count of Range Sum `💤 T3`** | Prefix sums + Fenwick / merge sort | "Subarray sum in [lo, hi]" | For each prefix `s`, count earlier prefixes in `[s-hi, s-lo]` | Include the empty prefix `0`; compress prefix sums, not nums. |
-| **The Skyline Problem `🎯 T2`** | Sweep + max-heap | "Max height changes at x" | Heap `(-h, end)`; lazy pop expired | Emit only when height changes; ties at same x handled by processing all events at x before reading the max. |
-| **My Calendar I `⚡ T1` / II / III** | Sorted list / sweep | "Overlap counting" | Neighbour check with bisect; boundary deltas | Intervals are half-open `[s, e)`; touching is not overlapping. |
-| **Sliding Window Median `🎯 T2`** | Two heaps (lazy) / SortedList | "Median of moving window" | Rebalance after each slide | Duplicate values: lazy-delete by value, track live sizes. Even `k` returns float. |
+### Q1 [Easy]: Why do 1D and 2D Prefix Sums pad with an extra `0` row/column, and when should you stop immediately at a Prefix Sum instead of building a tree?
+- **Answer:** Padding `p` with a leading zero (`len = n + 1` in 1D, `(m + 1) x (n + 1)` in 2D) eliminates `left == 0` and `r1 == 0` boundary conditionals because `p[0]` naturally represents the empty prefix `0`. Whenever the underlying array is **immutable** (zero updates between queries), a Prefix Sum gives optimal $O(1)$ query time with $O(N)$ build and zero tree overhead—reaching for a Fenwick or Segment Tree on a static array wastes both build constant factor and $O(\log N)$ query time.
+- **Cross-questions to expect:**
+  - *How do you query subarray sums equal to `k` when elements can be negative?* -> Store frequencies of seen prefix sums in a hash map seeded with `{0: 1}` and add `seen[cur_sum - k]` at each step (`Subarray Sum Equals K`), since sliding window shrinks break on negative numbers.
+- **Trap:** Using `p[r] - p[l - 1]` without padding when `l == 0`, triggering `p[-1]` wrap-around in Python!
 
----
+### Q2 [Medium]: Compare Fenwick Tree, Merge Sort Split-and-Count, and `SortedList` for *Count of Smaller Numbers After Self* (`LC 315`).
+- **Answer:** All three solve *Count of Smaller Numbers After Self* in $O(N \log N)$ time and $O(N)$ space. **Merge sort** tracks `(val, orig_idx)` pairs and adds `j - mid` to `res[idx[i]]` right before placing each left-half element during merge—requiring zero coordinate compression and generalizing cleanly to *Reverse Pairs* (`nums[i] > 2 * nums[j]`). **Fenwick + coordinate compression** compresses values to ranks `1..U`, scans right-to-left, queries `bit.prefix(rank - 1)` for strictly smaller elements, and adds `1` at `rank`. **`SortedList`** inserts from right-to-left and reads `bisect_left(x)` directly, though if `sortedcontainers` isn't allowed, falling back to `bisect.insort` degrades list insertion to $O(N)$ shifts ($O(N^2)$ worst case, even with fast C `memmove` up to $10^5$).
+- **Cross-questions to expect:**
+  - *Why can't you count `Reverse Pairs` (`a[i] > 2 * a[j]`) inside the merge loop itself?* -> The merge loop compares `a[i]` against `a[j]`, whereas `a[i] > 2 * a[j]` decouples from `a[i] <= a[j]`; always run a separate two-pointer pass across the two already-sorted halves *before* merging them.
+- **Trap:** Querying `bit.prefix(rank)` instead of `bit.prefix(rank - 1)`, which counts duplicates (`<=`) instead of strictly smaller elements (`<`).
 
-## Quick Revision Triggers
+### Q3 [Hard]: What mathematical property allows Lazy Propagation to run in $O(\log N)$ per range update, and how does `LazySeg` handle range-assign + range-max vs. range-add + range-sum?
+- **Answer:** Lazy propagation works in $O(\log N)$ per range update whenever two invariants hold: (1) an update tag applied to a node `[lo, hi]` updates that node's stored aggregate in **$O(1)$** without visiting descendants, and (2) multiple pending updates **compose** in $O(1)$ into a single tag. For **range-add + range-sum**, `sum += v * (hi - lo + 1)` and `lazy += v` compose additively; for **range-add + range-max**, `mx += v` omits the `(hi - lo + 1)` length multiplier. For **range-assign**, new assignments overwrite old `lazy` tags (`z[o] = v`) rather than adding, and `lazy` must initialize to a `None` sentinel so assigning `0` isn't mistaken for an empty tag.
+- **Cross-questions to expect:**
+  - *How do you handle sparse coordinate ranges up to $10^9$ in problems like `My Calendar III` or `Range Module`?* -> Either offline **coordinate compress** all endpoints upfront into a `4N` static segment tree, sweep sorted boundary deltas `(+1, -1)` in $O(N \log N)$, or build a **dynamic/sparse segment tree** allocating child nodes lazily on demand (`💤 T3`).
+- **Trap:** Multiplying `v * (hi - lo + 1)` inside `_apply` when the query aggregate is `min` or `max` instead of `sum`!
 
-- "Static array, many range-sum queries" → prefix sum; `P[r+1] - P[l]`.
-- "Point update + range sum" → Fenwick, update by delta.
-- "Range min/max with updates" → iterative segment tree with `(op, identity)`.
-- "Range add + range sum" → lazy segment tree; tag stores pending add.
-- "Count smaller/larger elements before/after" → Fenwick over compressed ranks, or merge sort.
-- "Pairs (i<j) with a relation on values" → merge sort counting across halves.
-- "Intervals overlap/booking" → sorted list + `bisect`; sweep line with deltas.
-- "Library not guaranteed" → `bisect.insort` fallback; mention O(n) insert.
-- "Fenwick loops forever" → you used index 0.
+### Quick Problem Trigger Table
 
----
+| Problem | Tier | Pattern & Gotcha |
+|---|---|---|
+| **Range Sum Query - Immutable (`LC 303`)** | `⚡ T1` | Padded 1D prefix sum `P[r + 1] - P[l]` |
+| **Range Sum Query 2D - Immutable (`LC 304`)** | `⚡ T1` | 2D inclusion-exclusion; `+ p[r1][c1]` restores double subtraction |
+| **My Calendar I (`LC 729`) / II (`731`) / III (`732`)** | `⚡ T1` / `🎯 T2` | Half-open `[s, e)` bisect neighbor check; sweep boundary deltas |
+| **Range Sum Query - Mutable (`LC 307`)** | `🎯 T2` | BIT delta update `new - old` or iterative `SegTree` (`2n`) |
+| **Count of Smaller Numbers After Self (`LC 315`)** | `🎯 T2` | Right-to-left compressed BIT (`prefix(rank - 1)`) or merge sort |
+| **Reverse Pairs (`LC 493`)** | `🎯 T2` | Two-pointer cross-half count *before* merging (`x > 2 * y`) |
+| **The Skyline Problem (`LC 218`)** | `🎯 T2` | Sweep x-events + max-heap `(-h, end)` lazy pop; process all ties at `x` first |
+| **Sliding Window Median (`LC 480`)** | `🎯 T2` | Two heaps with lazy-delete counts (handle duplicates) or `SortedList` |
+| **Count of Range Sum (`LC 327`)** | `💤 T3` | Prefix sums (include `0`!) + merge sort or compressed BIT `[s - hi, s - lo]` |
+| **Falling Squares / Range Module (`LC 699`/`715`)** | `💤 T3` | Coordinate-compressed lazy segment tree (`max` / `assign`) |
 
-## See also
+## 7. Takeaways & Connections
 
-- [Union-Find](10-union-find.md) — the other "log-ish" structure on this tier
-- [Sorting](01-sorting.md) — merge sort as the counting engine
-- [Binary Search](04-binary-search.md) — `bisect` semantics
-- [Heaps](../02-data-structures/10-heap.md) — skyline and sliding-window median
-- [Patterns Master](../05-review/01-pattern-sheet.md)
-
-## Flashcards
-
-**Static array, many range-sum queries — what technique?** #flashcard
-Prefix sum: build `P` of length n+1; answer `P[r+1] - P[l]` in O(1).
-
-**Point update + range sum — what technique, and what does an update pass in?** #flashcard
-Fenwick tree; pass the **delta** (`new - old`), not the new value.
-
-**What does `i & -i` return and why does Fenwick use it?** #flashcard
-The lowest set bit of `i`; `tree[i]` owns that many elements ending at `i`, and adding/subtracting it climbs/descends the ladder in O(log n).
-
-**Why must Fenwick be 1-indexed?** #flashcard
-`0 & -0 == 0`, so index 0 never advances and loops forever.
-
-**Fenwick vs segment tree — when is Fenwick not enough?** #flashcard
-Fenwick needs an invertible op (sum, xor). Min/max, gcd, custom merges and most lazy range updates need a segment tree.
-
-**Range add + point query — how with Fenwick?** #flashcard
-BIT over the difference array: `add(l, v); add(r+1, -v)`; point value = `prefix(i)`.
-
-**How does `kth` on a Fenwick work?** #flashcard
-Binary lifting from the highest power of two: step to `pos + pw` while `tree[pos+pw] < k`, subtracting; answer is `pos + 1`. Requires non-negative counts.
-
-**Why is lazy propagation needed, and when is the tag pushed?** #flashcard
-Range updates would touch O(n) leaves; store a tag on fully covered nodes and push it to children only when an operation must descend.
-
-**Sparse table: which operations and what query cost?** #flashcard
-Idempotent ops only (min, max, gcd), O(1) query via two overlapping power-of-two blocks, O(n log n) build, static array.
-
-**Count of Smaller Numbers After Self — two O(n log n) approaches?** #flashcard
-Fenwick over compressed ranks (scan right-to-left, query `rank-1`, add `rank`), or merge sort tracking original indices.
-
-**`SortedList` unavailable — fallback and its caveat?** #flashcard
-`bisect.insort` on a list; O(n) shift per insert/delete (fast memmove, fine to ~1e5), so state the worst case.
-
-**Why prefer merge sort over a segment tree for "count pairs i<j with relation"?** #flashcard
-Offline split-and-count is O(n log n), no coordinate compression or tree code, and generalises to Reverse Pairs and Count of Range Sum.
+- **Pick the lightest structure that fits:** Static sums $\to$ Prefix Sum (`⚡ T1`), static `min`/`max` $\to$ Sparse Table, offline pair relations $\to$ Merge Sort (`🎯 T2`), dynamic point sum $\to$ Fenwick Tree, dynamic `min`/`max` or range updates $\to$ Iterative / Lazy Segment Tree (`💤 T3` at L3, `🎯 T2` at L4+).
+- **Fenwick non-negotiables:** Always 1-index (`0 & -0 == 0` loops forever), pass **deltas** rather than replacement values, coordinate-compress sparse inputs, and reserve Fenwick for invertible ops (`+`, `^`).
+- **Offline beats trees:** Before building a dynamic segment tree in an interview, check if sorting events + sweeping or merge sort eliminates the tree completely.
+- **Next & Practice:** [Arrays (Prefix Sums & Difference Array)](../02-data-structures/01-array.md) · [01-sorting.md](01-sorting.md) · [04-binary-search.md](04-binary-search.md) · [10-union-find.md](10-union-find.md) · [Heaps (Skyline & Median)](../02-data-structures/10-heap.md) · [Range Queries Practice](../04-practice/algorithms/15-range-queries.md) · [Range Queries Lab (`06_strings_bits_range_queries.py`)](../labs/06_strings_bits_range_queries.py)

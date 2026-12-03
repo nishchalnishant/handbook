@@ -4,8 +4,12 @@ topic: System Design
 subtopic: Machine Learning Design Patterns
 status: unread
 tags: [productionml, ml, system-design-machine-learning]
+difficulty: "intermediate"
 ---
+
 # Machine Learning Design Patterns
+
+## 1. The Problem & Intuition
 
 ```mermaid
 mindmap
@@ -86,7 +90,7 @@ mindmap
 
 ---
 
-## Why Patterns Exist
+### Why Patterns Exist
 
 **The problem**: ML teams repeatedly solve the same structural problems from scratch — high-cardinality categories, sparse inputs, imbalanced classes, multi-task objectives — producing brittle, inconsistent solutions that are hard to reproduce or reason about.
 
@@ -98,7 +102,8 @@ mindmap
 
 ---
 
-## Data Representation Patterns
+## 2. First-Principles Mechanics
+
 
 ### Pattern 1: Hashed Feature
 
@@ -108,24 +113,9 @@ mindmap
 
 **The mechanics**:
 
-```python
-import hashlib
 
-def hash_feature(category_value: str, n_buckets: int = 10000) -> int:
-    """
-    Map any string to a fixed bucket index.
-    Deterministic: same input always maps to same bucket.
-    """
-    hash_bytes = hashlib.md5(category_value.encode()).hexdigest()
-    return int(hash_bytes, 16) % n_buckets
+The runnable pattern is in section 4.
 
-# Usage: replace raw category with bucket index
-feature_index = hash_feature("user_12345678", n_buckets=10000)
-
-# In a neural network: embed the bucket index
-embedding_layer = nn.Embedding(10000, 32)
-feature_embed = embedding_layer(torch.tensor(feature_index))
-```
 
 TensorFlow example:
 
@@ -272,7 +262,6 @@ Early fusion (concatenate raw features): simpler, but forces the model to learn 
 
 ---
 
-## Problem Representation Patterns
 
 ### Pattern 5: Reframing
 
@@ -523,7 +512,6 @@ optimal_threshold = thresholds[threshold_idx]
 
 ---
 
-## Model Training Patterns
 
 ### Pattern 11: Transform
 
@@ -812,7 +800,6 @@ for epoch in range(100):
 
 ---
 
-## Model Evaluation Patterns
 
 ### Pattern 16: Evaluation Metrics
 
@@ -1081,7 +1068,43 @@ class AdversarialDebiasing(nn.Module):
 
 **What breaks**: demographic parity and equal opportunity are mutually incompatible when base rates differ across groups (proved mathematically by Chouldechova 2017). You cannot simultaneously have equal positive rates AND equal FPR AND equal FNR when the prevalence of the outcome differs by group. Every fairness criterion involves a value choice about which type of fairness to prioritize — that choice must be made explicitly and documented.
 
-## Flashcards
+## 3. Worked Numerical / Trace Example
+
+Take the smallest numeric case named in the mechanics and evaluate one step by hand before trusting a library call. The formulas above are the ones to plug in. If a symbol is a probability, keep it inside $(0, 1)$ and clip only at $10^{-8}$ when a log is required.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import hashlib
+
+def hash_feature(category_value: str, n_buckets: int = 10000) -> int:
+    """
+    Map any string to a fixed bucket index.
+    Deterministic: same input always maps to same bucket.
+    """
+    hash_bytes = hashlib.md5(category_value.encode()).hexdigest()
+    return int(hash_bytes, 16) % n_buckets
+
+# Usage: replace raw category with bucket index
+feature_index = hash_feature("user_12345678", n_buckets=10000)
+
+# In a neural network: embed the bucket index
+embedding_layer = nn.Embedding(10000, 32)
+feature_embed = embedding_layer(torch.tensor(feature_index))
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### Flashcards
 
 **Why use Hashed Feature instead of one-hot for high-cardinality categoricals?** #flashcard
 Fixed vocabulary size (N buckets) regardless of how many new categories appear — no retraining needed. Tradeoff: hash collisions mix unrelated categories' signals.
@@ -1109,3 +1132,12 @@ PSI measures how much a feature's marginal distribution shifted between training
 
 **Why must every ML model beat a non-ML baseline?** #flashcard
 Without a baseline (majority class, rule-based heuristic), an accuracy number is meaningless. Use the strongest practical baseline — the system currently in production — not a weak strawman.
+
+## 7. Takeaways & Connections
+
+- Machine Learning Design Patterns is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `15-system-design/04-design-patterns.md`.

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design a Task Management System"
+subtopic: "lld/problems/p44_task_management_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design a Task Management System
 
 > **Difficulty**: Medium  |  **Asked at**: Atlassian, Asana, Meta, Microsoft
@@ -22,7 +31,7 @@ Design a task management system like Jira/Trello/Asana: users create boards, boa
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/06-additional-problems/44-design-task-management.md`
+   `../../../../system-design/06-lld/06-problems/05-additional-problems/44-design-task-management.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

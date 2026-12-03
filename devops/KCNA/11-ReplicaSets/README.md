@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Replicasets"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 11 — ReplicaSets
 
 ## 1. Learning Objectives

@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Two Pointers 🎯"
+subtopic: "Coding patterns/Two_Pointers"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Two Pointers 🎯
 
 ## Description

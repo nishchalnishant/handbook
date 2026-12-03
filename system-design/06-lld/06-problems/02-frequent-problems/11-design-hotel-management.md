@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "hotel-management", "factory", "state", "strategy"]
+status: "unread"
+---
+
+# Design a Hotel Management System
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -13,13 +22,6 @@
 >
 > **Key takeaway:** The concept of an "Inventory" that varies over time is the core challenge. Make sure your `searchAvailableRooms()` method clearly handles date range overlaps logic.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, hotel-management, factory, state, strategy]
----
-# Design a Hotel Management System
 
 > **Difficulty**: Medium  
 > **Asked at**: Amazon, Booking.com  

@@ -1,93 +1,76 @@
 ---
-tags: [coding, google-l3, roadmap, ai-ml-loop]
-topic: L3 Google Interview Roadmap
-difficulty: meta
+module: "00 — Start Here & Track Strategy"
+topic: "Google L3 (SWE) AI/ML Loop Roadmap"
+subtopic: "Tier 1/2/3 prioritization, high-yield templates, 4-week study schedule, and pattern quick-reference"
+prerequisites: []
+difficulty: "beginner"
+tags: ["roadmap", "google-l3", "ai-ml-loop", "study-plan", "tier-list"]
+status: "unread"
 ---
 # Google L3 (SWE) AI/ML Loop — Hyper-Focused DSA Roadmap
 
-## What this covers
+Google L3 AI/ML software engineering loops are overwhelmingly **DSA-heavy**, not ML-theory-heavy. Across 4–5 coding rounds of 35–45 minutes each, interviewers expect one clean, bug-free LeetCode-style solve per round, with strong biases toward **graphs, BFS/DFS, binary search on answer space, heaps, sliding window, tries, and core DP**. System Design and formal Low-Level Design (LLD) are out of scope at L3.
 
-> [!abstract] In this file
-> **Covers:** The L3 study plan: tier definitions, the T1/T2/T3 topic lists, a 4-week schedule, and a pattern quick-reference.
-> **You'll be able to:** Know what to study each week and what to skip.
-> **Prereqs:** None · **Pair with:** [L3 cheatsheet](02-round-cheatsheet.md) · [L4 delta](03-l4-sde2-delta.md) · **Time:** 15 min
-> **Tiers:** ⚡ T1 must master · 🎯 T2 build fluency · 💤 T3 skip at L3 ([details](01-roadmap.md#tier-legend))
+Because time is finite, treating every algorithm equally is a losing strategy. The tier system below prevents you from burning weeks on low-yield competitive programming topics while your graph and sliding-window reflexes are still slow.
 
-**Sections:** [Tier Legend](#tier-legend) · [TIER 1: High-Yield Google Favorites — Must Master `⚡ T1`](#tier-1-high-yield-google-favorites--must-master--t1) · [TIER 2: Highly Probable — Build Fluidity `🎯 T2`](#tier-2-highly-probable--build-fluidity--t2) · [TIER 3: Overkill / Lower Priority for L3 `💤 T3`](#tier-3-overkill--lower-priority-for-l3--t3) · [L3 Study Schedule (4-Week Sprint) `⚡ T1`](#l3-study-schedule-4-week-sprint--t1) · [Quick-Reference: "What Pattern Is This?" `⚡ T1`](#quick-reference-what-pattern-is-this--t1) · [Files in This Repository — By Tier](#files-in-this-repository--by-tier)
-
----
-
-> [!important] Read This First — What L3 AI/ML Actually Tests
-> Google L3 AI/ML loops are **DSA-heavy**, not ML-theory-heavy.
-> You will get 4–5 coding rounds. Each round is one LeetCode-style problem in 35–45 min.
-> The bias is strongly toward **graphs, BFS/DFS, binary search on answer space, heaps, sliding window, tries, and DP**.
-> System Design and Low-Level Design are **not tested at L3**.
-
----
+```mermaid
+flowchart TD
+    START["L3 DSA Topic Pool"] --> T1["Tier 1: Reflexive Mastery (BFS/DFS, Topo, DSU, BS on Answer, Heaps, Window, Two Pointers, Tries)"]
+    START --> T2["Tier 2: Solid Fluency (1D/2D DP, Backtracking, Trees/BST, Greedy, Monotonic Stack, Linked Lists)"]
+    START --> T3["Tier 3: Conceptual Only / Skip at L3 (Segment Tree, BIT, Tarjan SCC, Bitmask/Digit DP, System Design)"]
+```
 
 ## Tier Legend
 
 | Badge | Meaning | Action |
-|-------|---------|--------|
-| `⚡ T1` | **TIER 1 — Must Master** | High-yield Google favorites. Every L3 loop has ≥2 of these. Build reflexes. |
-| `🎯 T2` | **TIER 2 — Build Fluidity** | Highly probable. Know the core pattern. Don't over-index on edge cases. |
-| `💤 T3` | **TIER 3 — Skim or Skip** | Overkill for L3. Read a 3-sentence summary; do NOT code these. |
+|---|---|---|
+| `⚡ T1` | **TIER 1 — Must Master** | High-yield Google favorites; every L3 loop contains at least two of these. Build instant recall and bug-free coding speed. |
+| `🎯 T2` | **TIER 2 — Build Fluency** | Highly probable secondary patterns. Know the core invariant and template cold; derive edge cases cleanly from the invariant. |
+| `💤 T3` | **TIER 3 — Skim or Skip** | Overkill for L3. Know a 2-sentence conceptual summary at most; do not spend L3 prep hours coding these. |
 
 ---
 
-## TIER 1: High-Yield Google Favorites — Must Master `⚡ T1`
+## TIER 1: High-Yield Google Favorites (`⚡ T1`)
 
-> [!caution] These Are Non-Negotiable
-> If you walk into a Google L3 loop without these being reflexive, you are not ready. Each topic below has appeared in >60% of documented Google L3 interviews.
+If you enter a Google L3 loop without these eight patterns being reflexive, you are gambling on luck. Each topic below appears in the majority of documented Google L3 loops.
 
 ### 1.1 Graph Traversals: BFS & DFS `⚡ T1`
 
-**Why Google loves this**: Appears in nearly every loop disguised as grid problems, matrix problems, or connection problems.
+Google frequently disguises graph traversals as grids, matrices, or word/state transformations. Internalize the split: **BFS** guarantees shortest paths on unweighted graphs via level-by-level expansion, while **DFS** excels at connected components, flood fill, reachability, and cycle detection. Both run in $O(V + E)$ time and $O(V)$ space.
 
-**The 5 must-solve LeetCode problems:**
-| Problem | Pattern | Insight |
-|---------|---------|---------|
-| **Number of Islands** `⚡ T1` | DFS/BFS on grid | Mark visited in-place; 4-directional flood fill |
-| **Rotting Oranges** `⚡ T1` | Multi-source BFS | Add ALL sources to queue before starting BFS |
-| **Pacific Atlantic Water Flow** `⚡ T1` | Reverse DFS from both coasts | Start from borders, not from cells |
-| **Word Ladder** `⚡ T1` | BFS on implicit graph | Build adjacency by swapping each character |
-| **Shortest Path in Binary Matrix** `⚡ T1` | BFS (8-directional) | BFS always gives shortest unweighted path |
+| Problem | Pattern | Key Insight |
+|---|---|---|
+| **Number of Islands** `⚡ T1` | DFS / BFS on grid | Mark visited immediately on discovery; 4-directional flood fill |
+| **Rotting Oranges** `⚡ T1` | Multi-source BFS | Enqueue **all** initial sources at `t = 0` before starting the loop |
+| **Pacific Atlantic Water Flow** `⚡ T1` | Reverse DFS from borders | Flow uphill from both ocean borders and intersect reachable sets |
+| **Word Ladder** `⚡ T1` | BFS on implicit graph | Generate neighbors by substituting each character `a..z` or wildcard buckets |
+| **Shortest Path in Binary Matrix** `⚡ T1` | 8-directional BFS | First time a cell is dequeued equals its shortest unweighted distance |
 
-**Key insight to internalize:**
-```
-BFS  → shortest path on UNWEIGHTED graphs; level-by-level processing
-DFS  → connected components; cycle detection; path existence; flood fill
-Both → O(V + E) time, O(V) space
-```
-
-**Files:** [data-structures/11-graph.md](../04-practice/data-structures/11-graph.md) · [02-data-structures/11-graphs.md](../02-data-structures/11-graphs.md) · [algorithms/11-graph-algorithms.md](../04-practice/algorithms/11-graph-algorithms.md)
-
----
+**References:** [Graphs Concepts](../02-data-structures/11-graphs.md) · [Matrix & Grid Traversal](../02-data-structures/04-matrix.md) · [Graph Practice](../04-practice/data-structures/11-graph.md) · [Graph Algorithms Practice](../04-practice/algorithms/11-graph-algorithms.md)
 
 ### 1.2 Topological Sort `⚡ T1`
 
-**Why Google loves this**: Every "prerequisites" or "ordering with dependencies" problem uses this.
+Any problem framed around prerequisites, build orders, or dependency resolution reduces to a Directed Acyclic Graph (DAG). Kahn's BFS algorithm computes a valid ordering and detects cycles simultaneously: if the final order contains fewer than $n$ nodes, a cycle blocked the remaining in-degrees from reaching zero.
 
-**The 3 must-solve problems:**
-| Problem | Pattern | Insight |
-|---------|---------|---------|
-| **Course Schedule** `⚡ T1` | Kahn's BFS / cycle detection | If topological order length < n → cycle exists |
-| **Course Schedule II** `⚡ T1` | Kahn's BFS with order | Return order array; empty = cycle |
-| **Alien Dictionary** `⚡ T1` | Build graph from adjacent words | Compare adjacent words char-by-char to get edges |
+| Problem | Pattern | Key Insight |
+|---|---|---|
+| **Course Schedule** `⚡ T1` | Kahn's cycle check | `len(order) == n` iff no cycle exists |
+| **Course Schedule II** `⚡ T1` | Kahn's order recovery | Append each popped zero-indegree node to `order` |
+| **Alien Dictionary** `⚡ T1` | Edge extraction + Kahn's | First differing character between adjacent sorted words yields a directed edge |
 
-**Template (Kahn's — memorize this):**
 ```python
 from collections import defaultdict, deque
 
-def topo_sort(n, edges):
-    graph = defaultdict(list)
+
+def topo_sort(n: int, edges: list[tuple[int, int]]) -> list[int]:
+    graph: dict[int, list[int]] = defaultdict(list)
     indegree = [0] * n
     for u, v in edges:
         graph[u].append(v)
         indegree[v] += 1
-    
+
     q = deque(i for i in range(n) if indegree[i] == 0)
-    order = []
+    order: list[int] = []
     while q:
         node = q.popleft()
         order.append(node)
@@ -95,420 +78,301 @@ def topo_sort(n, edges):
             indegree[nei] -= 1
             if indegree[nei] == 0:
                 q.append(nei)
-    
-    return order if len(order) == n else []  # [] = cycle
+
+    return order if len(order) == n else []  # Empty list signals a cycle
 ```
 
-**Files:** [algorithms/11-graph-algorithms.md](../04-practice/algorithms/11-graph-algorithms.md) · [02-data-structures/11-graphs.md](../02-data-structures/11-graphs.md)
+**References:** [Graph Algorithms](../03-algorithms/11-graph-algorithms.md) · [Graph Algorithms Practice](../04-practice/algorithms/11-graph-algorithms.md)
 
----
+### 1.3 Union-Find (Disjoint Set Union) `⚡ T1`
 
-### 1.3 Union-Find (DSU) `⚡ T1`
+When edges arrive dynamically or you need fast component grouping and undirected cycle detection, Disjoint Set Union (DSU) with path compression and union by rank gives $O(\alpha(n)) \approx O(1)$ amortized operations per query.
 
-**Why Google loves this**: Connectivity questions, grouping, MST — fast and clean solution.
+| Problem | Pattern | Key Insight |
+|---|---|---|
+| **Redundant Connection** `⚡ T1` | DSU cycle detection | The first edge where `union(u, v)` returns `False` creates the cycle |
+| **Accounts Merge** `⚡ T1` | DSU grouping by key | Union all email indices sharing a user account, then group by `find(root)` |
+| **Number of Provinces** `⚡ T1` | DSU components | Count distinct roots (`find(i) == i`) after processing all edges |
 
-**The 3 must-solve problems:**
-| Problem | Pattern | Insight |
-|---------|---------|---------|
-| **Redundant Connection** `⚡ T1` | DSU cycle detection | union() returns False → that edge is redundant |
-| **Accounts Merge** `⚡ T1` | DSU grouping by key | Union emails under same account |
-| **Number of Provinces** `⚡ T1` | DSU or DFS components | Count distinct `find()` roots |
-
-**Template (memorize this — path compression + union by rank):**
 ```python
 class DSU:
-    def __init__(self, n):
-        self.p = list(range(n))
+    def __init__(self, n: int) -> None:
+        self.parent = list(range(n))
         self.rank = [0] * n
-    
-    def find(self, x):
-        if self.p[x] != x:
-            self.p[x] = self.find(self.p[x])  # path compression
-        return self.p[x]
-    
-    def union(self, x, y):
-        px, py = self.find(x), self.find(y)
-        if px == py: return False  # already connected
-        if self.rank[px] < self.rank[py]: px, py = py, px
-        self.p[py] = px
-        if self.rank[px] == self.rank[py]: self.rank[px] += 1
+
+    def find(self, x: int) -> int:
+        if self.parent[x] != x:
+            self.parent[x] = self.find(self.parent[x])  # Path compression
+        return self.parent[x]
+
+    def union(self, x: int, y: int) -> bool:
+        rx, ry = self.find(x), self.find(y)
+        if rx == ry:
+            return False  # Already connected
+        if self.rank[rx] < self.rank[ry]:
+            rx, ry = ry, rx
+        self.parent[ry] = rx
+        if self.rank[rx] == self.rank[ry]:
+            self.rank[rx] += 1
         return True
 ```
 
-**Files:** [algorithms/10-union-find.md](../04-practice/algorithms/10-union-find.md)
-
----
+**References:** [Union-Find Concepts](../03-algorithms/10-union-find.md) · [Union-Find Practice](../04-practice/algorithms/10-union-find.md)
 
 ### 1.4 Binary Search on Solution Space `⚡ T1`
 
-**Why Google loves this**: Disguised as "find minimum X such that Y is possible" — most candidates miss it.
+Candidates expect binary search only on sorted arrays, so Google disguises it inside optimization prompts: *"find the minimum X such that Y is feasible."* Whenever feasibility is **monotonic** (once `mid` works, every value above `mid` also works), bisect the answer space directly in $O(N \log R)$ time.
 
-**The 4 must-solve problems:**
-| Problem | Pattern | Insight |
-|---------|---------|---------|
-| **Koko Eating Bananas** `⚡ T1` | BS on speed (1..max) | `can_finish(speed)` is monotonic → binary search |
-| **Capacity To Ship Packages** `⚡ T1` | BS on capacity | Check if capacity can ship all within D days |
-| **Split Array Largest Sum** `⚡ T1` | BS on answer | Minimize the maximum → binary search |
-| **Search in Rotated Sorted Array** `⚡ T1` | BS with pivot logic | Identify which half is sorted; recurse on valid half |
+| Problem | Pattern | Key Insight |
+|---|---|---|
+| **Koko Eating Bananas** `⚡ T1` | BS on eating speed | `can_finish(speed)` transitions monotonically from `False` to `True` |
+| **Capacity To Ship Packages** `⚡ T1` | BS on ship capacity | Greedy O(n) simulation checks if all weights fit in `D` days |
+| **Split Array Largest Sum** `⚡ T1` | BS on max subarray sum | Classic "minimize the maximum" phrasing |
+| **Search in Rotated Sorted Array** `⚡ T1` | BS with sorted-half check | At least one half around `mid` is strictly sorted; check if target lies inside it |
 
-**The universal "search on answer" template:**
 ```python
-def solve(arr, limit):
-    def feasible(mid):
-        # Check if 'mid' satisfies the condition
-        ...
-    
-    lo, hi = MIN_ANSWER, MAX_ANSWER
+def search_min_feasible(lo: int, hi: int, feasible) -> int:
     while lo < hi:
         mid = lo + (hi - lo) // 2
         if feasible(mid):
-            hi = mid      # valid → try smaller
+            hi = mid      # Valid candidate; search left half including mid
         else:
-            lo = mid + 1  # invalid → need bigger
+            lo = mid + 1  # Invalid; strictly search right half
     return lo
 ```
 
-**The recognition signal:** "minimum/maximum X such that [condition]" → binary search on X.
+**References:** [Binary Search Concepts](../03-algorithms/04-binary-search.md) · [Binary Search Practice](../04-practice/algorithms/04-binary-search.md)
 
-**Files:** [algorithms/04-binary-search.md](../04-practice/algorithms/04-binary-search.md) · [03-algorithms/04-binary-search.md](../03-algorithms/04-binary-search.md)
+### 1.5 Heaps & Priority Queues `⚡ T1`
 
----
+Heaps dominate top-K queries, streaming medians, K-way merges, and greedy task scheduling. Remember Python's `heapq` is strictly a **min-heap**; negate values (or store `(-priority, item)`) when you need a max-heap.
 
-### 1.5 Heaps / Priority Queues `⚡ T1`
+| Problem | Pattern | Key Insight |
+|---|---|---|
+| **Kth Largest Element** `⚡ T1` | Min-heap of size $K$ | Evict root whenever size exceeds $K$; root holds the $K$-th largest |
+| **K Closest Points to Origin** `⚡ T1` | Max-heap of size $K$ | Push `(-dist_sq, x, y)` so the farthest of the $K$ closest sits at the root |
+| **Merge K Sorted Lists** `⚡ T1` | $K$-way heap merge | Push `(val, list_idx, node)` to break ties without comparing `ListNode` objects |
+| **Find Median from Data Stream** `⚡ T1` | Two opposing heaps | Max-heap stores smaller half; min-heap stores larger half; keep `|len| <= 1` |
+| **Task Scheduler** `⚡ T1` | Greedy + max-heap | Always schedule the highest-frequency available task; track cooldown in a queue |
 
-**Why Google loves this**: K-th element problems, streaming data, scheduling — all heaps.
-
-**The 5 must-solve problems:**
-| Problem | Pattern | Insight |
-|---------|---------|---------|
-| **Kth Largest Element** `⚡ T1` | Min-heap of size K | Pop when size > K; top = Kth largest |
-| **K Closest Points to Origin** `⚡ T1` | Max-heap of size K | Use negative distance; smallest K remain |
-| **Merge K Sorted Lists** `⚡ T1` | K-way merge with heap | Push (val, list_idx, elem_idx) |
-| **Find Median from Data Stream** `⚡ T1` | Two heaps (max + min) | Max-heap for lower half, min-heap for upper half |
-| **Task Scheduler** `⚡ T1` | Greedy + max-heap | Always schedule most frequent task next |
-
-**Key Python heap operations:**
-```python
-import heapq
-heapq.heapify(arr)          # O(n) — convert list to min-heap in-place
-heapq.heappush(h, val)      # O(log n)
-heapq.heappop(h)            # O(log n) — removes and returns smallest
-# Max-heap: push -val, negate on pop
-heapq.nlargest(k, arr)      # O(n log k) — top K largest
-```
-
-**Files:** [data-structures/10-heap.md](../04-practice/data-structures/10-heap.md)
-
----
+**References:** [Heap Concepts](../02-data-structures/10-heap.md) · [Heap Practice](../04-practice/data-structures/10-heap.md)
 
 ### 1.6 Sliding Window `⚡ T1`
 
-**Why Google loves this**: String and subarray optimization — near-universal at Google L3.
+Contiguous subarray and substring optimizations collapse from $O(N^2)$ to $O(N)$ whenever window validity is monotonic—expanding the right boundary never fixes a violation once invalid (or never breaks validity once valid).
 
-**The 4 must-solve problems:**
-| Problem | Pattern | Insight |
-|---------|---------|---------|
-| **Minimum Window Substring** `⚡ T1` | Variable window, shrink when valid | Two pointers + frequency map |
-| **Longest Substring Without Repeating** `⚡ T1` | Expand right, shrink when duplicate | `last_seen` dict eliminates set |
-| **Sliding Window Maximum** `⚡ T1` | Monotonic deque | Deque front = max; pop smaller from back |
-| **Permutation in String** `⚡ T1` | Fixed window = len(p) | Compare frequency maps of window and target |
+| Problem | Pattern | Key Insight |
+|---|---|---|
+| **Minimum Window Substring** `⚡ T1` | Shrink while valid | Track `have == need` count instead of scanning the full frequency map |
+| **Longest Substring Without Repeating** `⚡ T1` | Expand & jump `left` | `last_seen[ch]` lets `left` jump past the previous duplicate in $O(1)$ |
+| **Sliding Window Maximum** `⚡ T1` | Monotonic decreasing deque | Pop smaller indices from the back; evict out-of-window index from the front |
+| **Permutation in String** `⚡ T1` | Fixed window size `len(p)` | Maintain a rolling `matches` count across 26 characters |
 
-**Key pattern — "shrink when invalid":**
 ```python
-left = 0
-for right in range(len(s)):
-    # Expand: add s[right] to window state
-    while WINDOW_IS_INVALID:
-        # Shrink: remove s[left] from window state
-        left += 1
-    # Window is valid here — update answer
+def longest_valid_window(nums: list[int], is_invalid) -> int:
+    left = 0
+    best = 0
+    for right, val in enumerate(nums):
+        # Update window state with val
+        while is_invalid(left, right):
+            # Remove nums[left] from window state
+            left += 1
+        best = max(best, right - left + 1)
+    return best
 ```
 
-**Files:** [algorithms/03-sliding-window.md](../04-practice/algorithms/03-sliding-window.md)
-
----
+**References:** [Sliding Window Concepts](../03-algorithms/03-sliding-window.md) · [Sliding Window Practice](../04-practice/algorithms/03-sliding-window.md)
 
 ### 1.7 Two Pointers `⚡ T1`
 
-**Why Google loves this**: Foundational — appears standalone and inside harder problems.
+Two pointers eliminate $O(N^2)$ pair scans whenever sorting or structural monotonicity lets you prove that advancing one pointer safely discards all impossible pairings.
 
-**The 4 must-solve problems:**
-| Problem | Pattern | Insight |
-|---------|---------|---------|
-| **3Sum** `⚡ T1` | Sort + two pointers | Fix one, binary search the pair; skip duplicates |
-| **Trapping Rain Water** `⚡ T1` | Two pointers from ends | `min(left_max, right_max) - height[i]` |
-| **Container With Most Water** `⚡ T1` | Greedy two-pointer | Move the shorter wall inward |
-| **Linked List Cycle** `🎯 T2` | Fast/slow (Floyd's) | If they meet → cycle; else fast hits null |
+| Problem | Pattern | Key Insight |
+|---|---|---|
+| **3Sum** `⚡ T1` | Sort + converging pointers | Fix `nums[i]`, run two pointers on `(i + 1 .. n - 1)`, skip duplicate values |
+| **Trapping Rain Water** `⚡ T1` | Converging maxes | Water at the smaller-max end depends only on its own `left_max` or `right_max` |
+| **Container With Most Water** `⚡ T1` | Greedy inward step | Always move the shorter wall; keeping it caps every future container height |
+| **Linked List Cycle** `🎯 T2` | Fast / slow (Floyd's) | Speed difference of 1 closes any cycle gap by 1 per step |
 
-**Files:** [algorithms/02-two-pointers.md](../04-practice/algorithms/02-two-pointers.md)
+**References:** [Two Pointers Concepts](../03-algorithms/02-two-pointers.md) · [Two Pointers Practice](../04-practice/algorithms/02-two-pointers.md)
 
----
+### 1.8 Tries (Prefix Trees) `⚡ T1`
 
-### 1.8 Tries `⚡ T1`
+Prefix lookup, wildcard dictionary search, and multi-word grid pruning all depend on sharing prefix nodes so you pay once per prefix rather than once per word.
 
-**Why Google loves this**: Prefix problems and autocomplete — Google literally builds these for a living.
+| Problem | Pattern | Key Insight |
+|---|---|---|
+| **Implement Trie** `⚡ T1` | Children map + `is_end` | Walk characters sequentially in $O(L)$ independent of dictionary size |
+| **Word Search II** `⚡ T1` | Grid DFS + Trie pruning | Prune immediately when `char not in node.children`; clear `is_end` after match |
+| **Add and Search Word** `⚡ T1` | Trie + wildcard DFS | Branch across all `node.children.values()` whenever character is `.` |
 
-**The 3 must-solve problems:**
-| Problem | Pattern | Insight |
-|---------|---------|---------|
-| **Implement Trie** `⚡ T1` | Build trie from scratch | children dict + is_end flag |
-| **Word Search II** `⚡ T1` | Trie + DFS on grid | Insert all words in trie; DFS prunes when prefix not in trie |
-| **Add and Search Word** `⚡ T1` | Trie + wildcard DFS | `.` means try all children recursively |
-
-**Template:**
 ```python
 class TrieNode:
-    def __init__(self):
-        self.children = {}
-        self.is_end = False
+    def __init__(self) -> None:
+        self.children: dict[str, TrieNode] = {}
+        self.is_end: bool = False
+
 
 class Trie:
-    def __init__(self): self.root = TrieNode()
-    
-    def insert(self, word):
+    def __init__(self) -> None:
+        self.root = TrieNode()
+
+    def insert(self, word: str) -> None:
         node = self.root
-        for c in word:
-            node = node.children.setdefault(c, TrieNode())
+        for ch in word:
+            node = node.children.setdefault(ch, TrieNode())
         node.is_end = True
-    
-    def search(self, word):
+
+    def search(self, word: str) -> bool:
         node = self.root
-        for c in word:
-            if c not in node.children: return False
-            node = node.children[c]
+        for ch in word:
+            if ch not in node.children:
+                return False
+            node = node.children[ch]
         return node.is_end
 ```
 
-**Files:** [data-structures/09-trie.md](../04-practice/data-structures/09-trie.md)
+**References:** [Trie Concepts](../02-data-structures/09-trie.md) · [Trie Practice](../04-practice/data-structures/09-trie.md)
 
 ---
 
-## TIER 2: Highly Probable — Build Fluidity `🎯 T2`
+## TIER 2: Highly Probable — Build Fluency (`🎯 T2`)
 
-> [!note] Pattern Over Perfection
-> For Tier 2, know the core pattern cold. You do NOT need to handle every edge case from memory — you will be able to derive edge cases if you know the pattern.
+For Tier 2 topics, prioritize deriving the state contract and core invariant rather than memorizing exotic edge variants.
 
 ### 2.1 Dynamic Programming `🎯 T2`
 
-**Focus only on these DP patterns for L3:**
+| DP Family | Representative Problems | Core State & Transition |
+|---|---|---|
+| **1D Linear DP** | Climbing Stairs, House Robber, Coin Change, Word Break | `dp[i]` depends on a fixed lookback or coin choices |
+| **0/1 Knapsack** | Partition Equal Subset Sum, Target Sum | Iterate capacity **backward** in 1D so each item is used at most once |
+| **Grid DP** | Unique Paths, Minimum Path Sum, Maximal Square | `dp[r][c]` combines top `(r - 1, c)` and left `(r, c - 1)` |
+| **LCS / Edit Distance** | Longest Common Subsequence, Edit Distance | 2D table over prefixes `(i, j)`; diagonal on match, min/max of neighbors otherwise |
+| **LIS** | Longest Increasing Subsequence | $O(N^2)$ suffix/prefix DP or $O(N \log N)$ patience-sorting `tails` + `bisect_left` |
+| **Stock State Machine** | Best Time to Buy/Sell Stock (cooldown, fee, $k$ tx) | Track `(day, holding)` states explicitly |
 
-| Pattern | Representative problems | Key insight |
-|---------|------------------------|-------------|
-| **1D linear DP** | Climbing Stairs, House Robber, Coin Change, Word Break | `dp[i]` depends on small window of previous |
-| **0/1 Knapsack** | Partition Equal Subset Sum, Target Sum | Backward inner loop to prevent reuse |
-| **Grid DP** | Unique Paths, Minimum Path Sum, Maximal Square | `dp[i][j] = f(dp[i-1][j], dp[i][j-1])` |
-| **LCS/Edit family** | LCS, Edit Distance | 2D table; match = diagonal; else max(sides) |
-| **LIS** | Longest Increasing Subsequence | O(n²) DP or O(n log n) with patience sort |
-| **Stock problems** | Best Time to Buy/Sell (all variants) | State machine: hold / not-hold |
-
-**Skip for L3:** Bitmask DP, Digit DP, Interval DP (Burst Balloons), Tree DP (complex variants)
-
-**Files:** [algorithms/08-dynamic-programming.md](../04-practice/algorithms/08-dynamic-programming.md) · [03-algorithms/07-recursion-to-dp.md](../03-algorithms/07-recursion-to-dp.md)
-
----
+**Skip at L3:** Bitmask DP, Digit DP, Burst Balloons Interval DP, and complex Rerooting Tree DP.  
+**References:** [Recursion to DP](../03-algorithms/07-recursion-to-dp.md) · [Dynamic Programming Patterns](../03-algorithms/08-dynamic-programming.md) · [DP Practice](../04-practice/algorithms/08-dynamic-programming.md)
 
 ### 2.2 Backtracking `🎯 T2`
 
-**Focus on these patterns:**
+Every backtracking problem follows `choose -> recurse -> un-choose`. Differentiate problems by how you restrict choices:
 
-| Pattern | Problems | Key pruning |
-|---------|----------|-------------|
-| **Subsets** | Subsets, Subsets II | `start` index prevents backward picks |
-| **Permutations** | Permutations, Permutations II | `used[]` array; sort for duplicate skipping |
-| **Combination Sum** | Combination Sum I/II | Reuse (same `i`) vs no-reuse (advance `i+1`) |
-| **Grid backtracking** | Word Search, N-Queens | Mark cell visited; restore on backtrack |
+| Variant | Representative Problems | Pruning & Duplicate Rule |
+|---|---|---|
+| **Subsets** | Subsets, Subsets II | Pass `start` index forward; sort and skip `nums[i] == nums[i - 1]` when `i > start` |
+| **Permutations** | Permutations, Permutations II | Track `used[i]`; sort and skip equal sibling unless previous equal was used |
+| **Combination Sum** | Combination Sum I / II | Reuse allows passing `i`; single-use passes `i + 1` |
+| **Grid Backtracking** | Word Search, N-Queens | Mark cell/column/diagonals before recursing; restore cleanly on backtrack |
 
-**The universal template:**
 ```python
-def backtrack(path, start, choices):
-    if is_complete(path):
-        result.append(path[:])
-        return
+def backtrack(start: int, path: list[int], choices: list[int], result: list[list[int]]) -> None:
+    result.append(path[:])
     for i in range(start, len(choices)):
-        if should_prune(i, path, choices): continue
+        if i > start and choices[i] == choices[i - 1]:
+            continue
         path.append(choices[i])
-        backtrack(path, next_start(i), choices)
+        backtrack(i + 1, path, choices, result)
         path.pop()
 ```
 
-**Files:** [algorithms/06-backtracking.md](../04-practice/algorithms/06-backtracking.md)
+**References:** [Backtracking Concepts](../03-algorithms/06-backtracking.md) · [Backtracking Practice](../04-practice/algorithms/06-backtracking.md)
+
+### 2.3 Binary Trees, BSTs, Greedy, Stacks & Linked Lists `🎯 T2`
+
+| Family | Must-Know Problems | Core Invariant | Reference |
+|---|---|---|---|
+| **Trees & BST** | LCA of Binary Tree, Serialize/Deserialize, Max Path Sum, Level Order, Validate BST, Diameter | Return single-arm gain upward; update global answer across both arms; validate BST via `(lo, hi)` bounds | [Trees](../02-data-structures/08-tree.md) · [Practice](../04-practice/data-structures/08-tree.md) |
+| **Greedy** | Merge Intervals, Jump Game, Gas Station | Sort by start (merge) or end (non-overlapping); justify local choice via exchange argument | [Greedy](../03-algorithms/09-greedy.md) · [Practice](../04-practice/algorithms/09-greedy.md) |
+| **Stacks** | Valid Parentheses, Daily Temperatures, Largest Rectangle in Histogram | Monotonic stack holds unresolved indices; pop when newcomer resolves them | [Stack](../02-data-structures/05-stack.md) · [Practice](../04-practice/data-structures/05-stack.md) |
+| **Linked Lists** | Reverse Linked List, Merge Two Sorted Lists, LRU Cache, Cycle Detection | Save `nxt = cur.next` before rewiring; use dummy head to eliminate head special cases | [Linked List](../02-data-structures/07-linked-list.md) · [Practice](../04-practice/data-structures/07-linked-list.md) |
 
 ---
 
-### 2.3 Binary Trees & BST `🎯 T2`
+## TIER 3: Overkill / Skim Only for L3 (`💤 T3`)
 
-**Focus on these problems:**
+Do not spend coding practice hours on these during an L3 sprint. Know what problem each solves in 2 sentences in case it surfaces as a theoretical follow-up.
 
-| Problem | Pattern | Key insight |
-|---------|---------|-------------|
-| **LCA of Binary Tree** `🎯 T2` | Post-order DFS | Both children return non-null → current node is LCA |
-| **Serialize/Deserialize** `🎯 T2` | Pre-order DFS | Root first; null markers; use deque iterator for deserialization |
-| **Binary Tree Max Path Sum** `🎯 T2` | Post-order + global max | `max(0, child)` to drop negative arms |
-| **Level Order Traversal** `🎯 T2` | BFS with snapshot | `q_size = len(queue)` before inner loop |
-| **Validate BST** `🎯 T2` | DFS with bounds | Pass `(lo, hi)` bounds — NOT just check immediate children |
-| **Diameter of Binary Tree** `🎯 T2` | Post-order heights | `left_h + right_h` at each node; track global max |
-
-**Files:** [data-structures/08-tree.md](../04-practice/data-structures/08-tree.md)
+| Topic | Conceptual Summary (L3 Scope) | L3 Action |
+|---|---|---|
+| **Segment Tree & Fenwick (BIT)** | Range aggregate queries with point/range updates in $O(\log N)$ time | Skip coding ([Range Queries](../03-algorithms/15-range-queries.md)) |
+| **Tarjan / Kosaraju SCC** | Strongly connected components and bridges via DFS discovery/low-link timestamps | Skip entirely |
+| **Bellman-Ford & Floyd-Warshall** | Negative-weight shortest paths ($O(VE)$) and all-pairs shortest paths ($O(V^3)$) | Know concept only ([Graph Algorithms](../03-algorithms/11-graph-algorithms.md)) |
+| **Bitmask DP / Digit DP** | Subset-state DP for $N \le 20$ or digit-bounded counting with a `tight` flag | Skip coding |
+| **Suffix Array / KMP / Z** | Linear-time string matching and suffix indexing | Skim conceptual idea ([String Algorithms](../03-algorithms/12-string-algorithms.md)) |
+| **Concurrency, SQL, System Design, OOP** | Multi-threaded locking, relational queries, HLD, and SOLID class design | Out of scope for Google L3 DSA rounds |
 
 ---
 
-### 2.4 Greedy `🎯 T2`
+## L3 Study Schedule (4-Week Sprint)
 
-**Must-know greedy problems for L3:**
+Run every day on a fixed **105-minute cadence**: **30 min concept review + 60 min timed solving (2 problems) + 15 min mistake logging**.
 
-| Problem | Insight |
-|---------|---------|
-| **Merge Intervals** `🎯 T2` | Sort by start; extend end if overlap |
-| **Jump Game** `🎯 T2` | Track max reachable index; if ever `i > max_reach` → false |
-| **Gas Station** `🎯 T2` | Total gas ≥ total cost is necessary; find start where running sum never goes negative |
+### Week 1 — Tier 1 Core: Graphs, Binary Search & DSU
 
----
+| Day | Topic | Target Problems | Concept & Practice Links |
+|---|---|---|---|
+| Day 1 | BFS on grids & graphs | Number of Islands, Rotting Oranges | [Graphs](../02-data-structures/11-graphs.md) · [Graph Practice](../04-practice/data-structures/11-graph.md) |
+| Day 2 | DFS on grids & borders | Pacific Atlantic Water Flow, Flood Fill | [Matrix](../02-data-structures/04-matrix.md) · [Matrix Practice](../04-practice/data-structures/04-matrix.md) |
+| Day 3 | Topological Sort | Course Schedule, Course Schedule II | [Graph Algorithms](../03-algorithms/11-graph-algorithms.md) · [Queue Practice](../04-practice/data-structures/06-queue.md) |
+| Day 4 | Union-Find (DSU) | Redundant Connection, Accounts Merge | [Union-Find](../03-algorithms/10-union-find.md) · [DSU Practice](../04-practice/algorithms/10-union-find.md) |
+| Day 5 | Binary Search on Answer | Koko Eating Bananas, Capacity to Ship Packages | [Binary Search](../03-algorithms/04-binary-search.md) · [BS Practice](../04-practice/algorithms/04-binary-search.md) |
+| Day 6 | Rotated Binary Search | Search in Rotated Sorted Array, Find Min in Rotated | [Binary Search](../03-algorithms/04-binary-search.md) · [BS Practice](../04-practice/algorithms/04-binary-search.md) |
+| Day 7 | Weak-spot review | Redo 3 missed Week 1 problems cold | [Pattern Ladders](../05-review/02-ladders.md) |
 
-### 2.5 Stack Patterns `🎯 T2`
+### Week 2 — Tier 1 Core: Heaps, Sliding Window, Two Pointers & Tries
 
-| Problem | Pattern |
-|---------|---------|
-| **Largest Rectangle in Histogram** `🎯 T2` | Monotonic increasing stack; pop when shorter bar found |
-| **Daily Temperatures** `🎯 T2` | Monotonic decreasing stack of indices |
-| **Valid Parentheses** `🎯 T2` | Push opens; match and pop on closes |
+| Day | Topic | Target Problems | Concept & Practice Links |
+|---|---|---|---|
+| Day 8 | Top-K Heaps | K Closest Points, Kth Largest Element | [Heaps](../02-data-structures/10-heap.md) · [Heap Practice](../04-practice/data-structures/10-heap.md) |
+| Day 9 | $K$-way Merge & Two Heaps | Merge K Sorted Lists, Find Median from Data Stream | [Heaps](../02-data-structures/10-heap.md) · [Queue Practice](../04-practice/data-structures/06-queue.md) |
+| Day 10 | Variable Sliding Window | Minimum Window Substring, Longest Substring Without Repeating | [Sliding Window](../03-algorithms/03-sliding-window.md) · [Window Practice](../04-practice/algorithms/03-sliding-window.md) |
+| Day 11 | Monotonic Deque & Fixed Window | Sliding Window Maximum, Permutation in String | [Queue & Deque](../02-data-structures/06-queue.md) · [Window Practice](../04-practice/algorithms/03-sliding-window.md) |
+| Day 12 | Two Pointers | 3Sum, Trapping Rain Water | [Two Pointers](../03-algorithms/02-two-pointers.md) · [TP Practice](../04-practice/algorithms/02-two-pointers.md) |
+| Day 13 | Tries | Implement Trie, Word Search II | [Tries](../02-data-structures/09-trie.md) · [Trie Practice](../04-practice/data-structures/09-trie.md) |
+| Day 14 | Mock Check | 1 timed T1 problem (35 min, no notes) | [Round Cheatsheet](02-round-cheatsheet.md) |
 
----
+### Week 3 — Tier 2: Dynamic Programming, Backtracking & Trees
 
-### 2.6 Linked Lists `🎯 T2`
+| Day | Topic | Target Problems | Concept & Practice Links |
+|---|---|---|---|
+| Day 15 | 1D DP | House Robber, Coin Change | [Recursion to DP](../03-algorithms/07-recursion-to-dp.md) · [DP Practice](../04-practice/algorithms/08-dynamic-programming.md) |
+| Day 16 | 0/1 Knapsack | Partition Equal Subset Sum, Target Sum | [Dynamic Programming](../03-algorithms/08-dynamic-programming.md) · [DP Practice](../04-practice/algorithms/08-dynamic-programming.md) |
+| Day 17 | Grid DP | Unique Paths, Minimum Path Sum | [Dynamic Programming](../03-algorithms/08-dynamic-programming.md) · [DP Practice](../04-practice/algorithms/08-dynamic-programming.md) |
+| Day 18 | 2D String DP | Longest Common Subsequence, Edit Distance | [Dynamic Programming](../03-algorithms/08-dynamic-programming.md) · [DP Practice](../04-practice/algorithms/08-dynamic-programming.md) |
+| Day 19 | Backtracking | Subsets, Permutations, Combination Sum | [Backtracking](../03-algorithms/06-backtracking.md) · [Backtracking Practice](../04-practice/algorithms/06-backtracking.md) |
+| Day 20 | Tree Traversals & LCA | LCA of Binary Tree, Level Order Traversal | [Trees](../02-data-structures/08-tree.md) · [Tree Practice](../04-practice/data-structures/08-tree.md) |
+| Day 21 | Tree DP & BST | Max Path Sum, Validate BST, Serialize/Deserialize | [Trees](../02-data-structures/08-tree.md) · [Tree Practice](../04-practice/data-structures/08-tree.md) |
 
-Know these cold:
+### Week 4 — Integration, Behavioral & Mocks
 
-| Problem | Pattern |
-|---------|---------|
-| **Reverse Linked List** `🎯 T2` | Three pointers: prev, curr, next |
-| **Merge Two Sorted Lists** `🎯 T2` | Dummy head; compare and advance |
-| **LRU Cache** `🎯 T2` | Doubly linked list + hash map; O(1) get and put |
-| **Linked List Cycle** `🎯 T2` | Fast/slow pointers |
-
----
-
-## TIER 3: Overkill / Lower Priority for L3 `💤 T3`
-
-> [!warning] Do NOT Code These
-> These topics almost never appear in Google L3 interviews. Skimming a conceptual summary is enough. Redirect time to Tier 1.
-
-| Topic | What it is (3-sentence summary) | Skip? |
-|-------|--------------------------------|-------|
-| **Segment Tree** | A tree structure for range queries (sum/min/max) with O(log n) update and query. Built bottom-up from an array; each node stores aggregate of its range. For L3, prefix sums or BIT handle most interview use cases. | ✅ Skip coding |
-| **Fenwick Tree (BIT)** | Compact array structure for prefix sum with point updates in O(log n). Uses bit tricks to find parent/child nodes. Replaceable by simpler prefix sum for most L3 problems. | ✅ Skip coding |
-| **Tarjan's SCC** | Single-pass DFS algorithm finding strongly connected components using discovery time and low-link values. Uses an explicit stack to identify SCC boundaries. Never appears in documented L3 loops. | ✅ Skip entirely |
-| **Kosaraju's SCC** | Two-pass DFS: first pass on original graph gets finish order; second pass on reversed graph reveals SCCs. Conceptually cleaner than Tarjan's but same complexity. | ✅ Skip entirely |
-| **Bellman-Ford** | Shortest path with negative weights; O(VE). Relax all edges V-1 times. Dijkstra is preferred when weights are non-negative (≈ always in L3). | 💤 Know concept |
-| **Floyd-Warshall** | All-pairs shortest path in O(V³). Simple triple-nested loop. Not tested at L3 — brute force is too slow for any realistic constraint. | ✅ Skip entirely |
-| **Bitmask DP / TSP** | DP where state includes a bitmask of visited nodes. Used for NP-hard problems on small N (≤20). Burst Balloons, TSP. Overkill for L3. | ✅ Skip coding |
-| **Digit DP** | DP over digits of a number while respecting an upper bound constraint using a `tight` flag. Very niche. Not L3 material. | ✅ Skip entirely |
-| **Suffix Array** | Sorted array of all suffixes of a string for O(log n) substring queries. Used in text search systems. Never in L3 coding rounds. | ✅ Skip entirely |
-| **Concurrency / Threading** | Mutex, semaphore, producer-consumer patterns. L3 AI/ML loops are pure DSA — concurrency appears only at SDE3+ system design. | ✅ Skip entirely |
-| **SQL** | Joins, window functions, CTEs. Not tested in L3 coding rounds. | ✅ Skip entirely |
-| **System Design** | High-level architecture: databases, caching, sharding. Not required at L3. | ✅ Skip entirely |
-| **OOP / Design Patterns** | SOLID, Factory, Observer, etc. Not tested in L3 coding rounds. | ✅ Skip entirely |
+| Day | Topic | Action | Concept & Practice Links |
+|---|---|---|---|
+| Day 22 | Greedy & Monotonic Stack | Merge Intervals, Largest Rectangle in Histogram | [Greedy](../03-algorithms/09-greedy.md) · [Stack](../02-data-structures/05-stack.md) |
+| Day 23 | Linked Lists & LRU | Reverse Linked List, LRU Cache | [Linked List](../02-data-structures/07-linked-list.md) · [Design Practice](../04-practice/data-structures/12-design.md) |
+| Day 24 | Mixed T1 + T2 | 3 random unseen Medium problems | [Pattern Sheet](../05-review/01-pattern-sheet.md) |
+| Day 25 | Full Mock Pair | 2 timed problems (70 min) narrated aloud | [Interview Judgment](../05-review/03-interview-judgment.md) |
+| Day 26 | Behavioral + Postmortem | Re-code wrong answers + drill 8 STAR+L stories | [Behavioral & Googliness](../06-behavioral/BEHAVIORAL_GOOGLINESS.md) |
+| Day 27 | Final Mocks | 2 timed mocks + review complexity sound bites | [Round Cheatsheet](02-round-cheatsheet.md) |
+| Day 28 | Rest & Light Skim | Skim edge cases only; zero new problems | [Round Cheatsheet](02-round-cheatsheet.md) |
 
 ---
 
-## L3 Study Schedule (4-Week Sprint) `⚡ T1`
+## Quick-Reference: "What Pattern Is This?"
 
-> [!tip] The Only Schedule That Works
-> Each day: **1 topic study (30 min) + 2 LeetCode problems (60 min) + 1 review (15 min)**
-> Total: ~105 min/day. Non-negotiable.
+| Problem Signal | First Pattern to Test | Primary Reference |
+|---|---|---|
+| "Shortest path", "minimum steps" (unweighted) | BFS | [Graphs](../02-data-structures/11-graphs.md) |
+| "Connected components", "flood fill", "all paths" | DFS | [Graphs](../02-data-structures/11-graphs.md) |
+| "Prerequisites", "dependencies", "valid order" | Topological Sort (Kahn's) | [Graph Algorithms](../03-algorithms/11-graph-algorithms.md) |
+| "Dynamic connectivity", "merge groups" | Union-Find (DSU) | [Union-Find](../03-algorithms/10-union-find.md) |
+| "Minimize maximum X", "find boundary" | Binary Search on Answer | [Binary Search](../03-algorithms/04-binary-search.md) |
+| "Kth largest/smallest", "top K", "stream median" | Heap / Two Heaps | [Heaps](../02-data-structures/10-heap.md) |
+| "Longest/shortest contiguous subarray/substring" | Sliding Window | [Sliding Window](../03-algorithms/03-sliding-window.md) |
+| "Pair sum in sorted array", "palindrome" | Two Pointers | [Two Pointers](../03-algorithms/02-two-pointers.md) |
+| "All subsets / permutations / combinations" | Backtracking | [Backtracking](../03-algorithms/06-backtracking.md) |
+| "Prefix lookup", "autocomplete", "word dictionary" | Trie | [Tries](../02-data-structures/09-trie.md) |
+| "How many ways / min cost", overlapping choices | Dynamic Programming | [Dynamic Programming](../03-algorithms/08-dynamic-programming.md) |
+| "Next greater/smaller", "largest rectangle" | Monotonic Stack | [Stacks](../02-data-structures/05-stack.md) |
 
-### Week 1 — Tier 1 Core (Graphs + Binary Search + Heaps)
-| Day | Topic | LeetCode problems | Read · Cards |
-|-----|-------|------------------|------|
-| Day 1 | BFS on graphs/grids | [Number of Islands](../04-practice/data-structures/11-graph.md#number-of-islands-bfs--t1), [Rotting Oranges](../04-practice/data-structures/11-graph.md#rotting-oranges--t1) | [Read](../02-data-structures/11-graphs.md#bfs--shortest-path-in-unweighted-graph) · [Cards](../02-data-structures/11-graphs.md#flashcards) |
-| Day 2 | DFS on graphs/grids | [Pacific Atlantic](../04-practice/data-structures/11-graph.md#pacific-atlantic-water-flow--t1), [Flood Fill](../04-practice/data-structures/11-graph.md#flood-fill--t1) | [Read](../02-data-structures/11-graphs.md#dfs--components-reachability-cycle-detection) · [Cards](../02-data-structures/11-graphs.md#flashcards) |
-| Day 3 | Topological Sort | [Course Schedule](../04-practice/data-structures/06-queue.md#course-schedule--t1), [Course Schedule II](../04-practice/data-structures/11-graph.md#course-schedule-ii--t1) | [Read](../02-data-structures/11-graphs.md#topological-sort--dependency-ordering) · [Cards](../02-data-structures/11-graphs.md#flashcards) |
-| Day 4 | Union-Find | [Redundant Connection](../04-practice/data-structures/11-graph.md#redundant-connection--t1), [Accounts Merge](../04-practice/algorithms/10-union-find.md#accounts-merge-email-graph--t1) | [Read](../03-algorithms/10-union-find.md#core-idea) · [Cards](../03-algorithms/10-union-find.md#flashcards) |
-| Day 5 | Binary Search on Answer | [Koko Eating Bananas](../04-practice/algorithms/04-binary-search.md#koko-eating-bananas-lc-875--t1), [Capacity to Ship](../04-practice/algorithms/04-binary-search.md#capacity-to-ship-packages-within-d-days-lc-1011--t1) | [Read](../03-algorithms/04-binary-search.md#variant-3-binary-search-on-answer) · [Cards](../03-algorithms/04-binary-search.md#flashcards) |
-| Day 6 | Binary Search variants | [Search Rotated Array](../04-practice/algorithms/04-binary-search.md#search-in-rotated-sorted-array-lc-33--t1), [Find Minimum Rotated](../04-practice/algorithms/04-binary-search.md#find-minimum-in-rotated-sorted-array-lc-153--t1) | [Read](../03-algorithms/04-binary-search.md#variant-2-rotated-sorted-array) · [Cards](../03-algorithms/04-binary-search.md#flashcards) |
-| Day 7 | Review + 3 problems from weak spots | — | — |
-
-### Week 2 — Tier 1 Core (Heaps + Sliding Window + Two Pointers + Tries)
-| Day | Topic | LeetCode problems | Read · Cards |
-|-----|-------|------------------|------|
-| Day 8 | Heap top-K pattern | [K Closest Points](../04-practice/data-structures/10-heap.md#k-closest-points-to-origin--t1), [Kth Largest Element](../04-practice/data-structures/10-heap.md#kth-largest-element-in-an-array--t1) | [Read](../02-data-structures/10-heap.md#top-k-largest--smallest) · [Cards](../02-data-structures/10-heap.md#flashcards) |
-| Day 9 | Heap K-way merge + two heaps | [Merge K Lists](../04-practice/data-structures/10-heap.md#merge-k-sorted-lists--t1), [Find Median from Data Stream](../04-practice/data-structures/06-queue.md#find-median-from-data-stream--t1) | [Read](../02-data-structures/10-heap.md#k-way-merge) · [Cards](../02-data-structures/10-heap.md#flashcards) |
-| Day 10 | Sliding Window fixed+variable | [Minimum Window Substring](../04-practice/algorithms/03-sliding-window.md#minimum-window-substring-lc-76--t1), [Longest No Repeat](../04-practice/algorithms/03-sliding-window.md#longest-substring-without-repeating-characters-lc-3--t1) | [Read](../03-algorithms/03-sliding-window.md#core-idea) · [Cards](../03-algorithms/03-sliding-window.md#flashcards) |
-| Day 11 | Sliding Window + Monotonic Deque | [Sliding Window Maximum](../04-practice/algorithms/03-sliding-window.md#sliding-window-maximum-lc-239--t1), [Permutation in String](../04-practice/algorithms/03-sliding-window.md#permutation-in-string-lc-567--t1) | [Read](../03-algorithms/03-sliding-window.md#extension-monotonic-deque-sliding-window-maxmin) · [Cards](../03-algorithms/03-sliding-window.md#flashcards) |
-| Day 12 | Two Pointers | [3Sum](../04-practice/algorithms/02-two-pointers.md#3sum-lc-15--t1), [Trapping Rain Water](../04-practice/algorithms/02-two-pointers.md#trapping-rain-water-lc-42--t1) | [Read](../03-algorithms/02-two-pointers.md#core-idea) · [Cards](../03-algorithms/02-two-pointers.md#flashcards) |
-| Day 13 | Tries | [Implement Trie](../04-practice/data-structures/09-trie.md#implement-trie-prefix-tree--t1), [Word Search II](../04-practice/data-structures/09-trie.md#word-search-ii--t1) | [Read](../02-data-structures/09-trie.md#core-idea) · [Cards](../02-data-structures/09-trie.md#flashcards) |
-| Day 14 | Full mock round (35 min, 1 problem, Tier 1) | — | — |
-
-### Week 3 — Tier 2 (DP + Backtracking + Trees)
-| Day | Topic | LeetCode problems | Read · Cards |
-|-----|-------|------------------|------|
-| Day 15 | 1D DP | [House Robber](../04-practice/algorithms/08-dynamic-programming.md#house-robber--t2), [Coin Change](../04-practice/algorithms/08-dynamic-programming.md#coin-change-min-coins--t2) | [Read](../03-algorithms/08-dynamic-programming.md#pattern-1--linear--fibonacci-dp) · [Cards](../03-algorithms/08-dynamic-programming.md#flashcards) |
-| Day 16 | Knapsack DP | [Partition Equal Subset Sum](../04-practice/algorithms/08-dynamic-programming.md#partition-equal-subset-sum--t2) | [Read](../03-algorithms/08-dynamic-programming.md#pattern-2--01-knapsack) · [Cards](../03-algorithms/08-dynamic-programming.md#flashcards) |
-| Day 17 | Grid DP | [Unique Paths](../04-practice/algorithms/08-dynamic-programming.md#unique-paths--t1), [Minimum Path Sum](../04-practice/algorithms/08-dynamic-programming.md#minimum-path-sum--t1) | [Read](../03-algorithms/08-dynamic-programming.md#pattern-8--grid-dp) · [Cards](../03-algorithms/08-dynamic-programming.md#flashcards) |
-| Day 18 | LCS / Edit Distance | [Longest Common Subsequence](../04-practice/algorithms/08-dynamic-programming.md#longest-common-subsequence--t2), [Edit Distance](../04-practice/algorithms/08-dynamic-programming.md#edit-distance--t2) | [Read](../03-algorithms/08-dynamic-programming.md#pattern-4--lcs-family-2d-string-dp) · [Cards](../03-algorithms/08-dynamic-programming.md#flashcards) |
-| Day 19 | Backtracking: subsets + permutations | [Subsets](../04-practice/algorithms/06-backtracking.md#subsets-power-set--t2), [Permutations](../04-practice/algorithms/06-backtracking.md#permutations--t2), [Combination Sum](../04-practice/algorithms/06-backtracking.md#combination-sum-unbounded--t2) | [Read](../03-algorithms/06-backtracking.md#subsets--combinations--choose-or-skip) · [Cards](../03-algorithms/06-backtracking.md#flashcards) |
-| Day 20 | Tree traversals + LCA | [LCA Binary Tree](../04-practice/data-structures/08-tree.md#lowest-common-ancestor-of-a-binary-tree--t2), [Level Order](../04-practice/data-structures/06-queue.md#binary-tree-level-order-traversal--t2) | [Read](../02-data-structures/08-tree.md#lowest-common-ancestor-lca) · [Cards](../02-data-structures/08-tree.md#flashcards) |
-| Day 21 | Tree DP + BST | [Max Path Sum](../04-practice/data-structures/08-tree.md#binary-tree-maximum-path-sum--t2), [Validate BST](../04-practice/data-structures/08-tree.md#validate-binary-search-tree--t2), [Serialize/Deserialize](../04-practice/data-structures/08-tree.md#serialize-and-deserialize-binary-tree--t2) | [Read](../02-data-structures/08-tree.md#tree-dp--bottom-up-with-multiple-return-values) · [Cards](../02-data-structures/08-tree.md#flashcards) |
-
-### Week 4 — Integration + Mocks
-| Day | Topic | Action | Read · Cards |
-|-----|-------|--------|------|
-| Day 22 | Greedy + Stack | [Merge Intervals](../04-practice/algorithms/09-greedy.md#merge-intervals--t2), [Largest Rectangle](../04-practice/data-structures/05-stack.md#largest-rectangle-in-histogram--t2) | [Read](../03-algorithms/09-greedy.md#intervals--sweep-line--merge-count-overlap--t1) · [Cards](../03-algorithms/09-greedy.md#flashcards) · [Stack](../02-data-structures/05-stack.md#largest-rectangle-in-histogram) |
-| Day 23 | Linked Lists | [Reverse Linked List](../04-practice/data-structures/07-linked-list.md#reverse-linked-list--t2), [LRU Cache](../04-practice/data-structures/07-linked-list.md#lru-cache--t2) | [Read](../02-data-structures/07-linked-list.md#in-place-reversal) · [Cards](../02-data-structures/07-linked-list.md#flashcards) |
-| Day 24 | Mixed T1 + T2 | 3 problems, random pick | — |
-| Day 25 | Full mock (2 problems, 70 min) | Record yourself explaining out loud | — |
-| Day 26 | Review all wrong answers | Fix gaps | — |
-| Day 27 | 2 more full mocks | Interviewing.io or Pramp | — |
-| Day 28 | Light review only — rest | — | — |
-
----
-
-## Quick-Reference: "What Pattern Is This?" `⚡ T1`
-
-| Problem description contains… | Use this |
-|-------------------------------|----------|
-| "shortest path", "minimum steps", unweighted graph | **BFS** |
-| "all paths", "connected components", "flood fill" | **DFS** |
-| "prerequisites", "dependencies", "ordering" | **Topological Sort** |
-| "connected groups", "merge groups" | **Union-Find** |
-| "minimum X that satisfies Y", "find boundary in range" | **Binary Search on Answer** |
-| "kth largest/smallest", "top K", "median of stream" | **Heap** |
-| "longest/shortest subarray/substring with condition" | **Sliding Window** |
-| "two numbers sum to target", sorted array, palindrome | **Two Pointers** |
-| "all subsets/permutations/combinations" | **Backtracking** |
-| "prefix matching", "autocomplete", "word dictionary" | **Trie** |
-| "maximum/minimum over subrange", overlapping subproblems | **DP** |
-| "next greater", "largest rectangle", "bracket matching" | **Monotonic Stack** |
-
----
-
-## Files in This Repository — By Tier
-
-### ⚡ TIER 1 — Study These First
-- [algorithms/11-graph-algorithms.md](../04-practice/algorithms/11-graph-algorithms.md) — BFS, DFS, Topological Sort
-- [algorithms/10-union-find.md](../04-practice/algorithms/10-union-find.md) — DSU with path compression
-- [algorithms/04-binary-search.md](../04-practice/algorithms/04-binary-search.md) — All BS variants
-- [data-structures/10-heap.md](../04-practice/data-structures/10-heap.md) — All heap patterns
-- [algorithms/03-sliding-window.md](../04-practice/algorithms/03-sliding-window.md) — Fixed + variable window
-- [algorithms/02-two-pointers.md](../04-practice/algorithms/02-two-pointers.md) — Converging + fast/slow
-- [data-structures/09-trie.md](../04-practice/data-structures/09-trie.md) — Trie + Trie+DFS
-- [data-structures/01-array.md](../04-practice/data-structures/01-array.md) — Two-pointer/window/prefix patterns
-- [data-structures/02-hashing.md](../04-practice/data-structures/02-hashing.md) — Hash map patterns
-- [02-data-structures/11-graphs.md](../02-data-structures/11-graphs.md) — Graph deep dive: Dijkstra, topo, BFS variants
-- [02-data-structures/04-matrix.md](../02-data-structures/04-matrix.md) — Grid as implicit graph; multi-source BFS, grid DP
-
-### 🎯 TIER 2 — Study After Tier 1
-- [algorithms/08-dynamic-programming.md](../04-practice/algorithms/08-dynamic-programming.md)
-- [algorithms/06-backtracking.md](../04-practice/algorithms/06-backtracking.md)
-- [data-structures/08-tree.md](../04-practice/data-structures/08-tree.md)
-- [03-algorithms/07-recursion-to-dp.md](../03-algorithms/07-recursion-to-dp.md)
-- [data-structures/07-linked-list.md](../04-practice/data-structures/07-linked-list.md)
-- [data-structures/05-stack.md](../04-practice/data-structures/05-stack.md)
-- [algorithms/09-greedy.md](../04-practice/algorithms/09-greedy.md)
-- [algorithms/01-sorting.md](../04-practice/algorithms/01-sorting.md)
-- [data-structures/03-string.md](../04-practice/data-structures/03-string.md)
-- [03-algorithms/12-string-algorithms.md](../03-algorithms/12-string-algorithms.md) — KMP, Z, rolling hash; expand-around-center first
-
-### 💤 TIER 3 — Not in L3 navigation (skip)
-
-
-**Behavioral (required):** [`06-behavioral/BEHAVIORAL_GOOGLINESS.md`](../06-behavioral/BEHAVIORAL_GOOGLINESS.md)
+**Next steps:** Lock in your round execution timing with the [Round Cheatsheet](02-round-cheatsheet.md), prepare your story bank in [Behavioral & Googliness](../06-behavioral/BEHAVIORAL_GOOGLINESS.md), or upgrade to [Google L4 & Amazon SDE-2 Delta](03-l4-sde2-delta.md) once your Tier 1 base is solid.

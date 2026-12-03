@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Terraform"
+subtopic: "Cheatsheet"
+status: unread
+---
 # Terraform Cheatsheet
 
 ```

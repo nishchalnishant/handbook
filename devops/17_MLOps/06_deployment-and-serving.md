@@ -1,82 +1,113 @@
-# 06 — Deployment aur Serving 🚦
+---
+module: "17 — MLOps"
+topic: "Model Deployment and Serving"
+subtopic: "Batch vs online vs async serving, KServe/Triton/vLLM, and shadow -> canary -> A/B rollouts"
+prerequisites: ["05_pipelines-ci-ct-cd-cm.md"]
+difficulty: "intermediate"
+tags: ["mlops", "kserve", "triton", "canary", "shadow-deployment", "model-serving"]
+status: "unread"
+---
 
-Files 01–05 assume hain. Is file ka goal: samajhna trained model ek usable service ki tarah kaise expose hota hai, aur naye model versions deploy karne ke safe-rollout patterns kya hain.
+# 06 — Deployment and Serving
 
-## Predictions serve karne ke teen tareeke
+Passing offline evaluation proves only that a challenger scores well on a frozen file. Because an ML model can serve `HTTP 200` in 15 ms while outputting subtly miscalibrated predictions, deploying a model to users follows a stricter progression than ordinary stateless microservices.
 
-Model serve kaise karna hai — yeh koi chhota technical detail nahi, yeh fundamentally ek latency-vs-throughput tradeoff hai, bilkul waisa jaisa normal software mein synchronous API call vs background job queue choose karne ka hota hai.
+```mermaid
+flowchart LR
+    SH["Shadow (0% User Traffic, Log Only)"] -->|"latency & schema parity ok"| CA["Canary (~5% Live Traffic)"]
+    CA -->|"SLO & prediction distribution healthy"| AB["A/B Experiment (50/50 Statistical Test)"]
+    AB -->|"business KPI wins"| BG["Full Rollout (100%, Previous Warm)"]
+```
 
-- **Batch inference** — model ko ek bade dataset pe schedule pe chalao (e.g., raat ko), results ek table mein likh do. High throughput, latency irrelevant hai. Example: har customer ka churn risk raat mein ek baar score karna.
-- **Online (real-time) inference** — model ek HTTP/gRPC API ke peeche deploy hota hai. Request aati hai, prediction jaati hai, synchronously, usually 100ms se kam mein. Example: checkout ke dauraan fraud check.
-- **Async inference** — client request submit karta hai, ek job ID wapas milta hai, baad mein result poll karta hai (ya webhook milta hai). Tab use hota hai jab inference synchronously karne ke liye bahut slow ho. Example: video content moderation, bade LLM generations.
+## 1. The Problem & Intuition
 
-DevOps analogy: batch = cron job / ETL job. Online = tight SLA wala normal REST API. Async = message-queue-backed worker (SQS + Lambda, ya Celery), jahan client result ka wait karke block nahi hota.
+Two operational traps bite engineers shipping their first model servers:
+1. **Wrapping `model.predict()` inside a naive Flask loop:** Single-threaded request handlers starve under concurrent requests, cannot dynamically micro-batch tensors for GPU efficiency, and lack built-in model hot-swapping or request queuing.
+2. **Jumping straight to 100% live traffic after offline green CI:** Offline datasets rarely mirror live feature edge cases (null mobile headers, holiday surges, online store latency). A progressive promotion path catches silent errors before users bear 100% of the blast radius.
 
-## Serving frameworks
+## 2. First-Principles Mechanics
 
-Ek trained model file akele ek service nahi hai — tujhe ek serving layer chahiye jo model load kare, API expose kare, batching/concurrency handle kare, aur scale kare.
+### Three Serving Patterns (Latency vs. Throughput Trade-Off)
 
-- **KServe** — Kubernetes-native model serving, kai frameworks support karta hai (scikit-learn, TensorFlow, PyTorch, XGBoost) ek standard inference API ke saath, autoscaling (scale-to-zero included).
-- **TensorFlow Serving** — high-performance serving specifically TensorFlow models ke liye.
-- **Triton Inference Server** (NVIDIA) — GPU-optimized, multiple frameworks aur multiple models per server support karta hai, high-throughput batch/GPU workloads ke liye achha.
-- **vLLM** — LLMs efficiently serve karne ke liye specialized (file 09 dekho).
+| Pattern | Execution Shape | Latency Budget | Infrastructure Pattern | Real-World Use Case |
+|---|---|---|---|---|
+| **Batch Inference** | Scheduled scan over full database/partition | Minutes – Hours | Spark / Ray Data / Kubernetes CronJob | Nightly churn scores for next-day CRM emails |
+| **Online (Real-Time) Inference** | Synchronous HTTP/gRPC prediction API | `5 ms – 150 ms` p99 | KServe / Triton Inference Server / vLLM | Fraud blocking during card swipe, live search ranking |
+| **Async Inference** | Enqueue job ID, webhook or poll on completion | Seconds – Minutes | Kafka/SQS queue + autoscaled GPU workers | Video moderation, multi-page document OCR, long LLM jobs |
 
-DevOps analogy: yeh application server ka ML equivalent hain (jaise Gunicorn ya Envoy) — yeh tere "code" (model) ko woh plumbing pehna dete hain jo HTTP/gRPC traffic ko scale pe reliably serve karne ke liye chahiye, taaki tu production mein `model.predict()` ke around khud Flask app hand-roll na kare.
+### Production Serving Runtimes
+
+- **KServe (Kubernetes-native):** Standardizes V2 Open Inference Protocol APIs across scikit-learn, XGBoost, PyTorch, and ONNX, adds Knative scale-to-zero, transformer pre/post-processing pods, and canary traffic splitting.
+- **NVIDIA Triton Inference Server:** C++ engine supporting dynamic batching (coalescing concurrent requests into one GPU forward pass), concurrent model execution on one GPU, and ensemble graphs.
+- **vLLM:** Specialized continuous-batching and PagedAttention runtime covered in [09 — LLMOps & GenAI](09_llmops-and-genai.md) and [Inference Serving Engines](../../ai-engineering/11-inference-serving-and-ai-infra/02-serving-engines-paged-attention-and-batching.md).
+
+### Four-Stage Safe Model Rollout
+
+1. **Shadow (Dark Launch):** Duplicate live requests asynchronously to the challenger while discarding its output from the user response. Validates CPU/GPU footprint, tail latency, and real-world input schema compatibility with **zero user impact**.
+2. **Canary (`1–5%`):** Expose a small slice of real traffic to the challenger. Guarded by error-rate, p99 latency, and output score distribution checks.
+3. **A/B Testing (`50/50`):** Sticky bucket assignment per user measuring true business lift (conversion rate, fraud catch delta) with statistical hypothesis testing (`p < 0.05`).
+4. **Full Cutover / Blue-Green:** Shift `100%` while keeping the prior champion warm briefly for instant traffic rollback (or `git revert` on the GitOps `InferenceService` tag).
+
+## 3. Worked Numerical / Trace Example
+
+Calculate **why dynamic batching in Triton matters** for a GPU vision model at **200 RPS**:
+- **Single-request inference (`batch_size = 1`):** `12 ms` per request (`83 RPS` max per T4 GPU). To handle 200 RPS with 30% headroom, you need $\lceil (200 / 83) \times 1.3 \rceil = \mathbf{4}$ GPUs.
+- **Dynamic batching (`max_queue_delay = 5 ms`, target batch $\approx 8$):** Matrix math scales sublinearly — processing a batch of `8` takes `22 ms` (`~363 RPS` effective throughput per T4 GPU), keeping tail latency under `5 + 22 = 27 ms` while serving 200 RPS comfortably on **2 T4 GPUs (HA pair)** — a **50% GPU bill reduction**.
+
+## 4. Minimal Code / Config Pattern
+
+KServe `InferenceService` with built-in progressive canary traffic splitting:
 
 ```yaml
-# conceptual KServe InferenceService — model ko k8s-native API ki tarah deploy karna
 apiVersion: serving.kserve.io/v1beta1
 kind: InferenceService
 metadata:
   name: churn-predictor
+  namespace: ml-prod
 spec:
   predictor:
-    sklearn:
-      storageUri: "s3://models/churn-predictor/v3"
+    canaryTrafficPercent: 10
     minReplicas: 2
-    maxReplicas: 10
+    maxReplicas: 12
+    model:
+      modelFormat:
+        name: sklearn
+      storageUri: "s3://models/churn-predictor/v4"
+      resources:
+        requests:
+          cpu: "1"
+          memory: "1Gi"
+        limits:
+          cpu: "2"
+          memory: "2Gi"
 ```
 
-## Safe rollout strategies — jo tujhe already pata hai, usi pe mapped
+Rolling back under GitOps simply reverts `storageUri` (or drops `canaryTrafficPercent: 0` via `kubectl apply` / `git revert`).
 
-Blue/green, canary, aur A/B testing tujhe regular deployments se pata hai. ML mein yeh same reason se use hote hain (naye version ka risk kam karna), lekin jo cheez tu compare kar raha hai woh sirf "crash toh nahi ho raha" nahi hai — woh hai "kya is model ki *prediction quality* actually behtar hai."
+## 5. Failure Modes, Edge Cases & Reality
 
-| Strategy | Normal software | ML models |
-|---|---|---|
-| **Shadow** | Naye service ko duplicate traffic milta hai, response discard hota hai, sirf log hota hai | Challenger model wahi live requests score karta hai jo champion karta hai, lekin uske predictions users ko kabhi nahi dikhaye jaate — sirf offline accuracy/latency compare karne ke liye use hota hai |
-| **Canary** | Traffic ka chhota % naye version ko route hota hai | Live traffic ka chhota % challenger model ko route hota hai; uske predictions users ko DIKHAYE jaate hain, lekin blast radius chhota rehta hai |
-| **A/B testing** | Do versions ke beech conversion compare karo | Users ko bucket A (champion) / bucket B (challenger) mein daalo; business metric (CTR, conversion) ko statistical significance testing ke saath measure karo, phir winner decide karo |
-| **Blue/Green** | Poora traffic swap, instant rollback | Same — poora traffic naye model version pe swap karo, purana warm rakho instant rollback ke liye |
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Cold start timeout on scale-from-zero** | `504 Gateway Timeout` on first morning burst | Downloading a 4 GB model weight bundle from S3 takes 35 s during pod startup | Keep `minReplicas >= 1` for latency-SLA services; preload weights onto fast PVCs/init-cache |
+| **Shadow traffic overwhelms downstream writes** | Challenger dark launch corrupts DB / doubles Redis writes | Shadow pod executes side-effect mutations instead of dry-run read mode | Enforce read-only IAM / isolated dry-run logging sink on shadow replicas |
+| **User flips between A and B variants** | Noisy A/B test results and jarring UX | Traffic routed round-robin per request instead of deterministic `hash(user_id)` | Hash persistent `user_id` or `session_id` at the ingress/gateway layer |
+| **Python GIL bottleneck on multi-core CPU pod** | CPU sits at 15% while p99 latency spikes | `uvicorn` launched with 1 worker instead of matching vCPU count | Run multi-worker runtime or compile model to ONNX Runtime C++ workers |
 
-Genuinely naye model ke liye typical order: **Shadow → Canary → A/B test → full rollout (Blue/Green swap)**. Har stage zyada cost karta hai (user exposure ke terms mein) lekin zyada prove bhi karta hai (confidence ke terms mein).
+*What breaks first in practice:* Cold starts caused by downloading multi-gigabyte model weights over object-storage HTTP inside a scaling HPA loop — solve with OCI-baked small weights, local NVMe node caching, or `minReplicas` headroom.
 
-```
-  Shadow            Canary              A/B Test              Full rollout
-  (0% user-visible) (~5% user-visible)  (50/50 statistical)   (100%, instant rollback ready)
-  ────────────────▶ ─────────────────▶ ─────────────────────▶ ─────────────────────
-  "yeh sahi se        "kya yeh real       "kya yeh ACTUALLY      "ship kar do"
-   chal bhi raha hai?"  traffic survive     behtar hai,
-                        karta hai?"          provably?"
-```
+## 6. Interview Angles
 
-Normal software ke comparison mein yeh extra step kyun? Kyunki ek model infra point-of-view se perfectly "healthy" ho sakta hai (koi error nahi, normal latency, har request pe HTTP 200) jabki chupke se *worse predictions* de raha ho. Traditional health checks yeh catch nahi kar sakte — prediction quality compare karne ke liye real traffic chahiye, aur aksar statistical testing bhi. Yehi wajah hai ki "wrong predictions with 200 OK" sabse common ML incident types mein se ek hai (file 07 aur `interview.md` dekho).
+- **[Easy]** When should an organization choose Batch Inference instead of an Online REST API?
+  - *Answer:* Whenever predictions do not have to respond interactively to a live user event — e.g., daily propensity scoring, nightly invoice risk tiers, or catalog tagging. Batch runs pack rows at peak hardware efficiency, never need high-availability multi-AZ GPU replicas idling overnight, and absorb upstream slowdowns cleanly.
+- **[Medium]** Explain the difference between Shadow Deployment and Canary Deployment for an ML model.
+  - *Answer:* Shadow duplicates live traffic to the challenger and logs predictions asynchronously *without returning them to callers* (validating stability, latency, and input drift risk-free). Canary actually routes `1–5%` of user-visible responses to the challenger so business metrics and live outcomes can be verified on a tight blast radius.
+- **[Hard]** Why can A/B testing an ML recommender fail even if HTTP routing splits traffic cleanly 50/50?
+  - *Answer:* Two structural traps: (1) **Network interference / cannibalization** (showing User A discounted scarce inventory affects inventory available to User B), and (2) **Non-sticky bucketing** per request rather than per user, mixing both models' state inside one session and erasing statistical power.
+- **Cross-questions to expect:** How does Triton dynamic batching balance throughput vs tail latency? How do you roll back cleanly when both model weights and feature schemas changed together?
+- **Trap:** Leaving `minReplicas: 0` on a user-facing online endpoint backed by large GPU model downloads — triggering 30–60 second cold-start outages every traffic trough.
 
-## Models ke liye rollback
+## 7. Takeaways & Connections
 
-Kyunki models registry mein versioned artifacts hain (file 04), rollback usually sirf serving layer ko previous model version pe wapas point karna hai — conceptually bilkul waisa jaisa ek container deployment ko previous image tag pe rollback karna.
-
-```bash
-# rollback = serving config ko revert karo, purani registry version pe point karo
-kubectl apply -f inference-service-v2.yaml   # storageUri: s3://models/churn-predictor/v2
-```
-
-Agar serving config Git mein hai (GitOps-style), rollback literally serving manifest pe `git revert` hai — bilkul kisi bhi aur GitOps rollback jaisa.
-
-## Quick self-check ✅
-
-1. Batch inference kab choose karega online inference ke bajaye?
-2. Ek model ke liye shadow deployment aur canary deployment mein kya farak hai?
-3. Ek model deployment infra dashboards pe "healthy" kaise dikh sakta hai jabki woh actually ek bekaar rollout ho?
-4. Naye model version ke rollout stages ka typical order kya hai, aur order kyun matter karta hai?
-
-**Next:** [`07_monitoring-and-drift.md`](07_monitoring-and-drift.md) — model live hone ke baad kya monitor karna hai, aur is file ka "chupke se galat" failure mode kaise detect karte hain.
+- Match serving architecture (**Batch**, **Online**, or **Async**) strictly to caller latency SLA rather than defaulting everything to an HTTP pod.
+- Gate every live promotion behind **Shadow $\to$ Canary $\to$ A/B $\to$ Full Rollout** so silent model regressions never hit 100% of users simultaneously.
+- **Next:** Inspect how deployed models are watched once live in [07 — Monitoring & Drift](07_monitoring-and-drift.md).

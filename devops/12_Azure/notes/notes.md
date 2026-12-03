@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Azure"
+subtopic: "Notes"
+status: unread
+---
 # Azure — Deep Dive Notes
 
 ```

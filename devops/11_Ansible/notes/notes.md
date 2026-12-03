@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Ansible"
+subtopic: "Notes"
+status: unread
+---
 # Ansible — Deep Dive Notes
 
 ```

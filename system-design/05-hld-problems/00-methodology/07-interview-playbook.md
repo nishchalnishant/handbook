@@ -1,104 +1,132 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Running Steps 1-5 under a real 45-60 minute clock, with time budgets per phase, pacing checkpoints, and recovery moves for when you're behind.
->
-> **Key ideas:**
-> - This doc doesn't re-teach the phases — [01-hld-template.md](../../07-interview-templates/01-frameworks/01-hld-template.md) already has the timeline and phase content. This doc adds the pacing discipline specific to running the *derivation* process (Steps 1-5) inside that timeline.
-> - The single most common failure isn't missing knowledge, it's time mismanagement — over-spending on requirements or the diagram and leaving no time for the one deep dive that actually produces staff signal.
-> - Build in a mid-interview checkpoint: at the 25-30 minute mark, you should have a diagram with justified boxes. If you don't, cut scope, don't cut the deep dive.
->
-> **Key takeaway:** A finished, well-justified architecture with no deep dive scores lower than a slightly rougher architecture with one real deep dive — protect the last 10-15 minutes at all costs.
-
 ---
-module: 05-hld-problems
-topic: Methodology
-status: unread
-tags: [05-hld-problems, methodology, interview-playbook, timing]
----
-# Step 7 — Interview Playbook
-
-The individual steps ([1](01-requirements-and-scope.md) through [5](05-identifying-the-bottleneck.md)) are each straightforward alone. The actual interview adds a constraint none of them address individually: a clock. This step is about running all five under that clock without the most common failure — spending so long getting the diagram "right" that the deep dive gets rushed or skipped.
-
-This builds directly on [01-hld-template.md](../../07-interview-templates/01-frameworks/01-hld-template.md)'s 6-phase timeline — read that first if you haven't. What follows is the pacing discipline for running the derivation process specifically inside those phases.
-
+module: "System Design / HLD Problems"
+topic: "Step 7: Interview Playbook"
+subtopic: "Time budgets, checkpoints, recovery moves, and narration for running Steps 1-5 on a clock"
+prerequisites: ["06-worked-example-end-to-end.md"]
+difficulty: "intermediate"
+tags: ["hld", "methodology", "interview", "pacing"]
+status: "unread"
 ---
 
-## Time budget, mapped to the 5 steps
+# Step 7: Interview Playbook
 
-```
-[45-Minute Run]
-├── 0-8 min   → Step 1: Requirements & Scope
-│               Target: numbered list, all 4 categories touched
-├── 8-13 min  → Step 2: Capacity Estimation
-│               Target: QPS/storage/bandwidth numbers, tier identified
-├── 13-20 min → Step 3: API & Data Model
-│               Target: endpoint table + entity list, SQL/NoSQL decided
-├── 20-32 min → Step 4: Deriving the Architecture
-│               Target: full diagram, every box justified out loud
-└── 32-45 min → Step 5: Identify the Bottleneck, Go Deep
-                Target: ONE component, full staff-signal-shaped answer
+```mermaid
+flowchart LR
+    A["0-8 min: Requirements"] --> B["8-13: Capacity"]
+    B --> C["13-20: API and data"]
+    C --> D["20-32: Architecture"]
+    D --> E["32-45: Deep dive"]
 ```
 
-For a 60-minute slot, add the extra 15 minutes to Step 5 (a second, shorter deep dive) — never to Steps 1-3, which shouldn't expand just because time exists.
+## 1. The Problem & Intuition
 
----
+Each of the five steps is manageable alone. The interview adds a constraint none of them addresses: a clock. The most common failure is not missing knowledge but spending so long getting the diagram right that the deep dive is rushed or skipped, which removes the part that produces the strongest signal. Requirements and API design overrun most often because they feel comfortable (you are asking and answering, not committing to hard tradeoffs), so they need the hardest discipline.
 
-## Checkpoints and recovery moves
+This lesson adds pacing to the derivation process. The phase content itself lives in the [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md); read its timeline first.
 
+## 2. First-Principles Mechanics
+
+### Time budget (45 minutes)
+
+| Window | Step | Target artifact |
+|---|---|---|
+| 0-8 min | 1 Requirements | Numbered list, all 4 categories touched |
+| 8-13 | 2 Capacity | QPS, storage, bandwidth, tier |
+| 13-20 | 3 API and data | Endpoint table, entities, SQL/NoSQL decided |
+| 20-32 | 4 Architecture | Full diagram, every box justified aloud |
+| 32-45 | 5 Deep dive | One component, full four-ingredient answer |
+
+For a 60-minute slot, add the extra 15 minutes to Step 5 (a second, shorter deep dive), never to Steps 1-3.
+
+### Checkpoints and recovery
+
+| Checkpoint | Question | If no |
+|---|---|---|
+| About 13 min | Numbered list and computed numbers? | Cut questions short; state assumptions |
+| About 20 min | API table and data model with storage decided? | Name entities and storage only; go to the diagram |
+| About 32 min | Diagram where every box is justified? | Stop adding boxes; four justified beat seven with three unjustified; move to Step 5 |
+| About 40 min | Mechanism, failure mode, tradeoff stated? | Cut polish; finish the tradeoff sentence |
+
+The recovery move always cuts scope in an earlier phase and never time from Step 5. "We ran out of time before the deep dive" reads as mid-level regardless of how clean the diagram was.
+
+### Narration
+
+Say the step you are in, not just the content: "a few scale questions before drawing", "that is about 1,500 QPS peak and low-TB, so tier X not Y", "each endpoint maps to a requirement", "[component] because [requirement or number]", "the real risk is [component] because [numbers]; let me go deep." It shows a process, not improvisation.
+
+## 3. Worked Numerical / Trace Example
+
+A 45-minute run on the read-it-later prompt, with the clock:
+
+| Minute | What you do | Output |
+|---|---|---|
+| 0-7 | Four-category questions; write seven numbered lines | Requirements list |
+| 7-12 | 50M/100,000 = 500 QPS; peak 1,500; 10 TB/day; 25 GB/day metadata | Numbers table, tier |
+| 12-19 | Four endpoints; `202` for save; entities; object store for content | API + data |
+| 19-30 | Draw LB, app, cache, DB, CDN, object store, queue, workers | Diagram with citations |
+| 30-33 | Decide target (worker pool) aloud | Selection reasoning |
+| 33-43 | Timeout, backoff, DLQ, per-domain cap, Little's-law sizing, tradeoff | Deep dive |
+| 43-45 | One-line close restating the core tradeoff | Closing |
+
+Checkpoint arithmetic: by minute 13 you should hold both a list and numbers (here: 12). By minute 32 the diagram is done (here: 30). Slack of two minutes absorbs one interviewer redirect.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+A small timer to practice with, printing which step you should be in:
+
+```python
+import time
+
+PLAN = [(8, "1 Requirements"), (13, "2 Capacity"), (20, "3 API+data"),
+        (32, "4 Architecture"), (45, "5 Deep dive")]
+
+
+def step_at(elapsed_min):
+    for end, name in PLAN:
+        if elapsed_min < end:
+            return name
+    return "Over time"
+
+
+start = time.time()
+elapsed = (time.time() - start) / 60
+print(step_at(elapsed))
+print(step_at(14), step_at(33), step_at(46))
 ```
-[Checkpoint @ ~13 min]
-└── Do I have a numbered requirements list AND computed numbers?
-    NO → you're behind. Cut remaining requirements questions short:
-         state an assumption and move on rather than continuing to ask.
 
-[Checkpoint @ ~20 min]
-└── Do I have an API table and a data model with SQL/NoSQL decided?
-    NO → you're behind. Skip full schema detail (just name the
-         entities and the storage choice), move to the diagram.
+Run it with a real clock during drills; being able to name the expected step at any minute is the instinct to build.
 
-[Checkpoint @ ~32 min]
-└── Do I have a diagram where every box has a stated justification?
-    NO → STOP adding boxes. A diagram with 4 well-justified boxes and
-         no 5th "for completeness" box beats a diagram with 7 boxes
-         where the last 3 are unjustified. Move to Step 5 regardless.
+## 5. Failure Modes, Tradeoffs & Reality
 
-[Checkpoint @ ~40 min, if given 45 min total]
-└── Have I stated mechanism + failure mode + tradeoff for my chosen
-    bottleneck? If not, this is the last checkpoint — cut the
-    remaining polish and finish the deep dive's tradeoff sentence,
-    even if it means skipping a summary at the end.
-```
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Elastic time | Requirements run to minute 15 | Comfortable phase | Hard 8-minute cap |
+| Redrawing | 8 minutes polishing the diagram | Perfectionism | Messy-but-complete at minute 30 wins |
+| Late target choice | Deep-dive time spent deciding what to dive on | No decision at diagram done | Pick the target the moment the diagram ends |
+| No close | Answer ends on the diagram | Out of time | 15-second tradeoff restatement |
+| Ignoring a redirect | Insisting on your plan | Over-attachment | Follow the interviewer's steer immediately |
 
-The recovery move is always the same shape: cut scope in the *earlier* phase, never cut time from Step 5. An interview that ends with "we ran out of time before the deep dive" reads as SDE-2 regardless of how clean the diagram was.
+What breaks first in practice is the deep dive: it is last, so every earlier overrun lands on it.
 
----
+## 6. Interview Angles
 
-## What each phase should sound like, out loud
+**[Easy] How do you split 45 minutes?**
+Model answer: 8 / 5 / 7 / 12 / 13 for requirements, capacity, API+data, architecture, deep dive; the deep dive gets the most time.
+**Cross-questions to expect:** And for 60 minutes? (Extra time to the deep dive.)
+**Trap:** Giving the diagram the majority.
 
-- **Step 1:** "Let me ask a few questions across functional scope, scale, constraints, and consistency before I start drawing anything."
-- **Step 2:** "Given those numbers, that's about 1,500 QPS peak and low-TB storage — so I'm thinking [tier], not [heavier tier]."
-- **Step 3:** "Here's the API — each of these maps to one of the requirements we listed. Given the access pattern, I'd lean [SQL/NoSQL] because [reason tied to Step 3's actual entities]."
-- **Step 4:** "Walking through the diagram left to right: [component] because [requirement/number]; [component] because [requirement/number]..."
-- **Step 5:** "Of everything here, I think the real risk is [component], because [numbers]. Let me go deep on that." — then the full mechanism/failure-mode/tradeoff answer.
+**[Medium] You are at minute 32 and the diagram has seven boxes, three unjustified. What do you do?**
+Model answer: stop adding, drop or justify the three (or label them "future, if X"), and move to the deep dive.
+**Cross-questions to expect:** How do you decide which to drop? (The ones without a Step 1 or 2 citation.)
+**Trap:** Continuing to polish.
 
-Narrating the *step you're in*, not just the content, is itself part of the signal — it shows the interviewer you're running a process, not improvising.
+**[Hard] The interviewer redirects at minute 10: "skip to architecture." How do you adapt without losing rigor?**
+Model answer: follow immediately, state the two or three assumptions you have (scale, consistency, non-goals) in one sentence, do compact math inline as you place components, and keep the deep dive protected. The derivation survives; its ceremony does not.
+**Cross-questions to expect:** What if they then ask for numbers? (Give them from your stated assumptions.)
+**Trap:** Resisting the redirect.
 
----
+## 7. Takeaways & Connections
 
-## Common mistakes
-
-- **Treating all 45 minutes as equally elastic.** Requirements and API design are the phases most likely to overrun because they feel comfortable (you're asking/answering, not committing to hard tradeoffs) — this is exactly why they need the hardest time discipline.
-- **Redrawing the diagram repeatedly for tidiness.** A messy-but-complete diagram at minute 30 beats a beautifully redrawn one at minute 38 that ate 8 minutes from the deep dive.
-- **Picking the deep-dive target only after the clock is already tight.** Decide it as soon as the diagram is done — don't spend deep-dive time also deciding what to deep-dive on.
-- **Ending on the diagram with no closing statement.** A short closing line (see [01-hld-template.md](../../07-interview-templates/01-frameworks/01-hld-template.md)'s example) that restates the core tradeoff costs 15 seconds and meaningfully improves how the whole answer is remembered.
-
----
-
-## Interview Angles
-
-- If the interviewer redirects you mid-phase (e.g., "let's skip ahead to architecture"), follow it immediately — protecting your own plan over their explicit steer is a bigger problem than any time lost.
-- If you finish Step 4 early, don't pad it with more boxes — move straight into Step 5 and use the extra time there instead.
-- Practicing with a visible timer (see [08-practice-drills.md](08-practice-drills.md)) is the only way this pacing becomes automatic — reading this doc once won't build the instinct for when you're behind.
-
-**Next:** [08-practice-drills.md](08-practice-drills.md) — timed prompts, no solutions, self-check against `05-hld-problems/`.
+- Budget: 8 / 5 / 7 / 12 / 13 minutes; extra time goes to the deep dive.
+- Recovery cuts earlier phases, never Step 5; narrate the step you are in.
+- Practice with a visible timer: [08-practice-drills.md](08-practice-drills.md).
+- Previous: [06-worked-example-end-to-end.md](06-worked-example-end-to-end.md). Framework: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md); also [45-minute walkthrough](../../07-interview-templates/04-practice-and-prep/06-45-minute-walkthrough.md).

@@ -1,3 +1,12 @@
+---
+module: "amazon-sde2-revision"
+topic: "Disjoint Set Union (DSU / Union-Find)"
+subtopic: "dsu"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "amazon-sde2-revision"]
+status: "unread"
+---
 # Disjoint Set Union (DSU / Union-Find)
 
 ---

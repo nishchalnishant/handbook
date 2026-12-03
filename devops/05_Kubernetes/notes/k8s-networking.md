@@ -1,4 +1,7 @@
 ---
+module: "Kubernetes Orchestration"
+topic: "CNI, Services, Ingress & eBPF Networking"
+status: "unread"
 description: Kubernetes networking internals — CNI, Services, Ingress, NetworkPolicy, and eBPF-based networking for senior engineers.
 ---
 

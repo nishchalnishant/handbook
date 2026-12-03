@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Hashing Overview"
+subtopic: "Data_Structures/8. Hashing"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Hashing Overview
 
 Hashing provides O(1) average time complexity for lookups, insertions, and deletions using a hash function to map keys to indices.

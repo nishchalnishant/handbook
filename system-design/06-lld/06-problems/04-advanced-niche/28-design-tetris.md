@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "tetris", "game", "factory", "strategy", "command"]
+status: "unread"
+---
+
+# Design Tetris
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -13,13 +22,6 @@
 >
 > **Key takeaway:** Collision detection is the hardest part. Always keep the `Tetromino`'s local coordinates separate from its global position `(x, y)` on the `Board`. Add the local offsets to `(x, y)` to check against the board array.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, tetris, game, factory, strategy, command]
----
-# Design Tetris
 
 > **Difficulty**: Hard
 > **Asked at**: Amazon, Intuit

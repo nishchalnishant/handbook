@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Object-Oriented Programming & Design — Master Reference"
+subtopic: "notes"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Object-Oriented Programming & Design — Master Reference
 
 > Theory reference for LLD interviews. Companion to `THE_SCRIPT.md` (the 45-minute
@@ -1788,7 +1797,7 @@ class HotCounter {
 
 #### Singleton: why the "clever" version is broken
 
-#### ❌ Wrong — double-checked locking without `volatile`
+##### ❌ Wrong — double-checked locking without `volatile`
 
 ```java
 class BrokenSingleton {
@@ -1812,7 +1821,7 @@ thread sees a non-null `instance` at the first check, skips the lock, and return
 **partially constructed object** with null fields. This is the classic broken-DCL bug and
 it is a favourite interview question.
 
-#### ✅ Right — two correct singletons
+##### ✅ Right — two correct singletons
 
 ```java
 // Initialization-on-demand holder: lazy, thread-safe, no locking, no volatile.
@@ -1970,7 +1979,7 @@ through the interface door.
 
 #### `sealed` — making illegal states unrepresentable
 
-#### ❌ Wrong — an open hierarchy where the set really is closed
+##### ❌ Wrong — an open hierarchy where the set really is closed
 
 ```java
 interface PaymentResult { }
@@ -1990,7 +1999,7 @@ class Failure implements PaymentResult {}
 cannot prove the list is complete. Add a third result type and **nothing tells you** this
 method needs updating — you get `"unknown"` in production instead of a compile error.
 
-#### ✅ Right — sealed plus an exhaustive switch
+##### ✅ Right — sealed plus an exhaustive switch
 
 ```java
 sealed interface PaymentResult permits Success, Failure, Pending {}

@@ -5,12 +5,16 @@ subtopic: ""
 status: unread
 tags: [rl, q-learning, dqn, td-learning, deadly-triad]
 prerequisites: [rl-foundations, bellman-equations, neural-networks]
+difficulty: "intermediate"
 ---
+
 # Value-Based Methods — TD Learning, Q-Learning, and DQN
 
+## 1. The Problem & Intuition
+
 ---
 
-## The Problem It Solves
+### The Problem It Solves
 
 The Bellman optimality equation tells you what $Q^*$ satisfies, but not how to compute it when you don't know the transition dynamics $P(s' \mid s, a)$ — which is nearly always. Value-based methods learn $Q$ directly from experience, without ever building a model of the environment.
 
@@ -18,7 +22,7 @@ The central trick is **bootstrapping**: instead of waiting for an episode to fin
 
 ---
 
-## Intuition
+### Intuition
 
 You're learning a city's commute times. After driving one route, you could wait until you arrive to learn anything (Monte Carlo), or you could update as you go: "I expected 30 minutes total; I'm 10 minutes in and my remaining-time estimate now says 25, so my original estimate was 5 minutes optimistic." You correct immediately, using your own estimate of what remains.
 
@@ -26,7 +30,8 @@ That's temporal-difference learning. You don't need the trip to end to learn fro
 
 ---
 
-## The Mechanics
+## 2. First-Principles Mechanics
+
 
 ### TD learning and the TD error
 
@@ -73,15 +78,9 @@ $$\mathcal{L}(\theta) = \mathbb{E}\left[\left(r + \gamma \max_{a'} Q_{\theta^-}(
 
 **3. Reward clipping / normalization.** Keeps gradient magnitudes comparable across environments with wildly different reward scales.
 
-```python
-def dqn_loss(batch, q_net, target_net, gamma=0.99):
-    s, a, r, s_next, done = batch
-    q_pred = q_net(s).gather(1, a.unsqueeze(1)).squeeze(1)
-    with torch.no_grad():                                    # target is not differentiated
-        q_next = target_net(s_next).max(dim=1).values
-        target = r + gamma * q_next * (1 - done)             # no bootstrap past terminal
-    return F.smooth_l1_loss(q_pred, target)                  # Huber: robust to outliers
-```
+
+The runnable pattern is in section 4.
+
 
 ### The improvements worth naming
 
@@ -96,7 +95,9 @@ def dqn_loss(batch, q_net, target_net, gamma=0.99):
 
 ---
 
-## Worked Example
+## 3. Worked Numerical / Trace Example
+
+### Worked Example
 
 Two states, two actions, $\alpha = 0.5$, $\gamma = 0.9$. All $Q$ initialized to 0.
 
@@ -118,7 +119,20 @@ The estimate converges geometrically toward the fixed point $r + \gamma\max_{a'}
 
 ---
 
-## When It Breaks
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+def dqn_loss(batch, q_net, target_net, gamma=0.99):
+    s, a, r, s_next, done = batch
+    q_pred = q_net(s).gather(1, a.unsqueeze(1)).squeeze(1)
+    with torch.no_grad():                                    # target is not differentiated
+        q_next = target_net(s_next).max(dim=1).values
+        target = r + gamma * q_next * (1 - done)             # no bootstrap past terminal
+    return F.smooth_l1_loss(q_pred, target)                  # Huber: robust to outliers
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
 
 ### The deadly triad
 
@@ -144,7 +158,7 @@ DQN's target network and replay buffer are mitigations, not solutions — they s
 
 ---
 
-## Production Notes
+### Production Notes
 
 - **Discrete actions only.** The $\max_{a'}$ requires enumerating actions. Continuous control needs policy gradients or DDPG/SAC — see [04-policy-gradient-methods.md](04-policy-gradient-methods.md).
 - **Replay buffer is a memory decision.** A million Atari frames is ~7 GB uncompressed. Store `uint8` and convert on sample; don't store float32 observations.
@@ -154,7 +168,8 @@ DQN's target network and replay buffer are mitigations, not solutions — they s
 
 ---
 
-## Interview Angles
+## 6. Interview Angles
+
 
 ### Q: What's the difference between Q-learning and SARSA? [Medium]
 
@@ -217,7 +232,9 @@ Values diverging while performance doesn't improve is the signature of the deadl
 
 ---
 
-## Connections
+## 7. Takeaways & Connections
+
+### Connections
 
 - **Foundations:** [01-rl-foundations.md](01-rl-foundations.md) — Bellman equations these methods approximate
 - **Continuous actions:** [04-policy-gradient-methods.md](04-policy-gradient-methods.md)

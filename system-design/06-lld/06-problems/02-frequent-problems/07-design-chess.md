@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "chess", "polymorphism", "state-machine", "abstract-class"]
+status: "unread"
+---
+
+# Design Chess
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** Keep the pieces "dumb" regarding the state of the entire game. A `Piece` should only validate its geometric move (e.g., Knight moves in an L-shape). The `Board` or `Game` must validate if the path is blocked by other pieces.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, chess, polymorphism, state-machine, abstract-class]
----
-# Design Chess
 
 > **Difficulty**: Hard
 > **Asked at**: Amazon, Google, Jane Street

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "DevOps Interview Prep"
+subtopic: "devops-interview-playbook"
+status: unread
+---
 # DevOps Interview Playbook
 
 ```

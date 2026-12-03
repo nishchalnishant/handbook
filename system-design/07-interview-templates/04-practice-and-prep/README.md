@@ -1,3 +1,10 @@
+---
+module: "System Design / Interview Templates"
+topic: "Practice and Prep"
+tags: ["system-design", "07-interview-templates"]
+status: "unread"
+---
+
 # Practice and Prep
 
 Active practice. Reading the rest of the repo is necessary but not sufficient — you have to rehearse out loud.

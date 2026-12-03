@@ -1,4 +1,7 @@
 ---
+module: "ArgoCD & GitOps"
+topic: "Controller Architecture & ApplicationSets"
+status: "unread"
 description: ArgoCD architecture internals, App of Apps pattern, ApplicationSets, and multi-cluster GitOps at scale.
 ---
 

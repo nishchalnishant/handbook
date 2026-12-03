@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Roadmap"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 00 — Roadmap: How To Use This KCNA Repository
 
 Welcome. This is a complete, from-scratch study system for the **Kubernetes and Cloud Native Associate (KCNA)** certification, offered by the CNCF (Cloud Native Computing Foundation) and the Linux Foundation.

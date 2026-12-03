@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Jenkins"
+subtopic: "Interview"
+status: unread
+---
 # Jenkins — Interview Prep
 
 ```
@@ -794,6 +800,8 @@ Use this file as the main answer framework for DevOps, SRE, platform, and cloud-
 
 ### What Interviewers Are Really Testing
 
+Beyond technical facts, Jenkins interviewers probe whether you've operated pipelines at scale, dealt with flaky builds, managed shared infrastructure, and understand the security surface of CI/CD systems.
+
 ### 1. Fundamentals
 
 You should be able to explain how Linux, networking, cloud, CI/CD, containers, and observability fit together. Interviewers usually care less about memorizing a command and more about whether you know when and why to use it.
@@ -846,6 +854,8 @@ Example:
 > I would first confirm scope and timing in Grafana, then check recent deployment history, then inspect pod events and logs. If the service is actively failing, I would prepare a rollback while I validate whether the issue is config, image, dependency, or resource pressure.
 
 ### What You Should Know By Topic
+
+The following topic breakdown reflects what recurring questions cover at senior DevOps engineering levels, weighted by interview frequency.
 
 ### Git And Collaboration
 
@@ -902,6 +912,8 @@ Example:
 - Policy as code, signed artifacts, protected environments, admission controls
 
 ### Must-Know Commands
+
+These Jenkins CLI and curl API commands come up in both practical and theoretical interview questions — know what each does and when to use it.
 
 ### Git
 
@@ -962,6 +974,8 @@ Example:
 - `ansible-playbook site.yml --check`
 
 ### High-Value Scenarios To Practice
+
+These scenario questions are designed to surface your mental model of Jenkins under production pressure — not just your ability to recall syntax.
 
 ### CrashLoopBackOff
 
@@ -1083,12 +1097,12 @@ Use the STAR format, but keep it technical:
 
 ### Related Resources
 
-- [Easy Interview Questions](interview-questions-easy.md)
-- [Medium Interview Questions](interview-questions-medium.md)
-- [Hard Interview Questions](interview-questions-hard.md)
-- [General Interview Questions](general-interview-questions.md)
-- [Azure DevOps Interview Playbook](azure-devops-interview-playbook.md)
-- [Azure Scenario Drills](azure-scenario-based-drills.md)
+- Easy Questions (see sections below)
+- Medium Questions (see sections below)
+- Hard Questions (see sections below)
+- General Interview Questions (see sections below)
+- Azure DevOps interview questions (see `12_Azure/interview.md`)
+- Azure scenario drills (see `12_Azure/scenarios.md`)
 - [Kubernetes Runbook](../05_Kubernetes/troubleshooting.md)
 - [Senior DevOps Learning Path](../Learning_Path/README.md)
 

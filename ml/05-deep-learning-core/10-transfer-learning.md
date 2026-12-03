@@ -4,12 +4,19 @@ topic: Transfer Learning
 subtopic: ""
 status: unread
 tags: [deeplearning, ml, transfer-learning]
+difficulty: "intermediate"
 ---
+
 # Transfer Learning & Domain Adaptation
 
+## 1. The Problem & Intuition
+The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
+
 ---
 
-## The foundational question
+## 2. First-Principles Mechanics
+
+### The foundational question
 
 Why does a network trained on ImageNet help with medical images?
 
@@ -23,7 +30,7 @@ This is the core insight: **deep networks factor visual perception into a reusab
 
 ---
 
-## Taxonomy
+### Taxonomy
 
 ```
 Transfer Learning
@@ -36,7 +43,6 @@ Transfer Learning
 
 ---
 
-## 1. Pre-Training → Fine-Tuning
 
 ### The problem
 
@@ -48,28 +54,9 @@ The pretrained network has already learned the expensive part: general feature r
 
 ### The mechanics
 
-```python
-import torchvision.models as models
-import torch.nn as nn
 
-# Load pretrained backbone
-backbone = models.resnet50(weights='IMAGENET1K_V2')
+The runnable pattern is in section 4.
 
-# Replace the classification head for your task
-backbone.fc = nn.Linear(backbone.fc.in_features, num_target_classes)
-
-# Option A: Feature extraction — freeze backbone, train only head
-# Use when: small target dataset and source/target domains are similar
-for param in backbone.parameters():
-    param.requires_grad = False
-backbone.fc.requires_grad_(True)
-optimizer = torch.optim.AdamW(backbone.fc.parameters(), lr=1e-3)
-
-# Option B: Full fine-tuning — update all parameters
-# Use when: large target dataset, or source/target domains differ substantially
-optimizer = torch.optim.AdamW(backbone.parameters(), lr=1e-4)
-# Lower LR than from-scratch training — weights are already close to a good solution
-```
 
 ### When to freeze vs fine-tune
 
@@ -122,7 +109,6 @@ for param in backbone.parameters():
 
 ---
 
-## 2. Domain Adaptation
 
 ### The problem
 
@@ -201,7 +187,6 @@ def predict_tta(model, x, n_augments=10):
 
 ---
 
-## 3. Few-Shot Learning
 
 ### The problem
 
@@ -275,7 +260,6 @@ relation_score = relation_net(concat(query_embed, prototype_embed))
 
 ---
 
-## 4. Zero-Shot Learning
 
 ### The problem
 
@@ -327,7 +311,6 @@ No fine-tuning needed. Any class describable in natural language is classifiable
 
 ---
 
-## 5. Meta-Learning (Learning to Learn)
 
 ### The problem
 
@@ -353,7 +336,6 @@ Instead of training on one fixed dataset, train on a distribution of tasks. The 
 
 ---
 
-## 6. Self-Supervised Pre-Training
 
 ### The problem
 
@@ -377,7 +359,47 @@ Design a pretext task — a self-supervised objective that can be computed witho
 
 ---
 
-## Key Interview Points
+## 3. Worked Numerical / Trace Example
+
+A backbone trained on 1,000 classes is reused for 5 classes with 200 images. Freezing the backbone and training a new linear head on 160 images (the other 40 held out) updates only $d \times 5$ parameters. Full fine-tuning at a learning rate 10 times smaller than the from-scratch rate is the next step when the 40-image holdout stops improving.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import torchvision.models as models
+import torch.nn as nn
+
+# Load pretrained backbone
+backbone = models.resnet50(weights='IMAGENET1K_V2')
+
+# Replace the classification head for your task
+backbone.fc = nn.Linear(backbone.fc.in_features, num_target_classes)
+
+# Option A: Feature extraction — freeze backbone, train only head
+# Use when: small target dataset and source/target domains are similar
+for param in backbone.parameters():
+    param.requires_grad = False
+backbone.fc.requires_grad_(True)
+optimizer = torch.optim.AdamW(backbone.fc.parameters(), lr=1e-3)
+
+# Option B: Full fine-tuning — update all parameters
+# Use when: large target dataset, or source/target domains differ substantially
+optimizer = torch.optim.AdamW(backbone.parameters(), lr=1e-4)
+# Lower LR than from-scratch training — weights are already close to a good solution
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### Key Interview Points
 
 **Why does ImageNet pretraining help on unrelated domains?**
 Deep networks learn a hierarchy of features — edges, textures, parts, objects. The early and middle layers are general-purpose visual feature detectors useful for any visual task, not ImageNet-specific patterns.
@@ -399,3 +421,12 @@ An initialization θ that can be adapted to any new task in a few gradient steps
 
 **How does CLIP enable zero-shot classification?**
 CLIP trains image and text encoders with contrastive loss to align visual and linguistic representations of the same concept. Zero-shot classification is nearest neighbor: embed the image, embed text descriptions of each class, classify by which text embedding is closest.
+
+## 7. Takeaways & Connections
+
+- Transfer Learning & Domain Adaptation is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `05-deep-learning-core/10-transfer-learning.md`.

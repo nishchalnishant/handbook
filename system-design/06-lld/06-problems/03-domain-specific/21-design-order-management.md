@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "order-management", "state-pattern", "saga", "observer"]
+status: "unread"
+---
+
+# Design an Order Management System
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -11,13 +20,6 @@
 >
 > **Key takeaway:** The main challenge is the rollback mechanism if a later step fails. Clearly define the `OrderOrchestrator` class that handles the try-catch block and invokes the compensating transactions (un-reserve inventory, refund payment) if necessary.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, order-management, state-pattern, saga, observer]
----
-# Design an Order Management System
 
 > **Difficulty**: Medium-Hard  
 > **Asked at**: Amazon, Flipkart  

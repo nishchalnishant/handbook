@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "LLD 05 — Splitwise (the capstone)"
+subtopic: "lld/05_splitwise"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # LLD 05 — Splitwise (the capstone)
 
 > **Spoiler warning — this folder now contains a worked solution.**

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Flashcards"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 30 — Flashcards
 
 ## 1. Learning Objectives

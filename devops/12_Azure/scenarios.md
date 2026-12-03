@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Azure"
+subtopic: "Scenarios"
+status: unread
+---
 # Azure Scenario-Based DevOps Interview Drills
 
 ```

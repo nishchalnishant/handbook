@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Version Control System"
+subtopic: "lld/problems/p29_version_control_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Version Control System
 
 > **Difficulty**: Hard  |  **Asked at**: Amazon, Google, Atlassian
@@ -22,7 +31,7 @@ Design a Git-like version control system supporting repository initialization, f
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/04-advanced-niche/29-design-version-control.md`
+   `../../../../system-design/06-lld/06-problems/04-advanced-niche/29-design-version-control.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

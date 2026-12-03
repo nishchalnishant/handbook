@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Git and Version Control"
+subtopic: "Advanced Git Workflows And Monorepos"
+status: unread
+---
 # Advanced Git Workflows & Monorepos
 
 ```

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Practice Questions"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 31 — Practice Questions
 
 ## 1. Learning Objectives

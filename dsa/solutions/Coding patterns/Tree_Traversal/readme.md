@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Tree Traversal 🌳"
+subtopic: "Coding patterns/Tree_Traversal"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Tree Traversal 🌳
 
 ## Description

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Git and Version Control"
+subtopic: "Scenarios"
+status: unread
+---
 # Git — Production Scenario Drills
 
 ```

@@ -1,149 +1,196 @@
-> [!NOTE]
-> ** 5-Minute Summary**
->
-> **What this covers:** The magic trick that allows 100 people to read a database while 100 other people are writing to it, without anyone waiting in line.
->
-> **Key topics:**
-> - **The Problem:** If User A is reading a bank account balance, and User B is updating that balance at the exact same millisecond, the database might crash or return half-written, corrupted data.
-> - **Locking (The Old Way):** If User B is writing, lock the door. User A has to wait outside until User B finishes. Very slow.
-> - **MVCC (Multi-Version Concurrency Control):** The PostgreSQL magic trick. Instead of locking the door, PostgreSQL quietly makes a photocopy of the data for User A to read, while User B modifies the original document. Everyone is happy, nobody waits!
-> - **VACUUM:** Because MVCC creates thousands of old "photocopies", PostgreSQL has to hire a janitor (the VACUUM process) to clean up the trash in the background.
-> - **WAL (Write-Ahead Log):** How PostgreSQL survives power outages by writing down what it is *going* to do before it actually does it.
->
-> **Key takeaway:** PostgreSQL is the most beloved relational database in the world because MVCC allows for massive concurrency (thousands of users at once) without sacrificing absolute ACID strictness.
-
 ---
-module: 04-advanced-topics
-status: unread
-tags: [04-advanced-topics, system-design, internals, databases, sql]
----
-# PostgreSQL Internals - System Design Guide
-
-> This guide explains the internal magic of PostgreSQL using simple analogies.
-
+module: "System Design / Advanced Topics"
+topic: "PostgreSQL Internals"
+subtopic: "Heap pages, MVCC tuple versions, VACUUM, XID wraparound, WAL, replication, isolation levels"
+prerequisites: ["01-index-structures.md", "../../01-foundations/03-database-foundations/01-databases.md"]
+difficulty: "advanced"
+tags: ["postgresql", "mvcc", "vacuum", "wal", "replication", "internals"]
+status: "unread"
 ---
 
-## Why Should I Care?
+# PostgreSQL Internals
 
-Imagine a giant whiteboard with the words: `Tickets Available: 1`.
+```mermaid
+flowchart LR
+    TX["Transaction"] --> WB["WAL buffer"]
+    WB -->|"fsync at commit"| WAL["WAL segments (sequential)"]
+    TX --> SB["Shared buffers (heap pages)"]
+    SB -->|"checkpoint / bgwriter"| HEAP["Heap files (8 KB pages)"]
+    WAL --> REP["Streaming replicas / logical decoding"]
+    VAC["VACUUM"] -->|"reclaims dead tuples"| HEAP
+```
 
-Alice wants to buy the ticket. She walks up to the whiteboard, picks up an eraser, and starts erasing the `1` so she can write `0`.
-At that exact millisecond, Bob walks into the room. He looks at the whiteboard. Because Alice is halfway through erasing, Bob sees `Tickets Available:  `. He gets confused and the application crashes.
+## 1. The Problem & Intuition
 
-To fix this, older databases used **Locks**. If Alice is erasing the board, she locks the door to the room. Bob has to stand in the hallway for 5 seconds until she finishes.
-This works, but if you have 10,000 users, the line out the door becomes incredibly long. The database becomes painfully slow.
+Imagine a ticket counter row reading `1`. Alice is changing it to `0` while Bob reads it. With naive locking Bob waits until Alice finishes, and with thousands of users the queue becomes the bottleneck. Without any protection Bob could see a half-written value. PostgreSQL's rule is that **readers never block writers and writers never block readers**, achieved by **MVCC**: an `UPDATE` does not overwrite the row, it writes a new version beside the old one, and each transaction sees the versions that were valid for its snapshot.
 
-**PostgreSQL** fixes this using a brilliant concept called **MVCC (Multi-Version Concurrency Control)**.
+That solves contention but creates two new problems. Old versions accumulate and must be reclaimed (VACUUM), and a crash in the middle of changing a page must not lose committed work or corrupt data, which is the job of the **write-ahead log (WAL)**: record the change sequentially and durably first, apply it to the data files later.
 
----
+## 2. First-Principles Mechanics
 
-## MVCC (The Photocopy Trick)
+### Heap pages and tuples
 
-PostgreSQL says: "Readers should never wait for Writers, and Writers should never wait for Readers."
+Tables are stored as an unordered **heap** of 8 KB pages. A page has a 24-byte header, an array of 4-byte **line pointers**, and tuples packed from the end. Every tuple has a 23-byte header (padded to 24) holding `xmin` (the creating transaction ID), `xmax` (the deleting/updating transaction ID, 0 if none), `ctid` (physical location of this or the newer version) and infomask bits. A tuple identifier is `(page, offset)`. **All indexes, including the primary key, are secondary** and point at these physical locations; there is no clustered-index locality (unlike InnoDB, [MySQL internals](07-mysql-internals.md)); `CLUSTER` reorders once and does not maintain order.
 
-> ** Analogy:**
-> Instead of a whiteboard, the tickets are tracked on a piece of paper on a desk.
-> Alice walks up and wants to change the ticket count from 1 to 0.
-> Bob walks in and wants to read the ticket count.
->
-> Instead of locking Bob out, PostgreSQL acts like a hyperactive secretary. The exact millisecond Alice starts erasing the original paper, PostgreSQL slides a **photocopy** of the original paper (saying `Tickets: 1`) onto Bob's desk.
->
-> Bob reads the photocopy. Alice updates the original. Nobody waited in line!
+### MVCC visibility
 
-**How it actually works:** When you `UPDATE` a row in PostgreSQL, it does not actually overwrite the data on the hard drive. It literally inserts a brand new row next to it with the new data, and marks the old row as "invisible to new users."
+A snapshot records which transaction IDs were committed when it was taken. A tuple is visible if `xmin` is committed and visible to the snapshot, and `xmax` is either unset, aborted, or not visible to the snapshot. `UPDATE` therefore means: set `xmax` on the old tuple, insert a new tuple with `xmin` = current transaction, and chain via `ctid`. `DELETE` just sets `xmax`.
 
----
+### Write amplification and HOT updates
 
-## The VACUUM (The Janitor)
+Because the new tuple has a new physical location, every index would need a new entry even when no indexed column changed. A **HOT (heap-only tuple) update** avoids that: if no indexed column changed and the new version fits on the same page, the index entries are left alone and the old line pointer redirects to the new version. Hot tables should set `fillfactor` below 100 (for example 80 to 90) to leave room for HOT updates.
 
-Because of MVCC, if you update a user's profile 500 times, PostgreSQL actually saves 500 copies of that profile on the hard drive! 499 of them are invisible "photocopies" from the past.
+### VACUUM, bloat and wraparound
 
-If you don't clean this up, your 5GB database will secretly bloat into a 500GB database, and your hard drive will explode. (This is called **Table Bloat**).
+VACUUM removes dead tuples that no snapshot can see, updates the free-space and visibility maps (enabling index-only scans), and **freezes** old tuples. Autovacuum runs it in the background; if it falls behind, tables **bloat**: a row updated 500 times keeps 500 physical versions until reclaimed. Two global hazards:
 
-**The Fix:** PostgreSQL runs a background process called **VACUUM**.
-> ** Analogy:** At 3:00 AM, the janitor walks through the office, finds all the old, invisible photocopies that nobody is looking at anymore, and throws them in the shredder, freeing up space on the hard drive.
+- **Long transactions pin the horizon.** VACUUM can only remove tuples older than the oldest active snapshot, so a single idle-in-transaction session makes bloat accumulate across all tables.
+- **XID wraparound.** Transaction IDs are 32-bit and compared circularly, so only about 2^31 (2.1 billion) are in the past. If old tuples are not frozen in time, PostgreSQL stops accepting writes to protect data. Monitor `age(datfrozenxid)`.
 
-If your PostgreSQL database suddenly gets incredibly slow, it is almost always because the VACUUM process broke, and the database is drowning in old photocopies.
+### WAL, checkpoints, replication
 
----
+Commit appends WAL records and `fsync`s them; data pages stay dirty in **shared buffers** and are flushed later by the background writer and **checkpoints**. After a crash, recovery replays WAL from the last checkpoint. The same log powers everything downstream:
 
-## 🪵 WAL (Write-Ahead Log)
+- **Streaming (physical) replication:** replicas replay WAL byte for byte. `synchronous_commit` ranges from `off` (small loss window) to `on` (local flush), `remote_write`, and `remote_apply` (replica has applied it, so no stale reads there).
+- **Logical decoding:** WAL becomes row-level change events, the basis of CDC tools such as Debezium ([Change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md)).
+- **Replication slots** make the primary retain WAL until a consumer confirms; a dead or slow consumer lets WAL fill the disk.
+- **PITR:** base backup plus archived WAL restores to any moment.
 
-If a user buys a ticket, and PostgreSQL crashes 1 second later, how does it remember the ticket was sold?
+### Isolation levels
 
-It uses a **Write-Ahead Log (WAL)**.
-> ** Analogy:** Before the accountant is allowed to open the giant, heavy ledger book and officially change your bank balance, he MUST scribble the transaction on a cheap notepad on his desk.
+| Level | Snapshot | Notes |
+|---|---|---|
+| Read Committed (default) | New snapshot per statement | Non-repeatable reads and lost updates across statements possible |
+| Repeatable Read | One snapshot per transaction | Also prevents phantoms; write conflicts raise serialization failure to retry |
+| Serializable (SSI) | One snapshot plus dependency tracking | True serializability; aborts dangerous cycles (SQLSTATE `40001`), so retry |
 
-1. User sends an `UPDATE`.
-2. PostgreSQL instantly scribbles it into a raw text file called the WAL (The notepad). This takes 1 millisecond.
-3. PostgreSQL tells the user "Success!"
-4. Later, in the background, PostgreSQL does the heavy lifting of opening the actual database files (The Ledger) and organizing the data.
-5. If the power goes out at step 3, PostgreSQL reboots, looks at the notepad on the desk, and finishes the job.
+## 3. Worked Numerical / Trace Example
 
----
+### MVCC tuple trace (the ticket counter)
 
-## Interview Questions to Practice
+```text
+Page 0 initially empty. Row: tickets = 1.
 
-1. **"What is MVCC and what problem does it solve in PostgreSQL?"**
-   *Answer:* Multi-Version Concurrency Control (MVCC) allows PostgreSQL to handle highly concurrent traffic without heavy locking. When a row is updated, PostgreSQL doesn't overwrite it; it creates a new version of the row. This ensures that "Readers do not block Writers, and Writers do not block Readers," preventing the database from slowing down during heavy simultaneous access.
-2. **"Why does PostgreSQL need a VACUUM process, and what happens if it fails?"**
-   *Answer:* Because of MVCC, every `UPDATE` or `DELETE` creates a "dead tuple" (an old, invisible version of the row). The VACUUM process runs in the background to physically remove these dead tuples and reclaim disk space. If VACUUM fails or cannot keep up, the table suffers from "Table Bloat," drastically reducing read performance and filling up the hard drive.
-3. **"How does the Write-Ahead Log (WAL) ensure durability (The 'D' in ACID)?"**
-   *Answer:* Before any changes are made to the actual database data files on disk, the change is first appended sequentially to the WAL. If the database crashes, upon reboot, PostgreSQL reads the WAL and replays any transactions that were committed but not yet fully written to the main data files, ensuring no data is ever lost.
+T100: INSERT tickets=1, commit.
+  tuple (0,1): xmin=100, xmax=0, ctid=(0,1), data tickets=1
 
----
+Reader R (snapshot taken after T100, before T105 commits) begins.
 
-# 🎯 SDE-3 Deep Dive
+T105: UPDATE tickets=0, commit.
+  tuple (0,1): xmin=100, xmax=105, ctid=(0,2)    <- old version, marked superseded
+  tuple (0,2): xmin=105, xmax=0,   ctid=(0,2)    <- new version
 
-MVCC + VACUUM + WAL is the intro. Seniors get asked about **the darker side of MVCC (bloat, transaction-ID wraparound, HOT updates), what the WAL enables beyond crash recovery (replication), the heap-vs-clustered contrast with MySQL, and the isolation levels PostgreSQL actually implements.**
+R reads: (0,1) xmin=100 visible, xmax=105 not visible to R's snapshot -> sees tickets=1
+New transaction T110 reads: (0,1) xmax=105 committed and visible -> skip; (0,2) visible -> tickets=0
 
-## The MVCC bill comes due: bloat, wraparound, and write amplification
+VACUUM (once no snapshot is older than 105): (0,1) is dead -> line pointer freed.
+```
 
-MVCC's "new row per update" is elegant but has three senior-level consequences:
+No locks were taken by the reader, and the writer did not wait for it.
 
-- **Every UPDATE is effectively an INSERT + dead tuple**, and — because indexes point at physical row locations (ctid) — **every index must also be updated**, even for unchanged columns. This is **write amplification**. The mitigation is **HOT (Heap-Only Tuple) updates**: if the changed column isn't indexed *and* the new tuple fits on the same page, PostgreSQL skips the index updates. This is why a table needs **fillfactor < 100** (leave free space per page) to get HOT updates on hot tables.
-- **Transaction-ID wraparound:** XIDs are 32-bit and wrap. VACUUM must "freeze" old tuples before the 2-billion-XID horizon, or PostgreSQL **shuts down writes to protect data**. A famous class of outages (Sentry, Mailchimp) came from autovacuum falling behind on wraparound. Monitor `age(datfrozenxid)`.
-- **Long-running transactions block VACUUM globally:** VACUUM can only remove tuples no snapshot can see; one idle-in-transaction session pins the "oldest snapshot" horizon and **bloat accumulates table-wide**. Same failure class as MySQL's undo bloat, different mechanism.
+### Page capacity and bloat
 
-## WAL isn't just crash recovery — it's the replication and PITR backbone
+Row payload 100 B; tuple = 24 B header + 100 B = 124 B, aligned to 128 B; plus 4 B line pointer = 132 B per tuple.
 
-The WAL is the source of truth that everything downstream consumes:
+```text
+Usable page space : 8192 - 24 = 8168 B
+Tuples per page   : floor(8168 / 132) = 61
+1,000,000 rows    : ceil(1,000,000 / 61) = 16,394 pages x 8 KB = ~131 MB
+Update every row once (no HOT, no vacuum): 2,000,000 tuples = 32,788 pages = ~262 MB
+Update every row 500 times with no vacuum : ~500x -> ~65 GB for 131 MB of live data
+```
 
-- **Streaming (physical) replication:** replicas replay the primary's WAL byte-for-byte. `synchronous_commit` controls the durability/latency trade: `on` (wait for local flush), `remote_apply` (wait for replica to apply — no replication-lag reads), or `off` (fast, small data-loss window). This is the semi-sync knob.
-- **Logical replication / logical decoding:** decodes WAL into row-level change events — the foundation of **CDC** (Debezium reads the WAL via a replication slot). See [`../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md`](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md).
-- **Replication slots** guarantee the primary retains WAL until a consumer has it — but a *dead/slow consumer* then makes WAL pile up and **fill the disk**. A classic CDC prod incident.
-- **PITR (Point-In-Time Recovery):** base backup + archived WAL lets you restore to any moment.
+Each non-HOT update also writes a new entry into every index on the table.
 
-## Heap storage vs MySQL's clustered index — the contrast to draw
+### XID wraparound clock
 
-PostgreSQL stores rows in an unordered **heap**; *all* indexes (including the primary key) are **secondary** and point to physical tuple locations. Contrast with InnoDB's clustered index (see [`07-mysql-internals.md`](07-mysql-internals.md)):
+```text
+Usable XIDs before danger : 2^31 = 2,147,483,648
+At 5,000 write transactions/s : 2,147,483,648 / 5,000 = 429,497 s = 4.97 days
+Default autovacuum_freeze_max_age = 200,000,000 -> forced anti-wraparound vacuum after
+  200,000,000 / 5,000 = 40,000 s = 11.1 hours
+```
 
-- Postgres has **no "double lookup" penalty distinction** — every index is one indirection to the heap. But it has no clustered-index locality either; range scans on the PK aren't physically sequential (you can `CLUSTER` a table manually, but it's a one-time reorder).
-- **Index-only scans** are possible when the query's columns are all in the index *and* the visibility map says the page is all-visible — otherwise Postgres must hit the heap to check tuple visibility (an MVCC tax MySQL avoids for PK reads).
+So a freeze vacuum blocked for a few days on a busy cluster can halt writes.
 
-## Isolation levels — what Postgres actually gives you
+## 4. Minimal Code / Config / Execution Pattern
 
-- **Read Committed (default):** each statement sees a fresh snapshot. Prone to non-repeatable reads and lost updates across statements.
-- **Repeatable Read:** snapshot at transaction start; Postgres's RR *also prevents phantoms* (stronger than the SQL standard) and aborts on write conflicts with a **serialization failure** — your app must retry.
-- **Serializable (SSI — Serializable Snapshot Isolation):** true serializability by tracking read/write dependencies and aborting dangerous cycles. Cheaper than locking, but retries under contention. Reach for it when correctness needs it (financial invariants) and handle `40001` retries.
+```sql
+-- Watch MVCC internals directly
+CREATE EXTENSION IF NOT EXISTS pageinspect;
+CREATE TABLE tickets (id int PRIMARY KEY, remaining int) WITH (fillfactor = 80);
+INSERT INTO tickets VALUES (1, 1);
+UPDATE tickets SET remaining = 0 WHERE id = 1;
 
-## Interview probes you should survive
+SELECT lp, t_xmin, t_xmax, t_ctid FROM heap_page_items(get_raw_page('tickets', 0));
 
-- *"Your Postgres table got slow and huge despite few rows — why?"* → Bloat: dead tuples not reclaimed because autovacuum fell behind or a long-running/idle-in-transaction session pinned the snapshot horizon. Fix vacuum, kill idle txns, consider `fillfactor`/HOT.
-- *"What is XID wraparound and why can it halt your database?"* → 32-bit transaction IDs wrap; unfrozen old tuples past the horizon risk data corruption, so Postgres refuses writes until vacuumed. Monitor and keep autovacuum healthy.
-- *"How does a replica stay in sync, and how do you avoid stale reads on it?"* → It replays the primary's WAL stream. For no-stale-read guarantees use `synchronous_commit = remote_apply`; accept lag otherwise.
-- *"CDC pipeline filled the primary's disk — how?"* → An inactive logical replication slot forced WAL retention. Monitor slot lag; drop dead slots.
-- *"Why might an UPDATE be surprisingly expensive even on one column?"* → Write amplification: MVCC writes a new tuple and updates *every* index unless it qualifies as a HOT update (non-indexed column + room on page). Tune fillfactor.
+-- Bloat and vacuum health
+SELECT relname, n_live_tup, n_dead_tup, last_autovacuum
+FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 10;
 
----
+-- Wraparound risk
+SELECT datname, age(datfrozenxid) FROM pg_database ORDER BY 2 DESC;
 
-## Applied In
+-- Idle-in-transaction sessions pinning the horizon
+SELECT pid, state, xact_start FROM pg_stat_activity
+WHERE state = 'idle in transaction' ORDER BY xact_start;
 
-This concept is used by **3 problems** in this repo:
+-- Inactive replication slots retaining WAL
+SELECT slot_name, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained
+FROM pg_replication_slots;
+```
 
-**High-Level Design**
+```text
+# postgresql.conf (relevant knobs)
+synchronous_commit = remote_apply
+autovacuum_vacuum_scale_factor = 0.05
+idle_in_transaction_session_timeout = '60s'
+max_slot_wal_keep_size = '50GB'
+```
 
-- [Design a Booking System (Hotels / Flights)](../../05-hld-problems/01-easy/booking-system.md)
-- [Design a Hotel Booking System (Booking.com)](../../05-hld-problems/03-hard/hotel-booking.md)
-- [Design a Ticket Booking System (Ticketmaster)](../../05-hld-problems/03-hard/ticketmaster-seat-booking.md)
+## 5. Failure Modes, Tradeoffs & Reality
 
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Table bloat | Table far larger than live data, slow scans | Autovacuum behind or pinned horizon | Tune autovacuum, kill idle transactions, `pg_repack` |
+| XID wraparound halt | Database refuses writes | Freezing not keeping up | Monitor `age(datfrozenxid)`, vacuum freeze, fix long transactions |
+| Write amplification | Single-column UPDATE is slow, indexes bloat | New tuple plus entry in every index | HOT updates: lower fillfactor, avoid indexing hot-updated columns |
+| Disk fills on primary | WAL directory grows | Inactive logical replication slot | Monitor slot lag, drop dead slots, `max_slot_wal_keep_size` |
+| Stale replica reads | Read-your-writes violated | Asynchronous streaming replication | `remote_apply` or route critical reads to primary |
+| Serialization failures | `40001` errors under load | Repeatable Read/Serializable conflicts | Application retry loop |
+| Index-only scan not used | Heap fetches despite covering index | Visibility map not set (vacuum behind) | Vacuum more frequently |
+
+What breaks first in practice is vacuum, not CPU: a long-running or idle-in-transaction session quietly pins the snapshot horizon, bloat grows across tables, queries slow and disks fill; the extreme end is wraparound. WAL growth from a forgotten replication slot is the second classic outage.
+
+## 6. Interview Angles
+
+**[Easy] What is MVCC and why does PostgreSQL use it?**
+Updates create a new row version instead of overwriting, and each transaction reads the versions visible to its snapshot, so readers and writers do not block each other.
+**Cross-questions to expect:** What do `xmin` and `xmax` mean? How does a delete work?
+**Trap:** Saying MVCC removes all locking; writers to the same row still conflict.
+
+**[Medium] Why does PostgreSQL need VACUUM, and what happens if it falls behind?**
+Every UPDATE/DELETE leaves a dead tuple. VACUUM reclaims space no snapshot can see, maintains the visibility map and freezes old XIDs. If it lags, tables bloat, scans and index scans slow, disks fill; long-running transactions prevent reclamation globally; in the extreme XID wraparound stops writes.
+**Cross-questions to expect:** What is a HOT update? Why does fillfactor matter? How would you detect bloat?
+**Trap:** Thinking `VACUUM` returns disk space to the OS (only `VACUUM FULL` or repack rewrites the file).
+
+**[Hard] How does the WAL provide durability and enable replication, and what are the operational risks?**
+Commit flushes sequential WAL records before data pages are written; recovery replays from the last checkpoint. Replicas replay the same stream (physical), and logical decoding turns it into change events for CDC. Risks: replication slots retain WAL if a consumer dies and fill the disk; asynchronous replicas lag; `synchronous_commit` trades latency for loss window.
+**Cross-questions to expect:** What does a checkpoint do? `remote_write` versus `remote_apply`? How does PITR work?
+**Trap:** Claiming WAL means data files are always current; pages are flushed lazily.
+
+**[Medium] Which isolation levels does PostgreSQL implement and what must the application do?**
+Read Committed (default, per-statement snapshot), Repeatable Read (transaction snapshot, also blocks phantoms, may abort on write conflict) and Serializable via SSI. At the stronger levels the application must retry on `40001`.
+**Cross-questions to expect:** How does SSI differ from locking? When do lost updates occur?
+**Trap:** Assuming Repeatable Read behaves like MySQL's, which differs in gap locking and snapshot rules.
+
+## 7. Takeaways & Connections
+
+- MVCC writes new tuple versions: reads are lock-free, but every update costs space, index work and later vacuum.
+- Visibility is `xmin`/`xmax` against a snapshot; a 100-byte row costs 132 bytes of page space, 61 per 8 KB page.
+- Vacuum health (long transactions, autovacuum tuning, freeze age) is the main operational concern; wraparound arrives in days at 5,000 transactions per second.
+- WAL is both the durability mechanism and the backbone of replication, CDC and PITR; slots need monitoring.
+
+Related: [Index structures](01-index-structures.md), [MySQL internals](07-mysql-internals.md), [Database internals](../../03-scaling/02-database-internals.md), [Database scaling](../../03-scaling/03-database-scaling.md), [Change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md), [Consensus algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md).
+
+Applied in: [Booking system](../../05-hld-problems/01-easy/booking-system.md), [Hotel booking](../../05-hld-problems/03-hard/hotel-booking.md), [Ticketmaster seat booking](../../05-hld-problems/03-hard/ticketmaster-seat-booking.md).

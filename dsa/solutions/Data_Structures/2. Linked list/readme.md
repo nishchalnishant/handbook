@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Linked Lists Overview"
+subtopic: "Data_Structures/2. Linked list"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Linked Lists Overview
 
 A Linked List is a linear data structure where elements (nodes) are not stored in contiguous memory locations but are linked using pointers. This allows for dynamic memory allocation and efficient insertion/deletion.

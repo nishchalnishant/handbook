@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "LLD problem bank — 44 problems"
+subtopic: "lld/problems"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # LLD problem bank — 44 problems
 
 Specs and blank `ATTEMPT.md` skeletons for every problem in the SystemDesign

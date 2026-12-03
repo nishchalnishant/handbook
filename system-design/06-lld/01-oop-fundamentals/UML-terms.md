@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Oop Fundamentals"
+tags: ["06-lld", "system-design", "oop-fundamentals", "uml"]
+status: "unread"
+---
+
+# UML Relationships
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -13,14 +22,6 @@
 >
 > **Key takeaway:** In an interview, the diamond/arrow you draw signals how deeply you understand ownership and lifecycle — get Aggregation vs. Composition right, since mixing them up is the most common LLD diagramming mistake.
 
----
-module: 06-lld
-topic: Oop Fundamentals
-status: unread
-tags: [06-lld, system-design, oop-fundamentals, uml]
----
-
-# UML Relationships
 
 The five relationships used on every class diagram, ordered from weakest to strongest coupling. Aggregation and Composition are both special cases of Association — the difference is ownership and lifecycle, not the presence of a reference.
 

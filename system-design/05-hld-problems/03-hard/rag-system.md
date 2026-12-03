@@ -1,301 +1,252 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a RAG (Retrieval-Augmented Generation) system — grounding LLM responses in a document corpus via semantic search, embedding vectors, and prompt construction.
->
-> **Key design decisions:**
-> - Ingestion pipeline: documents → chunking (512–1024 tokens, overlap 50 tokens) → embedding model → vector embeddings → vector DB (Pinecone/Weaviate/pgvector)
-> - Chunking strategy: fixed-size chunks vs semantic chunks (sentence-boundary aware); overlap prevents context loss at chunk boundaries
-> - Retrieval: user query → embed query → ANN search in vector DB (HNSW index) → top-K semantically similar chunks → re-rank with cross-encoder
-> - Hybrid search: semantic (dense vector) + keyword (BM25) → combine scores with RRF (Reciprocal Rank Fusion); catches both semantic and exact matches
-> - Prompt construction: system prompt + retrieved chunks + user query → sent to LLM; chunk count limited by context window (e.g., 5 chunks × 512 tokens)
-> - Citation: each chunk tagged with source document + page; LLM instructed to cite sources; UI displays reference links
-> - Freshness: incremental ingestion for new documents; chunk-level deduplication by content hash; re-embed on document update
->
-> **Key takeaway:** HNSW vector search + re-ranking (cross-encoder) is the retrieval backbone — ANN gives recall, re-ranking gives precision; hybrid BM25+vector catches cases where semantic search misses exact keyword matches.
+---
+module: "System Design / HLD Problems"
+topic: "Design a RAG System"
+subtopic: "Ingestion pipeline, tenant-sharded vector indexes, hybrid retrieval funnel, freshness and capacity sizing"
+prerequisites: ["../../04-advanced-topics/03-internals/09-elasticsearch-internals.md", "../../02-building-blocks/03-data-partitioning/01-sharding.md"]
+difficulty: "advanced"
+tags: ["rag", "vector-db", "hnsw", "hybrid-search", "multi-tenant", "hld"]
+status: "unread"
+---
 
----
-module: 05-hld-problems
-topic: Hard
-status: unread
-tags: [05-hld-problems, system-design, hard, rag, vector-db, embeddings, hnsw, semantic-search]
----
 # Design a RAG System (Retrieval-Augmented Generation)
 
-> **Difficulty**: Hard | **Asked at**: OpenAI, Anthropic, Google, Cohere, Amazon
+```mermaid
+flowchart LR
+    U["User"] -->|"POST /query"| Q["Query Service"]
+    Q -->|"embed query"| E["Embedding Service"]
+    Q -->|"dense ANN (top 50)"| V["Vector Index (per-tenant shard)"]
+    Q -->|"BM25 (top 50)"| S["Search Index (Elasticsearch)"]
+    Q -->|"RRF fuse to 20, rerank to 5"| R["Cross-Encoder Reranker"]
+    R --> L["LLM Gateway"]
+    L -->|"stream answer + citations"| U
+    D["Document Upload"] --> K["Queue (Kafka)"]
+    K --> W["Ingestion Workers: parse, chunk, embed"]
+    W --> V
+    W --> S
+    W --> M["Metadata Store (PostgreSQL) + Blob Store (S3)"]
+```
 
----
+This lesson treats RAG as a systems problem: pipelines, shards, QPS, and freshness. The RAG internals (chunking theory, reranker training, evaluation, ACL-aware retrieval) are covered in [ai-engineering RAG systems](../../../ai-engineering/07-rag-systems/README.md); the fully worked enterprise case is [Case: Enterprise ACL RAG Assistant](../../../ai-engineering/16-ai-system-design-cases/02-case-enterprise-acl-rag-assistant.md).
 
-## Problem Statement
+## 1. The Problem & Intuition
 
-Design a Retrieval-Augmented Generation (RAG) system that allows an LLM to answer questions by retrieving relevant context from a large document corpus. Users ask natural language questions; the system retrieves semantically relevant document chunks, injects them into the LLM prompt, and returns a grounded answer with citations.
+An LLM alone answers from frozen training data. It knows nothing about your Q3 earnings report, cannot cite a source, and will confidently invent an answer when it does not know. RAG fixes this by retrieving relevant passages from a private corpus at query time and placing them in the prompt.
 
----
+**Functional requirements.** Ingest documents (PDF, Word, HTML, code); retrieve the top-K relevant chunks for a natural-language question; generate an answer with citations; isolate tenants; support delete and update; combine dense (embedding) and sparse (BM25) retrieval; rerank.
 
-## Functional Requirements
+**Non-functional requirements.** Per tenant up to 100M chunks; 10M queries/day platform-wide; retrieval under 200 ms, end-to-end (including LLM) under 5 s to first useful answer; a new document searchable within 30 s; cross-tenant leakage is a critical failure, not a bug.
 
-1. **Document ingestion**: Upload documents (PDF, Word, web pages, code); index for retrieval
-2. **Semantic search**: Given a query, retrieve top-K most semantically similar document chunks
-3. **Answer generation**: Inject retrieved chunks as context into an LLM prompt; return answer with source citations
-4. **Multi-tenant**: Different organizations have isolated document corpora
-5. **Re-ranking**: Apply a cross-encoder re-ranker to improve precision of retrieved chunks
-6. **Hybrid retrieval**: Combine dense (embedding) search with sparse (BM25 keyword) search
+**Why the naive design breaks.** The obvious design is "embed the query, scan all vectors, stuff the top results into the prompt."
 
----
+- Exact scan of 100M vectors of 1,536 dimensions costs 100M x 1,536 = 153.6 billion multiply-adds per query. At 1,000 retrieval QPS that is impossible, so you need approximate nearest-neighbor (ANN) search.
+- One vector per chunk cannot represent a multi-topic chunk. Large chunks give mushy embeddings; small chunks lose context. Retrieval quality is capped by chunking.
+- Dense search misses exact tokens (error codes, SKUs); BM25 misses paraphrases. Neither alone is enough.
+- A shared index with a tenant filter applied after ANN search both leaks risk and wrecks recall, because the filter removes most of the candidates the graph returned.
+- LLM generation (hundreds of ms to seconds) dominates latency, so retrieval must be cheap and the context short.
 
-## Non-Functional Requirements
+## 2. First-Principles Mechanics
 
-- **Scale**: 100M document chunks per tenant; 10M queries/day; 1,000 TPS retrieval
-- **Latency**: End-to-end (retrieval + LLM generation) < 5s; retrieval alone < 200ms
-- **Relevance**: Retrieved chunks must be semantically relevant (measured by MRR, NDCG)
-- **Freshness**: New documents indexed and searchable within 30 seconds
-- **Isolation**: Cross-tenant data leakage is a critical failure
+### Data model and API
 
----
+| Entity | Key fields |
+|---|---|
+| `Document` | doc_id, tenant_id, title, source_url, mime_type, content_hash, version, created_at |
+| `Chunk` | chunk_id, doc_id, tenant_id, text, chunk_index, token_count, parent_id, embedding_model |
+| `Embedding` | chunk_id, vector (float32[1536]), model_version |
+| `QueryLog` | query_id, tenant_id, user_id, retrieved_chunk_ids, latency_ms |
 
-## Core Entities
+The API is asynchronous on write (`POST /documents` returns `202` with a status resource) and synchronous or streamed on read (`POST /query`). Deletion must remove chunks from both the vector and the BM25 index.
 
-| Entity | Key Fields |
-|--------|-----------|
-| `Document` | doc_id, tenant_id, title, source_url, mime_type, created_at, metadata |
-| `Chunk` | chunk_id, doc_id, tenant_id, text, chunk_index, token_count, embedding_model |
-| `Embedding` | chunk_id, vector (float32[1536]), model_version, created_at |
-| `Query` | query_id, tenant_id, user_id, text, retrieved_chunk_ids[], llm_response, latency_ms |
+### Ingestion pipeline
 
----
+Upload goes to blob storage and a Kafka topic keyed by `tenant_id`. Workers parse, chunk, embed, and write to the vector index, the BM25 index, and the metadata store. Queue-based ingestion absorbs bursts (a customer bulk-uploading 1M PDFs must not starve queries) and gives replay for re-embedding. Chunking choices, in rising cost and quality:
 
-## API Design
+- Fixed-size with overlap (about 512 tokens, 50 overlap): simple, splits mid-sentence.
+- Recursive splitting on paragraph, line, sentence, then word boundaries.
+- Semantic chunking: split where cosine similarity between consecutive sentences drops.
+- Small-to-big (parent-document): retrieve on small precise units, hand the LLM the larger parent window. This decouples search granularity from reading granularity.
+- Metadata enrichment: prepend title and section heading so "it increased 40%" is self-describing.
+
+See [ingestion, parsing and chunking](../../../ai-engineering/07-rag-systems/02-ingestion-parsing-and-chunking.md) for depth.
+
+### Index sharding and ANN
+
+HNSW is a layered proximity graph: enter at the sparse top layer, greedily descend toward the query, return the nearest at layer 0. Three knobs: `M` (edges per node; memory and recall; fixed at build), `ef_construction` (build quality), `ef_search` (per-query recall vs tail latency). HNSW is approximate and mutation-hostile: deletes leave tombstones that degrade the graph, so churny corpora need periodic rebuilds or compaction. Filtering after traversal disconnects the navigable graph, which is why the standard pattern is **one index (or namespace) per tenant**, and for large tenants, a tenant split into N shards queried in parallel with a merge of the top-K from each. Shard-per-tenant is both the security boundary and the way to keep each graph dense. Small tenants are packed many-per-node.
+
+### Retrieval as a cost-ordered funnel
+
+| Stage | Candidates in -> out | Cost per item | Purpose |
+|---|---|---|---|
+| Dense ANN (HNSW) | 100M -> 50 | microseconds | recall on paraphrase |
+| BM25 | 100M -> 50 | microseconds | recall on exact tokens |
+| RRF fusion | 100 -> 20 | negligible | combine non-comparable scores by rank |
+| Cross-encoder rerank | 20 -> 5 | about 5-50 ms (batched on GPU) | precision via joint query-chunk attention |
+| LLM generation | 5 chunks -> answer | hundreds of ms to seconds | grounded answer + citations |
+
+Reciprocal Rank Fusion scores each document as the sum of 1/(k + rank) across retrievers (k = 60). It is used instead of score blending because BM25 scores and cosine similarities live on different scales while ranks are comparable. Details: [hybrid search and reranking](../../../ai-engineering/07-rag-systems/03-hybrid-search-and-reranking.md).
+
+### Freshness and updates
+
+Freshness within 30 s means the write path must be near-real-time: embed in small batches, write to a small mutable "delta" index that is searched alongside the large immutable main index, and periodically merge (the same segment idea as [Elasticsearch internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md)). On document edit, hash each chunk's content; re-embed only chunks whose hash changed and tombstone the removed ones. An embedding model upgrade is a full re-index: write to a new versioned index and swap an alias, never mix vectors from two models in one index.
+
+### Isolation and access control
+
+Tenant routing happens at the gateway from the authenticated identity, never from a request parameter. Within a tenant, document-level ACLs are enforced as a pre-filter on retrieval metadata, with details in [citations, grounding and ACL security](../../../ai-engineering/07-rag-systems/07-citations-grounding-and-acl-security.md) and the [enterprise ACL case](../../../ai-engineering/16-ai-system-design-cases/02-case-enterprise-acl-rag-assistant.md).
+
+## 3. Worked Numerical / Trace Example
+
+**Platform-level query load.** 10M queries/day / 86,400 s = about 116 QPS average. Peak at 5x = about 580 QPS. The 1,000 retrieval-TPS target leaves headroom for the dense + sparse fan-out (each user query issues 2 retrieval calls, so 580 queries/s is about 1,160 retrieval calls/s at peak).
+
+**Vector storage for one large tenant (100M chunks).**
+- Raw float32: 100M x 1,536 x 4 B = 614 GB.
+- int8 scalar quantization: 100M x 1,536 x 1 B = 154 GB.
+- HNSW graph overhead (M = 32, layer-0 holds up to 2M = 64 links x 4 B = 256 B/node, plus upper layers): about 100M x 300 B = 30 GB. The graph is small relative to the vectors; the vectors dominate memory.
+- Total float32 HNSW: about 644 GB, which is 11 nodes of 64 GB RAM, or with int8 about 184 GB across 3-4 nodes (keep full-precision vectors on SSD for rescoring the top candidates).
+- Product quantization (e.g. 192 bytes/vector): 100M x 192 B = 19 GB, at a recall cost of a few points; the compressed index fits on one node.
+
+**Medium tenant example (10M documents).** About 2.5 chunks per document = 25M chunks. Raw: 25M x 1,536 x 4 B = 154 GB; int8 = 38 GB, fits on one 64 GB node with room for the graph.
+
+**Initial indexing time.** 25M chunks x 100 tokens = 2.5B tokens. At 10M tokens/min of embedding throughput, that is 250 min. Parallelizing across 10 embedding workers cuts it to 25 min.
+
+**Incremental load.** 1,000 new documents/day x 4 chunks = 4,000 chunks/day. At 100 ms each serial that is 400 s = 6.7 min/day, trivial.
+
+**Latency budget (target under 5 s end to end).**
+
+```text
+query embedding (self-hosted)     ~ 5 ms
+dense ANN + BM25 in parallel      ~ 20 ms   (slower of the two)
+RRF fusion                        ~ 1 ms
+cross-encoder rerank (20 pairs)   ~ 50 ms   (one batched GPU call)
+prompt build                      ~ 2 ms
+LLM time-to-first-token           ~ 400 ms
+-----------------------------------------
+retrieval portion                 ~ 80 ms   (under 200 ms target)
+first token to user               ~ 480 ms; full 300-token answer streams in ~ 3 s
+```
+
+Reranking 20 pairs serially at 50 ms each would be 1 s; batching them into one GPU forward pass is what keeps it near 50 ms.
+
+**Context budget.** 5 chunks x 200 tokens = 1,000 retrieved tokens + 500 system prompt + 200 question + 500 response = 2,200 tokens, far below modern context limits, so the real limit on K is answer quality and cost, not window size.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+API schema:
 
 ```http
 POST /api/v1/documents
-Body: { "title": "Q3 Earnings Report", "content": "<text or base64 PDF>", "metadata": {"source": "internal"} }
-Response 202: { "doc_id": "d123", "status": "processing", "chunk_count": 0 }
+{ "title": "Q3 Earnings Report", "content_url": "s3://bucket/q3.pdf", "metadata": {"source": "internal"} }
+-> 202 { "doc_id": "d123", "status": "processing" }
 
-GET /api/v1/documents/{doc_id}/status
-Response 200: { "doc_id": "d123", "status": "indexed", "chunk_count": 48 }
+GET /api/v1/documents/d123
+-> 200 { "doc_id": "d123", "status": "indexed", "chunk_count": 48 }
 
 POST /api/v1/query
-Body: {
-  "question": "What was the revenue growth in Q3 2026?",
-  "top_k": 5,
-  "hybrid_weight": 0.7  # 0=pure BM25, 1=pure embedding
-}
-Response 200: {
-  "answer": "Revenue grew 23% YoY in Q3 2026...",
-  "citations": [{ "chunk_id": "c456", "doc_title": "Q3 Earnings Report", "text": "..." }]
-}
+{ "question": "What was Q3 revenue growth?", "top_k": 5, "hybrid_weight": 0.7 }
+-> 200 { "answer": "Revenue grew 23% YoY...", "citations": [ { "chunk_id": "c456", "doc_title": "Q3 Earnings Report", "page": 4 } ] }
 
-DELETE /api/v1/documents/{doc_id}
-Response 200: { "deleted_chunks": 48 }
+DELETE /api/v1/documents/d123
+-> 200 { "deleted_chunks": 48 }
 ```
 
----
+Metadata store DDL:
 
-## High-Level Design
+```sql
+CREATE TABLE documents (
+  doc_id       UUID PRIMARY KEY,
+  tenant_id    UUID NOT NULL,
+  title        TEXT NOT NULL,
+  content_hash CHAR(64) NOT NULL,
+  version      INT NOT NULL DEFAULT 1,
+  status       TEXT NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_documents_tenant ON documents (tenant_id, created_at DESC);
 
+CREATE TABLE chunks (
+  chunk_id    UUID PRIMARY KEY,
+  doc_id      UUID NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+  tenant_id   UUID NOT NULL,
+  chunk_index INT NOT NULL,
+  text        TEXT NOT NULL,
+  text_hash   CHAR(64) NOT NULL,
+  parent_id   UUID,
+  UNIQUE (doc_id, chunk_index)
+);
+CREATE INDEX idx_chunks_hash ON chunks (doc_id, text_hash);
 ```
-User
-  │ POST /query
-  ▼
-Query Service
-  │ 1. Embed query: call Embedding Model → query_vector (1536-dim float32)
-  │ 2. Dense retrieval: ANN search in Vector DB (top-K by cosine similarity)
-  │ 3. Sparse retrieval: BM25 search in Elasticsearch (keyword match)
-  │ 4. Fusion: Reciprocal Rank Fusion → merged top-K chunks
-  │ 5. Re-rank: cross-encoder model scores each (query, chunk) pair → re-ordered
-  │ 6. Build prompt: system_prompt + retrieved chunks + user question
-  │ 7. Call LLM API → stream response
-  │ 8. Return answer + citations
-  ▼
-Ingestion Pipeline (async, for POST /documents):
-  Document → Text Extraction → Chunking → Embedding Model → Vector DB + Elasticsearch
 
-Storage:
-  Vector DB (Pinecone / Weaviate / pgvector): embeddings for ANN search
-  Elasticsearch: BM25 full-text index
-  PostgreSQL: document metadata, chunk text, query logs
-  S3: raw document files
-```
+Core retrieval funnel and incremental re-embedding:
 
----
-
-## Deep Dive 1: Chunking Strategies
-
-**Problem**: A 100-page PDF must be split into chunks for embedding. The chunk boundaries determine retrieval quality — too small and a chunk lacks context; too large and it dilutes the embedding's specificity.
-
-**Fixed-size chunking** (naive):
 ```python
-def fixed_chunks(text, size=512, overlap=50):
-    words = text.split()
-    chunks = []
-    for i in range(0, len(words), size - overlap):
-        chunks.append(" ".join(words[i:i+size]))
-    return chunks
-```
-Simple. `overlap=50` words prevents context loss at boundaries. Problem: splits mid-sentence, mid-paragraph.
+import hashlib
+from collections import defaultdict
 
-**Sentence/paragraph chunking** (better):
-- Split on paragraph boundaries (`\n\n`)
-- If a paragraph > max_tokens, split at sentence boundaries
-- Merge short paragraphs up to max_tokens
-
-**Recursive character text splitting** (LangChain default):
-- Try to split on `\n\n` first → then `\n` → then `.` → then ` ` → characters
-- Ensures chunks respect semantic boundaries as much as possible
-
-**Semantic chunking** (state of the art):
-- Embed each sentence
-- Compute cosine similarity between consecutive sentences
-- Create chunk boundary where similarity drops sharply (topic shift)
-- Most expensive but best quality
-
-**Chunk metadata enrichment**: Prepend document title, section heading, and page number to each chunk text before embedding. Retrieval is more precise when the chunk contains its own context.
-
-> 🎯 **Staff signal:** Chunking is where retrieval quality is actually decided, and the reason is a tension a single embedding can't escape: an embedding is one fixed-length vector, so a chunk that's too large averages several topics into a mushy centroid that matches everything weakly, while a chunk that's too small is precise but lacks the surrounding context needed to be *useful* once retrieved. The senior recognition is that this is a retrieval-vs-generation split — you can retrieve on small precise units but hand the LLM a larger window around the hit (the "small-to-big" / parent-document pattern), decoupling the granularity you *search* at from the granularity you *read* at. Metadata prepending (title, heading) fixes the orphaned-chunk problem where "it increased 40%" is meaningless without knowing *what* increased. E5 says "split into 512-token chunks with overlap"; E6 says "chunk boundaries set the recall ceiling because one vector can't represent a multi-topic chunk — so I retrieve on small semantically-coherent units, expand to their parent context for generation, and enrich each chunk with its structural metadata so it's self-describing."
-
----
-
-## Deep Dive 2: ANN Search with HNSW
-
-**Problem**: 100M embeddings, 1,536 dimensions each. Exact nearest-neighbor search requires computing cosine similarity against all 100M vectors — 153.6B multiplications per query. At 1,000 TPS, infeasible.
-
-**Approximate Nearest Neighbor (ANN) with HNSW** (Hierarchical Navigable Small World):
-
-**Structure**: A multi-layer graph. Bottom layer contains all 100M nodes. Each higher layer is a random subset (~1/e fewer nodes). Edges connect nodes that are close in embedding space.
-
-**Search**:
-1. Enter at the top layer; greedily traverse edges toward the query vector
-2. Found nearest neighbor at top layer → use as entry point for next layer down
-3. Repeat until bottom layer; at bottom layer, return top-K closest nodes
-
-**Build**:
-```
-For each new node:
-  1. Assign to layers up to level = floor(-ln(random()) * mL)
-  2. At each layer: greedily navigate to nearest existing node → connect (max efConstruction=200 candidates checked)
-  3. Prune long-range edges if node has too many connections (max_M=32 per node)
-```
-
-**Parameters**:
-- `M=32`: max edges per node. Higher → better recall, more memory
-- `ef_construction=200`: candidates during build. Higher → better graph quality, slower build
-- `ef_search=100`: candidates during query. Higher → better recall, more latency
-
-**Performance**: 100M vectors, 1536-dim, HNSW → ~5ms query latency, 95% recall@10. Compare to brute-force: 100s per query.
-
-**Tenant isolation**: Each tenant gets a separate HNSW index namespace. Cross-tenant ANN search never occurs.
-
-> 🎯 **Staff signal:** The point to make about HNSW isn't how it works but *what you're trading* — it's approximate, so every parameter is a knob on a recall/latency/memory triangle, and the senior move is stating which corner your product sits in. `ef_search` trades recall for tail latency at query time (cheap to change per-query); `M` trades recall for RAM and is baked in at build time (expensive to change). The trap that separates levels: HNSW is a graph that lives in memory and is painful to *mutate* — deletes leave tombstones that degrade the graph, so a high-churn corpus needs periodic rebuilds, and metadata-filtered search ("only this tenant's docs") interacts badly with graph traversal because the filter can disconnect the navigable graph. That last point is why per-tenant *namespaces* beat a shared index with a tenant filter — isolation is both a security boundary and a way to keep each graph dense and navigable. E5 says "use HNSW for fast ANN"; E6 says "HNSW is approximate and mutation-hostile, so I tune `ef_search` per-query for the latency SLO, treat `M` as a build-time memory commitment, plan for rebuilds under churn, and shard by tenant because post-filtering a shared graph wrecks both recall and isolation."
-
----
-
-## Deep Dive 3: Hybrid Retrieval and Re-ranking
-
-**Problem**: Pure embedding search misses exact keyword matches ("GPT-4o" matches "GPT4o" semantically but not via BM25). Pure BM25 misses semantic matches ("car" vs "automobile"). How do you combine both?
-
-**BM25 (sparse retrieval)**: Term frequency + inverse document frequency scoring. Finds exact and near-exact keyword matches. Implemented in Elasticsearch.
-
-**Dense retrieval**: Embedding cosine similarity. Finds semantically similar chunks even with different vocabulary.
-
-**Reciprocal Rank Fusion (RRF)**:
-```python
-def rrf_score(rank, k=60):
-    return 1.0 / (k + rank)
-
-def fuse(dense_results, sparse_results, top_k=20):
+def rrf_fuse(dense_ids, sparse_ids, k=60, top_n=20):
     scores = defaultdict(float)
-    for rank, chunk_id in enumerate(dense_results):
-        scores[chunk_id] += rrf_score(rank)
-    for rank, chunk_id in enumerate(sparse_results):
-        scores[chunk_id] += rrf_score(rank)
-    return sorted(scores.keys(), key=lambda c: -scores[c])[:top_k]
+    for rank, cid in enumerate(dense_ids):
+        scores[cid] += 1.0 / (k + rank + 1)
+    for rank, cid in enumerate(sparse_ids):
+        scores[cid] += 1.0 / (k + rank + 1)
+    return sorted(scores, key=lambda c: -scores[c])[:top_n]
+
+def retrieve(tenant, query, embed, dense_index, sparse_index, reranker, top_k=5):
+    qvec = embed(query)
+    dense = dense_index[tenant].search(qvec, k=50, ef_search=100)
+    sparse = sparse_index.search(tenant, query, k=50)
+    candidates = rrf_fuse(dense, sparse, top_n=20)
+    return reranker.rerank(query, candidates)[:top_k]
+
+def changed_chunks(old_hashes, new_chunks):
+    """Return chunks that must be re-embedded and hashes to tombstone."""
+    new_hashes = {hashlib.sha256(t.encode()).hexdigest(): t for t in new_chunks}
+    to_embed = [t for h, t in new_hashes.items() if h not in old_hashes]
+    to_delete = [h for h in old_hashes if h not in new_hashes]
+    return to_embed, to_delete
 ```
-No tuning of relative weights needed; ranks are combined directly.
 
-**Cross-encoder re-ranking**: After fusing to 20 candidates, a cross-encoder model scores each (query, chunk) pair jointly:
-- Bi-encoder (used for retrieval): query and chunk embedded separately → fast but approximate
-- Cross-encoder (used for re-ranking): query and chunk concatenated as one input to a transformer → slow but accurate
-- Re-rank top-5 from 20 candidates: 20 cross-encoder calls × 50ms each = 1s (acceptable within 5s budget)
+## 5. Failure Modes, Tradeoffs & Reality
 
-> 🎯 **Staff signal:** The architecture insight is that retrieval is a *funnel* of progressively more expensive, more accurate stages, and each stage exists to shrink the candidate set for the next one that couldn't afford to run on everything. You can't cross-encode 100M chunks (each is a full transformer forward pass), so cheap bi-encoder ANN + BM25 generate ~hundreds of candidates, RRF fuses them, and only then does the expensive cross-encoder rescore the final ~20. Hybrid (dense + sparse) exists because the two retrievers fail on *disjoint* queries — dense misses exact tokens like error codes and product SKUs, sparse misses paraphrases — so fusing them covers both failure modes, and RRF is chosen over weighted score-blending precisely because raw BM25 and cosine scores aren't on comparable scales, whereas ranks are. E5 says "combine keyword and vector search and re-rank"; E6 says "it's a cost-ordered funnel — cheap high-recall retrieval to generate candidates, rank-based fusion because the score spaces don't align, then a cross-encoder only on the survivors because joint query-chunk attention is too expensive to run at corpus scale."
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Cross-tenant leak | Tenant A sees B's passage | Tenant filter applied in app code or after ANN | Per-tenant index/namespace, tenant from auth token, test with canary documents |
+| Low recall after filtering | Relevant docs missing for ACL-restricted users | Post-filtering a shared HNSW graph | Pre-filter or per-tenant/ACL-partitioned indexes; raise `ef_search` |
+| Stale answers | Edited doc still returns old text | Re-embed lag, no tombstones | Delta index, content-hash diffing, delete from both indexes |
+| Graph degradation | Recall slowly drops, latency creeps | Tombstones accumulate under churn | Scheduled compaction/rebuild with alias swap |
+| Embedding model mismatch | Garbage retrieval after upgrade | Mixed vectors from two models | Versioned index, full re-embed, atomic alias switch |
+| Reranker bottleneck | p99 spikes at peak | Serial cross-encoder calls | Batch pairs, limit candidates to 20, autoscale GPU pool |
+| Hallucinated citations | Answer cites unsupported text | LLM not constrained to retrieved chunks | Citation-grounded prompting, verify quotes against chunks |
+| Ingestion starvation | Queries slow during bulk upload | Shared embedding capacity | Separate queue/priority and worker pool for bulk vs interactive |
 
----
+**What breaks first in practice.** Quality, not scale. Teams size the vector store carefully and then discover that bad parsing (tables flattened, scanned PDFs without OCR) and bad chunking cap answer quality long before QPS matters. The second thing is the freshness path: the 30 s SLA breaks when a bulk import floods the embedding workers, which is why interactive and bulk ingestion need separate queues. Evaluation (retrieval hit rate, faithfulness) must be wired in from day one; see [evaluating and debugging RAG](../../../ai-engineering/07-rag-systems/08-evaluating-and-debugging-rag.md).
 
-## Interviewer Questions by Level
+## 6. Interview Angles
 
-**Junior**:
-- What is RAG? Why do we retrieve documents instead of just asking the LLM directly?
-- What is an embedding? Why do similar sentences have similar embeddings?
-- What is chunking? Why can't you just embed entire documents?
+**[Easy] Why chunk documents instead of embedding them whole?**
+A single fixed-length vector averages the topics in its text, so a large document matches everything weakly and a query about one paragraph retrieves the whole document. Chunks of a few hundred tokens give precise matches and fit the context budget. Overlap prevents losing facts that straddle a boundary.
+**Cross-questions to expect:** How do you pick chunk size? What is small-to-big retrieval?
+**Trap:** Saying "bigger chunks give more context so they are always better."
 
-**Mid-level**:
-- What is ANN search? Why is exact nearest-neighbor search not feasible for 100M vectors?
-- What is the difference between BM25 and embedding-based retrieval? When does each fail?
-- How does Reciprocal Rank Fusion combine results from sparse and dense retrieval?
+**[Medium] Why hybrid retrieval, and why RRF rather than adding the scores?**
+Dense and sparse retrievers fail on disjoint queries (paraphrase versus exact tokens like SKUs), so fusing covers both. BM25 scores and cosine similarities are on incomparable scales, so blending requires fragile normalization; RRF only uses ranks, needs no tuning, and is robust.
+**Cross-questions to expect:** When would a weighted blend win? Where does the reranker fit and what does it cost?
+**Trap:** Describing the cross-encoder as a retrieval stage; it is too expensive to run on the corpus and only rescores about 20 survivors.
 
-**Senior**:
-- Explain HNSW — how is the graph built, how does search work, and what trade-offs do `M` and `ef_search` control?
-- Design the ingestion pipeline for real-time document updates — a document is edited; how do you re-index only the changed chunks without re-embedding the entire document?
-- Design multi-tenant RAG — how do you ensure tenant A can never retrieve documents from tenant B's corpus?
-- How do you evaluate RAG system quality? What metrics (MRR, NDCG, faithfulness, groundedness) do you use?
+**[Hard] Design multi-tenant isolation for 10,000 tenants where a few have 100M chunks and most have 10K.**
+Route by tenant from the authenticated identity. Large tenants get dedicated HNSW shards queried in parallel with a top-K merge; small tenants are packed into shared nodes but still have separate namespaces or indexes so no query ever traverses another tenant's graph. Avoid a shared graph with a post-filter: it hurts recall and is a leak risk. Within a tenant, apply ACLs as a pre-filter on metadata. Rebalancing moves a tenant's index by snapshot plus alias swap.
+**Cross-questions to expect:** How do you handle a tenant that grows 100x? Noisy neighbors on shared nodes? Per-tenant encryption keys? Deleting a tenant (GDPR)?
+**Trap:** Proposing a single global index with `WHERE tenant_id = ?` filtering after the ANN search.
 
----
+**[Hard] A document is edited. How do you keep search fresh without re-embedding everything, and what happens on an embedding-model upgrade?**
+Hash each chunk; re-embed only changed chunks, write them to the delta index, tombstone removed chunks in both the vector and BM25 index, and let the background merge fold the delta into main. A model upgrade changes the vector space, so build a fresh versioned index from the stored chunk text, dual-run for evaluation, then atomically switch the alias.
+**Cross-questions to expect:** How do you handle a chunk-boundary shift after an insert in the middle? How long can the delta grow before queries slow?
+**Trap:** Mixing old and new model vectors in one index.
 
-## Back-of-Envelope Estimation
+## 7. Takeaways & Connections
 
-**Scale inputs (given in NFRs):**
-- 10M documents in the corpus; 1M queries/day; embedding dimensions 1,536 (OpenAI ada-002); < 500ms end-to-end
+- RAG is a cost-ordered funnel: cheap high-recall ANN + BM25, rank-based fusion, then an expensive cross-encoder on about 20 survivors.
+- Vectors, not the HNSW graph, dominate memory; quantization and tiering (int8 in RAM, float32 on SSD) are the main capacity levers.
+- Shard by tenant: it is both the security boundary and what keeps each graph dense and fast.
+- Freshness comes from a delta index plus content-hash diffing; embedding upgrades are full re-index with alias swap.
+- Chunking and parsing quality, not QPS, usually cap answer quality.
 
-**Embedding storage:**
-- 10M documents × 1,536 dimensions × 4 bytes/float = **~61 GB** for all document embeddings
-- Fits comfortably in RAM on a single high-memory server (256 GB) for brute-force similarity search
-- With quantization (int8 instead of float32): 61 GB → **~15 GB** — fits in L3 cache of a cluster
-
-**Vector index sizing (HNSW):**
-- HNSW index overhead: ~10× the raw embedding size for graph connections
-- 61 GB raw × 10 = **~610 GB** for a full HNSW index
-- Distributed across 10 nodes with 64 GB RAM each: 64 GB × 10 = 640 GB — just fits
-- Alternatively: use IVF-PQ (inverted file + product quantization): 61 GB raw → **~6 GB** compressed index, fits on one node, trades recall accuracy (~95% vs 99% for HNSW)
-
-**Query throughput:**
-- 1M queries/day ÷ 86,400 sec = **~11.6 queries/sec** average
-- Peak: 5× = **~58 queries/sec**
-- Per query: embed the query (~10ms via API) + ANN search (~5ms on HNSW) + fetch top-K docs (~20ms) + LLM generation (~500ms) = **~535ms** P50 — slightly over budget
-- Optimization: embed query locally (self-hosted model, ~2ms), use IVF-PQ for faster ANN search (~2ms) → **~525ms** → still tight; pre-warm LLM KV cache for common query patterns
-
-**Document ingestion pipeline:**
-- New documents need to be chunked, embedded, and indexed before queries can find them
-- Chunking: split 10M documents into ~2-4 chunks each = **~25M chunks** total
-- Embedding 25M chunks at 10M tokens/min (OpenAI Batch API): 25M chunks × 100 tokens/chunk = 2.5B tokens ÷ 10M tokens/min = **~250 minutes** for initial indexing
-- Incremental updates: new documents arrive at ~1,000/day; 4,000 new chunks/day × 100ms embedding each = **6.7 minutes/day** of embedding compute
-
-**Top-K retrieval precision:**
-- K=5 retrieved chunks × average 200 tokens per chunk = 1,000 tokens added to LLM context
-- LLM context window budget: 1,000 (retrieved) + 500 (system prompt) + 200 (user query) + 500 (response) = **2,200 tokens** total — well within any modern LLM context window
-- Retrieval recall@5: HNSW with ef=200 achieves ~99% recall at K=5 for 10M vectors — acceptable
-
-**Architecture decisions driven by these numbers:**
-- **HNSW for high recall, IVF-PQ for memory-constrained deployments**: HNSW at 99% recall requires 610 GB — needs a 10-node cluster. IVF-PQ achieves 95% recall with 6 GB — fits on one node. At 58 queries/sec peak, the latency difference is small (5ms vs 2ms for ANN search). The real constraint is memory budget: if the full 10M-doc corpus must fit in RAM for < 500ms latency, HNSW on a 10-node cluster is correct; if memory budget is tight, IVF-PQ with a slight recall trade-off is the right call.
-- **Chunking strategy directly impacts retrieval quality**: A 10M-document corpus with 4,000-token documents in single chunks makes retrieval imprecise — a query about one paragraph retrieves the entire document. Chunking at 200-400 tokens with 50-token overlap ensures retrieved context is tightly relevant. 25M chunks vs 10M documents increases index size 2.5× but improves retrieval precision significantly.
-- **Self-hosted embedding model to hit 500ms SLA**: OpenAI API embedding call: 10–50ms (network round trip to API). Self-hosted `text-embedding-3-small` on GPU: ~2ms. At 58 queries/sec, API calls add 58 × 50ms = 2.9 seconds of aggregate latency per second of throughput — creating a bottleneck. Self-hosted embedding eliminates this bottleneck and also eliminates per-query API cost ($0.00002/1K tokens × 11.6 queries/sec × 100 tokens = **$0.0023/sec = $200/day** saved).
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [Elasticsearch Internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md)
-- [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md)
-- [Index Structures](../../04-advanced-topics/03-internals/01-index-structures.md)
-- [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md)
-- [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md)
-
-**Practice next**
-
-- [LLM Chat System](../03-hard/llm-chat-system.md)
-- [Typeahead Search](../02-medium/typeahead-search.md)
-
-The chat system is the product surface over this retrieval core.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [RAG systems module](../../../ai-engineering/07-rag-systems/README.md) · [RAG architecture and when to use it](../../../ai-engineering/07-rag-systems/01-rag-architecture-and-when-to-use-it.md) · [Enterprise ACL RAG case](../../../ai-engineering/16-ai-system-design-cases/02-case-enterprise-acl-rag-assistant.md) · [Elasticsearch internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md) · [Index structures](../../04-advanced-topics/03-internals/01-index-structures.md) · [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md) · [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md) · [Message brokers](../../02-building-blocks/04-coordination/01-message-brokers.md) · [LLM chat system](llm-chat-system.md) · [Typeahead search](../02-medium/typeahead-search.md) · [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)

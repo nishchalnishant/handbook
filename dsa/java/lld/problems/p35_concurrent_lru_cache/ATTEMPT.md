@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Concurrent LRU Cache — my attempt"
+subtopic: "lld/problems/p35_concurrent_lru_cache"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Concurrent LRU Cache — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

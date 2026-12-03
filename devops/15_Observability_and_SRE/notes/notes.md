@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Observability and SRE"
+subtopic: "Notes"
+status: unread
+---
 # Observability & SRE — Deep Dive Notes
 
 ```

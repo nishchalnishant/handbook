@@ -1,115 +1,166 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Step 3 — deriving the API contract and the data model directly from the Step 1 requirements list, before drawing a single architecture box.
->
-> **Key ideas:**
-> - Every requirement produces at least one endpoint. If a requirement doesn't map to an endpoint, either the requirement is incomplete or the API is missing something — this is a mechanical cross-check, not a formality.
-> - Design the API first, the schema second — the API is the contract callers rely on; the schema is an implementation detail that can change without breaking anyone.
-> - For the data model, decide entities and their fields from the API request/response shapes you just wrote, then decide SQL vs. NoSQL using [decision-trees.md](../../08-reference/decision-trees.md) — don't pick the database before you know what you're storing.
-> - Keep the API minimal — one endpoint per requirement, not one per imagined future feature. Extra endpoints invite "why does this exist" questions you can't answer from the requirements list.
->
-> **Key takeaway:** If you can't point to which Step 1 requirement justifies a given endpoint or field, you're speculating, not deriving — cut it or trace it.
-
 ---
-module: 05-hld-problems
-topic: Methodology
-status: unread
-tags: [05-hld-problems, methodology, api-design, data-model]
----
-# Step 3 — API & Data Model
-
-Before any boxes get drawn, define the contract. This step is intentionally mechanical — it's a translation exercise from the requirements list ([Step 1](01-requirements-and-scope.md)), not a creative one, and treating it that way keeps you from designing endpoints or fields no requirement actually asked for.
-
+module: "System Design / HLD Problems"
+topic: "Step 3: API and Data Model"
+subtopic: "Requirement-to-endpoint mapping, cursor pagination, async 202 responses, entity derivation, storage choice"
+prerequisites: ["02-capacity-estimation.md"]
+difficulty: "intermediate"
+tags: ["hld", "methodology", "api-design", "data-model"]
+status: "unread"
 ---
 
-## The mechanical pass: requirement → endpoint
+# Step 3: API and Data Model
 
-```
-[API Derivation]
-├── For each functional requirement, ask: "what's the minimal
-│   request/response that satisfies this?"
-│   ├── "User saves a URL" → POST /articles {url}
-│   ├── "User lists saved articles, paginated, most-recent-first"
-│   │   → GET /articles?cursor=&limit= → [{id, title, savedAt, ...}]
-│   ├── "User marks read/unread" → PATCH /articles/{id} {status}
-│   └── "User views article content offline-first"
-│       → GET /articles/{id}/content (returns the cleaned copy, not
-│         a redirect to the original URL)
-├── Prefer cursor-based pagination over offset for anything at scale
-│   (offset pagination degrades badly past a few thousand rows —
-│   this is worth saying out loud, it's a small but real signal)
-└── Note which endpoints are read-heavy vs. write-heavy — this feeds
-    directly into Step 4 (read/write paths often end up as
-    physically different pipelines)
+```mermaid
+flowchart LR
+    R["Requirements (Step 1)"] --> A["Endpoints"]
+    A --> E["Entities and fields"]
+    E --> D{"Access pattern and volume (Step 2)"}
+    D -->|"Relational, no heavy joins"| M["Metadata DB"]
+    D -->|"Large blobs"| O["Object storage"]
 ```
 
-Do this as a quick table, not full OpenAPI syntax — interviewers want to see the mapping from requirement to contract, not swagger-level completeness.
+## 1. The Problem & Intuition
 
----
+You now have requirements and numbers, but boxes drawn before a contract exists tend to drift: endpoints nobody asked for, fields invented on the fly, and a schema that leaks storage details into the API. This step is intentionally mechanical. It translates the numbered list from [Step 1](01-requirements-and-scope.md) into endpoints, then translates the endpoint payloads into entities, then picks storage from the actual access pattern and the volumes computed in [Step 2](02-capacity-estimation.md). Treating it as translation, not creativity, keeps every field traceable to a requirement.
 
-## The mechanical pass: API shape → data model
+It also surfaces architecture early. Any requirement involving a processing delay (fetching, cleaning, transcoding) forces an asynchronous API response, which foreshadows a queue in Step 4. Seeing that here, rather than discovering it later, is a visible signal of rigor.
 
-Once the API exists, the fields you just wrote *are* your first draft of the schema — you don't invent new fields at this stage, you organize the ones already implied by the API.
+## 2. First-Principles Mechanics
 
-```
-[Data Model Derivation]
-├── 1. List entities implied by the API (User, Article, ReadState)
-├── 2. For each entity, list fields from the request/response
-│      bodies you already wrote
-├── 3. Identify relationships (User 1—N Article; Article 1—1
-│      CleanedContent, stored separately because it's large and
-│      accessed differently than metadata)
-└── 4. THEN pick SQL vs. NoSQL — using the actual access pattern:
-       ├── Need joins / transactions / strong relational integrity?
-       │   → SQL (see decision-trees.md)
-       ├── Simple key-value lookups at very high scale, schema
-       │   loosely structured or evolving? → NoSQL
-       └── Large binary/blob content (article HTML, images)?
-           → Object storage (S3-class), referenced by URL/key
-             from the relational row, never stored inline
-```
+### Requirement to endpoint
 
-Cross-reference: [08-reference/decision-trees.md](../../08-reference/decision-trees.md) has the full SQL-vs-NoSQL and consistency-model trees — use them here, don't re-derive the tradeoffs from scratch in the interview.
+For each functional requirement ask: what is the minimal request and response that satisfies it? Present it as a table, not full OpenAPI; the interviewer wants the mapping, not swagger completeness. Prefer **cursor-based pagination** over offset for anything at scale: `OFFSET n` makes the database walk and discard n rows, so cost grows with page depth, and rows inserted between pages cause duplicates or skips; a cursor (the last seen sort key) is an index seek. Also note which endpoints are read-heavy versus write-heavy, since the two often become physically separate pipelines.
 
----
+### Endpoint to data model
 
-## Worked mini-example: continuing the read-it-later service
+The fields already in the request/response bodies are your first-draft schema. Do not invent new ones. Then: (1) list entities implied by the API, (2) assign fields, (3) identify relationships and what must be stored separately (large content accessed differently from metadata), (4) only then choose storage:
 
-**API (derived directly from the 7 Step 1 requirements):**
+| Access pattern / data | Storage choice | Why |
+|---|---|---|
+| Joins, transactions, relational integrity | SQL | Constraints and flexible queries |
+| Key lookups at very high scale, evolving schema | NoSQL (Dynamo/Cassandra-style) | Horizontal partitioning, tolerates replication lag |
+| Large binary or text blobs | Object storage, referenced by key | Relational stores are not built for blob volume |
 
-| Requirement | Endpoint |
-|---|---|
-| 1. Save a URL, fetch+store cleaned copy | `POST /articles {url}` → `202 Accepted {articleId, status: "processing"}` (async — fetching/cleaning takes time, so this can't be synchronous) |
-| 2. List saved articles, paginated | `GET /articles?cursor=&limit=20` → `[{id, title, url, savedAt, readState}]` |
-| 3. Mark read/unread, synced across devices | `PATCH /articles/{id} {readState}` |
-| 4. View content offline-first | `GET /articles/{id}/content` → cleaned HTML/text payload |
+The full trees are in [decision trees](../../08-reference/decision-trees.md); use them rather than re-deriving tradeoffs live. For API shape conventions see the [API design template](../../07-interview-templates/01-frameworks/03-api-design-template.md).
 
-Note requirement 1 forcing an async response (`202`, not `200`) — that single detail is already a hint that Step 4 will need a queue or background worker for the fetch-and-clean step, derived here, not assumed.
+## 3. Worked Numerical / Trace Example
 
-**Data model:**
+Deriving the read-it-later API from the seven requirements:
 
+| Requirement | Endpoint | Notes |
+|---|---|---|
+| F1 save + fetch/clean | `POST /articles {url}` returns `202 {articleId, status: "processing"}` | Async: fetch and clean is slow and can fail |
+| F2 paginated list | `GET /articles?cursor=&limit=20` | Seek on `(userId, savedAt, id)` |
+| F3 mark read/unread | `PATCH /articles/{id} {readState}` | Eventual sync across devices |
+| F4 offline view | `GET /articles/{id}/content` | Returns stored cleaned copy, never a redirect |
+
+Trace of a save: the client posts a URL; the API validates it, inserts an `Article` row with `status = processing`, enqueues a job, and returns `202` in a few milliseconds. The worker later writes content to object storage and flips status to `ready`. The `202` is the first hint that Step 4 needs a queue and workers.
+
+Entities (every field comes from the endpoint payloads above):
 - `User { id, email, createdAt }`
-- `Article { id, userId, url, title, savedAt, readState, contentRef }` — `contentRef` points to object storage, not an inline blob
-- `ArticleContent` (object storage, not a DB row) — keyed by `contentRef`, holds the cleaned HTML/text (~200 KB average, per [Step 2](02-capacity-estimation.md))
+- `Article { id, userId, url, title, savedAt, readState, status, contentRef }`, where `contentRef` points to object storage
+- `ArticleContent`: an object keyed by `contentRef` (about 200 KB average, per Step 2)
 
-**SQL vs. NoSQL:** `User` and `Article` metadata need relational integrity (a user's article list, filtering by `readState`, pagination) but no complex joins — either a relational DB or a document store both work; the read-state-sync-across-devices requirement (eventual consistency acceptable, per Step 1) leans toward a design that tolerates replication lag, so a horizontally-scalable document store (e.g., a Dynamo-style store) is defensible, but so is sharded Postgres — state the tradeoff rather than picking silently. `ArticleContent` is unambiguous: object storage, given the 10 TB/day figure from Step 2 — no relational DB stores blobs at that volume.
+Storage choice, using Step 2 numbers: content is 10 TB/day, so object storage is unambiguous. Metadata is about 25 GB/day (9.1 TB/year, 18B rows/year) with a single access pattern, "list one user's articles by time". There are no cross-user joins, and read-state sync tolerates seconds of lag. Either sharded Postgres or a Dynamo-style store defends; state the tradeoff rather than picking silently. Both partition by `userId`, which keeps the list query single-shard.
 
----
+## 4. Minimal Code / Config / Execution Pattern
 
-## Common mistakes
+```yaml
+openapi: "3.0.3"
+info: {title: read-it-later, version: "1"}
+paths:
+  /articles:
+    post:
+      summary: Save a URL (async)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties: {url: {type: string, format: uri}}
+      responses:
+        "202":
+          description: Accepted for processing
+    get:
+      summary: List saved articles (cursor paginated)
+      parameters:
+        - {name: cursor, in: query, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, default: 20, maximum: 100}}
+      responses:
+        "200": {description: OK}
+  /articles/{id}:
+    patch:
+      summary: Mark read or unread
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200": {description: OK}
+  /articles/{id}/content:
+    get:
+      summary: Cleaned stored copy
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200": {description: OK}
+```
 
-- **Jumping straight to schema without writing the API first.** The API is what callers depend on; designing the schema first tends to leak storage details into the contract (e.g., exposing an internal `content_blob_key` field directly instead of a clean `contentRef`).
-- **Adding endpoints with no matching requirement.** "We'll probably also want a search endpoint" — if search wasn't in Step 1, either go back and ask, or explicitly park it as future scope. Don't design it now.
-- **Picking the database before defining what's being stored.** "We'll use Cassandra" stated before the entities and access patterns exist is a memorized-answer smell, not a derived one.
-- **Missing the async signal.** Requirements that involve any kind of processing delay (fetching, cleaning, transcoding, transcribing) should produce a `202`-style API response — designing it as synchronous and only fixing it in Step 4 wastes a chance to show you saw it early.
+```sql
+CREATE TABLE article (
+  user_id     BIGINT      NOT NULL,
+  saved_at    TIMESTAMPTZ NOT NULL,
+  id          BIGINT      NOT NULL,
+  url         TEXT        NOT NULL,
+  title       TEXT,
+  read_state  SMALLINT    NOT NULL DEFAULT 0,
+  status      SMALLINT    NOT NULL DEFAULT 0,  -- 0 processing, 1 ready, 2 failed
+  content_ref TEXT,
+  PRIMARY KEY (user_id, saved_at DESC, id)
+);
 
----
+-- Cursor page: seek, do not OFFSET
+SELECT id, title, url, saved_at, read_state
+FROM article
+WHERE user_id = $1 AND (saved_at, id) < ($2, $3)
+ORDER BY saved_at DESC, id DESC
+LIMIT 20;
+```
 
-## Interview Angles
+The composite primary key makes the list query an index range scan, and `user_id` leading is the shard key.
 
-- Narrate the trace explicitly: "this endpoint exists because of requirement 2" — it's a cheap, visible way to demonstrate the whole approach is requirement-driven, not memorized.
-- When an API detail (like async processing) foreshadows an architecture decision, say so out loud even though you haven't drawn the component yet: "I'll come back to this — async here likely means a queue in the architecture."
-- If asked "why not just one big table," the answer should reference access patterns and volume from Step 2/3, not a generic "NoSQL scales better" — the generic answer is exactly what signals SDE-2, not SDE-3.
+## 5. Failure Modes, Tradeoffs & Reality
 
-**Next:** [04-deriving-the-architecture.md](04-deriving-the-architecture.md) — the core derivation: requirement/number → component, mechanically.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Schema before API | Internal fields (blob keys) exposed in responses | Storage leaking into contract | Write the API first; expose `contentRef` abstractly |
+| Endpoint with no requirement | "We will probably want search" | Scope creep | Park it as future scope or go back to Step 1 |
+| Database named first | "Cassandra" before entities exist | Memorized answer | Define entities and access patterns, then choose |
+| Missed async signal | Synchronous save times out on slow origins | Ignoring processing delay | Return `202` and a status field |
+| Offset pagination | Slow deep pages, duplicates | `OFFSET` scans and shifts | Cursor on `(saved_at, id)` |
+
+What breaks first in practice is pagination and the blob-in-row temptation: at scale a deep `OFFSET` query becomes the slowest endpoint, and storing 200 KB bodies inline bloats the table and its backups.
+
+## 6. Interview Angles
+
+**[Easy] Why cursor pagination instead of offset?**
+Model answer: offset cost grows with depth and is unstable under concurrent inserts; a cursor is an index seek on the sort key and stays stable.
+**Cross-questions to expect:** What goes in the cursor? How do you page by a non-unique column? (Add the id as tiebreaker.)
+**Trap:** Forgetting the tiebreaker so rows with equal timestamps vanish between pages.
+
+**[Medium] Why does `POST /articles` return 202?**
+Model answer: fetching and cleaning a third-party page is slow and unreliable, so the API records intent, returns an id and status, and a worker finishes later. It decouples latency from the origin site and signals a queue in the architecture.
+**Cross-questions to expect:** How does the client learn completion? (Poll or push.) What if the same URL is saved twice? (Idempotency key, see [retry and idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).)
+**Trap:** Designing the call synchronous and "fixing" it later.
+
+**[Hard] SQL or NoSQL for the metadata?**
+Model answer: argue from the access pattern: one query shape (a user's articles by time), no cross-user joins, 9 TB/year, eventual sync acceptable. Both sharded Postgres (shard by `userId`) and a Dynamo-style store fit; choose based on team operations and need for secondary queries like filter by `readState`. Content always goes to object storage.
+**Cross-questions to expect:** What if search is added later? What if a user has millions of articles?
+**Trap:** Saying "NoSQL scales better" with no reference to the access pattern.
+
+## 7. Takeaways & Connections
+
+- Every endpoint maps to a numbered requirement; every field comes from a payload.
+- Cursor pagination, async `202` for delayed work, blobs by reference.
+- Choose storage last, from access pattern plus Step 2 volume.
+- Previous: [02-capacity-estimation.md](02-capacity-estimation.md). Next: [04-deriving-the-architecture.md](04-deriving-the-architecture.md).
+- References: [decision trees](../../08-reference/decision-trees.md), [API design template](../../07-interview-templates/01-frameworks/03-api-design-template.md), [database selection tree](../../07-interview-templates/02-cheat-sheets/03-database-selection-tree.md).

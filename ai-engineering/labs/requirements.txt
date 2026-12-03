@@ -1,0 +1,5 @@
+numpy>=1.26
+torch>=2.2
+pydantic>=2.6
+pytest>=8.0
+# optional for MCP transport: mcp>=1.0

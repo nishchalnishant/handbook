@@ -4,12 +4,18 @@ topic: Unsupervised Learning
 subtopic: ""
 status: unread
 tags: [classicalml, ml, unsupervised-learning]
+difficulty: "intermediate"
 ---
+
 # Unsupervised Learning
 
+## 1. The Problem & Intuition
+The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
+
 ---
 
-## Executive Summary & Cheatsheet
+## 2. First-Principles Mechanics
+
 
 ### Algorithm Table
 
@@ -43,9 +49,7 @@ tags: [classicalml, ml, unsupervised-learning]
 
 ---
 
-## Deep Dive
-
-## K-Means Clustering
+### K-Means Clustering
 
 **The problem**: you have unlabeled points and want to group similar ones together, but "similar" is relative — a point near the boundary between two groups could belong to either. You need a tractable definition of "good grouping" that you can actually optimize.
 
@@ -83,24 +87,15 @@ Range $[-1, 1]$. Higher is better. Average over all points.
 2. Choose next centroid with probability $\propto d(x, \text{nearest centroid})^2$
 3. Repeat until $K$ centroids are chosen
 
-```python
-from sklearn.cluster import KMeans
-from sklearn.metrics import silhouette_score
 
-silhouette_scores = []
-for k in range(2, 11):
-    km = KMeans(n_clusters=k, init='k-means++', n_init=10, random_state=42)
-    labels = km.fit_predict(X)
-    silhouette_scores.append(silhouette_score(X, labels))
+The runnable pattern is in section 4.
 
-best_k = range(2, 11)[silhouette_scores.index(max(silhouette_scores))]
-```
 
 **What breaks**: K-Means assumes clusters are spherical and roughly equal in size — it partitions space by nearest centroid, which draws Voronoi boundaries (straight lines). Elongated clusters, clusters of very different sizes, and non-convex shapes all break it. Outliers pull centroids away from the true cluster center because the squared-distance objective penalizes distant points heavily.
 
 ---
 
-## DBSCAN
+### DBSCAN
 
 **The problem**: K-Means forces every point into a cluster even if it is noise, and cannot find clusters of arbitrary shapes. Real data often has clusters that curve, branch, or interleave — straight Voronoi boundaries cannot separate them.
 
@@ -132,7 +127,7 @@ n_noise = list(labels).count(-1)
 
 ---
 
-## Gaussian Mixture Models (GMM)
+### Gaussian Mixture Models (GMM)
 
 **The problem**: K-Means gives hard assignments — each point belongs to exactly one cluster. Real data rarely has hard boundaries. A customer who scores 50 on two lifestyle dimensions is genuinely ambiguous between two segments. You want a model that expresses this uncertainty as a probability.
 
@@ -163,7 +158,7 @@ probs = gmm.predict_proba(X)   # soft assignments
 
 ---
 
-## Hierarchical Clustering (Agglomerative)
+### Hierarchical Clustering (Agglomerative)
 
 **The problem**: K-Means requires knowing $K$ upfront, and returns a single flat partition. You may not know the right $K$, or you may want to explore the structure at multiple granularities — are there 3 natural segments, or 10 sub-segments within those 3?
 
@@ -220,7 +215,7 @@ labels = fcluster(Z, t=5.0, criterion='distance')
 
 ---
 
-## Dimensionality Reduction
+### Dimensionality Reduction
 
 > Full treatment of PCA, t-SNE, UMAP, Kernel PCA, ICA, LDA, NMF, and Autoencoders is in **[10-dimensionality-reduction.md](05-dimensionality-reduction.md)**. This section provides a quick reference for the clustering context.
 
@@ -245,7 +240,7 @@ X_reduced = pca.fit_transform(X_scaled)
 
 ---
 
-## Anomaly Detection
+### Anomaly Detection
 
 > **Full treatment:** [10-anomaly-detection.md](10-anomaly-detection.md) — isolation vs. density vs. boundary framings, the `contamination` trap, threshold-as-alert-budget, and interview angles. The table below is the quick selector for the unsupervised-learning context.
 
@@ -271,7 +266,6 @@ preds = iso.predict(X_test)   # 1 = normal, -1 = anomaly
 
 ---
 
-## Evaluation Metrics
 
 ### Without Ground Truth
 
@@ -304,7 +298,37 @@ print("Davies-Bouldin:", davies_bouldin_score(X, labels))
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+Two classifiers with uncorrelated errors of $0.1$ each, combined by majority vote of three independent copies, err only when at least two are wrong: $3(0.1)^2(0.9) + (0.1)^3 = 0.028$. The ensemble error is under a third of the single-model error. Correlation between the copies eats that gain.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score
+
+silhouette_scores = []
+for k in range(2, 11):
+    km = KMeans(n_clusters=k, init='k-means++', n_init=10, random_state=42)
+    labels = km.fit_predict(X)
+    silhouette_scores.append(silhouette_score(X, labels))
+
+best_k = range(2, 11)[silhouette_scores.index(max(silhouette_scores))]
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
+### Interview Angles
 
 **Q: Derive the k-means objective and explain why the algorithm converges but not necessarily to the global optimum.**
 A: k-means minimizes the within-cluster sum of squared distances: J = Σ_{k=1}^K Σ_{x∈C_k} ||x - μ_k||². The algorithm alternates: (E-step) assign each point to the nearest centroid — this minimizes J for fixed μ_k since each point goes to its closest center; (M-step) update each centroid to the mean of its cluster — this minimizes J for fixed assignments since the mean minimizes sum of squared deviations. Each step monotonically decreases J, and J is bounded below by 0, so convergence is guaranteed. However, the algorithm converges to a local minimum, not global, because: the assignment step is greedy (a point stays with its current cluster even if a small perturbation would reduce global J), and the problem is NP-hard in general. In practice: run k-means 10-20 times with different random seeds (k-means++ initialization dramatically improves seed quality by choosing initial centroids proportionally to their distance from existing centroids), keep the run with lowest final J. k-means++ gives O(log k) approximation to the optimal solution and in practice reduces the variance in final J by 5-10×.
@@ -321,4 +345,11 @@ A: k-means assumes: (1) clusters are spherical (uses Euclidean distance — elon
 **Q: Explain PCA from first principles — what is it actually computing and why do the eigenvectors matter?**
 A: PCA finds the directions of maximum variance in the data — the eigenvectors of the covariance matrix, ranked by eigenvalue (variance explained). Full derivation (Lagrange-multiplier argument, SVD connection, explained-variance-ratio/scree-plot practice) lives in [10-dimensionality-reduction.md](05-dimensionality-reduction.md#pca-principal-component-analysis), the canonical source. Limitation: PCA is linear — it can't capture nonlinear structure. For nonlinear dimensionality reduction: UMAP (preserves local and some global structure, scalable), t-SNE (preserves local structure only, for visualization), Kernel PCA (implicit nonlinear mapping via kernel trick).
 
+## 7. Takeaways & Connections
 
+- Unsupervised Learning is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `03-classical-ml/02-unsupervised-learning.md`.

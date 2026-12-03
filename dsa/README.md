@@ -1,96 +1,107 @@
-# Big-Tech DSA Interview Prep (Google L3 base + L4/senior deltas)
+---
+module: "DSA Handbook"
+topic: "Overview & Handbook Home"
+subtopic: "Curriculum, Company Tracks, Tiers & 4-Week Schedule"
+prerequisites: []
+difficulty: "beginner"
+tags: ["handbook", "dsa", "curriculum", "google-l3", "sde2", "interview-prep"]
+status: "unread"
+---
 
-Topic-first prep for big-company coding loops (Google, Meta, Amazon, Microsoft, Apple, Uber-style). The **base track is Google L3**: 4–5 rounds, one medium problem each, 35–45 minutes. Harder loops (L4/SDE-2+, Meta's two-per-round pace, hard-round companies) layer on via the deltas and the `💤 T3` material. Dense notes, curated must-solve lists, no 500-problem grind.
+# DSA Handbook: From First Principles to Staff Bar
 
-> **At L3, do not drill segment trees / Fenwick trees** — prefix sum, sorting + binary search, or a heap solve the L3 versions. They are covered in [Range Queries](03-algorithms/15-range-queries.md) as `💤 T3` for L4+ and hard rounds. Details: [What to skip at L3](00-start-here/02-round-cheatsheet.md#4-what-to-skip-at-l3)
+Welcome to the **DSA Handbook** — an authoritative, intuition-first curriculum engineered to take you from foundational data structures to clearing **Google L3/L4**, **Amazon SDE-2**, **Meta**, **Microsoft/Apple**, **Uber/Stripe**, and **Hard-Round** coding interviews without grinding 500 random problems.
+
+> [!NOTE]
+> **Base Track & Escalation:** The core path targets **Google L3** (4–5 coding rounds, one medium per 35–45 minutes). Higher levels (`L4` / `SDE-2` / `Senior`) and harder company loops layer directly on top via the explicit delta modules and `💤 T3` upgrades—never by restarting from scratch.
 
 ---
 
-## What this repo covers
+## 1. How Every Lesson Works
 
-Folders are numbered in study order — work top to bottom.
+Every conceptual lesson in `01-foundations/`, `02-data-structures/`, and `03-algorithms/` follows a unified **7-Section Mastery Blueprint** paired with graded walkthroughs in `04-practice/` and runnable standard-library labs in `labs/`:
 
-| Step | Folder | What's inside |
-|---|---|---|
-| 0 | [`00-start-here/`](00-start-here/01-roadmap.md) | 4-week roadmap, round cheatsheet (45-min clock, edge cases, revision schedules), L4 and senior deltas |
-| 1 | [`01-foundations/`](01-foundations/01-how-to-think.md) | How to think (derive any pattern), complexity budget + Python toolkit |
-| 2 | [`02-data-structures/`](02-data-structures/README.md) | array, hashing, string, matrix/grid, stack, queue/deque, linked list, tree/BST, trie, heap, graphs (incl. graph algorithms) |
-| 3 | [`03-algorithms/`](03-algorithms/README.md) | sorting, two pointers, sliding window, binary search, recursion, backtracking, recursion → DP, DP, greedy/intervals, union-find, string matching, bits, math, range queries |
-| 4 | [`04-practice/`](04-practice/README.md) | 200 indexed walkthrough problems, tier-tagged, one file per topic + design-a-data-structure |
-| 5 | [`05-review/`](05-review/README.md) | pattern sheet, graded ladders, interview judgment + mocks |
-| 6 | [`06-behavioral/`](06-behavioral/README.md) | Googliness attributes, STAR story bank |
-
-**Not in scope:** system design, LLD, concurrency, SQL. **Covered but `💤 T3` at L3** (promote for L4+ / hard rounds): segment trees / Fenwick trees, advanced graphs (Floyd-Warshall, Tarjan/SCC), bitmask/digit/game DP — see [What to Skip at L3](00-start-here/02-round-cheatsheet.md) and the [L4 delta](00-start-here/03-l4-sde2-delta.md).
-
-**Tiers:** ⚡ T1 must master · 🎯 T2 build fluency · 💤 T3 skip at L3 ([details](00-start-here/01-roadmap.md#tier-legend)). L4/senior bars layer on top via the [L4 delta](00-start-here/03-l4-sde2-delta.md) and [senior delta](00-start-here/04-senior-delta.md).
+1. **The Problem & Intuition:** Why the naive approach fails or hits a quadratic wall, and the core mental shift that unlocks $O(N)$ or $O(N \log N)$.
+2. **First-Principles Mechanics & Invariants:** Exact loop invariants, termination proofs, and time/space contracts (worst-case vs. amortized).
+3. **Worked Step-by-Step Trace:** Concrete small inputs walked line by line across indices, pointers, stacks, heaps, or DP tables.
+4. **Minimal Code Pattern:** Idiomatic, copy-ready Python verified against common edge cases, paired with sibling `04-practice/` and `labs/` drills.
+5. **Failure Modes, Edge Cases & Complexity Traps:** Structured diagnostic tables plus *"What breaks first in interviews."*
+6. **Interview Angles:** `[Easy]`, `[Medium]`, and `[Hard]` questions with model answers, cross-questions, and trap alerts.
+7. **Takeaways & Connections:** High-signal synthesis and direct links to downstream patterns.
 
 ---
 
-## How loops differ by company
+## 2. Priority Tiers & Company Loop Calibration
 
-The DSA core is the same everywhere; the format changes what to drill. Verify current format with your recruiter — loops change.
+Focus your limited prep hours by tier first, then adapt pacing and topic emphasis to your target company format:
 
-| Company | Coding format (typical) | Adjust your prep |
-|---|---|---|
-| **Google** | 1 medium(-hard) per 45 min, follow-ups escalate; Google Doc / no autocomplete; hiring committee reads notes | Narrate complexity and trade-offs; expect "now make it streaming / scale it" follow-ups ([senior chains](05-review/03-interview-judgment.md#part-e--senior-follow-up-chains)) |
-| **Meta** | **2 problems in ~40 min**, mostly LeetCode-medium staples; speed and bug-free code matter most | Drill T1 to < 15 min each; less exploration, more pattern recall; run timed doubles in [mocks](05-review/03-interview-judgment.md#part-d--mock-rounds) |
-| **Amazon** | 1–2 problems per round, each round also probes **Leadership Principles** | Prepare LP stories alongside code ([behavioral](06-behavioral/README.md)); design-a-data-structure is common ([design practice](04-practice/data-structures/12-design.md)) |
-| **Microsoft / Apple** | Team-dependent; mediums, often linked lists, trees, strings, design-a-class | T1/T2 breadth; clean OOP for design problems |
-| **Uber / Stripe / fintech** | Longer practical problems (parsing, simulation, rate limiters, iterators) | [Design practice](04-practice/data-structures/12-design.md), heap/interval simulation, clean code over tricks |
-| **Hard-round companies** (some L4+ Google/Meta, HFT, competitive-leaning) | Hards: range queries, bitmask/digit DP, game DP | Promote `💤 T3` in [Range Queries](03-algorithms/15-range-queries.md), [DP](04-practice/algorithms/08-dynamic-programming.md), [Graph algorithms](04-practice/algorithms/11-graph-algorithms.md) |
+- **⚡ T1 (Must Master):** Non-negotiable patterns tested in virtually every loop—arrays, hashing, strings, grids, stacks/queues, linked lists, trees/BSTs, heaps, BFS/DFS, two pointers, sliding window, binary search, backtracking, core 1D/2D DP, greedy intervals.
+- **🎯 T2 (Build Fluency):** High-frequency differentiators for L3+ and strong-hire signals—tries, design-a-data-structure composition, union-find, Dijkstra/0-1 BFS/Kahn's topological sort, QuickSelect, bit manipulation, modular arithmetic.
+- **💤 T3 (Skip at L3, Promote for L4+ / Hard Rounds):** Segment trees, Fenwick (Binary Indexed) trees, Floyd-Warshall, Bellman-Ford negative-cycle variants, KMP/Z/Rabin-Karp, bitmask/interval/tree DP. See [Round Cheatsheet](00-start-here/02-round-cheatsheet.md) and [L4 & Amazon SDE-2 Delta](00-start-here/03-l4-sde2-delta.md).
 
----
-
-## How every lecture is laid out
-
-1. **What this covers**: scope, what you'll be able to do, prereqs, paired practice file, time budget, section links.
-2. **First-Principles Map / Breakdown**: why the structure or technique exists, its invariant, where it breaks.
-3. **Theory → techniques → templates**: the mental model, then code templates with complexity.
-4. **Interview questions, logic & traps**, then **Quick Revision Triggers** and flashcards.
-
-Each concept file (`01-`, `02-`) links to its practice file in `04-practice/` and the practice file links back.
+| Track / Company | Typical Round Format | How to Adjust Your Prep | Key References |
+| :--- | :--- | :--- | :--- |
+| **Google L3 / L4** | 1 medium(-hard) in 45 min; Google Doc / no autocomplete; escalating follow-ups | Narrate invariants, time/space tradeoffs, and streaming/scale upgrades cleanly | [Roadmap](00-start-here/01-roadmap.md) · [L4 Delta](00-start-here/03-l4-sde2-delta.md) |
+| **Meta** | **2 medium problems in ~40 min**; speed and zero-bug execution dominate | Drill `⚡ T1` templates to sub-15 min recall; run timed double-problem mocks | [Pattern Sheet](05-review/01-pattern-sheet.md) · [Interview Judgment](05-review/03-interview-judgment.md) |
+| **Amazon SDE-2** | 1–2 coding problems per round + deep **Leadership Principles (LP)** probes | Pair `🎯 T2` + Design-DS fluency with crisp STAR+LP behavioral stories | [Behavioral & LPs](06-behavioral/BEHAVIORAL_GOOGLINESS.md) · [Amazon Revision](amazon-sde2-revision/README.md) |
+| **Microsoft / Apple** | Team-dependent mediums: trees, linked lists, strings, clean OOP class design | Emphasize `⚡ T1` breadth, sentinel pointer hygiene, and clean API decomposition | [Design-a-DS](02-data-structures/12-design-a-data-structure.md) · [Java & LLD](java/README.md) |
+| **Uber / Stripe / Fintech** | Practical multi-step simulation, parsing, rate limiters, iterators, heap events | Master composition patterns, interval sweeps, and edge-case-proof code | [Design Practice](04-practice/data-structures/12-design.md) · [Greedy & Intervals](03-algorithms/09-greedy.md) |
+| **Hard Rounds / Senior+** | Hard DP, range queries, multi-constraint graphs, amortized proofs | Promote `💤 T3` topics and practice Senior follow-up transformation chains | [Senior Delta](00-start-here/04-senior-delta.md) · [Range Queries](03-algorithms/15-range-queries.md) |
 
 ---
 
-## Start here: study path
+## 3. Curriculum Architecture
 
-| Step | Do | Link |
-|---|---|---|
-| 1 | Read the plan and the round clock | [Roadmap](00-start-here/01-roadmap.md) · [Round cheatsheet](00-start-here/02-round-cheatsheet.md) |
-| 2 | Learn how to derive patterns; set your complexity budget | [How to think](01-foundations/01-how-to-think.md) · [Complexity & Python](01-foundations/02-complexity-and-python.md) |
-| 3 | Per topic: lecture, then its practice file, T1 first | [DS index](02-data-structures/README.md) · [Algo index](03-algorithms/README.md) |
-| 4 | Pressure-test with ladders and mocks | [Ladders](05-review/02-ladders.md) · [Mocks](05-review/03-interview-judgment.md#part-d--mock-rounds) |
-| 5 | Behavioral stories | [Behavioral + Googliness](06-behavioral/BEHAVIORAL_GOOGLINESS.md) |
-| 6 | Final week | [Revision schedules](00-start-here/02-round-cheatsheet.md#revision-schedules) · [Pattern sheet](05-review/01-pattern-sheet.md) |
-
-L4 / senior: [L4 delta](00-start-here/03-l4-sde2-delta.md) · [Senior delta](00-start-here/04-senior-delta.md) · [Senior follow-up chains](05-review/03-interview-judgment.md#part-e--senior-follow-up-chains).
-
----
-
-### Flashcards (189 cards, spaced repetition)
-
-Every lecture ends with a `## Flashcards` section. A card is a bold question line tagged `#flashcard`, followed by the answer up to the next blank line:
-
-```
-**What does `lps[i]` mean in KMP?** #flashcard
-Longest proper prefix of pattern[:i+1] that is also a suffix…
+```mermaid
+flowchart TD
+    S0["00 Start Here (Roadmap, Clock & L4/Senior Deltas)"] --> S1["01 Foundations (Deriving Patterns & Python Toolkit)"]
+    S1 --> S2["02 Data Structures (Arrays, Trees, Heaps, Graphs & Design)"]
+    S2 --> S3["03 Algorithms (Two Pointers, BS, Backtracking, DP, Graphs & Strings)"]
+    S3 --> S4["04 Practice Walkthroughs (200+ Tiered Problems)"]
+    S3 --> LABS["Labs & Code Suites (Runnable Python, DP Patterns & Java)"]
+    S4 --> S5["05 Review & Judgment (Pattern Sheet, Ladders & Mocks)"]
+    S5 --> S6["06 Behavioral (Googliness & Amazon LPs)"]
+    S6 --> AIDS["Quick Cram: Cheatsheet, Flowcharts, Flashcards & Glossary"]
 ```
 
-- **Anki:** export every card to a tab-separated file, then *File → Import* into a Basic note type with "Allow HTML" on. Multi-line answers are joined with `<br>`.
-  ```sh
-  grep -rl --include='*.md' '#flashcard$' . | xargs awk '/#flashcard$/{if(q)print q"\t"a; q=$0; sub(/ *#flashcard$/,"",q); a=""; next} q&&/^(---)?$/{if(a!=""){print q"\t"a; q=""}; next} q{a=(a==""?$0:a"<br>"$0)} END{if(q)print q"\t"a}' > flashcards.tsv
-  ```
-- **Obsidian:** filter with tag search `tag:#flashcard` to review in-vault. The Spaced Repetition plugin expects `?` / `::` separators, so the Anki export is the supported route for scheduled review.
+---
+
+## 4. Complete Module Map
+
+| Module | Topic / Domain | What Is Inside | Canonical Entry |
+| :--- | :--- | :--- | :--- |
+| **00** | **Start Here & Strategy** | 4-week plan, 45-min clock, L3 skip list, L4/SDE-2 & Senior follow-up deltas | [00-start-here](00-start-here/README.md) · [Roadmap](00-start-here/01-roadmap.md) |
+| **01** | **First-Principles Foundations** | Four Levers solve loop, $N \to$ complexity budget, Python traps (`pop(0)`, tie-breakers) | [01-foundations](01-foundations/README.md) · [How to Think](01-foundations/01-how-to-think.md) |
+| **02** | **Data Structures (12 Lessons)** | Arrays, Hashing, Strings, Matrix, Stack, Queue/Deque, Linked List, Trees/BST, Tries, Heaps, Graphs, Design-DS | [02-data-structures](02-data-structures/README.md) · [Design-DS](02-data-structures/12-design-a-data-structure.md) |
+| **03** | **Algorithms (15 Lessons)** | Sorting/QuickSelect, Two Pointers, Sliding Window, Binary Search, Recursion, Backtracking, Memo $\to$ DP, DP Patterns, Greedy, DSU, Graph Algos, Strings (KMP/Z/RK), Bits, Math, Range Queries | [03-algorithms](03-algorithms/README.md) · [DP Patterns](03-algorithms/08-dynamic-programming.md) |
+| **04** | **Practice Walkthroughs** | 200+ tier-tagged problem walkthroughs paired 1:1 with `02` and `03` | [04-practice](04-practice/README.md) · [Design Practice](04-practice/data-structures/12-design.md) |
+| **05** | **Review & Judgment** | Master trigger-to-pattern sheet, graded difficulty ladders, mock rounds & follow-up chains | [05-review](05-review/README.md) · [Pattern Sheet](05-review/01-pattern-sheet.md) |
+| **06** | **Behavioral & Leadership** | Googliness rubrics, Amazon 16 Leadership Principles, STAR story bank | [06-behavioral](06-behavioral/README.md) · [Behavioral Guide](06-behavioral/BEHAVIORAL_GOOGLINESS.md) |
+| **Labs** | **Runnable Python Labs** | 6 zero-dependency stdlib labs + `pytest` invariant & fuzz suite | [labs/README.md](labs/README.md) |
+| **DP** | **DP Patterns Archive** | 86 focused DP implementations organized across 11 sub-patterns | [dp-patterns/readme.md](dp-patterns/readme.md) |
+| **SDE-2** | **Amazon SDE-2 Revision** | Timed revision sheets, topic sprints & master L3/SDE-2 prep guide | [amazon-sde2-revision/README.md](amazon-sde2-revision/README.md) |
+| **Java** | **Java Drills & LLD** | Java collections drills, OOP proofs, and low-level design notes | [java/README.md](java/README.md) |
+| **Archive** | **Solved Python Archive** | Standalone reference implementations across patterns and structures | [solutions/readme.md](solutions/readme.md) |
 
 ---
 
-## 4-week overview
+## 5. 4-Week Execution Schedule
 
-| Week | Focus |
-|------|-------|
-| **1** | Arrays, hashing, graphs (BFS/DFS), two pointers, sliding window |
-| **2** | Heaps, tries, queues, binary search (incl. search on answer) |
-| **3** | Trees, stacks, linked lists, union-find, greedy |
-| **4** | Core DP, backtracking, recursion + **4–6 timed mocks** + behavioral |
+| Week | Primary Focus | Practice & Labs | Active Recall & Review |
+| :--- | :--- | :--- | :--- |
+| **Week 1** | Foundations (`01`), Arrays, Hashing, Strings, Matrices, Two Pointers, Sliding Window, Graph BFS/DFS | `04-practice` Arrays/Hashing/Window + Lab 01 | [Flowcharts](FLOWCHARTS.md) #1–#2 + [Flashcards](FLASHCARDS.md) Q1–Q25 |
+| **Week 2** | Heaps, Tries, Queues/Deques, Binary Search & Search on Answer, Sorting/QuickSelect | `04-practice` Heaps/Tries/BS + Labs 03 & 05 | [Cheatsheet](CHEATSHEET.md) Invariants + [Flashcards](FLASHCARDS.md) Q26–Q50 |
+| **Week 3** | Trees/BST, Stacks/Monotonic Stack, Linked Lists, Design-DS, Union-Find, Greedy/Intervals | `04-practice` Trees/Design/Graphs + Labs 02 & 04 | [Pattern Sheet](05-review/01-pattern-sheet.md) + [Flashcards](FLASHCARDS.md) Q51–Q75 |
+| **Week 4** | Recursion $\to$ DP, Core DP Patterns, Backtracking, String/Bit/Math refresh + **4–6 timed mocks** | [Graded Ladders](05-review/02-ladders.md) + Lab 06 + Behavioral | [Behavioral](06-behavioral/BEHAVIORAL_GOOGLINESS.md) + [Flashcards](FLASHCARDS.md) Q76–Q90 |
 
-Full daily plan: [Roadmap](00-start-here/01-roadmap.md)
+For day-by-day pacing, compressed 7-day crunch plans, and L4/Senior add-ons, start with the [Roadmap](00-start-here/01-roadmap.md).
+
+---
+
+## 6. Quick Study Aids & Cram Tools
+
+- [Cheatsheet — Complexity, Budgets, Invariants & Python Traps](CHEATSHEET.md)
+- [Flowcharts — 10 Pattern Selection & Debugging Decision Trees](FLOWCHARTS.md)
+- [Flashcards — 90 Active-Recall Collapsible Q&A Cards](FLASHCARDS.md) *(replaces inline `#flashcard` tags with a single structured active-recall deck)*
+- [Glossary — 90 A–Z Core DSA Terms & Invariants](GLOSSARY.md)
+- [Hands-On Runnable Coding Labs](labs/README.md)

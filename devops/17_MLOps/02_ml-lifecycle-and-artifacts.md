@@ -1,89 +1,124 @@
-# 02 — ML Lifecycle aur Teen Artifacts 🔄
+---
+module: "17 — MLOps"
+topic: "ML Lifecycle and Artifacts"
+subtopic: "Three-artifact provenance, reproducibility checklist, MLOps levels 0-2, and champion/challenger"
+prerequisites: ["01_ml-basics-for-devops.md"]
+difficulty: "intermediate"
+tags: ["mlops", "lifecycle", "reproducibility", "artifacts", "champion-challenger"]
+status: "unread"
+---
 
-Assume karta hoon tune [`01_ml-basics-for-devops.md`](01_ml-basics-for-devops.md) padh liya hai. Is file ka goal: poora project lifecycle samajhna, aur yeh samajhna ki "reproducibility" ML mein itna bada deal kyun hai normal software ke comparison mein.
+# 02 — ML Lifecycle and the Three Artifacts
 
-## Software ka ek artifact hota hai. ML ke teen.
+In conventional software, checking out a Git SHA rebuilds a predictable binary. In ML, identical code compiled against yesterday's table produces a completely different model than identical code compiled against today's table. Reproducibility therefore requires tracking three coupled artifacts across an iterative feedback loop.
 
-Chalo first principles se sochte hain: **agar kal tera model production mein galat prediction de raha hai, tujhe kya-kya cheezein pata honi chahiye taaki tu wapas trace kar sake ki kya hua?** Sirf code kaafi nahi hoga — tujhe pata hona chahiye kis *data* pe train hua tha, aur konsa *model* actually deployed hai. Yehi teen cheezein ban jaati hain teen artifacts.
+```mermaid
+flowchart TD
+    D["1. Data Validation"] --> F["2. Feature Pipeline"]
+    F --> T["3. Training Run"]
+    T --> E["4. Champion vs Challenger Eval"]
+    E -->|"pass gates"| R["5. Model Registry"]
+    R --> S["6. Serving Layer"]
+    S --> M["7. Drift & Quality Monitoring"]
+    M -->|"drift or KPI drop triggers retrain"| D
+```
 
-| | Normal software | ML system |
+## 1. The Problem & Intuition
+
+Imagine an audit or outage where production fraud precision plunged last Tuesday. Your SRE checks Git (`no code deployed all week`). Why did behavior change? Either someone retrained on a bad data snapshot, a dependency upgrade subtly altered floating-point preprocessing, or real-world traffic shifted beyond the training window. Without linked lineage tying **Code + Data + Model**, you cannot even reconstruct the failing artifact to debug it locally.
+
+## 2. First-Principles Mechanics
+
+Traditional DevOps versions one mutable primary source (`Code`). MLOps must snapshot and correlate three artifacts:
+
+| Artifact Dimension | Traditional Software | ML System |
 |---|---|---|
-| Artifact 1 | **Code** | **Code** (training script, feature logic, serving code) |
-| Artifact 2 | — | **Data** (jis dataset pe train hua) |
-| Artifact 3 | — | **Model** (trained weights + preprocessing steps + metadata) |
+| **1. Code** | App logic, Dockerfiles, tests | Training script, feature definitions, serving runtime |
+| **2. Data** | Test fixtures only | Immutable training/validation snapshots (DVC pointers or Lakehouse table versions) |
+| **3. Model** | Compiled binary / container image | Learned weights + preprocessing pipeline + signature metadata |
 
-Normal web app mein, same Git commit checkout karne se same behavior milta hai. ML system mein, same commit checkout karna kaafi nahi — tujhe *same data* bhi chahiye, aur ideally same random seed, taaki wapas wahi model mile. Interview mein "ML ko special tooling kyun chahiye" wale sawaal ka yehi sabse bada reason hai.
+### Five-Point Reproducibility Contract
 
-**First principle:** agar tu model reproduce nahi kar sakta, tu use debug nahi kar sakta, audit nahi kar sakta, aur safely improve bhi nahi kar sakta. Is file ki har cheez isi ek problem ko solve karne ke liye hai — reproduction possible banane ke liye.
+Every production training run must capture five immutable facts inside the experiment/registry metadata store:
+1. **Environment lockfile:** Exact container digest or lockfile (`uv.lock` / pinned `requirements.txt` + CUDA version).
+2. **Dataset snapshot ID:** DVC `.dvc` pointer commit or Delta Lake / Apache Iceberg snapshot timestamp.
+3. **Code provenance:** Exact Git commit SHA (clean working tree enforced in CI).
+4. **Configuration & randomness:** Hyperparameters plus fixed random seeds (`random_state=42`, `torch.manual_seed`).
+5. **Evaluation evidence:** Validation metrics computed on a frozen holdout split before registration.
 
-## End-to-end lifecycle
+### MLOps Maturity Levels (Google Framework)
 
+Interviewers use these three levels to gauge how much operational toil your platform automates:
+
+| Maturity Level | What Is Automated | Who Triggers Retrain & Deploy | Where It Fits in Production |
+|---|---|---|---|
+| **Level 0 (Manual)** | Nothing; notebooks exported by hand | Data scientist runs manually & hands pickle file to Ops | Early prototypes only; fails past 1–2 models |
+| **Level 1 (Pipeline Automation)** | Data prep $\to$ train $\to$ eval $\to$ register DAG | Human triggers or schedules retrain & approves deploy | **Most production ML systems** — balances control with repeatability |
+| **Level 2 (Full CI/CD/CT)** | Code CI + automated Continuous Training + auto-promotion | Monitoring / drift triggers retrain $\to$ gates pass $\to$ auto-rollout | High-velocity domains (ads, real-time fraud, dynamic pricing) |
+
+### Champion vs. Challenger Framing
+
+At Step 4 (`Evaluation`), every new candidate (**challenger**) is benchmarked side-by-side on identical frozen holdout data against the live production model (**champion**). Promotion happens only if the challenger beats or matches primary metrics without regressing safety, bias, or latency budgets.
+
+## 3. Worked Numerical / Trace Example
+
+Trace a real debugging audit across **Code + Data + Model** for a credit model (`v14`):
+- On `2026-10-01`, `v12` achieved `AUC = 0.884` (`Git: 3a91c2`, `Iceberg snapshot: 410982`, `seed: 42`).
+- On `2026-10-15`, scheduled retrain `v14` ran with **the exact same Git SHA (`3a91c2`)**, yet AUC jumped abnormally to `0.971` offline and failed in production (`0.612` live).
+- Pulling `Iceberg snapshot: 410982` vs `411450` reveals an upstream ETL change between those snapshots added a post-approval column containing future default status (`label leakage`). Because snapshot ID, Git SHA, and metrics were recorded together in the registry, pinpointing the bad snapshot takes 5 minutes instead of weeks of guesswork.
+
+## 4. Minimal Code / Config Pattern
+
+Minimal provenance capture in Python logging Git SHA, dataset version tag, seed, and evaluation score to one manifest alongside the model artifact (`ast.parse`-clean):
+
+```python
+import hashlib
+import json
+from pathlib import Path
+
+def record_model_provenance(
+    git_sha: str,
+    dataset_snapshot_id: str,
+    seed: int,
+    metrics: dict[str, float],
+    model_bytes: bytes,
+    out_path: Path,
+) -> None:
+    artifact_sha256 = hashlib.sha256(model_bytes).hexdigest()
+    manifest = {
+        "git_sha": git_sha,
+        "dataset_snapshot_id": dataset_snapshot_id,
+        "random_seed": seed,
+        "metrics": metrics,
+        "model_sha256": artifact_sha256,
+    }
+    out_path.write_text(json.dumps(manifest, indent=2))
 ```
-1. Data collection & validation
-        │
-        ▼
-2. Feature engineering  ──────────────┐
-        │                             │ (yeh logic training time aur serving
-        ▼                             │  time pe IDENTICAL hona chahiye —
-3. Training                           │  dekho 03_data-and-feature-management.md)
-        │                             │
-        ▼                             │
-4. Evaluation  (current production    │
-   model se compare — "champion")     │
-        │                             │
-        ▼                             │
-5. Registration (model registry)      │
-        │                             │
-        ▼                             │
-6. Deployment (serving layer)  ◀──────┘
-        │
-        ▼
-7. Monitoring (drift, latency, business KPIs)
-        │
-        └──▶ wapas step 1 pe trigger karta hai (retrain) — yeh loop hi "Continuous Training" hai
-```
 
-Isse normal CI/CD pipeline se compare karo: steps 1–5 "build and test" ki jagah lete hain, step 6 "deploy" hai, aur step 7 "observability" hai — bas farak yeh hai ki step 7 khud step 1 ko trigger kar sakta hai automatically. Yeh feedback loop (monitoring → retraining) normal software mein barely exist karta hai, lekin ML systems mein central hai.
+## 5. Failure Modes, Edge Cases & Reality
 
-## Teeno artifacts ko version karna
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Mutable dataset overwrite** | Retraining last month's SHA gives new numbers | Training script reads `s3://bucket/latest.parquet` directly | Read immutable timestamped snapshots or DVC/Iceberg IDs |
+| **Preprocessing drift** | Accuracy drops sharply on serving | Normalization/scaler fitted in notebook but not bundled inside model pipeline | Bundle preprocessing inside exported pipeline artifact (e.g., sklearn `Pipeline`) |
+| **Stale champion comparison** | New model promoted despite being worse on recent traffic | Challenger compared against old training metrics instead of current holdout slice | Evaluate both champion and challenger simultaneously on the same fresh holdout set |
+| **Premature Level 2 adoption** | Broken models auto-ship to users | Auto-promotion enabled before robust data/fairness gates exist | Stay at Level 1 with automated training + human promotion approval for high-stakes models |
 
-Code version karna tujhe pata hai (Git). ML do aur cheezein add karta hai jo version karni padti hain — aur dono ka reason wahi ek line hai: **agar version nahi kiya, reproduce nahi kar sakta.**
+*What breaks first in practice:* Reading from an unversioned `latest.csv` or unpartitioned warehouse table. Two runs 10 minutes apart train on slightly different rows, destroying reproducibility and making challenger-vs-champion comparisons invalid.
 
-- **Data versioning** — tools jaise **DVC** (Data Version Control) bade datasets ko Git-jaisa version karne dete hain, bina Git repo ko bloat kiye. DVC ek chhota pointer file Git mein rakhta hai; actual data S3/GCS/Azure Blob mein hota hai. `git checkout <commit>` + `dvc pull` = wahi exact dataset jo us commit ke time use hua tha. Detail mein [`03_data-and-feature-management.md`](03_data-and-feature-management.md) mein.
-- **Model versioning** — ek **model registry** (e.g., MLflow Model Registry) har trained model ko metadata ke saath store karta hai: konsa code commit, konsi dataset version, konse hyperparameters, aur kya metrics mile. Detail mein [`04_experiment-tracking-and-registry.md`](04_experiment-tracking-and-registry.md) mein.
+## 6. Interview Angles
 
-Reproducibility checklist (yeh interview mein baar-baar aata hai):
+- **[Easy]** Why is `git checkout <tag>` insufficient to reproduce an ML model compared to a microservice binary?
+  - *Answer:* A microservice depends strictly on source code and pinned libraries. An ML model's weights also depend on the exact training dataset snapshot, feature transformation logic, hyperparameters, and nondeterministic execution order (seeds/GPU reductions). All three artifacts — code, data snapshot, and model metadata — must be jointly versioned.
+- **[Medium]** Explain MLOps Maturity Level 1 vs Level 2, and why most companies stop at Level 1 for critical models.
+  - *Answer:* Level 1 automates the end-to-end training pipeline so retraining is repeatable, but humans trigger runs or approve promotion. Level 2 adds Continuous Training triggered by drift plus automated gate-based promotion to production. For regulated or high-blast-radius domains (lending, healthcare, pricing), teams intentionally retain a human approval gate at promotion rather than risking silent auto-degradation.
+- **[Hard]** A challenger model scores higher overall accuracy than the champion offline (`0.93` vs `0.91`). Should your pipeline promote it automatically?
+  - *Answer:* Never on aggregate accuracy alone. First verify both ran on the exact same post-cutoff holdout window (temporal split, no leakage). Second, inspect subgroup slices (fraud tier, geography, rare classes — aggregate accuracy hides catastrophic failure on a `2%` minority class under class imbalance). Third, check p99 inference latency and memory budget, then gate promotion through shadow and canary traffic.
+- **Cross-questions to expect:** How do DVC or Apache Iceberg make snapshot pinning practical at terabyte scale? What belongs in a Model Registry vs an Experiment Tracker?
+- **Trap:** Benchmarking the challenger against *historical metrics recorded when the champion was originally trained* months ago rather than re-scoring the champion on the **exact same new evaluation dataset**.
 
-1. Library versions pin karo (`requirements.txt`, conda lockfile, ya container image) — bilkul waisa jaise kisi bhi software build mein dependencies pin karte ho.
-2. Training data version karo (DVC, Delta Lake / Iceberg table snapshot).
-3. Har hyperparameter aur use hua random seed log karo.
-4. Training run ke exact Git commit hash ko record karo.
-5. Yeh sab model artifact ke saath registry mein store karo.
+## 7. Takeaways & Connections
 
-Agar yeh paanch cheezein hain, tu hamesha jawab de sakta hai "yeh model aisa behave kyun kar raha hai" — bilkul wahi reason jispe tu container image ke liye build provenance rakhta hai.
-
-## MLOps maturity levels
-
-Yeh ek bahut common interview framing hai (Google ke MLOps whitepaper se). In teen levels ko cold yaad rakh — first principles se socho: **automation kitna hai, aur retrain kaun trigger karta hai — insaan ya system?**
-
-- **Level 0 — Manual.** Ek data scientist apne laptop pe model train karta hai, file ko engineer ko email karta hai, jo manually deploy karta hai. Koi automation nahi, koi pipeline nahi, koi monitoring nahi. Fragile hai, ek-do models se zyada scale nahi karta.
-- **Level 1 — Pipeline automation, but no Continuous Training.** Data prep → training → evaluation ek automated pipeline mein wired hai (e.g., Kubeflow Pipelines, SageMaker Pipelines), lekin ek insaan abhi bhi decide karta hai *kab* retrain trigger karna hai aur *kya* result deploy karna hai.
-- **Level 2 — Full CI/CD/CT.** System khud detect karta hai ki model ko retraining chahiye (drift, schedule, naya data volume), khud retrain karta hai, gates ke against evaluate karta hai, aur pass hone pe khud promote kar deta hai — ek fully automated CI/CD pipeline ka ML version, bas beech mein ek training step hai.
-
-Zyadatar real companies apne zyada models ke liye Level 1 pe operate karti hain, aur Level 2 sirf un chuninda, high-value, high-change-rate models ke liye reserve karti hain (e.g., fraud detection, ad ranking) jahan manual retraining drift ke saath keep up nahi kar sakti.
-
-## "Champion vs. challenger" — yeh term baar-baar sunega
-
-- **Champion**: woh model jo abhi production mein live hai.
-- **Challenger**: naya trained candidate model jo evaluate ho raha hai ki champion ko replace kar sake ya nahi.
-
-Har evaluation step (upar step 4) asal mein yeh poochh raha hai: *kya challenger champion ko un metrics pe beat karta hai jo matter karte hain, bina un metrics ko regress kiye jo nahi karte?* Yeh conceptually bilkul waisa hai jaise ek canary deployment naye software version ko currently-running version se compare karta hai — bas comparison metric error-rate/latency ki jagah model accuracy/precision/recall hai. Deployment strategies [`06_deployment-and-serving.md`](06_deployment-and-serving.md) mein hain.
-
-## Quick self-check ✅
-
-1. Teen artifacts naam bata jo ML system ke paas hote hain jo normal app ke paas nahi (well, do extra — code toh common hai).
-2. "Same Git commit checkout karna" kyun kaafi nahi hai ML result reproduce karne ke liye?
-3. MLOps maturity Level 1 aur Level 2 mein kya farak hai?
-4. "Champion" model kya hota hai?
-
-**Next:** [`03_data-and-feature-management.md`](03_data-and-feature-management.md) — data aur features kaise store, version, aur training/serving ke beech consistent rakhe jaate hain.
+- Reproducibility in MLOps means pinning **Code SHA + Container Digest + Immutable Data Snapshot + Seed**.
+- Evaluate **Champion vs Challenger** on an identical fresh holdout window before registry promotion.
+- **Next:** Read [03 — Data & Feature Management](03_data-and-feature-management.md) to eliminate the two deadliest silent ML bugs: training-serving skew and label leakage.

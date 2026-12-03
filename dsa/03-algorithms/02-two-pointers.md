@@ -1,299 +1,279 @@
 ---
-module: 02-algorithms
-topic: Two Pointers
-tags: [algorithms, two-pointers]
+module: "03 · Algorithms"
+topic: "Two Pointers"
+subtopic: "Converging Opposite-End Scans, Floyd's Fast/Slow Pointers, Same-Direction Write Pointers, and Monotonic Discard Proofs"
+prerequisites: ["01-sorting.md", "../02-data-structures/01-array.md", "../02-data-structures/07-linked-list.md"]
+difficulty: "beginner"
+tags: ["two-pointers", "floyd-cycle", "3sum", "in-place", "partition"]
+status: "unread"
 ---
 # Two Pointers
 
-← [Algorithms index](README.md) · [Patterns master](../05-review/01-pattern-sheet.md)
-
-## What this covers
-
-> [!abstract] In this file
-> **Covers:** Three variants: converging (sorted pairs), fast/slow (cycles, middle), same-direction write pointer (in-place filtering, partition).
-> **You'll be able to:** Identify which variant applies; justify each pointer move with a one-line 'why this can't skip the answer' proof.
-> **Prereqs:** Arrays, sorting · **Pair with:** [Two-pointer problems](../04-practice/algorithms/02-two-pointers.md) · **Time:** 1.5 h
-> **Tiers:** ⚡ T1 must master · 🎯 T2 build fluency · 💤 T3 skip at L3 ([details](../00-start-here/01-roadmap.md#tier-legend))
-
-**Sections:** [Core Idea](#core-idea) · [When to Use](#when-to-use) · [Variant 1: Converging Pointers (Opposite Ends)](#variant-1-converging-pointers-opposite-ends) · [Variant 2: Fast / Slow Pointers (Floyd's)](#variant-2-fast--slow-pointers-floyds) · [Variant 3: Same-Direction Pointers](#variant-3-same-direction-pointers) · [Complexity Summary](#complexity-summary) · [Canonical Problems](#canonical-problems) · [Edge Cases](#edge-cases) · [Interview Questions — Logic & Trickiness](#interview-questions--logic--trickiness) · [Quick Revision Triggers](#quick-revision-triggers) · [Flashcards](#flashcards)
-
----
-
-## Core Idea
-
-- **Root problem**: Find pairs or partition a sequence in O(n) without nested loops, by exploiting sorted order or pointer separation.
-- **Core insight**: In a sorted array, the sum of arr[left] + arr[right] is monotonically controlled — moving one pointer has a guaranteed directional effect on the sum.
-- **Invariant**: At every step, all pairs that could involve indices already passed have been correctly handled (accepted or rejected).
-- **Why it works**: Each pointer moves at most n steps in one direction → O(n) total comparisons for the whole search.
-- **Where it breaks**: Unsorted data (sort first, adding O(n log n)); problems requiring non-contiguous or multi-pass pairing where pointer convergence doesn't cover all candidates.
-
----
-
-### One-Page Map
-
-```
-[TWO POINTERS — MINDMAP]
-├── WHY IT EXISTS
-│   ├── Brute force nested loops → O(N²) for pair/subarray problems
-│   ├── Sorted structure allows reasoning about element relationships
-│   └── Moving pointers inward/outward eliminates impossible pairs in O(1)
-├── WHAT IT IS
-│   ├── Core invariant: two indices (left, right) traversing a structure
-│   ├── Pointers move toward each other (opposite ends) OR in same direction
-│   └── Decision at each step: move left, move right, or record answer
-├── HOW IT WORKS
-│   ├── Variant A — Opposite ends (sorted array)
-│   │   ├── Step 1: left = 0, right = len-1
-│   │   ├── Step 2: check condition (sum vs target, palindrome, etc.)
-│   │   ├── Step 3: if too small → left++; if too large → right--
-│   │   └── Step 4: stop when left >= right
-│   ├── Variant B — Same direction (fast/slow, partition)
-│   │   ├── Step 1: slow = 0, fast = 0 (or fast = 1)
-│   │   ├── Step 2: fast advances every iteration
-│   │   ├── Step 3: slow advances only when condition is met
-│   │   └── Step 4: slow marks "last valid" position
-│   └── Variant C — Two arrays / merge
-│       ├── Step 1: pointer on each sorted array
-│       └── Step 2: advance the pointer with smaller element
-├── COMPLEXITY
-│   ├── Time:  O(N) — each pointer moves at most N steps total
-│   └── Space: O(1) — no auxiliary structure
-└── TRIGGER PATTERNS (when to use)
-    ├── "Sorted array" + "find pair with sum = target" → opposite ends
-    ├── "Remove duplicates / move zeros in-place" → slow/fast same dir
-    ├── "Palindrome check" → opposite ends meeting middle
-    ├── "Container with most water / trapping rain water" → opposite ends
-    ├── "3Sum / 4Sum" → fix outer loop, two-pointer inner
-    ├── "Linked list: cycle, middle, kth from end" → fast/slow pointers
-    └── "Merge two sorted arrays" → two-pointer merge
+```mermaid
+flowchart TD
+    IN["Linear Sequence / Linked List Problem"] --> Q1{"Sorted array or pair optimization from ends?"}
+    Q1 -->|"Yes"| CONV["Converging Opposite-End Pointers (lo=0, hi=n-1)"]
+    Q1 -->|"No"| Q2{"Linked list cycle, middle, or Nth-from-end?"}
+    Q2 -->|"Yes"| FS["Fast / Slow Pointers (Floyd Tortoise & Hare)"]
+    Q2 -->|"No"| Q3{"In-place filter, deduplication, or partition?"}
+    Q3 -->|"Yes"| SD["Same-Direction Read / Write Pointers"]
+    Q3 -->|"No (unsorted pair lookup)"| HM["Use Hash Map O(N) Time / O(N) Space"]
 ```
 
-> [!warning] Common mistakes
-> - Only works on sorted input for pair-sum variant — sort first if needed
-> - Duplicate handling: skip duplicates after recording answer to avoid repeats
-> - Linked list cycle: Floyd's — fast moves 2, slow moves 1; meet ≠ cycle start
-> - Off-by-one: use left < right (not <=) to avoid processing same element twice
-> - 3Sum time is O(N²) — sort + two-pointer inner; not O(N)
+## 1. The Problem & Intuition
 
-## When to Use
+Scanning every pair $(i, j)$ in an array takes $O(N^2)$ comparisons because the inner loop ignores everything the outer loop already learned. When data is **sorted** (or when an extreme boundary controls the objective, like height in *Container With Most Water*), two indices moving monotonically eliminate entire rows or columns of candidate pairs in $O(1)$ per step. Because neither pointer ever reverses direction, total pointer movements cannot exceed $N$ (or $2N$), compressing $O(N^2)$ work into $O(N)$ time and $O(1)$ space.
 
-**Trigger keywords:** sorted array, pair/triplet sum, palindrome check, partition, remove duplicates, container/water, cycle detection, linked list middle.
-
-**Use when:** you need O(n) over O(n²) brute force on a linear structure, especially with sorted data or when searching for a pair satisfying a constraint.
+Every valid two-pointer algorithm rests on a **one-line discard proof**: before you advance `lo += 1` or `hi -= 1`, you must be able to prove that every pair involving the discarded element is either strictly worse than what you already saw or mathematically incapable of hitting the target. Whenever you cannot state that proof—for example, on an unsorted array without sorting first—two pointers will silently skip valid answers.
 
 ---
 
-## Variant 1: Converging Pointers (Opposite Ends)
+## 2. First-Principles Mechanics & Invariants
 
-**Use for:** pair sum in sorted array, 3Sum, container with most water, palindrome check, trapping rain water.
+### The Three Two-Pointer Variants
+
+| Variant | Pointer Setup | Core Invariant | Complexity | Canonical Problems |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. Converging (Opposite Ends)** `⚡ T1` | `lo = 0`, `hi = n - 1` | Every discarded outer index cannot form a better/valid pair with anything in `[lo, hi]` | $O(N)$ ($O(N^2)$ in 3Sum) / $O(1)$ | Two Sum II, 3Sum, Container With Most Water, Trapping Rain Water, Valid Palindrome II |
+| **2. Fast / Slow (Floyd's)** `🎯 T2` | `slow = head`, `fast = head` | Speed differential (2:1 or fixed $k$-gap) measures structure without storing visited nodes | $O(N)$ / $O(1)$ | Linked List Cycle I & II, Middle of List, Happy Number, Find Duplicate Number |
+| **3. Same-Direction (Read / Write)** `⚡ T1` | `write = 0`, `read = 0..n-1` | `nums[:write]` is finalized valid output; `read` inspects each element once | $O(N)$ / $O(1)$ | Remove Duplicates Sorted, Move Zeroes, Sort Colors (3-way) |
+
+### Converging Discard Proofs
+
+1. **Sorted Pair Sum (`arr[lo] + arr[hi]` vs `target`):** Suppose `arr[lo] + arr[hi] < target`. Because `arr` is sorted, for every $j \in (\text{lo}, \text{hi})$, $\text{arr}[\text{lo}] + \text{arr}[j] \le \text{arr}[\text{lo}] + \text{arr}[\text{hi}] < \text{target}$. No remaining partner for `lo` can ever reach `target`, so advancing `lo += 1` discards zero valid pairs. Symmetrically, if the sum exceeds `target`, `hi -= 1` discards zero valid pairs.
+2. **Container With Most Water (`area = min(h[lo], h[hi]) * (hi - lo)`):** Suppose `h[lo] < h[hi]`. Any inner partner $j < \text{hi}$ decreases the width $(j - \text{lo}) < (\text{hi} - \text{lo})$ while height remains capped at $\min(h[\text{lo}], h[j]) \le h[\text{lo}]$. Thus moving the *taller* pointer can strictly **never** increase area; only advancing the shorter side (`lo += 1`) can find a taller wall that compensates for lost width.
+3. **Trapping Rain Water (`l_max`, `r_max`):** Water above index $i$ equals $\max(0, \min(\text{leftMax}(i), \text{rightMax}(i)) - h[i])$. If `l_max <= r_max`, then for `lo`, its true right-side ceiling is at least `r_max >= l_max`, so $\min(\text{trueLeftMax}, \text{trueRightMax}) = \text{l\_max}$ is **already determined** without scanning the unknown middle!
+
+### Why Floyd's Cycle Entry Reset Works (Algebraic Proof)
+
+Let $F$ be the number of edges from `head` to the cycle entry node, $C$ be the cycle length, and $a$ be the distance past the cycle entry where `slow` (1 step/iter) and `fast` (2 steps/iter) first meet inside the cycle. At meeting time after $t$ steps:
+- `slow` traveled $t = F + a$ edges.
+- `fast` traveled $2t = F + a + kC$ edges for some integer $k \ge 1$.
+
+Subtracting the two gives $F + a = kC$, or:
+
+$$F = kC - a = (k - 1)C + (C - a)$$
+
+Resetting `slow` to `head` and advancing **both** pointers 1 step at a time means after $F$ steps `slow` lands at the cycle entry, while `fast` (starting $a$ steps past the entry) advances $F \equiv C - a \pmod C$ steps and lands at **the exact same cycle entry node**.
+
+---
+
+## 3. Worked Step-by-Step Trace
+
+### Trace A: Converging `3Sum` with Duplicate Skipping
+
+Input: `nums = [-1, 0, 1, 2, -1, -4]` $\xrightarrow{\text{sort}}$ `[-4, -1, -1, 0, 1, 2]`. Target sum is `0`.
+
+| Anchor `i` (`nums[i]`) | `lo` (`nums[lo]`) | `hi` (`nums[hi]`) | Sum | Decision & Dedup Rule | `result` |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `0` (`-4`) | `1` (`-1`) | `5` (`2`) | `-3 < 0` | `lo += 1` until `lo == 5` (no match) | `[]` |
+| `1` (`-1`) | `2` (`-1`) | `5` (`2`) | `0 == 0` | Record `[-1, -1, 2]`; skip dups; `lo=3, hi=4` | `[[-1, -1, 2]]` |
+| `1` (`-1`) | `3` (`0`) | `4` (`1`) | `0 == 0` | Record `[-1, 0, 1]`; `lo=4, hi=3` $\to$ stop | `[[-1, -1, 2], [-1, 0, 1]]` |
+| `2` (`-1`) | — | — | — | `nums[2] == nums[1]` $\to$ **skip duplicate anchor!** | `[[-1, -1, 2], [-1, 0, 1]]` |
+| `3` (`0`) | `4` (`1`) | `5` (`2`) | `3 > 0` | `hi -= 1` $\to$ `lo == hi` stop (`nums[3] > 0` early break) | `[[-1, -1, 2], [-1, 0, 1]]` |
+
+### Trace B: Floyd's Cycle Detection & Entry on `3 -> 2 -> 0 -> -4 -> (back to 2)`
+
+Here $F = 1$ (node `3` to `2`), cycle `2 -> 0 -> -4 -> 2` has $C = 3$.
+
+- **Phase 1 (Meet inside cycle, 1 vs 2 steps):**
+  - Start: `slow = 3`, `fast = 3`
+  - Step 1: `slow = 2`, `fast = 0`
+  - Step 2: `slow = 0`, `fast = 2`
+  - Step 3: `slow = -4`, `fast = -4` $\to$ **Meet at `-4`** ($a = 2$ steps past entry `2`).
+- **Phase 2 (Reset `slow = 3`, both step by 1):**
+  - Step 1: `slow = 2`, `fast` moves from `-4` $\to$ `2` $\to$ **Meet at `2` (cycle entry!)**. Check algebra: $F = 1$, $C - a = 3 - 2 = 1$.
+
+---
+
+## 4. Minimal Code Pattern
 
 ```python
-def converging(arr, target):
-    lo, hi = 0, len(arr) - 1
+from typing import Optional
+
+
+class ListNode:
+    def __init__(self, val: int = 0, nxt: Optional["ListNode"] = None) -> None:
+        self.val = val
+        self.next = nxt
+
+
+def two_sum_sorted(nums: list[int], target: int) -> tuple[int, int]:
+    """Converging pointers on sorted array: O(N) time, O(1) space."""
+    lo, hi = 0, len(nums) - 1
     while lo < hi:
-        s = arr[lo] + arr[hi]
+        s = nums[lo] + nums[hi]
         if s == target:
-            return (lo, hi)      # found
-        elif s < target:
-            lo += 1              # need larger sum
+            return lo, hi
+        if s < target:
+            lo += 1
         else:
-            hi -= 1              # need smaller sum
-    return (-1, -1)
-```
+            hi -= 1
+    return -1, -1
 
-**3Sum template: `⚡ T1`**
-```python
-def three_sum(nums):
-    nums.sort()
-    result = []
-    for i in range(len(nums) - 2):
-        if i > 0 and nums[i] == nums[i-1]:  # skip duplicate anchors
-            continue
-        lo, hi = i + 1, len(nums) - 1
+
+def three_sum(nums: list[int]) -> list[list[int]]:
+    """Sort + anchor + converging scan with multi-level deduplication: O(N^2)."""
+    nums = sorted(nums)
+    result: list[list[int]] = []
+    n = len(nums)
+    for i in range(n - 2):
+        if nums[i] > 0:
+            break  # smallest value > 0 cannot sum to 0
+        if i > 0 and nums[i] == nums[i - 1]:
+            continue  # skip duplicate anchor
+        lo, hi = i + 1, n - 1
         while lo < hi:
             s = nums[i] + nums[lo] + nums[hi]
             if s == 0:
                 result.append([nums[i], nums[lo], nums[hi]])
-                while lo < hi and nums[lo] == nums[lo+1]: lo += 1  # skip dups
-                while lo < hi and nums[hi] == nums[hi-1]: hi -= 1  # skip dups
-                lo += 1; hi -= 1
-            elif s < 0: lo += 1
-            else: hi -= 1
+                while lo < hi and nums[lo] == nums[lo + 1]:
+                    lo += 1
+                while lo < hi and nums[hi] == nums[hi - 1]:
+                    hi -= 1
+                lo += 1
+                hi -= 1
+            elif s < 0:
+                lo += 1
+            else:
+                hi -= 1
     return result
-```
 
-**Complexity:** O(n) per pass (O(n²) for 3Sum due to outer loop).
 
----
+def max_area(height: list[int]) -> int:
+    """Container With Most Water: discard shorter wall in O(N)."""
+    lo, hi = 0, len(height) - 1
+    best = 0
+    while lo < hi:
+        best = max(best, min(height[lo], height[hi]) * (hi - lo))
+        if height[lo] < height[hi]:
+            lo += 1
+        else:
+            hi -= 1
+    return best
 
-## Variant 2: Fast / Slow Pointers (Floyd's)
 
-**Use for:** cycle detection in linked list, find cycle entry point, middle of linked list, happy number, duplicate in array.
+def trap_rain_water(height: list[int]) -> int:
+    """Trapping Rain Water in O(N) time, O(1) space using converging bounds."""
+    if not height:
+        return 0
+    lo, hi = 0, len(height) - 1
+    l_max, r_max = height[lo], height[hi]
+    water = 0
+    while lo < hi:
+        if l_max <= r_max:
+            lo += 1
+            l_max = max(l_max, height[lo])
+            water += l_max - height[lo]
+        else:
+            hi -= 1
+            r_max = max(r_max, height[hi])
+            water += r_max - height[hi]
+    return water
 
-```python
-# Middle of linked list
-def find_middle(head):
+
+def find_middle(head: Optional[ListNode]) -> Optional[ListNode]:
+    """Upper-middle node for even lengths; exact middle for odd."""
     slow = fast = head
     while fast and fast.next:
-        slow = slow.next
+        slow = slow.next  # type: ignore[union-attr]
         fast = fast.next.next
-    return slow  # slow is at middle (upper-mid for even length)
+    return slow
 
-# Cycle detection (Floyd's)
-def has_cycle(head):
+
+def detect_cycle_start(head: Optional[ListNode]) -> Optional[ListNode]:
+    """Floyd's cycle entry in O(N) time, O(1) space."""
     slow = fast = head
     while fast and fast.next:
-        slow = slow.next
+        slow = slow.next  # type: ignore[union-attr]
         fast = fast.next.next
         if slow is fast:
-            return True
-    return False
+            slow = head
+            while slow is not fast:
+                slow = slow.next  # type: ignore[union-attr]
+                fast = fast.next  # type: ignore[union-attr]
+            return slow
+    return None
 
-# Cycle entry point
-def cycle_start(head):
-    slow = fast = head
-    while fast and fast.next:
-        slow = slow.next
-        fast = fast.next.next
-        if slow is fast:
-            break
-    else:
-        return None  # no cycle
-    slow = head       # reset one pointer to head
-    while slow is not fast:
-        slow = slow.next
-        fast = fast.next
-    return slow       # meeting point is cycle start
-```
 
-**Why cycle entry works:** Distance from head to cycle start equals distance from meeting point to cycle start (mathematical proof via modular arithmetic).
-
-**Complexity:** O(n) time, O(1) space.
-
----
-
-## Variant 3: Same-Direction Pointers
-
-**Use for:** remove duplicates (in-place), sliding window-like partition, valid palindrome with skip, array partitioning, Dutch National Flag.
-
-```python
-# Remove duplicates from sorted array (in-place)
-def remove_duplicates(nums):
-    if not nums: return 0
+def remove_duplicates_sorted(nums: list[int]) -> int:
+    """Same-direction read/write pointers returning new unique length."""
+    if not nums:
+        return 0
     write = 1
     for read in range(1, len(nums)):
         if nums[read] != nums[read - 1]:
             nums[write] = nums[read]
             write += 1
-    return write  # new length
+    return write
 
-# Partition: move all zeros to end
-def move_zeros(nums):
+
+def move_zeroes(nums: list[int]) -> None:
+    """In-place stable compaction of non-zeros to front."""
     write = 0
     for read in range(len(nums)):
         if nums[read] != 0:
-            nums[write] = nums[read]
+            nums[write], nums[read] = nums[read], nums[write]
             write += 1
-    for i in range(write, len(nums)):
-        nums[i] = 0
-
-# Dutch National Flag (sort 0s, 1s, 2s)
-def sort_colors(nums):
-    lo, mid, hi = 0, 0, len(nums) - 1
-    while mid <= hi:
-        if nums[mid] == 0:
-            nums[lo], nums[mid] = nums[mid], nums[lo]
-            lo += 1; mid += 1
-        elif nums[mid] == 1:
-            mid += 1
-        else:
-            nums[mid], nums[hi] = nums[hi], nums[mid]
-            hi -= 1  # don't increment mid — newly swapped element unchecked
 ```
 
-**Complexity:** O(n) time, O(1) space.
+Practice walkthroughs live in [Two Pointers Problems](../04-practice/algorithms/02-two-pointers.md) and [Linked Lists](../02-data-structures/07-linked-list.md).
 
 ---
 
-## Complexity Summary
+## 5. Failure Modes, Edge Cases & Complexity Traps
 
-| Variant | Time | Space | Notes |
-|---------|------|-------|-------|
-| Converging | O(n) | O(1) | Requires sorted input |
-| Fast/Slow | O(n) | O(1) | Works on linked lists and arrays |
-| Same-direction | O(n) | O(1) | In-place modification |
+| Failure Mode / Edge Case | Symptom | Root Cause | Fix |
+| :--- | :--- | :--- | :--- |
+| **Converging scan on unsorted input** | Silently misses valid pairs | Monotonicity assumption fails | Sort first ($O(N \log N)$) or use a hash map ($O(N)$ time / space) if indices must stay original |
+| **`while lo <= hi` on pair search** | Pairs element `nums[lo]` with itself | Allows `lo == hi` as a two-element pair | Use `while lo < hi` when indices must be distinct; use `<=` only for single-element checks like binary search or midpoint palindromes |
+| **Incomplete duplicate skipping in 3Sum / 4Sum** | Duplicate triplets like `[-1, 0, 1]` or `[0, 0, 0]` repeat | Skipped anchor `i` but forgot inner `lo`/`hi` skip (or vice versa) | Guard anchor (`i > 0 and nums[i] == nums[i-1]`) **and** advance `lo`/`hi` past equal neighbors after recording |
+| **3Sum complexity misstated as $O(N)$** | Interviewer flags complexity error | Outer anchor loop runs $N$ times over an $O(N)$ inner scan | State **$O(N^2)$ time** ($O(N \log N)$ sort + $O(N^2)$ scan) and $O(\log N)$ or $O(N)$ sorting space |
+| **Missing `fast.next` null guard** | `AttributeError: 'NoneType' has no attribute 'next'` | `fast` is valid at the tail, so `fast.next.next` crashes | Always guard `while fast and fast.next:` |
+| **Phase-2 Floyd reset wrong speed/pointer** | Loops infinitely or returns wrong node | Advancing `fast` by 2 instead of 1 after meeting | Reset one pointer to `head` and advance **both** by 1 step |
+| **Wrong `write` return off-by-one** | Drops last unique element or returns wrong count | Returning `write` when `write` tracks last-written index vs next-free slot | Initialize `write = 1` (next free slot) so `write` equals the final length |
 
----
-
-## Canonical Problems
-
-| Problem | Variant | Key Insight | Common Mistake |
-|---------|---------|-------------|----------------|
-| Two Sum II (sorted) | Converging | Move pointer based on sum vs target | Using hash map when sorted → two pointers is O(1) space |
-| 3Sum | Converging + anchor | Sort first; skip duplicates at anchor AND inner pointers | Forgetting to skip dups after finding a valid triplet |
-| Container With Most Water | Converging | Always move the shorter side (taller side can't improve min) | Moving taller side — never improves result |
-| Valid Palindrome II | Converging | On mismatch, try skipping either left or right char | Not checking both skip options |
-| Linked List Cycle | Fast/Slow | Fast moves 2x; if cycle exists they must meet | Not handling `fast.next` null check |
-| Find Cycle Start | Fast/Slow | Reset one pointer to head after meeting; single-step both | Resetting wrong pointer or continuing from meeting point |
-| Middle of Linked List | Fast/Slow | Even length: `fast and fast.next` → slow stops at upper-mid | Off-by-one on even-length list |
-| Remove Duplicates (Sorted) | Same-direction | Write pointer only advances on new value | Comparing wrong index pair |
+**What breaks first in interviews:** Duplicate skipping on inputs like `[0, 0, 0, 0]` or `[-2, 0, 0, 2, 2]` in `3Sum`, and conflating `lo < hi` (distinct pair pointers) with `lo <= hi`. Always trace `[0, 0, 0, 0]` before declaring your 3Sum dry run complete.
 
 ---
 
-## Edge Cases
+## 6. Interview Angles
 
-- **Empty array / single element:** Check `len < 2` before initializing both pointers.
-- **All same elements:** Converging — loop terminates immediately. Duplicate-skip in 3Sum must handle `[0,0,0,0]`.
-- **Negative numbers in 3Sum:** Sort handles this; don't assume non-negative.
-- **Even vs odd length list:** Middle of linked list — `fast and fast.next` terminates correctly for both.
-- **Cycle at head:** Cycle entry point algorithm handles this; do not special-case.
-- **`while lo < hi` vs `while lo <= hi`:** Use `<` for pair-search (lo == hi is same element). Use `<=` only when you want to process that case.
+### Rapid Problem-Trigger Reference
 
----
+| Problem | Variant | Click Moment / Gotcha |
+| :--- | :--- | :--- |
+| **Two Sum II** (`LC 167`) `⚡ T1` | Converging | Sorted input unlocks $O(1)$ space vs hash map; check 1-based indexing |
+| **3Sum / 4Sum** (`LC 15` / `18`) `⚡ T1` | Sort + Converging | Skip duplicates at every fixed anchor **and** both inner pointers |
+| **Container With Most Water** (`LC 11`) `⚡ T1` | Converging | Always advance the shorter side |
+| **Trapping Rain Water** (`LC 42`) `⚡ T1` | Converging / Stack | Two-pointer $O(1)$ space advances smaller of `l_max`, `r_max` |
+| **Valid Palindrome II** (`LC 680`) | Converging | On first mismatch, test skipping `lo` **or** skipping `hi` (`is_pal(lo+1, hi) or is_pal(lo, hi-1)`) |
+| **Linked List Cycle II** (`LC 142`) `🎯 T2` | Fast / Slow | Meet point $\ne$ cycle start; reset one pointer to `head` and step by 1 |
+| **Remove Duplicates Sorted** (`LC 26`) `⚡ T1` | Same-Direction | `write` advances only on `nums[read] != nums[read - 1]` |
 
-## Interview Questions — Logic & Trickiness
+### Q1 (Easy): Two Sum takes an unsorted array and asks for indices, whereas Two Sum II takes a sorted array. Why do the optimal solutions differ?
+- **Answer:** On an unsorted array, sorting first costs $O(N \log N)$ and scrambles original indices (requiring `(val, idx)` tuples and $O(N)$ extra space anyway), whereas a single-pass hash map finds complements in $O(N)$ time and $O(N)$ space. On an already-sorted array, converging two pointers exploit monotonicity to run in $O(N)$ time with **$O(1)$ auxiliary space**, beating the hash map on memory without sacrificing runtime.
+- **Cross-questions to expect:**
+  - *What if you have 10 million integers sorted on disk or tight memory constraints?* $\to$ Two pointers use $O(1)$ memory and sequential boundary scans; a hash map for 10M entries burns hundreds of MBs in bucket overhead.
+- **Trap:** Using two pointers on unsorted input without sorting, or forgetting to preserve original indices if sorting a copy.
 
-| Question | Variant | Click moment | Core logic | Gotchas |
-| :--- | :--- | :--- | :--- | :--- |
-| **Two Sum II (sorted) `⚡ T1`** | Converging | Complement from both ends | If sum too small → `lo++`; too big → `hi--` | Input must be **sorted**; 1-indexed return in some problems. |
-| **3Sum `⚡ T1`** | Converging + skip | Fix i; two-pointer on rest | Skip duplicates at i, lo, hi | Sort first; skip **all** equal values at each level. |
-| **Container With Most Water `⚡ T1`** | Converging | Move shorter side | `area = min(h[lo], h[hi]) * (hi-lo)` | Moving taller side never increases min height. |
-| **Trapping Rain Water `⚡ T1`** | Converging | Advance smaller `l_max`/`r_max` side | Water at i from min of max heights | Two-pointer O(n) O(1); differs from stack solution. |
-| **Linked List Cycle `🎯 T2`** | Fast/slow | Floyd; meet proves cycle | Fast 2 steps, slow 1 | Check `fast` and `fast.next` before advancing. |
-| **Cycle Entry** | Fast/slow | Reset one ptr to head after meet | Both move 1 step until meet | Entry distance equals steps from head to meet. |
-| **Remove Duplicates (sorted)** | Same-direction | `write` only on new value | `if nums[fast] != nums[write]: write++` | Return `write+1` as new length. |
-| **Sort Colors (Dutch flag) `⚡ T1`** | Same-direction | Three pointers lo/mid/hi | 0→lo, 1→mid, 2→hi | Swap mid with hi then mid++ only if not 2. |
+### Q2 (Medium): In *Container With Most Water*, how do you prove that moving the shorter wall inward can never skip the global maximum?
+- **Answer:** At pointers `(lo, hi)` with `h[lo] <= h[hi]`, the current area is $h[\text{lo}] \cdot (\text{hi} - \text{lo})$. Every other pair anchored at `lo` with an interior index $j \in (\text{lo}, \text{hi})$ has strictly smaller width $(j - \text{lo}) < (\text{hi} - \text{lo})$ and height $\min(h[\text{lo}], h[j]) \le h[\text{lo}]$, so its area is strictly smaller than the current area. Because `lo` has already achieved its best possible partner at `hi`, discarding `lo` (`lo += 1`) is mathematically lossless.
+- **Cross-questions to expect:**
+  - *What if `h[lo] == h[hi]`?* $\to$ Moving either pointer (or even both, though moving one suffices and keeps code clean) is safe, because neither `lo` nor `hi` can ever achieve a strictly taller bounding height with a narrower partner inside `(lo, hi)`! (Actually wait: if `h[lo] == h[hi]`, can `lo` pair with some interior `j`? Its height is still $\le h[\text{lo}]$ and width is smaller! So *both* `lo` and `hi` have seen their best possible area when paired with each other.)
+- **Trap:** Claiming "we move the shorter wall hoping the next wall is taller" as a heuristic rather than proving all discarded pairs are strictly dominated.
 
-Walkthroughs: problem-deep-dives.md. Linked lists: [07-linked-list.md](../02-data-structures/07-linked-list.md).
-
----
-
-## Quick Revision Triggers
-
-- **Sorted array + pair/triplet sum** → converging two pointers after sort.
-- **Linked list cycle / middle / nth from end** → fast/slow (Floyd).
-- **In-place filter / partition / remove dupes** → same-direction write pointer.
-- **Unsorted two sum** → hash map, not two pointers ([02-hashing.md](../02-data-structures/02-hashing.md)).
+### Q3 (Hard): Compare the Two-Pointer $O(1)$-space approach and the Monotonic Stack approach for *Trapping Rain Water*. When does each win?
+- **Answer:** Both run in $O(N)$ time. The **Two-Pointer** solution maintains `l_max` and `r_max` from opposite ends; whenever `l_max <= r_max`, the true right wall for `lo` is at least `r_max >= l_max`, locking in `l_max - height[lo]` water immediately in **$O(1)$ extra space**. The **Monotonic Decreasing Stack** computes horizontal water layers whenever a taller right bar pops a valley bottom, costing **$O(N)$ space**. Two pointers wins on memory efficiency for static arrays; the Monotonic Stack generalizes cleanly to streaming bar arrivals (one pass left-to-right without knowing `right` boundaries upfront) and 2D histogram variants like *Largest Rectangle in Histogram*.
+- **Cross-questions to expect:**
+  - *Why can't two pointers solve Largest Rectangle in Histogram?* $\to$ Rectangle area uses `min` height *across* the entire span, which is not monotone from the endpoints—a short bar in the middle destroys the ceiling, whereas rain water uses `max` walls on either side.
+- **Trap:** Updating `water += min(l_max, r_max) - height[lo]` using a stale `l_max` before updating `l_max = max(l_max, height[lo])` (producing negative trapped water).
 
 ---
 
-## See also
+## 7. Takeaways & Connections
 
-- [03-sliding-window.md](03-sliding-window.md) — contiguous substring/subarray (often on strings)
-- [04-binary-search.md](04-binary-search.md) — when monotonic predicate replaces scanning
-- [`02-data-structures/07-linked-list.md`](../02-data-structures/07-linked-list.md) — fast/slow canonical problems
-- [`02-data-structures/01-array.md`](../02-data-structures/01-array.md) — array two-pointer variants
-- [`05-review/01-pattern-sheet.md`](../05-review/01-pattern-sheet.md) — two-pointer triggers
-
----
-
-## Flashcards
-
-**Sorted array + pair summing to target — what technique, and why?** #flashcard
-converging pointers from both ends after sort.
-
-**Linked list cycle detection — what technique, and why?** #flashcard
-fast/slow pointers; if they meet, cycle exists.
-
-**In-place remove duplicates in sorted array — what technique, and why?** #flashcard
-write pointer advances only on new value.
+- **Two pointers replace $O(N^2)$ pair scans with $O(N)$ single passes** whenever sorted order, boundary maxima, or speed differentials let you discard candidates monotonically.
+- **Never advance a pointer without a discard proof**; remember `lo < hi` for distinct pairs and multi-level duplicate skips in `3Sum`/`4Sum`.
+- **Next:** [Sliding Window](03-sliding-window.md) extends two same-direction pointers to maintain dynamic state across contiguous ranges.
+- **Practice & Related:** [Two Pointers Problems](../04-practice/algorithms/02-two-pointers.md) · [Lab 01 — Arrays & Two Pointers](../labs/01_arrays_window_prefix.py) · [Lab 02 — Floyd Cycle Entry](../labs/02_stack_deque_linkedlist_lru.py) · [Hashing & Canonical Keys](../02-data-structures/02-hashing.md) · [Linked Lists](../02-data-structures/07-linked-list.md) · [Pattern Recognition Master Sheet](../05-review/01-pattern-sheet.md)

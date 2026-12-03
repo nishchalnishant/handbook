@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "GitLab CI"
+subtopic: "Scenarios"
+status: unread
+---
 # Production Scenarios & Troubleshooting Drills (Senior Level)
 
 ```
@@ -379,7 +385,7 @@ default:
   interruptible: true   # cancel old pipeline when new one starts for same branch/MR
 ```
 
-**Prevention:** Define `workflow:rules` from project inception. Document the intended pipeline triggers in the repo's `CONTRIBUTING.md`.
+**Prevention:** Define `workflow:rules` from project inception. Document the intended pipeline triggers in the repository contributing guide.
 
 ***
 

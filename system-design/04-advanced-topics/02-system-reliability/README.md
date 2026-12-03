@@ -1,3 +1,10 @@
+---
+module: "System Design / Advanced Topics"
+topic: "System Reliability"
+tags: ["system-design", "04-advanced-topics"]
+status: "unread"
+---
+
 # System Reliability
 
 How to build systems that stay up, recover from failures, and can be debugged when they don't.

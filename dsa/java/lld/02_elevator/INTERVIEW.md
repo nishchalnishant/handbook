@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "02 Elevator — THE SCRIPT, run end to end"
+subtopic: "lld/02_elevator"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # 02 Elevator — THE SCRIPT, run end to end
 
 Procedure: `notes/THE_SCRIPT.md`. Decision tree: `notes/TEXT_TO_CODE.md`.

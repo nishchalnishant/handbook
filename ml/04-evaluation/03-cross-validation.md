@@ -4,12 +4,16 @@ topic: Cross Validation
 subtopic: ""
 status: unread
 tags: [classicalml, ml, cross-validation]
+difficulty: "intermediate"
 ---
+
 # Cross-Validation Strategies
 
+## 1. The Problem & Intuition
+
 ---
 
-## The Problem CV Solves
+### The Problem CV Solves
 
 **The problem**: You train a model on 80% of your data and evaluate on the remaining 20%. The result is one number from one specific split. If your dataset has 1,000 rows, whether a difficult case lands in train or test can swing performance by 5%. You report 0.87 AUC — but was that because the model is genuinely good, or because this particular split happened to put easy cases in the test set?
 
@@ -31,7 +35,9 @@ K=5 or K=10 are standard. Higher K reduces bias (each training set is larger) bu
 
 ---
 
-## Stratified K-Fold
+## 2. First-Principles Mechanics
+
+### Stratified K-Fold
 
 **The problem**: In a dataset with 5% positive examples, a fold created by random assignment might contain 1% positives by chance. The model trains on an unusual class distribution, and the evaluation sees a different one. Estimates vary widely across folds not because of true model variance, but because the class ratio fluctuated.
 
@@ -39,18 +45,15 @@ K=5 or K=10 are standard. Higher K reduces bias (each training set is larger) bu
 
 **The mechanics**: Sort samples by class. Distribute samples from each class proportionally across all K folds. Now every fold has (approximately) the same class distribution as the full dataset.
 
-```python
-from sklearn.model_selection import StratifiedKFold
 
-skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-scores = cross_val_score(model, X, y, cv=skf, scoring='f1_macro')
-```
+The runnable pattern is in section 4.
+
 
 **What breaks**: With extreme imbalance (0.1% positives), stratification still can't guarantee every fold has positive examples when K is large relative to the number of minority samples. If K × (minority count) < K, some folds will have zero minority samples.
 
 ---
 
-## Group K-Fold
+### Group K-Fold
 
 **The problem**: A medical dataset has 5 records per patient. Random K-Fold assigns some records from patient 47 to the training set and others to the validation set. The model has seen patient 47's baseline characteristics — it effectively memorizes the patient, and validation performance is inflated. In production, the model will never have seen the patient before.
 
@@ -78,7 +81,7 @@ for train_idx, val_idx in sgkf.split(X, y, groups):
 
 ---
 
-## Time Series Cross-Validation
+### Time Series Cross-Validation
 
 **The problem**: You shuffle a time series before splitting into folds. The validation set for fold 1 contains records from January, but the training set contains records from March. The model was trained on the future to predict the past. In production, it must predict without seeing the future. You've estimated performance on a task that doesn't exist.
 
@@ -126,7 +129,7 @@ tscv = TimeSeriesSplit(n_splits=5, gap=7)   # 7-step gap prevents feature bleed
 
 ---
 
-## Repeated K-Fold
+### Repeated K-Fold
 
 **The problem**: With a small dataset, a single 5-fold CV estimate has high variance — the 5-fold arrangement you happened to use could be unusually favorable or unfavorable. Two runs of 5-fold CV on the same data with different random seeds give noticeably different estimates.
 
@@ -148,7 +151,7 @@ Cost: 50 model fits (5 folds × 10 repeats). Worth it for small datasets; wastef
 
 ---
 
-## Nested Cross-Validation
+### Nested Cross-Validation
 
 **The problem**: You use 5-fold CV to compare 20 hyperparameter configurations and pick the best one. You then report its CV score as the model's performance. This is optimistic — you selected the configuration that happened to score best on *this particular* CV split. The reported score is biased upward.
 
@@ -179,7 +182,7 @@ The model you actually deploy is retrained on all training data using the best H
 
 ---
 
-## Getting Full CV Diagnostics
+### Getting Full CV Diagnostics
 
 **The problem**: `cross_val_score` gives you test scores. But to diagnose overfitting you also need training scores. And sometimes you want the fitted models themselves.
 
@@ -199,7 +202,7 @@ print(results['train_roc_auc'])   # Large train-test gap = overfitting
 
 ---
 
-## Preprocessing Must Live Inside the Pipeline
+### Preprocessing Must Live Inside the Pipeline
 
 **The problem**: You fit a StandardScaler on all training data before cross-validation. The scaler's mean and std were computed using the validation fold's data. Every fold's validation estimate is computed on data that already influenced the scaler — a subtle but real form of leakage.
 
@@ -224,7 +227,22 @@ scores = cross_val_score(pipe, X, y, cv=StratifiedKFold(5))
 
 ---
 
-## Common Mistakes
+## 3. Worked Numerical / Trace Example
+
+Five stratified folds on 100 rows with a 20% positive rate put 16 positives in each validation fold of 20 rows (4 positives). A model that scores those 4 positives above the 16 negatives has fold accuracy $4/20 = 0.20$ if the decision threshold is broken, and recall $4/4 = 1$ if they are ranked first. Accuracy and recall disagree because the fold base rate is 0.20, not 0.50.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+from sklearn.model_selection import StratifiedKFold
+
+skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+scores = cross_val_score(model, X, y, cv=skf, scoring='f1_macro')
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+### Common Mistakes
 
 | Mistake | Why it's wrong |
 |---|---|
@@ -234,3 +252,38 @@ scores = cross_val_score(pipe, X, y, cv=StratifiedKFold(5))
 | Ignoring groups (per-patient, per-user data) | Same entity in train and val inflates performance |
 | Comparing models from different random CV splits | Different splits may favor different models by chance |
 | Reporting nested CV score as the "deployment model" score | The best HP configuration from a nested run was not retrained on all data |
+
+## 6. Interview Angles
+
+### [Easy] What problem does Cross-Validation Strategies exist to solve?
+
+State the failure of the naive approach in one sentence, then the invariant this method restores.
+
+**Cross-questions to expect:** What would you measure to show the failure is gone?
+
+**Trap:** Defining the method by its library name and skipping the failure it removes.
+
+### [Medium] Where does this break on data you would actually ship?
+
+Name one assumption (independence, stationarity, overlap, calibration, or capacity) and the production symptom when it fails.
+
+**Cross-questions to expect:** How would you detect that failure within a day of deploy?
+
+**Trap:** Listing algorithms with no decision rule for when you would refuse this one.
+
+### [Hard] What would you change first if the metric and the user outcome disagree?
+
+Separate ranking quality, probability quality, and the product decision. Change the decision or the data before you change the model class.
+
+**Cross-questions to expect:** Which plot or table would you bring to that argument?
+
+**Trap:** Proposing a larger model when the label or the split is the defect.
+
+## 7. Takeaways & Connections
+
+- Cross-Validation Strategies is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `04-evaluation/03-cross-validation.md`.

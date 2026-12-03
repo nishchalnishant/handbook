@@ -1,3 +1,10 @@
+---
+module: "System Design / Building Blocks"
+topic: "System Design Building Blocks"
+tags: ["system-design", "02-building-blocks"]
+status: "unread"
+---
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Tetris — my attempt"
+subtopic: "lld/problems/p28_tetris"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Tetris — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

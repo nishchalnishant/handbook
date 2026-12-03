@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Lock-Free Queue — my attempt"
+subtopic: "lld/problems/p34_lock_free_queue"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Lock-Free Queue — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

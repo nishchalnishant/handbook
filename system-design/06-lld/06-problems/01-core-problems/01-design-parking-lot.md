@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "parking-lot", "singleton", "strategy", "factory"]
+status: "unread"
+---
+
+# Design a Parking Lot
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** A solid Parking Lot design demonstrates your grasp of OOP fundamentals. Focus on separation of concerns — the `ParkingLot` delegates finding a spot to `ParkingFloor`, which checks its `ParkingSpot`s.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, parking-lot, singleton, strategy, factory]
----
-# Design a Parking Lot
 
 > **Difficulty**: Medium  
 > **Asked at**: Amazon, Microsoft, Uber  

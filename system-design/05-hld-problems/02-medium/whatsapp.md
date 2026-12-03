@@ -1,3 +1,12 @@
+---
+module: "System Design / HLD Problems"
+topic: "Medium"
+tags: ["05-hld-problems", "system-design", "medium", "whatsapp", "messaging", "websocket", "end-to-end-encryption"]
+status: "unread"
+---
+
+# Design WhatsApp (Real-Time Messaging)
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -14,13 +23,6 @@
 >
 > **Key takeaway:** The key insight is routing — a connection registry (Redis: user_id → server_id) tells the routing layer which WebSocket server to forward the message to.
 
----
-module: 05-hld-problems
-topic: Medium
-status: unread
-tags: [05-hld-problems, system-design, medium, whatsapp, messaging, websocket, end-to-end-encryption]
----
-# Design WhatsApp (Real-Time Messaging)
 
 > **Difficulty**: Medium | **Asked at**: Meta, Telegram, Slack, Discord
 

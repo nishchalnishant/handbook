@@ -1,144 +1,224 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** How microservices find each other in a world where IP addresses change every 5 minutes.
->
-> **Key topics:**
-> - **The Problem:** In the cloud, servers are constantly dying and being replaced. If the Payment Service is at IP `192.168.1.5` today, it might be at `10.0.0.9` tomorrow. How does the Cart Service know where to find it?
-> - **Service Registry:** The "Yellow Pages" of your cloud. Every time a new server spins up, it calls the Registry and says, "Hi, I'm a Payment Server, here is my IP!"
-> - **Client-Side Discovery:** The Cart Service asks the Yellow Pages for the address, and then calls the Payment Service directly.
-> - **Server-Side Discovery:** The Cart Service asks a Load Balancer, and the Load Balancer checks the Yellow Pages and forwards the call.
->
-> **Key takeaway:** Hardcoding IP addresses in your code is a guaranteed way to break your system. Service Discovery automates the process of tracking which servers are alive and where they live.
-
 ---
-module: 02-building-blocks
-status: unread
-tags: [02-building-blocks, system-design, networking]
----
-# Service Discovery - System Design Guide
-
-> This guide explains how dynamic microservices locate each other using simple analogies.
-
+module: "System Design / Building Blocks"
+topic: "Service Discovery"
+subtopic: "Service registry, client vs server-side discovery, heartbeats, CP vs AP registries, readiness vs liveness, service mesh"
+prerequisites: ["01-load-balancers.md"]
+difficulty: "intermediate"
+tags: ["service-discovery", "consul", "kubernetes", "service-mesh", "health-checks", "networking"]
+status: "unread"
 ---
 
-## 🤷‍♂️ Why Should I Care?
+# Service Discovery
 
-In the old days, you bought a physical metal server, plugged it into the wall, and gave it an IP address (like `10.0.0.5`). It sat in a closet for 10 years, and its IP address never changed. You could hardcode `10.0.0.5` directly into your application code, and it worked fine.
+```mermaid
+flowchart LR
+    P["Payment Instance (registers + heartbeats)"] -->|"register / renew"| R["Service Registry (Consul / etcd / Eureka)"]
+    C["Cart Service"] -->|"1. lookup (client-side)"| R
+    C -->|"2. direct call"| P
+    C2["Cart Service"] -->|"server-side"| LB["LB / Gateway"]
+    LB -->|"watch"| R
+    LB --> P
+```
 
-Today, we use the Cloud (AWS, Kubernetes). 
-In the cloud, servers are "ephemeral" (temporary). If traffic spikes at 2:00 PM, AWS might automatically create 50 brand-new Payment Servers. At 3:00 PM, it might destroy 40 of them to save money. 
+## 1. The Problem & Intuition
 
-Every time a server is created, it gets a random, unpredictable IP address. 
+On a physical server in a closet, an IP like `10.0.0.5` lasted ten years and you could hardcode it. In the cloud, instances are ephemeral: autoscaling may create 50 Payment servers at 2 pm and destroy 40 at 3 pm, each with a new unpredictable IP. A hardcoded address is stale within hours, and a config file updated by hand cannot keep up. Service discovery automates tracking which instances are alive and where, so the Cart Service can find "a healthy Payment server" without anyone editing a file.
 
-If the Shopping Cart Service needs to talk to the Payment Service, how does it know what the IP address is? You can't hardcode it, because it changes every hour! This is the problem **Service Discovery** solves.
+Solving lookup creates the next problem: the registry is now a critical distributed system, and its answers are always slightly stale. Most of the senior content is about living with that staleness.
 
----
+## 2. First-Principles Mechanics
 
-## 📖 The Service Registry (The Yellow Pages)
+### Service registry
 
-The core of Service Discovery is the **Service Registry** (Tools like Consul, Zookeeper, or Eureka).
+The registry (Consul, ZooKeeper, etcd, Eureka, or Kubernetes' API) is a live directory. When a Payment server boots with IP `10.0.5.20`, it registers itself (name, IP, port, health endpoint). When it is destroyed it is removed.
 
-> **💡 Analogy:** Moving to a new city before cell phones existed. If your friend moved to a new apartment every single day, you could never find them. But what if there was a magical Phonebook? Every time your friend moved, they called the Phonebook company and updated their address. Whenever you wanted to visit, you just checked the magical Phonebook.
+### Client-side vs server-side discovery
 
-**How it works:**
-1. A new Payment Server boots up. It is assigned IP `10.0.5.20`.
-2. The server instantly sends a message to the Service Registry: *"Hi! I am a Payment Server, and my IP is 10.0.5.20."*
-3. The Service Registry writes this down in its database. 
-4. When the Payment Server is destroyed, the Registry crosses it off the list.
-
-Now we have a perfectly updated list of every server in the world. How do other services read it? There are two ways:
-
----
-
-## 🕵️‍♂️ Client-Side vs Server-Side Discovery
-
-### 1. Client-Side Discovery
-> **💡 Analogy:** You want to order a pizza. You open the Yellow Pages, find the phone number for Domino's, and dial the number yourself.
-
-- **How it works:** The Shopping Cart Service reaches out to the Service Registry and says, "Give me a list of all healthy Payment Servers." The Registry replies with 10 IP addresses. The Shopping Cart uses its own internal logic to pick one, and calls it directly.
-- **Pros:** Fast. No middleman slowing down the actual connection.
-- **Cons:** You have to write complicated code inside the Shopping Cart service to handle the list of 10 IPs and choose one. 
-
-### 2. Server-Side Discovery
-> **💡 Analogy:** You want to order a pizza. You call a 1-800 Concierge Service. You say, "I want Domino's." The Concierge looks up the number in the Yellow Pages, dials it for you, and connects the call.
-
-- **How it works:** The Shopping Cart Service simply talks to a Load Balancer. The Load Balancer talks to the Service Registry, gets the IP, and forwards the traffic. 
-- **Pros:** Extremely easy for developers. The Shopping Cart Service just blindly sends a message to the Load Balancer and doesn't have to write any complex routing code. 
-- **Cons:** The Load Balancer is a middleman, which adds a tiny bit of latency. (This is how AWS Elastic Load Balancers and Kubernetes work natively).
-
----
-
-## 🩺 Heartbeats (How do we know they are alive?)
-
-What if a Payment Server crashes, but it dies so fast it doesn't have time to tell the Service Registry to cross its name off the list? 
-If the Registry still thinks the dead server is alive, it will give that IP to the Shopping Cart, and the transaction will fail!
-
-**The Fix: Heartbeats.**
-> **💡 Analogy:** A scuba diver holding a rope. Every 5 seconds, the diver tugs the rope so the person on the boat knows they are alive. If 15 seconds go by with no tug, the person on the boat assumes the diver is in trouble. 
-
-Every microservice must send a "Heartbeat" ping to the Service Registry every few seconds. If the Registry doesn't receive a ping for 30 seconds, it assumes the server crashed and automatically deletes it from the Yellow Pages.
-
----
-
-## 🎤 Interview Questions to Practice
-
-1. **"Why can't we just hardcode IP addresses in a microservices architecture?"**
-   *Answer:* Because modern cloud infrastructure is ephemeral. Virtual machines and containers are constantly created and destroyed based on auto-scaling rules or hardware failures. IP addresses are entirely unpredictable.
-2. **"What is a Service Registry?"**
-   *Answer:* It is a centralized database (like Consul or Zookeeper) that keeps a live, constantly updated directory of every healthy microservice and its current IP address. 
-3. **"What is the difference between Client-Side and Server-Side discovery?"**
-   *Answer:* In Client-Side, the microservice queries the registry itself and directly connects to the target. In Server-Side, the microservice sends the request to a Load Balancer or API Gateway, which handles querying the registry and forwarding the request. Server-side is generally preferred as it removes complexity from the application code.
-
----
-
-# 🎯 SDE-3 Deep Dive
-
-The above covers the *mechanism*. Senior questions probe **the registry's own consistency, how staleness is tolerated, and the modern service-mesh answer.**
-
-## The registry is itself a distributed system — CP vs AP
-
-The registry can't be a single box (SPOF). So it's replicated, and that forces a CAP choice:
-
-| Registry | Consistency model | Consequence |
+| | Client-side | Server-side |
 |---|---|---|
-| **ZooKeeper / etcd / Consul** | **CP** (consensus-backed) | Strongly consistent membership; during a partition the minority side **can't register/read** — correctness over availability |
-| **Eureka** | **AP** | Every node keeps serving its (possibly stale) view during a partition; favors *finding some instance* over a perfectly accurate list |
+| Who queries the registry | The calling service | An LB, gateway or sidecar |
+| Pros | No middleman hop; client can use smart balancing | Simple clients; no discovery code in apps |
+| Cons | Discovery and LB logic in every client and language | Extra hop; LB is a dependency |
+| Examples | Eureka + Ribbon, gRPC client LB | AWS ELB, Kubernetes Service, Envoy |
 
-The senior insight: for service discovery, **AP is often the right choice.** A slightly stale list (one dead instance in it) is survivable — your client retries and fails over. A registry that *refuses to answer* during a partition takes down healthy traffic. Netflix built Eureka AP deliberately for this reason.
+In client-side discovery the Cart asks the registry for healthy Payment IPs, then picks one itself. In server-side discovery the Cart sends to a stable name, and an LB resolves and forwards. Server-side is generally preferred because it keeps complexity out of application code.
 
-## Tolerating staleness — it's designed in, not a bug
+### Heartbeats and TTL
 
-Because the list is eventually consistent, clients must assume **some returned instances are dead**:
+Instances that crash cannot deregister. So each instance sends a heartbeat every few seconds, or the registry actively probes it. If no heartbeat arrives within a timeout (for example 30 s), the registry removes it. This is the diver tugging the rope: silence means trouble.
 
-- **Retry with a different instance** on connection failure (with a budget/backoff to avoid retry storms).
-- **Circuit breakers** ([`../02-performance/03-circuit-breaker.md`](../02-performance/03-circuit-breaker.md)) stop hammering an instance that's failing.
-- **Client-side load balancing** picks among the healthy-looking subset (round-robin, least-connections, or power-of-two-choices).
-- **Deregistration is slow on purpose** — heartbeat timeout + propagation means a dead node lingers seconds; the retry path covers that gap.
+### The registry as a distributed system: CP vs AP
 
-## Health checks: liveness vs readiness
+A registry cannot be a single box, so it is replicated and CAP forces a choice.
 
-- **Liveness** — "is the process up?" Failing → restart the pod.
-- **Readiness** — "can it serve traffic *right now*?" (warmed caches, DB connected, not overloaded). Failing → pull from the registry/LB but **don't** kill it.
-Conflating them causes the classic outage: a service under load fails a health check, gets killed and restarted, comes back cold, fails again — a crash loop. Readiness gates traffic; liveness gates restarts.
+| Registry | Model | During a partition |
+|---|---|---|
+| ZooKeeper / etcd / Consul | CP (consensus-backed) | Minority side cannot register or read; correctness over availability |
+| Eureka | AP | Every node serves its possibly stale view; availability over accuracy |
 
-## The modern answer: service mesh / sidecar
+For discovery, AP is often the right default. A list with one dead instance is survivable because clients retry and fail over, while a registry that refuses to answer takes down healthy traffic. Choose CP when membership drives leader election or config (see [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md)).
 
-State the current best-practice explicitly: **a sidecar proxy (Envoy) per pod** handles discovery, load balancing, retries, mTLS, and observability *outside* the application. The app just calls `localhost`; the mesh control plane (Istio, Linkerd, Consul Connect) programs the sidecars from the registry. This is **server-side discovery pushed to a per-instance proxy** — you get the simplicity of server-side without a central LB bottleneck, plus zero-trust mTLS for free.
+### Tolerating staleness
 
-## Interview probes you should survive
+Staleness is designed in, not a bug. Clients should retry a different instance on connection failure (with a budget and backoff), use circuit breakers ([Circuit Breaker](../02-performance/03-circuit-breaker.md)), do client-side balancing among healthy-looking instances (round robin, least connections, power of two choices), and accept that deregistration lags (heartbeat timeout plus propagation).
 
-- *"Should the service registry be CP or AP?"* → Usually AP: a stale-but-available list beats a consistent-but-unavailable one, since clients retry/fail over. CP (etcd/ZK) when you need strong membership for leader election or config, not just discovery.
-- *"A registered instance died 2 seconds ago and is still in the list — is that broken?"* → No, it's expected. Discovery is eventually consistent; clients retry another instance and circuit-break the dead one. Deregistration is inherently lagging.
-- *"How does a service mesh change this?"* → Discovery, LB, retries, and mTLS move into a per-pod Envoy sidecar programmed by a control plane. The app is oblivious; it just calls localhost.
-- *"Liveness vs readiness check — why both?"* → Readiness gates *traffic* (warming up, overloaded); liveness gates *restart* (hung process). Using liveness for load makes overloaded services crash-loop.
+### Liveness vs readiness
 
+Liveness asks whether the process is up, and failing it restarts the pod. Readiness asks whether it can serve traffic now (warmed cache, DB connected, not overloaded), and failing it removes the instance from the registry or LB without killing it. Conflating them produces a crash loop: an overloaded service fails the check, is killed, comes back cold, fails again. Readiness gates traffic and liveness gates restarts.
+
+### The modern answer: sidecar mesh
+
+A sidecar proxy (Envoy) per pod handles discovery, load balancing, retries, mTLS and observability outside the app. The app calls `localhost`, and a control plane (Istio, Linkerd, Consul Connect) programs the sidecars from the registry. This is server-side discovery pushed to a per-instance proxy: no central LB bottleneck, plus mTLS by default.
+
+## 3. Worked Numerical / Trace Example
+
+**Staleness window.** Heartbeat every 10 s, deregister after 3 missed beats (30 s), and consumers refresh their cache every 5 s.
+
+```text
+t=0s    instance last heartbeat
+t=3s    instance crashes
+t=30s   registry removes it (worst case 30s after last beat; here at t=30)
+t<=35s  clients refresh and stop seeing it
+Worst-case window the dead IP can be returned: ~35s from last heartbeat
+```
+
+During that window, with 20 instances and 1 dead, round robin sends 1/20 = 5% of calls to it. At 2,000 RPS that is 100 failing RPS, which the retry-on-another-instance path absorbs, at the cost of about 5% extra requests. Shorter timeouts shrink the window but raise registry load and false evictions: 1,000 instances beating every 10 s is 100 writes per second to the registry, and at every 2 s it is 500.
+
+**Kubernetes trace:**
+
+```text
+Cart calls http://payment.default.svc.cluster.local:8080
+CoreDNS -> ClusterIP 10.96.12.4 (stable)
+kube-proxy/iptables -> one of the Ready endpoints (pod IPs)
+Pod fails readiness -> removed from Endpoints -> no more traffic, pod not killed
+```
+
+## 4. Minimal Code / Config / Execution Pattern
+
+**Kubernetes Service with probes:**
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment
+spec:
+  selector: { app: payment }
+  ports:
+  - port: 8080
+    targetPort: 8080
 ---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment
+spec:
+  replicas: 3
+  selector: { matchLabels: { app: payment } }
+  template:
+    metadata:
+      labels: { app: payment }
+    spec:
+      containers:
+      - name: payment
+        image: example/payment:1.0
+        readinessProbe:
+          httpGet: { path: /ready, port: 8080 }
+          periodSeconds: 5
+          failureThreshold: 3
+        livenessProbe:
+          httpGet: { path: /live, port: 8080 }
+          initialDelaySeconds: 20
+          periodSeconds: 10
+```
 
-## Applied In
+**Consul service registration with a health check:**
 
-**High-Level Design** — microservices-heavy designs where discovery is load-bearing:
+```json
+{
+  "service": {
+    "name": "payment",
+    "port": 8080,
+    "check": {
+      "http": "http://localhost:8080/health",
+      "interval": "10s",
+      "timeout": "2s",
+      "deregister_critical_service_after": "30s"
+    }
+  }
+}
+```
 
-- [Design an E-Commerce Platform](../../05-hld-problems/02-medium/e-commerce-platform.md) — dozens of services locating each other as instances scale in/out
-- [Design Ride Sharing](../../05-hld-problems/03-hard/ride-sharing.md) — regional service fleets registering/deregistering under autoscale
-- [Design a Payment System](../../05-hld-problems/03-hard/payment-system.md) — CP registry when membership drives leader election, not just routing
+Resolve via DNS (`payment.service.consul`) or HTTP (`/v1/health/service/payment?passing`).
+
+**Client-side pick with retry (Python sketch):**
+
+```python
+import random
+
+
+def call_with_failover(instances, request, send, attempts=3):
+    candidates = random.sample(instances, k=min(attempts, len(instances)))
+    last_err = None
+    for inst in candidates:
+        try:
+            return send(inst, request)
+        except ConnectionError as err:
+            last_err = err  # stale registry entry; try another instance
+    raise last_err
+```
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Stale entry | Connection errors to dead IP | Heartbeat timeout plus propagation lag | Retry on another instance, circuit breaker |
+| Registry unavailable | New lookups fail | CP registry lost quorum or SPOF | Client-side cache of last-known list, AP registry, replication |
+| Crash loop | Pods restart repeatedly under load | Liveness check tied to load | Separate liveness (hung) from readiness (busy) |
+| Thundering re-registration | Registry overloaded after restart | All instances re-register or beat at once | Jitter, backoff, batching |
+| Flapping membership | Instances in and out of rotation | Aggressive TTL, noisy health | Hysteresis (fall/rise thresholds) |
+| Split view | Different clients see different lists | Eventual consistency | Accept, rely on retries; use CP only where required |
+
+**What breaks first in practice:** health-check semantics. Teams wire `/health` to the database and a DB blip evicts the whole fleet, or wire liveness to load and trigger crash loops.
+
+## 6. Interview Angles
+
+**[Easy] Why can't we hardcode IPs in a microservice architecture?**
+Because instances are ephemeral: autoscaling, deploys and failures constantly create and destroy them with new IPs. A registry-based lookup tracks the current healthy set.
+
+**Cross-questions to expect:** What about DNS alone? (TTL caching makes it stale.) What does Kubernetes use?
+
+**Trap:** Answering "use DNS" without addressing health and TTL.
+
+**[Medium] Client-side vs server-side discovery?**
+Client-side: the service queries the registry and calls the target directly, which is fast but puts discovery logic in every client. Server-side: the service calls an LB or gateway that queries the registry and forwards, which is simpler for apps but adds a hop. Server-side is generally preferred, and a sidecar mesh gives server-side simplicity without a central bottleneck.
+
+**Cross-questions to expect:** Which languages are affected by client-side libraries? How does Kubernetes do it?
+
+**Trap:** Declaring one strictly better. Latency-sensitive gRPC fleets often use client-side balancing.
+
+**[Hard] Should the registry be CP or AP, and what happens when an instance died 2 seconds ago but is still listed?**
+Usually AP for pure discovery: a stale but available list is survivable because clients retry and circuit-break, while an unavailable registry stops healthy traffic. Use CP (etcd, ZooKeeper) when membership feeds leader election or config. A just-died instance in the list is expected, since deregistration inherently lags. Clients must retry another instance with a budget.
+
+**Cross-questions to expect:** How does Consul behave in a partition? What is the retry budget? How does a mesh change this?
+
+**Trap:** Treating a stale entry as a bug rather than designing for it.
+
+**[Medium] Liveness vs readiness?**
+Readiness gates traffic (warming, overloaded) and liveness gates restarts (hung process). Using liveness to signal load makes overloaded services crash-loop.
+
+**Cross-questions to expect:** What is a startup probe? How do you drain gracefully?
+
+**Trap:** One shared `/health` for both.
+
+## 7. Takeaways & Connections
+
+- Discovery replaces hardcoded IPs with a live registry fed by registration and heartbeats.
+- Prefer server-side or sidecar discovery. Use client-side for latency-critical fleets.
+- The registry is a distributed system: AP for discovery, CP for coordination.
+- Staleness is expected, so retries and circuit breakers are part of discovery.
+- Separate liveness from readiness.
+
+Related: [Load Balancers](01-load-balancers.md), [API Gateway](03-api-gateway.md), [Circuit Breaker](../02-performance/03-circuit-breaker.md), [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md).
+
+Applied in: [E-Commerce Platform](../../05-hld-problems/02-medium/e-commerce-platform.md), [Ride Sharing](../../05-hld-problems/03-hard/ride-sharing.md), [Payment System](../../05-hld-problems/03-hard/payment-system.md).

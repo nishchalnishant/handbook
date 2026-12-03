@@ -5,8 +5,12 @@ subtopic: ""
 status: unread
 tags: [distributed-training, serving, reliability, scale, staff-mle]
 prerequisites: [deep-learning, transformers]
+difficulty: "intermediate"
 ---
+
 # Distributed Training and Serving Reliability
+
+## 1. The Problem & Intuition
 
 This is the staff-level bridge between "the model trains" and "the system survives contact with traffic."
 
@@ -19,21 +23,8 @@ Think of it as the DevOps layer of ML at scale:
 
 ---
 
-## What Interviewers Are Really Testing
+## 2. First-Principles Mechanics
 
-They want to know whether you can reason about:
-
-- where the bottleneck is: compute, memory, network, or storage
-- how to scale training without exploding cost
-- how to serve models under latency and throughput constraints
-- what fails first when traffic or model size grows
-- how to keep the system observable and recoverable
-
-If you only talk about model accuracy, you are answering the wrong question.
-
----
-
-## Distributed Training
 
 ### Data Parallelism
 
@@ -142,7 +133,7 @@ For long training runs (days/weeks), failure is not if but when.
 
 ---
 
-## The Questions That Matter
+### The Questions That Matter
 
 Ask these before choosing a training strategy:
 
@@ -154,7 +145,7 @@ Ask these before choosing a training strategy:
 
 ---
 
-## Serving Reliability
+### Serving Reliability
 
 Serving is where staff-level judgment shows up fast. The interviewer isn't testing whether you know what a load balancer is — they're testing whether you can reason about the specific failure modes of ML inference under production constraints.
 
@@ -206,7 +197,6 @@ Serving is where staff-level judgment shows up fast. The interviewer isn't testi
 
 ---
 
-## Observability for ML Systems
 
 ### The Four Signals
 
@@ -253,21 +243,7 @@ The hard part: ML incidents often don't look like traditional outages.
 
 ---
 
-## Failure Modes You Should Name Out Loud
-
-| Failure | Symptom | First response |
-|---|---|---|
-| OOM during training | CUDA OOM error | Reduce batch size, enable gradient checkpointing, switch to mixed precision |
-| Training stalls | Loss plateaus, GPU util drops | Check for network saturation, dead workers, NaN gradients |
-| Slow convergence at scale | Loss decreases slower per wall-clock hour | Adjust learning rate (linear scaling rule), check gradient accumulation |
-| Serving latency spikes | p99 blows up | Check for cold starts, GC pauses, batch size, input length distribution |
-| Quality drops post-deploy | Metrics degrade on monitoring dashboard | Rollback, diff feature distributions, check data pipeline freshness |
-| Cost explosion | Cloud bill spikes | Check for overprovisioned replicas, zombie training jobs, inefficient batching |
-| Checkpoint corruption | Training can't resume | Verify checkpoints on write, keep N-2 as fallback |
-
----
-
-## Production Tradeoffs
+### Production Tradeoffs
 
 | Decision | Benefit | Cost | When to choose it |
 |---|---|---|---|
@@ -281,7 +257,9 @@ The hard part: ML incidents often don't look like traditional outages.
 
 ---
 
-## Worked Example: Sizing a Training Job
+## 3. Worked Numerical / Trace Example
+
+### Worked Example: Sizing a Training Job
 
 **Scenario:** Train a 7B parameter transformer. You have a cluster of 8× A100-80GB GPUs on one node.
 
@@ -304,7 +282,50 @@ The hard part: ML incidents often don't look like traditional outages.
 
 ---
 
-## Interview Angles
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import math
+
+def log_loss(y: int, p: float) -> float:
+    p = min(max(p, 1e-8), 1 - 1e-8)
+    return -(y * math.log(p) + (1 - y) * math.log(1 - p))
+
+print(round(log_loss(1, 0.8), 4))
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+### Failure Modes You Should Name Out Loud
+
+| Failure | Symptom | First response |
+|---|---|---|
+| OOM during training | CUDA OOM error | Reduce batch size, enable gradient checkpointing, switch to mixed precision |
+| Training stalls | Loss plateaus, GPU util drops | Check for network saturation, dead workers, NaN gradients |
+| Slow convergence at scale | Loss decreases slower per wall-clock hour | Adjust learning rate (linear scaling rule), check gradient accumulation |
+| Serving latency spikes | p99 blows up | Check for cold starts, GC pauses, batch size, input length distribution |
+| Quality drops post-deploy | Metrics degrade on monitoring dashboard | Rollback, diff feature distributions, check data pipeline freshness |
+| Cost explosion | Cloud bill spikes | Check for overprovisioned replicas, zombie training jobs, inefficient batching |
+| Checkpoint corruption | Training can't resume | Verify checkpoints on write, keep N-2 as fallback |
+
+---
+
+## 6. Interview Angles
+
+### What Interviewers Are Really Testing
+
+They want to know whether you can reason about:
+
+- where the bottleneck is: compute, memory, network, or storage
+- how to scale training without exploding cost
+- how to serve models under latency and throughput constraints
+- what fails first when traffic or model size grows
+- how to keep the system observable and recoverable
+
+If you only talk about model accuracy, you are answering the wrong question.
+
+---
+
 
 ### Q: Explain data parallelism vs model parallelism vs pipeline parallelism. [Easy]
 
@@ -365,7 +386,9 @@ Four categories:
 
 ---
 
-## See Also
+## 7. Takeaways & Connections
+
+### See Also
 
 - [LLM Serving — Production Inference Systems](03-llm-serving.md)
 - [LLM Inference Operations](04-llm-inference-ops.md)

@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "Bit Manipulation Overview"
+subtopic: "Algorithms/12. bit manipulation"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 # Bit Manipulation Overview
 
 Manipulating individual bits.

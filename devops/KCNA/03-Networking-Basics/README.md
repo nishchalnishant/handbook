@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Networking Basics"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 03 — Networking Basics
 
 ## 1. Learning Objectives

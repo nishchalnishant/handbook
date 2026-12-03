@@ -1,3 +1,12 @@
+---
+module: "Practical"
+topic: "README"
+subtopic: "Reference notes"
+difficulty: "intermediate"
+tags: [ml]
+status: "unread"
+---
+
 # Scikit-learn Interview Templates
 
 66 self-contained, runnable Python templates covering interview-scoped ML algorithms/workflows, for AI Engineer (SDE-2) coding rounds.

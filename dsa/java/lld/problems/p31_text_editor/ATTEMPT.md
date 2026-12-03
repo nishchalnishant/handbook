@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Text Editor — my attempt"
+subtopic: "lld/problems/p31_text_editor"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Text Editor — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

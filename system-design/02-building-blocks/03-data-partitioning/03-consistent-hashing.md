@@ -1,152 +1,179 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** How to add or remove servers from your database cluster without having to move millions of users around.
->
-> **Key topics:**
-> - **The Problem:** Standard hashing uses `User_ID % Number_of_Servers`. If you have 4 servers, and you add a 5th server, the math changes for *every single user*. You have to move 99% of your data to new servers, which crashes the system.
-> - **Consistent Hashing (The Solution):** Instead of standard math, we put the servers on a giant circle (like a clock). 
-> - **How it works:** To find where a user belongs, you drop them on the clock, and they walk clockwise until they hit a server. 
-> - **Adding a server:** If you add a new server to the clock, only the users immediately behind it have to move. 90% of the data stays exactly where it is!
-> - **Virtual Nodes:** To prevent one server from getting stuck with a huge slice of the clock, we create "fake" servers (Virtual Nodes) to spread the load perfectly evenly.
->
-> **Key takeaway:** If you are designing a distributed system (like DynamoDB or Cassandra) where you might need to add or remove servers in the future, you *must* use Consistent Hashing.
-
 ---
-module: 02-building-blocks
-status: unread
-tags: [02-building-blocks, system-design, data-partitioning]
----
-# Consistent Hashing - System Design Guide
-
-> This guide explains how to add servers without breaking your database using simple analogies.
-
+module: "System Design / Building Blocks"
+topic: "Consistent Hashing"
+subtopic: "Hash ring, virtual nodes, key movement, rendezvous hashing"
+prerequisites: ["01-sharding.md"]
+difficulty: "intermediate"
+tags: ["consistent-hashing", "hash-ring", "virtual-nodes", "rendezvous-hashing", "sharding"]
+status: "unread"
 ---
 
-## 🤷‍♂️ Why Should I Care?
+# Consistent Hashing
 
-Imagine you have 4 servers. You use standard Hash Sharding to split your users evenly. 
-The math is simple: `User_ID % 4`. 
-- User 1 goes to Server 1. 
-- User 2 goes to Server 2. 
-- User 5 goes to Server 1.
+```mermaid
+flowchart LR
+    K["Key (hash)"] -->|"clockwise to first node"| R["Hash Ring (0 to 2^64)"]
+    R --> N1["Node A (many vnodes)"]
+    R --> N2["Node B (many vnodes)"]
+    R --> N3["Node C (many vnodes)"]
+```
 
-Everything is great. But then, your app goes viral. You need to add a 5th Server.
-Suddenly, your math changes to `User_ID % 5`.
-Now:
-- User 1 goes to Server 1 (Okay, fine).
-- User 2 goes to Server 2 (Fine).
-- User 5 goes to **Server 0**. Wait! User 5 used to be on Server 1! 
+## 1. The Problem & Intuition
 
-Because you changed the math, **99% of your users are now pointing to the wrong server.** To fix this, you have to physically move 99% of your data to new hard drives. This is called a **Rehashing Storm**. It takes hours, and your database will be completely offline while it happens.
+With four servers, the obvious placement rule is `server = hash(key) % 4`. It balances well until you add a fifth server. Now the rule is `hash(key) % 5`, and a key keeps its server only if `h % 4 == h % 5`. Across any 20 consecutive hash values only 4 satisfy that, so 80% of keys change servers (in general adding one node to N moves N/(N+1) of keys). For a cache this means a flood of misses that lands on the database (a rehashing storm); for a database it means physically moving most of the data while serving traffic.
 
-**Consistent Hashing** is a genius math trick that fixes this. When you add a 5th server, it guarantees that you only have to move a tiny fraction of your data.
+Consistent hashing fixes this by making key placement depend only on a key's neighbors, not on the node count. Ideally, adding the Nth+1 node should move only `1/(N+1)` of the keys, and only to the new node.
 
----
+## 2. First-Principles Mechanics
 
-## 🕒 How it works (The Clock)
+### The ring
 
-> **💡 Analogy:** Imagine a giant clock on the wall, numbered 1 to 100.
-> 
-> You have 4 Servers (A, B, C, D). You place them around the clock.
-> - Server A is at 12:00 (Position 0)
-> - Server B is at 3:00 (Position 25)
-> - Server C is at 6:00 (Position 50)
-> - Server D is at 9:00 (Position 75)
->
-> **The Rule:** When a User joins, you run a math formula that gives them a random number between 1 and 100. You put the User on the clock, and they walk **clockwise** until they bump into a Server. That is their home!
-> 
-> - User gets #10. They walk clockwise and bump into Server B (#25). 
-> - User gets #60. They walk clockwise and bump into Server D (#75).
+Hash both nodes and keys onto the same circular space (for example 0 to 2^64 - 1). A key is owned by the first node found moving clockwise from its position. Because positions of existing nodes never change, adding a node steals only the arc between it and its predecessor; every other key stays put. Removing a node hands its arc to its successor and moves nothing else. Lookup is a binary search over the sorted node positions: O(log n).
 
-### What happens when we add a server?
-Your app goes viral. You buy Server E. 
-You place Server E at 4:30 (Position 35). 
+### The skew problem and virtual nodes
 
-Who has to move?
-- Any user between #26 and #35 used to walk all the way to Server C (#50). Now, they bump into Server E (#35) first! So those users move to Server E.
-- **Every single other user on the clock stays exactly where they are.** 
+With one point per server, arcs are random lengths: one server can own a huge slice and another a sliver, and the new server only takes load from one neighbor. Virtual nodes fix both: each physical server is hashed to many (typically 100 to several hundred) positions on the ring. Arcs average out, and a new server steals many small slices from every existing server, so load spreads evenly. Heterogeneous hardware is handled by assigning more vnodes to bigger machines. Smoothness improves roughly with the square root of vnode count.
 
-Instead of moving 99% of your data, you only moved 10%! The database stays online, and everything is perfectly safe.
+### Replication on the ring
 
----
+To store a key on R replicas, walk clockwise and take the next R distinct physical nodes (skipping vnodes of a node already chosen). This is how Dynamo-style stores place replicas and why it pairs with quorum reads and writes in [replication](02-replication.md).
 
-## 👻 Virtual Nodes (Fixing the uneven slices)
+### Rendezvous (highest random weight) hashing
 
-There is one flaw with the Clock. 
-When we added Server E at Position #35, Server E only got a tiny slice of the clock (from #26 to #35). Meanwhile, Server D still owns a massive slice (from #51 to #75). 
-Server D is going to do way more work than Server E! 
-
-**The Fix:** Virtual Nodes. 
-> **💡 Analogy:** Instead of Server E just having one spot on the clock, we create 100 "Fake" Server E's. We place these 100 fake servers randomly all over the clock. When a user bumps into *any* of the fake Server E's, they are sent to the real Server E. 
-
-By creating hundreds of Virtual Nodes for every physical server, the slices of the clock become perfectly, mathematically even. 
-*(Bonus: If a server is twice as powerful as the others, you just give it twice as many Virtual Nodes!)*
-
----
-
-## 🎯 Rendezvous Hashing (The Simpler Alternative)
-
-Consistent hashing is the famous answer. But there's a second technique that solves the same problem — **minimal reshuffling when servers change** — with far less machinery, and knowing it is a genuine differentiator.
-
-**Rendezvous hashing** (also called *Highest Random Weight*) throws away the ring entirely.
-
-To find which server owns a key:
+A ring-free alternative: for a key, hash `key + server` for every server and pick the highest score. Removing a server moves only the keys it had won; adding one moves only keys the newcomer wins.
 
 ```python
 def pick_server(key, servers):
     return max(servers, key=lambda s: hash(f"{key}:{s}"))
 ```
 
-That's the whole algorithm. Hash the key *together with each server name*, and whichever combination produces the highest number wins.
-
-> **💡 Analogy:** Every server rolls a dice for the key. The dice are loaded — the same key and server always roll the same number — so everyone independently agrees on who rolled highest. No ring, no coordination, no virtual nodes.
-
-**Why it survives server changes:** if a server is removed, only the keys where *that server* was the winner need to move. Every other key still has the same winner as before. If a server is added, a key only moves if the newcomer out-rolls the current winner. Both cases relocate exactly the minimal fraction of keys — the same guarantee the ring gives you.
-
-### Consistent Hashing vs Rendezvous Hashing
-
-| | Consistent Hashing | Rendezvous Hashing |
+| | Consistent hashing (ring) | Rendezvous hashing |
 |---|---|---|
-| **Lookup cost** | O(log n) — binary search the ring | O(n) — hash against every server |
-| **Distribution** | Uneven; needs virtual nodes to fix | Perfectly even by construction |
-| **Complexity** | Ring + hundreds of vnodes per server | Five lines of code, no state |
-| **Picking k replicas** | Walk clockwise around the ring | Take the top-k scores |
-| **Weighting servers** | Give strong servers more vnodes | Multiply the score by a weight |
-| **Best for** | Large clusters (hundreds of nodes) | Small/medium clusters, client-side routing |
+| Lookup cost | O(log n) binary search | O(n) hash per server |
+| Distribution | Needs vnodes to even out | Even by construction |
+| Complexity | Ring + vnode bookkeeping | Few lines, stateless |
+| Top-k replicas | Walk clockwise | Take top-k scores |
+| Weighted servers | More vnodes | Scale score by weight |
+| Best for | Hundreds or thousands of nodes | 10-50 nodes, client-side routing |
 
-**The trade-off is lookup cost.** Rendezvous is O(n) per lookup, so with 1,000 servers you're hashing 1,000 times per key — that's when the ring's O(log n) wins. But for 10–50 servers, rendezvous is faster in practice *and* gives better distribution with none of the virtual-node bookkeeping.
+Rendezvous is used for client-side cache sharding where every client must agree on placement without coordination (for example Apache Ignite). A related alternative is a fixed number of partitions (for example 256 or 1024) mapped to nodes by a table, as in Cassandra/Redis Cluster-style designs: adding a node reassigns whole partitions. Redis Cluster uses 16,384 hash slots for this reason.
 
-**Used in production by:** Apache Ignite, and it's the standard technique for client-side cache sharding where every client must independently agree on placement without talking to each other.
+## 3. Worked Numerical / Trace Example
 
-> **🎤 Interview note:** When asked "how would you shard this cache?", answering *"consistent hashing, or rendezvous hashing if the cluster is small — rendezvous gives perfectly even distribution without virtual nodes, at O(n) lookup instead of O(log n)"* shows you know the design space, not just the one famous answer.
+### Hand trace on a 0-99 ring
 
----
+Nodes at positions A=0, B=25, C=50, D=75. Each node owns the arc (predecessor, itself], so C owns keys 26-50 and keys beyond 75 wrap to A at 0 (100 equals 0). Add node E at position 35. Only keys in (25, 35] used to walk to C at 50 and now meet E first: 10 of 100 positions, so 10% of keys move, all to E. A, B and D are unchanged. Modulo hashing would have moved about 80% for 4 to 5 nodes.
 
-## 🎤 Interview Questions to Practice
+Skew in the same example: E owns 10 positions, D owns 25 (positions 51-75) and C now owns 15 (36-50). Imbalance motivates vnodes.
 
-1. **"What problem does Consistent Hashing solve?"**
-   *Answer:* It solves the "Rehashing Storm" problem. In standard modulo hashing (`Key % N`), changing the number of servers `N` causes almost all keys to be remapped to new servers, crippling the system. Consistent Hashing ensures that when a server is added or removed, only `K/N` keys need to be moved (where K is total keys, and N is the number of servers).
-2. **"How does Consistent Hashing work?"**
-   *Answer:* It places both the servers and the data keys onto a conceptual "Hash Ring" (a circle). To find which server owns a piece of data, you find the data's position on the ring and move clockwise until you find the first server.
-3. **"Why do we use Virtual Nodes in Consistent Hashing?"**
-   *Answer:* To balance the load. Without virtual nodes, the physical servers might be unevenly distributed around the ring, meaning some servers get massive chunks of data while others get very little. Virtual nodes assign dozens of random spots on the ring to each physical server, ensuring a perfectly even statistical distribution.
+### Simulation with 100,000 keys
 
----
+Using the ring code in section 4 (MD5-based, nodes A-D, then E added; results measured by running it):
 
-## Applied In
+| Setup | Load per node before adding E (A-D) | Keys moved when E added | E's share after |
+|---|---|---|---|
+| 1 vnode per node | 1,332 to 55,405 (very skewed) | 17.3% | 17.3% |
+| 100 vnodes per node | 24,281 to 25,720 (about 25,000 each) | 19.6% | 19.6% |
+| 200 vnodes per node | 20,530 to 26,701 | 18.9% | 18.9% |
+| Modulo `% 4` to `% 5` | even | 80.0% | n/a |
 
-This concept is used by **9 problems** in this repo — a representative selection:
+Ideal movement is `1/5 = 20%`; with 100 vnodes the measured 19.6% is within noise of ideal, versus 80% for modulo, a fourfold reduction in data moved. With 1 vnode the average movement can look fine but one node held 55% of the keys, which is the real problem.
 
-**High-Level Design**
+## 4. Minimal Code / Config / Execution Pattern
 
-- [Design a Distributed Key-Value Store](../../05-hld-problems/01-easy/key-value-store.md)
-- [Design a Leaderboard](../../05-hld-problems/01-easy/leaderboard.md)
-- [Design a Unique ID Generator](../../05-hld-problems/01-easy/unique-id-generator.md)
-- [Design a URL Shortener (Bitly)](../../05-hld-problems/01-easy/url-shortener.md)
-- [Design a Web Crawler](../../05-hld-problems/01-easy/web-crawler.md)
-- [Design a Content Delivery Network (CDN)](../../05-hld-problems/03-hard/cdn-design.md)
-- [Design a Distributed Cache](../../05-hld-problems/03-hard/distributed-cache.md)
-- [Design a Distributed Message Queue (Kafka)](../../05-hld-problems/03-hard/distributed-message-queue.md)
-- …and 1 more
+```python
+import bisect
+import hashlib
 
+
+def _h(s: str) -> int:
+    return int.from_bytes(hashlib.md5(s.encode()).digest()[:8], "big")
+
+
+class HashRing:
+    def __init__(self, vnodes: int = 100):
+        self.vnodes = vnodes
+        self.hashes = []
+        self.owner = {}
+
+    def add(self, node: str):
+        for i in range(self.vnodes):
+            h = _h(f"{node}#{i}")
+            bisect.insort(self.hashes, h)
+            self.owner[h] = node
+
+    def remove(self, node: str):
+        for i in range(self.vnodes):
+            h = _h(f"{node}#{i}")
+            self.hashes.remove(h)
+            del self.owner[h]
+
+    def get(self, key: str) -> str:
+        i = bisect.bisect(self.hashes, _h(key)) % len(self.hashes)
+        return self.owner[self.hashes[i]]
+```
+
+Usage:
+
+```python
+ring = HashRing(vnodes=100)
+for node in ["cache-a", "cache-b", "cache-c", "cache-d"]:
+    ring.add(node)
+owner = ring.get("user:42")
+ring.add("cache-e")      # about 1/5 of keys now map to cache-e
+```
+
+`bisect.insort` is O(n) per insert, which is fine for a sketch; production rings keep a sorted array rebuilt on membership changes and use a fast non-cryptographic hash (xxHash, MurmurHash3).
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Uneven load | One node holds most keys | Too few vnodes | 100-256+ vnodes per node |
+| Hot key | One node saturated despite even ring | Single very popular key | Replicate key, local cache, split key |
+| Cascading overload on node loss | Successor gets doubled load and dies | Without vnodes all of an arc goes to one successor | Vnodes spread a failed node's load across all survivors |
+| Clients disagree on ring | Duplicate/missing data, stale reads | Membership view out of sync | Gossip or service discovery with versioned membership |
+| Data not migrated | Cache misses after add; DB missing rows | Only routing changed, data not moved | Streaming rebalance or accept cold misses for caches |
+| Poor hash function | Clusters of keys, imbalance | Weak or correlated hash | Well-mixed hash (Murmur/xxHash) |
+| Many-node lookup cost (rendezvous) | CPU grows with cluster size | O(n) per lookup | Use ring or slot table at scale |
+
+What breaks first in practice: membership agreement and data movement, not the hash. During a node change, clients holding different ring views route the same key to different nodes, and the moved 1/N of data must actually be streamed (or lazily refetched, for caches) while the system keeps serving.
+
+## 6. Interview Angles
+
+**[Easy] What problem does consistent hashing solve?**
+The rehashing storm: with `hash % N`, changing N remaps most keys (80% going from 4 to 5 servers). Consistent hashing moves only about `K/N` keys when a node joins or leaves.
+
+**Cross-questions to expect:** What fraction moves on add versus remove? Why does it matter for caches?
+
+**Trap:** Saying zero keys move; a minimal but nonzero fraction must.
+
+**[Medium] Why virtual nodes?**
+Single points per server give random, uneven arcs, so some servers carry far more load, and a joining server only relieves one neighbor. Many vnodes per server average out the arc sizes, spread a failed node's load across all survivors, and let you weight stronger machines with more vnodes.
+
+**Cross-questions to expect:** How many vnodes? What is the cost in metadata and lookup? How do vnodes affect replication placement?
+
+**Trap:** Forgetting replicas must land on distinct physical nodes.
+
+**[Hard] Consistent hashing or rendezvous hashing for a 30-node client-side cache router?**
+Rendezvous: stateless, perfectly even, trivial weights, and O(30) hashes per lookup is cheap. The ring wins at hundreds or thousands of nodes where O(n) per lookup is costly. Both give minimal movement.
+
+**Cross-questions to expect:** How do you pick top-3 replicas? How do you handle weighted servers? What about slot-based designs like Redis Cluster?
+
+**Trap:** Claiming the ring is always superior because it is the famous answer.
+
+**[Medium] A node fails; what happens to its keys?**
+They shift to the next nodes clockwise; with vnodes, spread across many survivors. For caches this causes misses; for databases, replicas on the ring already hold the data and take over.
+
+**Cross-questions to expect:** How is the failure detected? Will the overload cascade?
+
+**Trap:** Ignoring that a single-successor takeover can cascade the failure.
+
+## 7. Takeaways & Connections
+
+- Placement depends only on ring neighbors, so a join or leave moves about `1/N` of keys, not `N/(N+1)`.
+- Virtual nodes are essential for balance, failure spreading and heterogeneity.
+- Rendezvous hashing is the simple, stateless alternative for small to medium client-side routing; fixed partition tables are the third option.
+- Hard parts are membership consistency and moving data, not computing the hash.
+
+Related lessons: [Sharding](01-sharding.md), [Replication](02-replication.md), [Caching Layer](../02-performance/01-caching-layer.md), [Rate Limiting](../02-performance/02-rate-limiting.md). Applied in: [Distributed Key-Value Store](../../05-hld-problems/01-easy/key-value-store.md), [URL Shortener](../../05-hld-problems/01-easy/url-shortener.md), [Web Crawler](../../05-hld-problems/01-easy/web-crawler.md), [CDN](../../05-hld-problems/03-hard/cdn-design.md), [Distributed Cache](../../05-hld-problems/03-hard/distributed-cache.md), [Distributed Message Queue](../../05-hld-problems/03-hard/distributed-message-queue.md).

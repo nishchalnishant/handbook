@@ -1,211 +1,174 @@
 ---
-module: 09-patterns
-status: unread
-tags: [09-patterns, system-design, patterns]
----
-# The Outbox Pattern
-
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** How to reliably send messages to other parts of your system immediately after updating your own database, solving the "Dual-Write Problem."
->
-> **Key concepts:**
-> - **The Dual-Write Problem:** If you update your database and then send a message, the messaging system might be down. If you send the message first, your database might crash. You get stuck in an inconsistent state.
-> - **The Outbox Table:** An extra table (or "folder") in the *same* database as your main data.
-> - **Transactional Guarantee:** You update your main data AND drop a message into the Outbox table in the *exact same database save*. It is all-or-nothing (atomic).
-> - **Message Relay:** A separate background worker (like Debezium) constantly checks the Outbox table and safely forwards those messages to the rest of the system.
->
-> **Key takeaway:** The Outbox Pattern is the gold standard for making sure a microservice reliably tells the rest of the system what it just did, without ever dropping a message.
-
+module: "System Design / Patterns"
+topic: "The Transactional Outbox Pattern"
+subtopic: "Dual-write problem, outbox table, polling relay vs log-tailing relay, idempotent consumers, cleanup and ordering"
+prerequisites: ["../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md"]
+difficulty: "intermediate"
+tags: ["outbox", "dual-write", "cdc", "kafka", "idempotency", "at-least-once", "microservices"]
+status: "unread"
 ---
 
-## 🤷‍♂️ Why Should I Care?
+# The Transactional Outbox Pattern
 
-Imagine you are building a payment system. A user clicks "Pay". 
-1. Your code saves a `PaymentCompleted` record to your PostgreSQL database.
-2. Then, your code sends a `payment_success` message to Kafka, so the Order Service knows to ship the item.
-
-But what if, on a Tuesday morning, the Kafka system is briefly offline for 5 seconds?
-Your database saves the payment. The user's credit card is charged. But the message to Kafka fails. The Order Service never hears about it. The user's order is stuck in "PENDING" forever. You have taken their money but not shipped their item.
-
-If you flip the order (send the message first, then save to the database), it's even worse. The message fires, the Order Service ships the item, but then your database crashes. You just shipped a free laptop to a user and have no record of their payment.
-
-This is called the **Dual-Write Problem**, and without understanding the Outbox Pattern, your microservices will constantly lose data.
-
----
-
-## ✉️ The Mailroom Analogy
-
-To understand the Outbox Pattern, imagine you work in an office and need to do two things:
-1. Put a signed contract in your filing cabinet.
-2. Mail a copy to your client.
-
-If you mail it first and then trip and drop the original in a shredder, the client has it but you don't. If you file it first but the post office is closed, you have it but the client doesn't. 
-
-**The Outbox Solution:**
-Instead of doing two separate things, you open your filing cabinet. You put the original contract in the main folder. Then, you put the copy in a special folder called the **"Outbox."** Finally, you lock the cabinet. 
-Because both went into the cabinet at the same time, it's impossible to lose one and keep the other. 
-
-Later, a dedicated mailroom worker (the Relay Process) walks by, opens the Outbox folder, takes the copy, and mails it. If the post office is closed, the mailroom worker just holds onto the copy and tries again tomorrow. 
-
----
-
-## Pattern Mindmap
-
-```
-Outbox Pattern
-├── Core Problem
-│   └── Dual-write: DB commit and message publish cannot be atomic across two systems
-├── Key Components
-│   ├── Outbox Table → same DB as business record; stores pending events transactionally
-│   ├── Local ACID Transaction → writes business record + outbox row atomically
-│   ├── Relay Process → reads outbox, publishes to broker (Kafka/SQS/RabbitMQ)
-│   └── Idempotent Consumer → handles duplicate events on retry without side effects
-├── Two Relay Approaches
-│   ├── CDC (Debezium) → tails DB write-ahead log, low latency, no DB polling load
-│   └── Polling Relay → SELECT unpublished rows, publish, mark done — simpler but adds DB load
-├── When to Use
-│   ├── ✓ Service must write to DB AND publish event in same logical operation
-│   ├── ✓ At-least-once delivery guarantee required for downstream consumers
-│   └── ✓ Cannot afford to lose events on broker downtime or network partition
-├── When NOT to Use
-│   ├── ✗ At-most-once delivery acceptable (fire-and-forget notifications)
-│   └── ✗ DB does not support transactions (some NoSQL stores)
-├── Trade-offs
-│   ├── Pro: Exactly-one write + durable event; no lost messages on broker failure
-│   ├── Pro: Retry is safe — event persisted in DB before any publish attempt
-│   ├── Con: At-least-once delivery — consumers must be idempotent
-│   └── Con: Additional outbox table + relay process to operate
-├── Real-World Usage
-│   ├── Debezium + Kafka → standard CDC-based outbox for Postgres/MySQL microservices
-│   ├── Eventuate Tram → framework wrapping outbox pattern for Java services
-│   └── Stripe → transactional event log ensures webhook delivery after payment write
-└── Interview Angles
-    ├── "How do you guarantee event delivery?" → outbox + relay, describe CDC vs polling
-    ├── "What if relay crashes mid-publish?" → idempotent consumer handles duplicates
-    └── "Why not wrap DB + Kafka in one transaction?" → no shared coordinator; 2PC problem
+```mermaid
+flowchart LR
+    subgraph TX["Single DB transaction"]
+        O["orders row"]
+        E["outbox row"]
+    end
+    Svc["Order Service"] --> TX
+    TX --> R["Relay (poller or Debezium)"]
+    R -->|"publish (at-least-once)"| K["Kafka Topic"]
+    K --> C["Idempotent Consumer"]
 ```
 
----
+## 1. The Problem & Intuition
 
-## The Solution: Transactional Outbox
+A user clicks Pay. The service saves `PaymentCompleted` in PostgreSQL, then publishes `payment_success` to Kafka so the Order Service ships the item. If Kafka is unreachable for five seconds, the card is charged, no message goes out, and the order is stuck in `PENDING` forever. Flip the order and it is worse: the event fires, the item ships, then the database write fails and you shipped a laptop with no payment record.
 
-**Core idea**: Write the event to a table in the **same database** as your business data. Both writes happen in one database save (an ACID transaction). A separate relay process reads from that table and publishes to Kafka.
+This is the **dual-write problem**. Writing a database and a broker is two operations on two systems with no shared transaction, so every ordering has a failure window:
 
-```
-┌─────────────────────────────────────────────────┐
-│           SINGLE DATABASE TRANSACTION            │
-│                                                  │
-│  INSERT INTO orders (order_id, user_id, ...)    │
-│  INSERT INTO outbox  (event_type, payload, ...)  │
-│                                                  │
-│  Either both commit, or both rollback            │
-└─────────────────────────────────────────────────┘
-                        │
-                        │ (separate process)
-                        ▼
-         ┌─────────────────────────────┐
-         │  Outbox Relay / CDC         │
-         │  (Debezium / custom poller) │
-         │                             │
-         │  READ unprocessed outbox    │
-         │  PUBLISH to Kafka           │
-         │  MARK outbox row as sent    │
-         └─────────────────────────────┘
-                        │
-                        ▼
-                    KAFKA TOPIC
-```
+1. DB commit succeeds, publish fails: downstream never learns.
+2. DB commit succeeds, publish succeeds, process crashes before it records that: on restart the event may be published twice.
+3. Publish happens first, DB write fails: an event describes state that does not exist.
 
----
+Retries do not close the window. A crash between the two calls leaves no process to retry, and a retry after a timeout may duplicate a publish that actually succeeded. XA/2PC across a database and Kafka would close it in theory, but it is slow, blocks on coordinator failure ([two-phase commit](02-two-phase-commit.md)), and Kafka clients do not support it for external databases.
 
-## Implementation
+The insight is to turn two writes into one. Write the event as a **row in the same database, in the same transaction** as the business change. Atomicity now comes from the local ACID transaction: either both rows commit or neither does. Publishing becomes an independent, retryable step performed by a **relay** that reads committed outbox rows and ships them to the broker. Think of filing a contract in your cabinet and dropping its copy in the "outbox" folder inside the same locked drawer; a mailroom worker later mails it, and if the post office is closed, tries again tomorrow.
 
-### Database Schema
+## 2. First-Principles Mechanics
+
+### Components
+
+- **Outbox table** in the same database as the business data, holding the pending event (id, type, aggregate id, payload).
+- **Local ACID transaction** writing the business row and outbox row together. The service never calls the broker inside it.
+- **Relay** that moves committed rows to the broker. Two designs:
+  - **Polling relay**: a scheduled job runs `SELECT ... WHERE status='PENDING'`, publishes, marks rows published. Simple, any database; costs polling load and adds roughly 100 ms to 1 s of latency.
+  - **Log-tailing relay (CDC)**: Debezium reads the WAL/binlog and publishes each outbox insert, using the `EventRouter` transform to route by `aggregate_id`/type. No polling load, sub-second latency, and the `published` flag disappears. See [change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md) for slots, snapshots and operational hazards rather than re-deriving them here.
+- **Idempotent consumer** that tolerates duplicates.
+
+### Delivery guarantee: at-least-once
+
+If the relay publishes and then crashes before marking the row (or before Debezium commits its offset), the event is published again on restart. Outbox gives **at-least-once**, never exactly-once. Effectively-once end to end is achieved by consumers deduplicating on the event's UUID, typically inserting `event_id` into a `processed_events` table in the same transaction as the side effect (see [retry and idempotency](../02-architecture-and-scaling/03-retry-and-idempotency.md)).
+
+### Ordering
+
+Events for the same aggregate must be applied in order. Concurrent relay threads can publish them out of order, so key every Kafka message by `aggregate_id` (all events for one aggregate go to one partition and stay ordered), and with a polling relay either run a single relay per partition range or claim rows with `FOR UPDATE SKIP LOCKED` in `id` order per aggregate.
+
+### Cleanup
+
+An outbox that is never pruned grows forever. Delete published rows after a retention window (7 days for debugging is common), or partition by day and drop old partitions, which avoids vacuum pressure from mass deletes. With CDC the row only needs to exist long enough to be written to the WAL, so many teams delete it immediately after insert.
+
+### Choosing the relay and comparing alternatives
+
+| Approach | Atomicity | Latency | Cost / drawback |
+|---|---|---|---|
+| Dual write (no outbox) | None | Sub-ms | Lost or phantom events |
+| Outbox + polling relay | Yes | 100 ms - 1 s | Polling load; relay process to run |
+| Outbox + CDC (Debezium) | Yes | Sub-second | Kafka Connect + Debezium to operate; slot monitoring |
+| 2PC / XA | Yes | Slow, blocking | Coordinator failure blocks; unsupported by Kafka |
+| Raw CDC on business tables | N/A | Sub-second | Consumers coupled to table schema, no explicit event contract |
+
+Use polling for small teams, moderate volume (roughly under 10K events/s) and no desire to run Kafka Connect. Use outbox + CDC for high volume, tight latency, or when Kafka Connect already exists. Do not use outbox if at-most-once is acceptable (fire-and-forget notifications) or the store lacks transactions.
+
+## 3. Worked Numerical / Trace Example
+
+### Trace: payment with a relay crash
+
+1. `BEGIN`; `INSERT INTO payments ...`; `INSERT INTO outbox_events (PaymentProcessed, aggregate_id=pay-9)`; `COMMIT`. The API returns 200. Kafka is not involved.
+2. Relay polls at t=100 ms, reads the PENDING row, publishes to partition `hash(pay-9)`.
+3. Relay crashes before `UPDATE ... status='PUBLISHED'`.
+4. On restart the row is still PENDING; the relay publishes it again (duplicate #2).
+5. The Order Service consumer sees event_id `e-77` twice. First time it reserves inventory and inserts `e-77` in `processed_events`; second time the primary-key check rejects it and it skips. Net effect: one shipment.
+
+### Capacity: can one polling relay keep up?
+
+Peak 1,200 orders/s, one outbox event each. A relay with `fixedDelay=100ms` and batch size 100 publishes at most 100 / 0.1 s = 1,000 events/s, so the backlog grows by 200/s at peak: after a 10-minute peak the lag is 200 x 600 = 120,000 events (about 2 minutes behind at 1,000/s drain). Fixes: raise batch size to 500 (cap 5,000/s), or run several relays with `SKIP LOCKED` while keying by aggregate to preserve order, or move to CDC.
+
+### Storage of an unpruned outbox
+
+Average 300 events/s x 86,400 s = 25.9M events/day; 7 days = 181M rows. At ~1 KB per row (payload + indexes) that is about 181 GB of dead weight in your primary OLTP database. Hence daily partitions with `DROP PARTITION`, or immediate delete under CDC.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Schema (PostgreSQL):
 
 ```sql
--- Business table
 CREATE TABLE orders (
     order_id    UUID PRIMARY KEY,
     user_id     BIGINT NOT NULL,
-    status      VARCHAR(20),
-    total       DECIMAL(10, 2),
-    created_at  TIMESTAMP
+    status      VARCHAR(20) NOT NULL,
+    total       NUMERIC(10,2) NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Outbox table (same database)
 CREATE TABLE outbox_events (
-    event_id    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    event_type  VARCHAR(100) NOT NULL,      -- 'OrderCreated', 'PaymentProcessed'
-    aggregate_id VARCHAR(64) NOT NULL,      -- order_id, user_id, etc.
-    payload     JSONB NOT NULL,             -- Full event data
-    status      VARCHAR(20) DEFAULT 'PENDING',  -- PENDING, PUBLISHED, FAILED
-    created_at  TIMESTAMP DEFAULT NOW(),
-    published_at TIMESTAMP,
-    INDEX idx_outbox_pending (status, created_at) WHERE status = 'PENDING'
+    event_id      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    event_type    VARCHAR(100) NOT NULL,       -- 'OrderCreated', 'PaymentProcessed'
+    aggregate_id  VARCHAR(64)  NOT NULL,       -- partition key for ordering
+    payload       JSONB        NOT NULL,
+    status        VARCHAR(20)  NOT NULL DEFAULT 'PENDING',  -- PENDING | PUBLISHED
+    created_at    TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    published_at  TIMESTAMPTZ
 );
+CREATE INDEX idx_outbox_pending ON outbox_events (created_at) WHERE status = 'PENDING';
+
+CREATE TABLE processed_events (
+    event_id     UUID PRIMARY KEY,
+    processed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Cleanup (daily, or partition by day and drop old partitions)
+DELETE FROM outbox_events
+WHERE status = 'PUBLISHED' AND published_at < now() - INTERVAL '7 days';
 ```
 
-### Application Code (Spring/Java)
+Atomic business write plus outbox row (never call Kafka here):
 
 ```java
 @Service
-@Transactional
 public class OrderService {
-
+    @Transactional
     public Order createOrder(CreateOrderRequest request) {
-        // Step 1: Save order
         Order order = new Order(request);
         orderRepository.save(order);
 
-        // Step 2: Write event to outbox (SAME TRANSACTION)
         OutboxEvent event = OutboxEvent.builder()
             .eventType("OrderCreated")
-            .aggregateId(order.getOrderId())
+            .aggregateId(order.getOrderId().toString())
             .payload(objectMapper.writeValueAsString(new OrderCreatedEvent(order)))
             .build();
-        outboxRepository.save(event);
-
-        // Both committed together or neither — atomic!
+        outboxRepository.save(event);   // same transaction: both commit or neither
         return order;
-        // DO NOT call kafka.produce() here
     }
 }
 ```
 
-### Outbox Relay (Polling)
+Polling relay (claims rows without blocking other relays; failures stay PENDING and retry on the next poll):
 
 ```java
-@Scheduled(fixedDelay = 100)  // Run every 100ms
+@Scheduled(fixedDelay = 100)
+@Transactional
 public void publishPendingEvents() {
-    List<OutboxEvent> pending = outboxRepository.findPendingEvents(limit = 100);
+    // SELECT ... WHERE status='PENDING' ORDER BY created_at LIMIT 100 FOR UPDATE SKIP LOCKED
+    List<OutboxEvent> pending = outboxRepository.claimPending(100);
     for (OutboxEvent event : pending) {
         try {
-            kafkaTemplate.send(
-                topicFor(event.getEventType()),
-                event.getAggregateId(),   // Partition key (ensures ordering per entity)
-                event.getPayload()
-            );
+            kafkaTemplate.send(topicFor(event.getEventType()),
+                               event.getAggregateId(),      // partition key
+                               event.getPayload()).get();   // wait for broker ack
             outboxRepository.markPublished(event.getEventId());
         } catch (Exception e) {
-            outboxRepository.markFailed(event.getEventId());
-            log.error("Failed to publish event {}", event.getEventId(), e);
+            log.error("Publish failed, will retry: {}", event.getEventId(), e);
+            break;   // preserve order: stop at first failure
         }
     }
 }
 ```
 
----
+Debezium log-tailing relay using the outbox event router:
 
-## CDC-Based Relay (Production Preferred)
-
-Polling the outbox table constantly is like asking "Is there mail? Is there mail?" every second. It slows down the database. Production systems use **Change Data Capture (CDC)** instead.
-
-**Debezium** is a popular CDC tool. It secretly reads the database's internal transaction log (WAL) and streams changes directly to Kafka without ever asking the database for data.
-
-```yaml
-# Debezium PostgreSQL Connector config
+```json
 {
   "name": "outbox-connector",
   "config": {
@@ -215,89 +178,72 @@ Polling the outbox table constantly is like asking "Is there mail? Is there mail
     "table.include.list": "public.outbox_events",
     "transforms": "outbox",
     "transforms.outbox.type": "io.debezium.transforms.outbox.EventRouter",
+    "transforms.outbox.table.field.event.id": "event_id",
+    "transforms.outbox.table.field.event.key": "aggregate_id",
     "transforms.outbox.table.field.event.type": "event_type",
-    "transforms.outbox.route.by.field": "aggregate_id"
+    "transforms.outbox.table.field.event.payload": "payload"
   }
 }
 ```
 
-CDC advantages:
-- No polling → lower DB load, lower latency (sub-second)
-- Reads the internal log before it's thrown away → works even if your app crashes during event creation
-- Debezium handles the complex math of publishing exactly-once.
-
----
-
-## The Catch: "At-Least-Once" Delivery
-
-The outbox relay guarantees **at-least-once** delivery. This means if the mailroom worker takes the mail to the post office, but gets amnesia before checking it off the list, they might send the same mail twice. 
-
-Because of this, the systems receiving your messages **MUST be idempotent** (meaning they can receive the same message twice without doing the action twice).
+Idempotent consumer (dedup row and side effect in one transaction):
 
 ```java
 @KafkaListener(topics = "order-created")
+@Transactional
 public void handleOrderCreated(OrderCreatedEvent event) {
-    String idempotencyKey = event.getEventId();  // UUID from outbox
-
-    // Skip if already processed
-    if (processedEventRepository.existsById(idempotencyKey)) {
-        return;  // Duplicate — safe to skip
+    if (processedEventRepository.existsById(event.getEventId())) {
+        return;                                   // duplicate: safe to skip
     }
-
-    // Process
     inventoryService.reserve(event.getOrderId(), event.getItems());
-
-    // Mark as processed
-    processedEventRepository.save(new ProcessedEvent(idempotencyKey));
+    processedEventRepository.save(new ProcessedEvent(event.getEventId()));
 }
 ```
 
----
+## 5. Failure Modes, Tradeoffs & Reality
 
-## Outbox Cleanup
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Duplicate events | Double shipment or double charge | Relay crash between publish and mark; at-least-once delivery | Idempotent consumers keyed by `event_id` with dedup row in same transaction |
+| Out-of-order events | `OrderShipped` applied before `OrderCreated` | Concurrent relay threads, no partition key | Key by `aggregate_id`; ordered claiming or one relay per key range; stop on first failure |
+| Relay lag | Downstream seconds or minutes behind | Batch/poll interval caps throughput below write rate | Bigger batches, `SKIP LOCKED` workers, or move to CDC |
+| Outbox bloat | Table and indexes huge, vacuum slow | No pruning | Retention delete or daily partitions with `DROP`; immediate delete under CDC |
+| Poison event | Relay stuck repeating same row | Un-serializable payload or permanent broker rejection | Cap retries, move row to dead-letter status, alert |
+| Slot bloat (CDC relay) | Primary disk fills | Debezium down while slot pins WAL | Monitor lag, `max_slot_wal_keep_size` (see CDC lesson) |
+| Publish inside the transaction | Phantom events on rollback, or DB locks held on broker latency | Developer calls Kafka in the service method | Only write the outbox row; publish from the relay |
+| Consumer assumes exactly-once | Side effects repeat | Misreading "exactly-once" claims | Treat delivery as at-least-once; dedup everywhere |
 
-Don't let your outbox grow forever! You need a script to throw away the mail that has already been sent.
+**What breaks first in practice** is operations around the relay, not the atomicity trick: a stalled relay or Debezium connector silently accumulates events, and users see delayed emails, shipments or search updates while the API still returns 200. Track relay lag (oldest pending `created_at`) as an SLO. The second failure is on the consumer side, where missing dedup turns an at-least-once guarantee into customer-visible duplicates.
 
-```sql
--- Archive published events older than 7 days
-DELETE FROM outbox_events
-WHERE status = 'PUBLISHED' AND published_at < NOW() - INTERVAL '7 days';
+## 6. Interview Angles
 
--- Run daily or use pg_partman to partition by day + drop old partitions
-```
+**[Easy] Your service must write to PostgreSQL and publish to Kafka. How do you make it reliable?**
+Use the transactional outbox: in one DB transaction write the business row and an outbox event row. A separate relay (a poller or Debezium on the WAL) publishes committed outbox rows to Kafka. Atomicity comes from the local transaction; the broker is updated asynchronously and retried until it succeeds.
 
----
+**Cross-questions to expect:** Why not publish inside the transaction? (Broker and DB cannot commit atomically; a rollback would leave a phantom event, or broker latency would hold DB locks.) What delivery guarantee results? (At-least-once.)
 
-## Trade-offs
+**Trap:** Saying the outbox gives exactly-once. It gives atomic recording plus at-least-once delivery.
 
-| Approach | Pros | Cons |
-|----------|------|------|
-| **Dual-write (no outbox)** | Simple code | Non-atomic → high data loss risk |
-| **Outbox + polling** | Atomic, no special infrastructure | Added database load, slight delay |
-| **Outbox + CDC (Debezium)** | Atomic, fast, low database load | Extra infrastructure to maintain (Debezium) |
-| **2-Phase Commit (XA)** | Distributed atomic guarantee | Very slow, not supported by modern systems like Kafka |
+**[Medium] Polling relay vs Debezium for the relay: how do you choose?**
+Polling is simple, works on any database, but costs query load, adds 100 ms to 1 s latency, and needs care with multiple instances (`SKIP LOCKED`) to avoid duplicate work and misordering. Debezium reads the WAL, so it adds no query load and is sub-second, and with the outbox event router it routes by aggregate; but it needs Kafka Connect and replication-slot monitoring. I start with polling under about 10K events/s or when the team has no Kafka Connect; I choose CDC for volume, latency, or when Connect already exists.
 
-**Recommendation**: Use Outbox + Debezium CDC in production. Use Outbox + polling for simpler setups or startups.
+**Cross-questions to expect:** How do you keep per-aggregate ordering with multiple relays? How do you delete rows safely under CDC? (They only need to reach the WAL.)
 
----
+**Trap:** Forgetting that a polling relay that marks rows `FAILED` and never revisits them loses events; failures must remain retryable.
 
-## 🎤 Interview Talking Points
+**[Hard] The relay publishes an event, then dies before marking it. Walk through the consequences and how the system stays correct.**
+On restart the row is still pending, so the event is published twice. Kafka consumers may process both. Correctness depends on idempotent consumers: each event carries a UUID from the outbox; the consumer inserts it into a `processed_events` table in the same transaction as its side effect, so the duplicate fails the primary key and is skipped. Ordering is protected by keying by `aggregate_id`. Producer idempotence (`enable.idempotence`) removes duplicates caused by producer retries to Kafka but cannot cover this crash window, so consumer dedup is still required.
 
-**Q: "How do you ensure a payment event is published to Kafka exactly once?"**
-> "I would use the Outbox Pattern. When we save a payment, we save a `payment_processed` event to an Outbox table in the exact same database transaction. This makes it impossible to lose. Then, a tool like Debezium reads the database logs and streams that outbox row to Kafka. If Debezium crashes mid-publish, it will try again, which gives us at-least-once delivery. We then make sure the downstream consumer checks the event's UUID to deduplicate it, giving us exactly-once semantics end-to-end."
+**Cross-questions to expect:** What if the consumer's side effect is external (an email)? (Use the provider's idempotency key.) Why not Kafka transactions? (They cannot atomically include your database.) How does this relate to a saga? (Outbox is how saga steps reliably emit their events; see [saga pattern](03-saga-pattern.md).)
 
-**Q: "Why not just use Kafka transactions?"**
-> "Kafka transactions can't span across a database and Kafka atomically. You would need a distributed coordinator (like Two-Phase Commit), which is notoriously slow and brittle, and Kafka doesn't support it for external databases anyway. The Outbox Pattern is the industry standard because it avoids cross-system transactions entirely."
+**Trap:** Claiming Debezium offsets make delivery exactly-once. A crash between publish and offset commit still yields duplicates.
 
----
+## 7. Takeaways & Connections
 
-## Applied In
+- Dual writes cannot be atomic; write the event into your own database in the same transaction and publish later.
+- Relay by polling (simple, loads the DB) or by log tailing (low latency, needs Debezium and slot monitoring); same atomic core.
+- Delivery is at-least-once; consumers dedup by event id in the same transaction as their effect.
+- Key by aggregate id for per-entity ordering; prune or partition the outbox.
+- Use outbox for domain events between services and raw CDC for replicating rows to caches and search.
 
-This concept is used by **3 problems** in this repo:
-
-**High-Level Design**
-
-- [Design an E-Commerce Platform (Amazon)](../../05-hld-problems/02-medium/e-commerce-platform.md)
-- [Design a Notification Service](../../05-hld-problems/02-medium/notification-service.md)
-- [Design a Payment System](../../05-hld-problems/03-hard/payment-system.md)
-
+Related lessons: [Change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md), [Two-phase commit](02-two-phase-commit.md), [Saga pattern](03-saga-pattern.md), [Retry and idempotency](../02-architecture-and-scaling/03-retry-and-idempotency.md), [E-commerce platform](../../05-hld-problems/02-medium/e-commerce-platform.md), [Notification service](../../05-hld-problems/02-medium/notification-service.md), [Payment system](../../05-hld-problems/03-hard/payment-system.md).

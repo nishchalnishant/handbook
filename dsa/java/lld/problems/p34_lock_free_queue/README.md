@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Lock-Free Queue"
+subtopic: "lld/problems/p34_lock_free_queue"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Lock-Free Queue
 
 > **Difficulty**: Hard  |  **Asked at**: Amazon, Jane Street, Two Sigma
@@ -19,7 +28,7 @@ Design a lock-free FIFO queue that supports concurrent enqueue and dequeue opera
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/04-advanced-niche/34-design-lock-free-queue.md`
+   `../../../../system-design/06-lld/06-problems/04-advanced-niche/34-design-lock-free-queue.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

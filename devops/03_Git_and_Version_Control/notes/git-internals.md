@@ -1,4 +1,7 @@
 ---
+module: "Git & Version Control"
+topic: "Git Internals, Objects & Packfiles"
+status: "unread"
 description: Git internals — objects, pack files, references, the index, and how Git operations work under the hood for senior engineers.
 ---
 

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "ArgoCD and GitOps"
+subtopic: "Interview"
+status: unread
+---
 # ArgoCD and GitOps — Interview Prep
 
 ---

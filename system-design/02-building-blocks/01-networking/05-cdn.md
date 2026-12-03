@@ -1,156 +1,186 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** How to make Netflix load instantly for a user in Australia, even though the main server is in California.
->
-> **Key topics:**
-> - **The Problem:** The speed of light. Data takes 150 milliseconds to cross the ocean. If a webpage requires 100 images, it will take 15 seconds to load.
-> - **The Solution:** A Content Delivery Network (CDN). A global network of "mini-servers" placed in every major city in the world.
-> - **PoPs (Points of Presence):** The physical locations of these mini-servers.
-> - **Push vs Pull CDNs:** Does your main server push the video to the CDN, or does the CDN pull the video when a user asks for it?
-> - **TTL (Time to Live):** How long the CDN is allowed to keep the video before it has to ask the main server for a fresh copy.
->
-> **Key takeaway:** Never serve static files (images, videos, HTML, Javascript) from your main application server. Always put them in an S3 bucket behind a CDN.
-
 ---
-module: 02-building-blocks
-status: unread
-tags: [02-building-blocks, system-design, networking]
----
-# Content Delivery Networks (CDN) - System Design Guide
-
-> This guide explains how to deliver large files across the globe instantly using simple analogies.
-
+module: "System Design / Building Blocks"
+topic: "Content Delivery Networks (CDN)"
+subtopic: "PoPs, pull vs push, TTL and invalidation, anycast vs DNS routing, dynamic acceleration, origin shield, edge security"
+prerequisites: ["02-reverse-proxy.md"]
+difficulty: "intermediate"
+tags: ["cdn", "caching", "edge", "anycast", "cache-control", "networking"]
+status: "unread"
 ---
 
-## 🤷‍♂️ Why Should I Care?
+# Content Delivery Networks (CDN)
 
-Imagine you own a bakery in New York. You bake the best cookies in the world. 
-A customer in Tokyo orders a cookie. You put it in a box, and mail it on an airplane. It takes 15 hours to arrive. 
+```mermaid
+flowchart LR
+    U["User (Sydney)"] -->|"anycast / DNS"| E["Edge PoP (Sydney)"]
+    E -->|"MISS"| S["Origin Shield (mid-tier PoP)"]
+    S -->|"MISS (one fetch)"| O["Origin (S3 / App, us-west)"]
+    E -->|"HIT"| U
+```
 
-If 1,000 people in Tokyo order cookies every day, mailing them from New York is incredibly inefficient, slow, and expensive. 
-Instead, you rent a tiny warehouse in Tokyo. You bake 1,000 cookies in New York, fly them to Tokyo *once*, and put them in the warehouse. 
+## 1. The Problem & Intuition
 
-Now, when a Tokyo customer orders a cookie, they get it instantly from the local warehouse. 
+Data cannot beat the speed of light. A round trip from Australia to a California origin is about 150 ms, and a page with 100 assets fetched over a handful of connections quickly costs seconds. A 5 GB video sent from one origin to every continent also saturates the origin's egress. Mailing every cookie from New York to Tokyo is slow and expensive. Fly them to a Tokyo warehouse once and serve locally.
 
-In System Design, this is called a **Content Delivery Network (CDN)**. (Companies like Cloudflare or AWS CloudFront).
-If your main server is in New York, and a user in Tokyo wants to watch a 5GB 4K video, you don't send it across the ocean. You send it to a CDN server in Tokyo once, and the Tokyo server hands it out to the local users instantly.
+A CDN is that warehouse network: providers (Cloudflare, CloudFront, Akamai, Fastly) operate thousands of edge servers in Points of Presence (PoPs) near users. A user's browser connects to the nearest edge. On a cache hit the edge answers immediately. On a miss it fetches from origin, stores a copy, and serves it. Only static content, which does not vary by logged-in user (images, video, JS, CSS), is safely cacheable by default. A bank balance is dynamic and must come from the database.
 
----
+Caching creates two hard problems: how a user gets to the nearest edge, and how to update something that is already cached in thousands of places. The rest of the lesson answers those.
 
-## 🌍 How CDNs Work (Points of Presence)
+## 2. First-Principles Mechanics
 
-A CDN provider (like Cloudflare) owns thousands of physical servers all over the planet. These physical locations are called **PoPs (Points of Presence) or Edge Servers**.
+### Pull vs push
 
-When a user in London visits your website, their browser doesn't connect to your main server in New York. Their browser automatically connects to the closest CDN Edge Server in London. 
+| | Pull (lazy) | Push (proactive) |
+|---|---|---|
+| How | Edge fetches from origin on first miss | You upload content to every PoP ahead of time |
+| Pros | Automatic, easiest to operate | No cold-start miss; instant availability |
+| Cons | First user pays the miss | Harder to operate; storage wasted at PoPs nobody uses |
+| Fit | Most websites and APIs | Big launches, large known media files |
 
-If the London CDN has the image (A Cache Hit), it sends it instantly. 
-If it doesn't have the image (A Cache Miss), it quickly asks the New York server for the image, saves a copy in London, and then hands it to the user.
+### TTL and invalidation
 
-### What kind of data goes in a CDN?
-Only **Static Data**. This means files that do not change based on who is logged in. 
-- ✅ Images (`logo.png`)
-- ✅ Videos (`movie.mp4`)
-- ✅ Javascript & CSS files (`styles.css`)
-- ❌ Bank Balances (This is **Dynamic Data**. It changes for every single user. This must come from the main Database).
+You cannot expect the edge to hold a file forever. A TTL (`Cache-Control: max-age`) bounds staleness: after it expires the edge revalidates or refetches. For earlier updates you can purge explicitly, but purges propagate across thousands of PoPs in seconds to minutes and often cost money. The robust alternative is versioned URLs (`app.a1b2c3.js`, `logo_v2.png`): a new URL can never serve stale bytes and needs no purge, so you can cache forever with `immutable`.
 
----
+### Cache key and headers
 
-## 📥 Push vs Pull CDNs
+By default the key is the URL. Include `Vary` dimensions that really change the response (`Accept-Encoding`, device class) and exclude tracking params (`utm_*`), or you shard the cache and destroy the hit ratio. `stale-while-revalidate` serves the stale copy immediately while refreshing in the background, and `stale-if-error` serves stale when origin is down.
 
-How does the data actually get into the CDN warehouse in the first place? There are two ways:
+### How a request reaches the nearest PoP
 
-### 1. Pull CDN (The Lazy Way)
-> **💡 Analogy:** A library that only buys a book *after* someone asks for it. 
-- **How it works:** You put your image on your main server. You don't tell the CDN anything. When the very first user in Tokyo asks for the image, the Tokyo CDN says "I don't have it." The CDN *pulls* it from New York, and saves it. 
-- **Pros:** Completely automatic. Easiest to set up.
-- **Cons:** The very first user to request the file will experience a slow load time (A Cache Miss).
+- **Anycast:** every PoP announces the same IP via BGP and the network routes to the topologically nearest. Failover is fast because a dead PoP stops announcing. Routing is by network hops, not strictly geography. Cloudflare uses this.
+- **DNS-based (GSLB):** the CDN's authoritative DNS returns a different edge IP based on resolver location, health or load. It gives finer steering and gradual rollouts, but failover is bounded by the DNS TTL.
 
-### 2. Push CDN (The Proactive Way)
-> **💡 Analogy:** A magazine publisher mailing the new issue to every newsstand in the country before the sun comes up.
-- **How it works:** When you upload a new video to your server, your code immediately *pushes* a copy of the video to every CDN location around the world.
-- **Pros:** The video is instantly available everywhere. Nobody ever experiences a slow load time.
-- **Cons:** Harder to program. And if nobody in Antarctica ever watches the video, you just wasted money storing it on the Antarctica CDN server.
+Anycast gives fast failover, DNS gives fine-grained steering, and large CDNs combine both.
 
----
+### CDNs help dynamic content too
 
-## ⏱️ Cache Invalidation & TTL (Time To Live)
+Even uncacheable responses get faster: TLS and TCP handshakes terminate over the short user-to-edge hop while the edge keeps a warm pooled connection to origin, saving several RTTs. Origin fetches ride the CDN's optimized private backbone (Global Accelerator, Argo) instead of the public internet. Edge compute (Workers, Lambda@Edge) runs auth, A/B routing and personalization at the PoP.
 
-**The Problem:** You update your company's `logo.png` from a blue logo to a red logo. You save it on your main server. But all the CDNs around the world still have the old blue logo saved! Users are seeing the wrong logo.
+### Security and availability
 
-**The Fix:** 
-You can't just expect the CDN to hold the file forever. You must assign a **TTL (Time to Live)** to every file. 
-> **💡 Analogy:** Putting an expiration date on a gallon of milk. 
+The CDN's capacity absorbs volumetric DDoS far from origin, and origin's real IP stays hidden. WAF and bot management run at the edge. An **origin shield** is a designated mid-tier PoP that all edges pull through, so a cold global cache produces one origin fetch instead of one per PoP, preventing a thundering herd on expiry.
 
-If you set the TTL of `logo.png` to 24 hours, the CDN will hold the image for exactly 24 hours. Once the time expires, the CDN throws the image in the trash. The next time a user asks for it, the CDN is forced to go back to your main server and download the newest version. 
+## 3. Worked Numerical / Trace Example
 
-*(Pro-Tip: If you need to update a file instantly, you can manually trigger a "Cache Invalidation" to force the CDN to delete the old file immediately, but this costs money!).*
+**Latency.** A page of 100 static assets, 6 parallel connections, origin RTT 150 ms versus edge RTT 15 ms (ignoring bandwidth):
 
----
+```text
+Waves = ceil(100 / 6) = 17 request waves
+Origin only: 17 * 150 ms = 2,550 ms (plus the TCP+TLS setup ~3 RTT = 450 ms) ~ 3.0 s
+Via edge:    17 * 15 ms  =   255 ms (plus setup ~3 RTT = 45 ms)            ~ 0.30 s
+```
 
-## 🎤 Interview Questions to Practice
+HTTP/2 multiplexing reduces the waves, but the 10x RTT ratio remains.
 
-1. **"What is the difference between a CDN and a regular Cache (like Redis)?"**
-   *Answer:* A Cache (like Redis) usually sits inside your own data center right next to your database, and is used to store dynamic data (like a user's session). A CDN is a globally distributed network of servers designed to store static files (images, videos) physically closer to the end user to reduce network latency.
-2. **"What happens if a user requests an image that isn't in the CDN?"**
-   *Answer:* This is called a Cache Miss. The CDN Edge Server will forward the request back to the Origin Server (your main server), download the image, serve it to the user, and cache a copy locally for the next user.
-3. **"How do you update a file that is already cached in a CDN?"**
-   *Answer:* You either wait for the file's TTL (Time to Live) to expire, or you issue an explicit "Cache Invalidation" request to the CDN provider to purge the file from all Edge Servers immediately. (Another common trick is "Versioning" — instead of overwriting `logo.png`, you upload `logo_v2.png` and update your HTML to point to the new URL!).
+**Origin offload.** 10,000,000 image requests/day at 200 KB average, 95% edge hit ratio:
 
----
+```text
+Total egress    = 10,000,000 * 200 KB = 2,000 GB/day = 2 TB/day
+Origin egress   = 5% * 2 TB = 100 GB/day
+Peak edge rate (assume 10x average): 10e6/86,400 = 115.7 RPS avg -> ~1,157 RPS peak
+Origin peak     = 5% * 1,157 = ~58 RPS instead of ~1,157
+```
 
-# 🎯 SDE-3 Deep Dive
+Raising the hit ratio from 95% to 99% cuts origin traffic 5x (from 5% to 1% of requests), which is why cache-key hygiene matters more than adding PoPs.
 
-The above covers *what* a CDN is. Seniors get asked **how a user is routed to the nearest edge, how CDNs help even dynamic content, invalidation at scale, and the security role.**
+**Stampede trace without a shield:** a viral file expires and 200 PoPs each miss, so 200 simultaneous origin fetches. With an origin shield and request collapsing, the origin sees 1.
 
-## How does the request actually reach the nearest PoP?
+## 4. Minimal Code / Config / Execution Pattern
 
-Two mechanisms — know both:
+**Cache-Control headers by asset type:**
 
-- **Anycast:** the same IP is announced from every PoP via BGP; the internet's routing naturally sends the user to the topologically nearest one. Fast failover (a dead PoP just stops announcing), used by Cloudflare. Downside: routing is per-network-hop, not strictly geographic.
-- **DNS-based (GSLB):** the CDN's authoritative DNS returns a *different* edge IP based on the resolver's location/health/load. More control (can steer by load, do gradual rollouts) but bounded by DNS TTL — failover is as slow as the cached TTL. Used by Akamai historically.
+```text
+# Fingerprinted static asset (app.a1b2c3.js): cache forever
+Cache-Control: public, max-age=31536000, immutable
 
-The senior line: **anycast for fast failover, DNS-GSLB for fine-grained traffic steering; large CDNs combine both.**
+# HTML shell: always revalidate at the edge cheaply
+Cache-Control: public, max-age=0, s-maxage=60, stale-while-revalidate=30, stale-if-error=600
+ETag: "v42"
 
-## CDNs accelerate dynamic content too — not just static
+# Personalized / private response: never at shared caches
+Cache-Control: private, no-store
 
-Don't stop at "CDN = static files." Modern CDNs speed up **uncacheable, personalized** responses via:
+# Vary on compression only
+Vary: Accept-Encoding
+```
 
-- **TCP/TLS termination at the edge** — the expensive handshakes happen over the short user→edge hop; the edge holds a warm, pooled connection back to origin. Saves multiple RTTs on the slow long-haul leg.
-- **Optimized backbone routing** — the origin fetch travels the CDN's private, congestion-managed network instead of the public internet (AWS Global Accelerator, Cloudflare Argo).
-- **Edge compute** — Cloudflare Workers / Lambda@Edge run logic (auth, A/B routing, personalization) at the PoP, so even "dynamic" responses avoid a round trip to origin.
+`s-maxage` applies only to shared caches (the CDN) and overrides `max-age` there.
 
-## Cache invalidation at scale — the hard part
+**Nginx origin emitting those headers:**
 
-- **Purge propagation isn't instant** across thousands of PoPs; a global purge takes seconds to minutes. For correctness-critical updates, **versioned URLs** (`app.a1b2c3.js`) are strictly better — a new URL can *never* serve stale content and needs no purge.
-- **Cache-key design:** by default the key is the URL, but you often must include `Vary` headers (Accept-Encoding, device type) or query params — and *exclude* tracking params (`utm_*`) or you shard your cache and tank the hit ratio.
-- **`stale-while-revalidate` / `stale-if-error`:** serve the stale copy instantly while fetching a fresh one in the background (or when origin is down). Keeps latency and availability high during revalidation.
+```nginx
+location ~* \.(js|css|woff2|png|jpg)$ {
+    add_header Cache-Control "public, max-age=31536000, immutable";
+}
+location = /index.html {
+    add_header Cache-Control "public, max-age=0, s-maxage=60, stale-while-revalidate=30";
+}
+location /api/ {
+    add_header Cache-Control "private, no-store";
+}
+```
 
-## The security / availability role
+**CloudFront-style invalidation (CLI):**
 
-- **DDoS absorption:** the CDN's massive edge capacity soaks up volumetric attacks far from your origin; the origin's real IP stays hidden (only the CDN talks to it).
-- **WAF / bot management** run at the edge, blocking malicious requests before they cost origin resources.
-- **Origin shield:** a designated mid-tier PoP that all edges pull through, so a cold global cache produces *one* origin fetch instead of one-per-PoP — protects origin from a **thundering herd** on cache expiry.
+```bash
+aws cloudfront create-invalidation \
+  --distribution-id E123EXAMPLE \
+  --paths "/index.html" "/img/hero.png"
+```
 
-## Interview probes you should survive
+Prefer versioned filenames to invalidating, which also bills per path beyond a free quota.
 
-- *"How does a user in Sydney get routed to the Sydney PoP?"* → Anycast (same IP announced everywhere, BGP picks nearest) or DNS-based GSLB (authoritative DNS returns a nearby edge IP by geo/load). Trade fast-failover vs fine-grained steering.
-- *"Can a CDN help with API responses that can't be cached?"* → Yes — edge TLS termination, warm pooled origin connections, private backbone routing, and edge compute cut RTTs even when the body isn't cacheable.
-- *"You pushed a bad JS bundle globally — how do you fix it fast?"* → Versioned URLs make it a non-issue (point HTML at the previous version). Otherwise issue a global purge and accept propagation lag; `stale-if-error` limits blast radius.
-- *"Cold cache after a deploy — how do you avoid hammering origin?"* → Origin shield (single mid-tier fetch) + `stale-while-revalidate` so edges serve stale during refill.
+## 5. Failure Modes, Tradeoffs & Reality
 
----
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Stale content after deploy | Users see old logo or JS | Long TTL, no versioning | Fingerprinted URLs, short TTL on HTML, purge as backup |
+| Low hit ratio | High origin load despite CDN | Query params or cookies in the cache key | Normalize keys, strip `utm_*`, avoid `Vary: Cookie` |
+| Thundering herd on expiry | Origin spike at TTL boundary | Many PoPs refetch at once | Origin shield, request collapsing, `stale-while-revalidate` |
+| Personal data cached | Cross-user leak | Missing `private` or `no-store` | Explicit `Cache-Control`, test with two accounts |
+| Bad bundle shipped globally | Site broken everywhere | Cached broken asset | Point HTML to previous version; global purge; `stale-if-error` limits blast radius |
+| Origin IP exposed | Attacker bypasses the CDN | Origin reachable directly | Restrict origin to CDN IPs or signed header |
+| Slow purge | Stale seen for minutes | Propagation across PoPs | Rely on versioning, not purges |
 
-## Applied In
+**What breaks first in practice:** the cache key and invalidation story, not capacity. Hit ratio erodes silently as marketing adds query parameters, and the first bad deploy shows that a purge is not instant.
 
-This concept is used by **6 problems** in this repo:
+## 6. Interview Angles
 
-**High-Level Design**
+**[Easy] What happens when a user requests an asset that is not in the CDN?**
+A cache miss. The edge forwards to the origin (or origin shield), downloads the asset, serves it, and stores a copy per its `Cache-Control` TTL for subsequent users.
 
-- [Design Pastebin](../../05-hld-problems/01-easy/pastebin.md)
-- [Design Instagram](../../05-hld-problems/02-medium/instagram.md)
-- [Design YouTube](../../05-hld-problems/02-medium/youtube.md)
-- [Design a Content Delivery Network (CDN)](../../05-hld-problems/03-hard/cdn-design.md)
-- [Design Google Drive](../../05-hld-problems/03-hard/google-drive.md)
-- [Design Google Maps](../../05-hld-problems/03-hard/google-maps.md)
+**Cross-questions to expect:** What is the difference between pull and push? What about the first user's latency?
 
+**Trap:** Describing a CDN as just "Redis at the edge." It is a geographically distributed HTTP cache with routing.
+
+**[Medium] How do you update a file that is already cached worldwide?**
+Prefer versioned or fingerprinted URLs so the new URL is never stale and nothing needs purging. Otherwise wait for TTL or issue a purge, accepting propagation lag of seconds to minutes and possible cost. Use a short TTL on the HTML that references versioned assets.
+
+**Cross-questions to expect:** What is `stale-while-revalidate`? What does `immutable` do? How do you roll back?
+
+**Trap:** Relying on purge for correctness-critical changes.
+
+**[Hard] How does a Sydney user reach the Sydney PoP, and can a CDN help with uncacheable API responses?**
+Via anycast (BGP picks the nearest announcer, fast failover) or DNS GSLB (authoritative DNS returns a nearby edge IP, fine steering but TTL-bound). For uncacheable APIs the CDN still cuts RTTs by terminating TLS/TCP at the edge, holding warm pooled connections to origin, using a private backbone, and running edge compute.
+
+**Cross-questions to expect:** What about cold cache after a deploy? (Origin shield plus stale-while-revalidate.) How do you keep origin protected from DDoS?
+
+**Trap:** Saying a CDN is useless for dynamic content.
+
+**[Medium] When would you use push over pull?**
+For large, known-in-advance assets such as a launch video, where the first-request miss on a huge file is unacceptable. The cost is storage at PoPs that may never serve it, and more operational work.
+
+**Cross-questions to expect:** How do you pre-warm a pull CDN instead? (Synthetic requests per PoP.)
+
+**Trap:** Choosing push by default.
+
+## 7. Takeaways & Connections
+
+- A CDN trades origin load and RTT for a cache-consistency problem. Versioned URLs make it tractable.
+- Pull by default, push for large predictable launches.
+- Anycast for failover, DNS for steering, origin shield for stampede control.
+- Cache key hygiene drives hit ratio. Set explicit `Cache-Control` per asset class.
+
+Related: [Reverse Proxy](02-reverse-proxy.md), [Load Balancers](01-load-balancers.md) (GSLB and anycast), [Caching Layer](../02-performance/01-caching-layer.md), [Numbers to Know](../../08-reference/numbers-to-know.md).
+
+Applied in: [Pastebin](../../05-hld-problems/01-easy/pastebin.md), [Instagram](../../05-hld-problems/02-medium/instagram.md), [YouTube](../../05-hld-problems/02-medium/youtube.md), [CDN design](../../05-hld-problems/03-hard/cdn-design.md), [Google Drive](../../05-hld-problems/03-hard/google-drive.md), [Google Maps](../../05-hld-problems/03-hard/google-maps.md).

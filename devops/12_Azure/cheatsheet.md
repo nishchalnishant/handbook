@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Azure"
+subtopic: "Cheatsheet"
+status: unread
+---
 # Azure DevOps Cheatsheet
 
 ```

@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "Azure"
+subtopic: "Azure Identity Security"
+status: unread
+---
 # Azure Identity & Security — Deep Dive
 
 ```

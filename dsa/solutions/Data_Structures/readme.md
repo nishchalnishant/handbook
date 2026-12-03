@@ -1,3 +1,12 @@
+---
+module: "solutions"
+topic: "readme"
+subtopic: "Data_Structures"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "solutions"]
+status: "unread"
+---
 Here’s a sample README.md file for the Data Structures section of your DSA repository:
 
 Data Structures Section

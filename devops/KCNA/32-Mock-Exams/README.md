@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "KCNA — Mock Exams"
+subtopic: "KCNA study guide"
+status: unread
+---
 # 32 — Mock Exams
 
 ## 1. Learning Objectives

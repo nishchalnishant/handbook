@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "bookmyshow", "ticket-booking", "state-pattern", "seat-lock"]
+status: "unread"
+---
+
+# Design BookMyShow
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -13,13 +22,6 @@
 >
 > **Key takeaway:** The interviewer is looking for how you prevent double-booking. Clearly explain the difference between a `Seat` (physical chair) and a `ShowSeat` (that chair for a specific movie at a specific time). The lock must be on the `ShowSeat`.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, bookmyshow, ticket-booking, state-pattern, seat-lock]
----
-# Design BookMyShow
 
 > **Difficulty**: Hard  
 > **Asked at**: Amazon, Flipkart, Paytm  

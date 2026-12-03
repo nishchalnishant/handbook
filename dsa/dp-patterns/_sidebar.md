@@ -1,3 +1,12 @@
+---
+module: "dp-patterns"
+topic: "Navigation (_sidebar)"
+subtopic: "_sidebar"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "dp-patterns"]
+status: "unread"
+---
 - [Home](/#/)
 - [Recursion Foundations](/#/recursion/)
   - [Easy Problems](/#/recursion/easy/)

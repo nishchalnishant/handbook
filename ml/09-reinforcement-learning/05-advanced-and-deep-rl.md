@@ -5,14 +5,18 @@ subtopic: ""
 status: unread
 tags: [rl, offline-rl, model-based, muzero, alphazero, mcts, imitation-learning, cql, iql, decision-transformer]
 prerequisites: [rl-foundations, value-based-methods, policy-gradient-methods]
+difficulty: "intermediate"
 ---
+
 # Advanced and Deep RL — Offline, Model-Based, Planning, and Imitation
+
+## 1. The Problem & Intuition
 
 > **Related:** [Policy Gradient Methods](04-policy-gradient-methods.md) and [Value-Based Methods](03-value-based-methods.md) cover the *online, model-free* core (PPO, SAC, DQN). This file covers the four directions interviews probe *beyond* that core: learning from a fixed dataset (offline RL), learning a model of the world (model-based RL), planning with search (MCTS / AlphaZero / MuZero), and skipping reward entirely (imitation learning).
 
 ---
 
-## The Problem It Solves
+### The Problem It Solves
 
 The model-free online loop — collect fresh trajectories, update, repeat — has three expensive assumptions, and each advanced family drops one.
 
@@ -26,7 +30,7 @@ The model-free online loop — collect fresh trajectories, update, repeat — ha
 
 ---
 
-## Intuition
+### Intuition
 
 - **Offline RL** is *learning to cook from a stack of other people's recipe outcomes without ever entering the kitchen.* The danger is you'll invent a dish no one tried and be wildly overconfident it's delicious — the whole field is about staying humble on actions absent from the data.
 - **Model-based RL** is *building a mental simulator so you can rehearse in your head.* Cheap if your simulator is accurate; catastrophic if you trust a flawed one and rehearse fantasies.
@@ -35,7 +39,8 @@ The model-free online loop — collect fresh trajectories, update, repeat — ha
 
 ---
 
-## The Mechanics
+## 2. First-Principles Mechanics
+
 
 ### Offline RL — and the one problem that defines it
 
@@ -82,7 +87,9 @@ The lineage:
 
 ---
 
-## Worked Example
+## 3. Worked Numerical / Trace Example
+
+### Worked Example
 
 **Setting:** you have 6 months of logged data from a *rule-based* treatment-recommendation system in a hospital. You may not experiment on patients. Learn a better policy.
 
@@ -92,7 +99,21 @@ Use **CQL or IQL**: the policy is regularized to stay within the support of what
 
 ---
 
-## When It Breaks
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import math
+
+def log_loss(y: int, p: float) -> float:
+    p = min(max(p, 1e-8), 1 - 1e-8)
+    return -(y * math.log(p) + (1 - y) * math.log(1 - p))
+
+print(round(log_loss(1, 0.8), 4))
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+### When It Breaks
 
 - **Offline RL, policy far from behavior.** The further the learned policy strays from $\pi_\beta$, the less trustworthy both the policy *and its evaluation*. If your data is narrow (one mediocre behavior policy), offline RL cannot conjure a great policy — no algorithm escapes the support of the data.
 - **Model-based, long horizons.** Compounding model error makes long rollouts fiction. Beyond a short horizon the imagined trajectory is uncorrelated with reality.
@@ -102,7 +123,7 @@ Use **CQL or IQL**: the policy is regularized to stay within the support of what
 
 ---
 
-## Production Notes
+### Production Notes
 
 - **When offline RL is worth it:** you have a large, *diverse* logged dataset and online exploration is costly or unsafe. If your logs come from one narrow policy, temper expectations. IQL is the common default (stable, simple, no OOD queries); CQL when you want an explicit conservative value.
 - **Off-policy evaluation is not optional.** You cannot A/B a policy you're afraid to deploy. Budget as much rigor for the *evaluator* as the *learner*; a confident policy with a useless OPE estimate is undeployable.
@@ -112,7 +133,8 @@ Use **CQL or IQL**: the policy is regularized to stay within the support of what
 
 ---
 
-## Interview Angles
+## 6. Interview Angles
+
 
 ### Q: Why can't you just run DQN or SAC on a fixed offline dataset? [Medium]
 
@@ -156,7 +178,9 @@ The policy net is fast intuition — one forward pass, one action. MCTS is delib
 
 ---
 
-## Connections
+## 7. Takeaways & Connections
+
+### Connections
 
 - **Foundations:** [01-rl-foundations.md](01-rl-foundations.md) — MDPs, Bellman, the model $P(s'\mid s,a)$ that model-based RL learns
 - **Value methods:** [03-value-based-methods.md](03-value-based-methods.md) — the Q-learning / bootstrapping machinery offline RL has to tame

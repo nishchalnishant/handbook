@@ -1,80 +1,35 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Strategy Pattern — defines a family of algorithms, encapsulates each one, and makes them interchangeable at runtime.
->
-> **Key concepts:**
-> - The problem: a class does something specific in lots of different ways (e.g., calculating pricing for normal, premium, and VIP users), leading to massive `if-else` blocks that violate OCP.
-> - The fix: extract the algorithms into separate classes that all implement a common interface.
-> - Interface: `PricingStrategy` with `calculatePrice(cart)`.
-> - Concrete Strategies: `NormalPricing`, `VipPricing`.
-> - Context: the `Checkout` class holds a `PricingStrategy` reference. It calls `strategy.calculatePrice(cart)`. You can swap the strategy at runtime.
-> - Difference from State: State transitions are usually automatic and internal; Strategies are usually injected by the client and stay the same for the duration of the task.
->
-> **Key takeaway:** This is arguably the most important pattern in LLD. Any time an interview problem has "multiple ways to do X" (payment methods, sorting algorithms, pricing rules, rate-limiting algorithms), use Strategy.
+---
+module: "System Design / Low-Level Design"
+topic: "Strategy Pattern"
+subtopic: "Interchangeable algorithms behind an interface, injected into a context"
+prerequisites: ["../../02-solid-principles/02-open-closed.md"]
+difficulty: "beginner"
+tags: ["lld", "design-patterns", "behavioral", "strategy", "ocp"]
+status: "unread"
+---
 
----
-module: 06-lld
-topic: Design Patterns
-subtopic: Behavioral
-status: unread
-tags: [06-lld, system-design, design-patterns]
----
 # Strategy Pattern
 
-> 🔵 **Java idiom:** A `Strategy` interface injected into the context (constructor or setter). Since Java 8, most strategies are **lambdas / method references** against a functional interface — `Comparator` passed to `Collections.sort(list, comparator)` is the textbook JDK example, as are `Runnable`, `Predicate`, `Function`. **Interview gotcha:** this is the single most reusable LLD pattern — reach for it whenever a problem says "multiple ways to do X" (payment methods, pricing tiers, sort orders, rate-limiting algorithms). Prefer injecting the strategy (DI/Spring) over a `switch`. Distinguish from State (Strategy is client-chosen and stable for the task; State self-transitions internally) and Command (Command bundles a receiver + a deferred request; Strategy is a pure algorithm).
-
-## Question
-
-You have a `PaymentProcessor` class. It currently handles Stripe payments. Now you need to add PayPal. Then crypto. Then bank transfer. Where do you put the fourth payment method?
-
-Write the `PaymentProcessor.pay(amount)` method for all four types before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Strategy Pattern]
-├── Problem It Solves
-│   ├── PaymentProcessor if/else per payment type — add method = modify class (OCP violation)
-│   ├── Algorithms (payment methods, sort algorithms, routing) need to vary independently
-│   └── Client should not know which algorithm is used — only that it works
-├── Core Structure
-│   ├── Strategy interface: PaymentStrategy with pay(amount)
-│   ├── Concrete strategies: CreditCardStrategy, PayPalStrategy, CryptoStrategy
-│   ├── Context: PaymentProcessor holds PaymentStrategy reference
-│   ├── Context.pay() delegates to strategy.pay() — no branching
-│   └── Strategy injected via constructor or setter (swappable at runtime)
-├── Runtime Swap
-│   ├── processor.setStrategy(new CryptoStrategy())
-│   ├── Same context, different behavior — no code change
-│   └── New payment method: one new class, no modification to context
-├── Analogy
-│   ├── GPS navigation: same trip, choose fastest/shortest/scenic route
-│   └── Route is the strategy — swapped without changing the destination
-├── When to Use
-│   ├── Multiple algorithms for the same task (sorting, payment, compression)
-│   ├── Algorithm must be selectable at runtime
-│   └── Eliminating large if/else or switch based on type
-├── Strategy vs State vs Template Method
-│   ├── Strategy: swaps interchangeable algorithms; context delegates entirely
-│   ├── State: object changes behavior as its internal state changes
-│   └── Template Method: skeleton fixed; subclass fills specific steps
-├── Strategy vs Policy
-│   ├── Strategy encapsulates a full algorithm
-│   └── Policy is a simpler predicate — but same structural pattern
-├── Trade-offs
-│   ├── Clients must know which strategies exist to choose one
-│   ├── If strategies need context data, must pass it or expose via interface
-│   └── Overkill for 2 variants — just use if/else; apply at 3+ variants
-└── Interview Angles
-    ├── How is Strategy different from using a simple if/else?
-    ├── Can a Strategy have state? Is it still a strategy?
-    └── Strategy vs Template Method — which do you choose when?
+```mermaid
+classDiagram
+    class PaymentStrategy {
+        <<interface>>
+        +pay(double amount)
+    }
+    class ShoppingCart {
+        -PaymentStrategy paymentStrategy
+        +setPaymentStrategy(PaymentStrategy s)
+        +checkout(double amount)
+    }
+    PaymentStrategy <|.. CreditCardStrategy
+    PaymentStrategy <|.. PayPalStrategy
+    PaymentStrategy <|.. CryptoStrategy
+    ShoppingCart o-- PaymentStrategy
 ```
 
-## Problem Without the Pattern
+## 1. The Problem & Intuition
+
+You have a `PaymentProcessor` that handles Stripe. Product asks for PayPal, then crypto, then bank transfer. The quick fix is a branch on a type string:
 
 ```java
 class PaymentProcessor {
@@ -91,110 +46,51 @@ class PaymentProcessor {
 }
 ```
 
-**What breaks**:
-1. **OCP violation**: Every new payment type requires editing `PaymentProcessor`. It is never closed for modification.
-2. **SRP violation**: `PaymentProcessor` contains the implementation details of every payment system it knows about.
-3. **Untestable in isolation**: You cannot test Stripe logic without the file containing PayPal and Crypto logic being compiled in.
-4. **Shared risk**: A bug introduced while adding PayPal can break the already-working Stripe path.
+Four things break as this grows. Every new type edits the class, so it is never closed for modification (OCP violation). The class knows the internals of every provider (SRP violation). You cannot test Stripe logic without compiling PayPal and crypto logic beside it. And a bug introduced while adding PayPal can break the already-working Stripe path, because they share one method body.
 
----
+The constraint is that the algorithm (how to pay) must be swappable without changing the class that uses it. The **Strategy pattern** defines a family of algorithms, encapsulates each behind one interface, and makes them interchangeable, so the algorithm varies independently of the client. The mental model is a GPS with buttons for Fastest, Shortest, and Avoid Tolls: the GPS calls `getRoute()` and the chosen strategy figures out the path. Adding "Avoid Highways" adds a class, not a rewrite.
 
-## Derive the Minimal Fix
+## 2. First-Principles Mechanics
 
-The constraint: **the algorithm (how to pay) must be swappable without changing the class that uses it**.
+Three participants carry the pattern:
 
-Step 1 — extract the varying part (the payment algorithm) behind an interface:
-```java
-interface PaymentStrategy {
-    void pay(double amount);
-}
-```
+- **Strategy interface** (`PaymentStrategy.pay(amount)`) is the contract every algorithm fulfils.
+- **Concrete strategies** (`CreditCardStrategy`, `PayPalStrategy`, `CryptoStrategy`) each own one algorithm and the data it needs (card number, email).
+- **Context** (`ShoppingCart`) holds a reference to the interface, never to a concrete class, and delegates with no branching. The strategy arrives by constructor (fixed for the object's life) or by setter (swappable at runtime).
 
-Step 2 — each algorithm is its own class:
-```java
-class StripeStrategy implements PaymentStrategy {
-    @Override
-    public void pay(double amount) {
-        // Stripe logic
-    }
-}
+Adding the fourth payment type is one new class and zero edits to the context. That is the Open/Closed Principle realised through composition (see [Open/Closed](../../02-solid-principles/02-open-closed.md)).
 
-class PayPalStrategy implements PaymentStrategy {
-    @Override
-    public void pay(double amount) {
-        // PayPal logic
-    }
-}
-```
+### Strategy versus its neighbours
 
-Step 3 — the context holds a reference to the interface, not a concrete class:
-```java
-class PaymentProcessor {
-    private final PaymentStrategy strategy;
+| Pattern | Who chooses the variant | Mechanism | Swappable at runtime | Distinguishing trait |
+|---|---|---|---|---|
+| Strategy | The client (or DI config) | Composition | Yes | Pure algorithm; stable for the task |
+| [State](state-pattern.md) | The object itself, on transitions | Composition | Yes, automatically | States know each other and trigger transitions |
+| [Template Method](template-method-pattern.md) | Compile time (subclass) | Inheritance | No | Skeleton fixed in the base class; subclass fills steps |
+| [Command](command-pattern.md) | The invoker's caller | Composition | Yes | Bundles receiver plus arguments as a deferred, storable request; supports undo/queue |
+| Plain `if/else` | The context | Branching | Yes | Fine for two stable variants; costly at 3+ or when variants grow |
 
-    public PaymentProcessor(PaymentStrategy strategy) {
-        this.strategy = strategy;
-    }
+Strategy versus Template Method is composition against inheritance: Strategy replaces the whole algorithm and can change while running; Template Method freezes the order of steps and lets subclasses override some. Strategy versus State is about who drives change: if the client picks it and it stays put, it is Strategy; if the object flips behaviour as it moves through a lifecycle, it is State. Strategy versus Command is about intent: a strategy is "how to compute this", a command is "do this thing later, maybe undo it". Dependency injection is the usual way a strategy is wired into the context.
 
-    public void pay(double amount) {
-        strategy.pay(amount);  // delegates — no branching
-    }
-}
-```
+A related note: a strategy may hold configuration (the card number) and still be a strategy; what it should not do is drive the context's lifecycle.
 
-Adding the 4th payment type is now one new class, zero edits to `PaymentProcessor`. That is the pattern.
+## 3. Worked Numerical / Trace Example
 
----
+Trace of the `Main` program in §4 with a call count per class:
 
-> **Category**: Behavioral Pattern
-> **Purpose**: Define a family of algorithms, encapsulate each one, and make them interchangeable. Strategy lets the algorithm vary independently from the clients that use it.
+| Step | Call | Strategy in context | Output | Classes touched |
+|---|---|---|---|---|
+| 1 | `new ShoppingCart()` | none (null) | - | `ShoppingCart` |
+| 2 | `setPaymentStrategy(new CreditCardStrategy("1234-5678"))` | CreditCard | - | `ShoppingCart`, `CreditCardStrategy` |
+| 3 | `checkout(100)` | CreditCard | `Paid 100.0 using Credit Card 1234-5678` | `CreditCardStrategy.pay` |
+| 4 | `setPaymentStrategy(new PayPalStrategy("user@example.com"))` | PayPal | - | `PayPalStrategy` |
+| 5 | `checkout(200)` | PayPal | `Paid 200.0 using PayPal user@example.com` | `PayPalStrategy.pay` |
 
-## Real-Life Analogy
+Two checkouts, two different algorithms, zero branches inside `ShoppingCart`. Compare with the if/else version: with N payment types the method grows linearly (about 20 lines per type, so roughly 80 lines for four), and every addition re-opens that 80-line method. With Strategy, adding type N+1 adds one ~10-line class and touches 0 existing lines.
 
-**A GPS with multiple route options.**
+Sorting is the same trace in the JDK: `names.sort(cmp)` on `["John","Alice","Bob"]` with `Comparator.naturalOrder()` gives `[Alice, Bob, John]`; with reverse `(a,b)->b.compareTo(a)` it gives `[John, Bob, Alice]`; with last-character comparison it gives `[Alice, John, Bob]`... checking last chars: Alice='e', John='n', Bob='b', so the order is Bob, Alice, John. The sort routine never changes; only the strategy does.
 
-When you enter a destination in Google Maps, it shows you three buttons: **Fastest**, **Shortest**, **Avoid Tolls**. Each button is a different routing *strategy*. You pick one at runtime. The GPS (context) doesn't care which one you pick — it just calls `get_route()` and the selected strategy figures out the path.
-
-If Google needed to add "Avoid Highways" in the future, they'd add a new strategy class, not rewrite the GPS. The GPS code doesn't change.
-
-**Without Strategy**: One massive `get_route()` method with `if type=="fastest"`, `else if type=="shortest"`, `else if type=="avoid_tolls"` — a new option means modifying this method every time.
-
-**With Strategy**: Each routing algorithm is its own class. Adding a new option = adding a new class, no existing code touched.
-
----
-
-## When to Use
-
-- You have **multiple ways to accomplish a task** and want to swap them at runtime.
-- You want to eliminate large `if-else` or `switch` statements based on algorithm type.
-- Algorithms should be swappable without touching the context class.
-- You want to follow the Open/Closed Principle: open for extension, closed for modification.
-
----
-
-## Understanding the Problem
-
-Without Strategy, adding payment methods requires modifying the core class:
-
-```java
-// Bad! Every new payment method requires modifying this class
-class PaymentProcessor {
-    public void pay(String paymentType, double amount) {
-        if (paymentType.equals("credit_card")) {
-            // Validate card, call bank API...
-        } else if (paymentType.equals("paypal")) {
-            // Login to PayPal, charge...
-        } else if (paymentType.equals("crypto")) {
-            // Validate wallet, broadcast transaction...
-        }
-        // Adding "UPI" means editing this method — violates OCP
-    }
-}
-```
-
----
-
-## Solution: Strategy Pattern
+## 4. Minimal Code / Config / Execution Pattern
 
 ```java
 // 1. Strategy Interface — the contract all algorithms must fulfill
@@ -259,7 +155,6 @@ public class Main {
     public static void main(String[] args) {
         ShoppingCart cart = new ShoppingCart();
 
-        // Use Credit Card
         cart.setPaymentStrategy(new CreditCardStrategy("1234-5678"));
         cart.checkout(100);
 
@@ -272,119 +167,98 @@ public class Main {
 }
 ```
 
-### Class Diagram
+Since Java 8, a strategy with one method is usually a lambda against a functional interface. `Comparator` passed to `sort` is the textbook JDK example (as are `Predicate` and `Function`):
 
-```mermaid
-classDiagram
-    class PaymentStrategy {
-        <<interface>>
-        +pay(int amount)
-    }
-
-    class ShoppingCart {
-        -PaymentStrategy paymentStrategy
-        +setPaymentStrategy(PaymentStrategy strategy)
-        +checkout(int amount)
-    }
-
-    class CreditCardStrategy {
-        -String cardNumber
-        +pay(int amount)
-    }
-
-    class PayPalStrategy {
-        -String email
-        +pay(int amount)
-    }
-
-    class CryptoStrategy {
-        +pay(int amount)
-    }
-
-    PaymentStrategy <|.. CreditCardStrategy
-    PaymentStrategy <|.. PayPalStrategy
-    PaymentStrategy <|.. CryptoStrategy
-    ShoppingCart o-- PaymentStrategy
-```
-
----
-
-## Real-World Examples
-
-### 1. Sorting (Java)
 ```java
 List<String> names = new ArrayList<>(List.of("John", "Alice", "Bob"));
-
-// Strategy 1: Natural Order
-names.sort(Comparator.naturalOrder());
-
-// Strategy 2: Custom key (Strategy injected via lambda)
-names.sort(Comparator.comparing(s -> s.charAt(s.length() - 1)));  // Sort by last character
-
-// Strategy 3: Full comparator for reverse order
-names.sort((a, b) -> b.compareTo(a));  // Reverse order
+names.sort(Comparator.naturalOrder());                              // natural order
+names.sort(Comparator.comparing(s -> s.charAt(s.length() - 1)));    // by last character
+names.sort((a, b) -> b.compareTo(a));                               // reverse
 ```
-The `Comparator` passed to `sort()` is the Strategy interface in Java's collection sorting.
 
-### 2. Navigation Apps (Route Planning)
-- `FastestRouteStrategy`: Optimize for shortest time.
-- `ShortestRouteStrategy`: Optimize for lowest distance.
-- `AvoidTollsStrategy`: Minimize toll costs.
-- `WalkingStrategy`: Pedestrian-optimized path.
+Python equivalent, where a callable is the strategy:
 
-Each strategy implements the same `get_route(origin, destination)` interface.
+```python
+from typing import Callable, Protocol
 
-### 3. Compression
-- `ZipCompressionStrategy`
-- `RarCompressionStrategy`
-- `GzipCompressionStrategy`
 
-File manager picks the strategy based on format selected. Core compression logic untouched.
+class PaymentStrategy(Protocol):
+    def pay(self, amount: float) -> str: ...
 
----
 
-## Pros & Cons
+class CreditCard:
+    def __init__(self, number: str) -> None:
+        self.number = number
 
-**Pros:**
-- **Open/Closed Principle**: Add new strategies without changing the Context.
-- **Runtime Switching**: Change behavior dynamically based on user input, config, or load.
-- **Eliminates Conditionals**: Replaces `if-else` chains with clean polymorphism.
-- **Testability**: Each strategy can be tested in isolation.
+    def pay(self, amount: float) -> str:
+        return f"Paid {amount} using Credit Card {self.number}"
 
-**Cons:**
-- **More Classes**: Every algorithm becomes its own class, even if it's one line.
-- **Client Must Know Strategies**: The caller decides which strategy to use. Occasionally, the context should decide internally — see State pattern.
 
----
+class PayPal:
+    def __init__(self, email: str) -> None:
+        self.email = email
 
-## Interview Tips
+    def pay(self, amount: float) -> str:
+        return f"Paid {amount} using PayPal {self.email}"
 
-**Q: Difference between Strategy and State pattern?**
-- **Strategy**: Algorithms are interchangeable and the **client** typically chooses which one (external control). The context doesn't usually switch strategies on its own.
-- **State**: The **object itself** changes behavior as its internal state transitions (internal control). States often know about each other and trigger transitions.
 
-**Q: Difference between Strategy and Template Method?**
-- **Strategy**: Uses composition. Algorithms are separate classes implementing an interface. Swappable at runtime.
-- **Template Method**: Uses inheritance. The skeleton is fixed in a base class; subclasses fill in specific steps. Not swappable at runtime.
+class ShoppingCart:
+    def __init__(self, strategy: PaymentStrategy) -> None:
+        self.strategy = strategy
 
-**Q: How does dependency injection relate to Strategy?**
-- DI is often the mechanism used to inject a specific Strategy implementation into the Context. The concrete strategy is configured externally and injected at construction time.
+    def checkout(self, amount: float) -> str:
+        return self.strategy.pay(amount)
 
----
 
-## Applied In
+cart = ShoppingCart(CreditCard("1234-5678"))
+print(cart.checkout(100))
+cart.strategy = PayPal("user@example.com")
+print(cart.checkout(200))
 
-This concept is used by **27 problems** in this repo — a representative selection:
+# A function is also a strategy
+Pricing = Callable[[float], float]
+vip: Pricing = lambda total: total * 0.8
+print(vip(100.0))
+```
 
-**Low-Level Design**
+Other typical strategy families: route planning (`FastestRoute`, `ShortestRoute`, `AvoidTolls`, `Walking`, all with `getRoute(origin, destination)`), compression (`Zip`, `Rar`, `Gzip`), pricing tiers (`NormalPricing`, `VipPricing`), and rate-limiting algorithms.
 
-- [Design a Parking Lot](../../06-problems/01-core-problems/01-design-parking-lot.md)
-- [Design a Rate Limiter](../../06-problems/01-core-problems/02-design-rate-limiter.md)
-- [Design Splitwise](../../06-problems/01-core-problems/05-design-splitwise.md)
-- [Design BookMyShow](../../06-problems/02-frequent-problems/06-design-bookmyshow.md)
-- [Design Chess](../../06-problems/02-frequent-problems/07-design-chess.md)
-- [Design Snake and Ladder](../../06-problems/02-frequent-problems/08-design-snake-and-ladder.md)
-- [Design Elevator System](../../06-problems/02-frequent-problems/09-design-elevator-system.md)
-- [Design a Nested Comment System](../../06-problems/02-frequent-problems/10-design-comment-system.md)
-- …and 19 more
+## 5. Failure Modes, Tradeoffs & Reality
 
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Strategy explosion | Dozens of one-line classes | Pattern applied to two trivial variants | Use if/else for 2 stable variants; lambdas or enum with behaviour for small ones |
+| Client must know all strategies | Callers contain a `switch` that builds the strategy | Selection logic leaked to the caller | Put a factory or registry map in front; see [Factory](../01-creational/factory-pattern.md) |
+| Strategy needs context data | Interface bloats with parameters, or strategy reaches into the context | Algorithm depends on context internals | Pass a small immutable input object, or pass the context as an argument |
+| Strategy secretly drives lifecycle | Strategies call `context.setStrategy(next)` | State pattern disguised as Strategy | Model it explicitly as [State](state-pattern.md) |
+| Null strategy | `NullPointerException` at `checkout` | Context created without a default | Constructor injection, or a `NoOpStrategy` default |
+| Shared mutable strategy | Race conditions under concurrency | Stateful strategy instance shared across threads | Keep strategies stateless or create per use |
+
+What breaks first in practice is selection, not the pattern itself. Teams extract the strategies cleanly, then re-grow the `if/else` in the one place that decides which strategy to build. The fix is a map from key to strategy, so the branching becomes data.
+
+## 6. Interview Angles
+
+**[Easy] How is Strategy different from a simple if/else?**
+Both select behaviour, but Strategy moves each branch into its own class behind an interface. New behaviour is a new class, existing code is untouched (OCP), each algorithm is testable alone, and the context stays free of provider details. For two stable variants, if/else is fine; apply Strategy at about three or more, or when variants grow.
+**Cross-questions to expect:** When would you not use it? Can an enum with a method replace it? How do you test the context?
+**Trap:** Claiming Strategy is always better; over-engineering a two-case branch.
+
+**[Medium] Strategy vs State vs Template Method?**
+Strategy: client-chosen, interchangeable algorithms by composition, usually stable for the task. State: the object transitions itself, states know about each other. Template Method: inheritance, the skeleton is fixed in a base class and subclasses fill steps, not swappable at runtime.
+**Cross-questions to expect:** Can a strategy hold state? How would you convert a Template Method into a Strategy? Which is easier to unit test?
+**Trap:** Saying "State and Strategy have the same UML so they are the same". The structure matches; the intent and who triggers change differ.
+
+**[Hard] Design a pricing engine with per-customer-tier discounts, promotions stacked on top, and A/B experiments, without a growing conditional.**
+Model `PricingStrategy` as the base algorithm chosen from a registry by tier. Promotions layer on top as a decorator chain or an ordered list of `DiscountRule` strategies, since stacking is wrapping rather than replacing (see [Decorator](../02-structural/decorator-pattern.md)). Experiments choose the strategy key via a feature-flag service, so the context stays untouched. Keep strategies stateless and pure so they are cacheable and thread-safe.
+**Cross-questions to expect:** How do you guarantee rule ordering? Where does rounding live? How do you audit which strategy priced an order?
+**Trap:** Using one strategy per combination of tier and promotion, which causes combinatorial explosion.
+
+## 7. Takeaways & Connections
+
+- Strategy = interface plus concrete algorithms plus a context that delegates; selection is by the client or DI, change is by composition.
+- Trigger phrase in an interview: "multiple ways to do X" (payment, pricing, sorting, routing, rate limiting).
+- Strategy is client-driven and stable; [State](state-pattern.md) self-transitions; [Template Method](template-method-pattern.md) fixes a skeleton by inheritance; [Command](command-pattern.md) packages a deferred, undoable request.
+- Siblings: [Observer](observer-pattern.md), [Chain of Responsibility](chain-of-responsibility.md), [Iterator](iterator-pattern.md), [Mediator](mediator-pattern.md), [Memento](memento-pattern.md), [Visitor](visitor-pattern.md), [Interpreter](interpreter-pattern.md).
+- Related families: [creational](../01-creational/README.md), [structural](../02-structural/README.md); principles: [SOLID](../../02-solid-principles/README.md).
+- Method: [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Used in: [Parking Lot](../../06-problems/01-core-problems/01-design-parking-lot.md), [Rate Limiter](../../06-problems/01-core-problems/02-design-rate-limiter.md), [Splitwise](../../06-problems/01-core-problems/05-design-splitwise.md), [BookMyShow](../../06-problems/02-frequent-problems/06-design-bookmyshow.md), [Chess](../../06-problems/02-frequent-problems/07-design-chess.md), [Elevator System](../../06-problems/02-frequent-problems/09-design-elevator-system.md).

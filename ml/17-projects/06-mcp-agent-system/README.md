@@ -43,11 +43,11 @@ graph TD
     subgraph "Agent Layer"
         A1[Research Agent]
         A2[Coding Agent]
-        A3[QA/Review Agent]
+        A3["QA/Review Agent"]
     end
 
     subgraph "Orchestration Layer"
-        C[MCP Client / Multi-Agent Orchestrator]
+        C["MCP Client / Multi-Agent Orchestrator"]
     end
 
     subgraph "MCP Server Layer"
@@ -57,9 +57,9 @@ graph TD
     end
 
     subgraph "External World"
-        E1[Tavily / Google Search API]
+        E1["Tavily / Google Search API"]
         E2[GitHub API]
-        E3[(PostgreSQL DB)]
+        E3["(PostgreSQL DB)"]
     end
 
     A1 <--> C

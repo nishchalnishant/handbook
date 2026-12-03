@@ -1,4 +1,7 @@
 ---
+module: "Docker & Containers"
+topic: "Dockerfile Best Practices & Hardening"
+status: "unread"
 description: Dockerfile best practices, multi-stage builds, layer caching, image hardening, and build optimization for senior engineers.
 ---
 

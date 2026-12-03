@@ -1,3 +1,12 @@
+---
+module: "Practical"
+topic: "01 likely questions"
+subtopic: "Reference notes"
+difficulty: "intermediate"
+tags: [ml]
+status: "unread"
+---
+
 # Round 3 — Likely Questions (most → least likely)
 
 ## Tier 1: Productionize the round-2 image moderation model (~most likely)

@@ -4,12 +4,19 @@ topic: Components
 subtopic: Activation Functions
 status: unread
 tags: [deeplearning, ml, components-activation-function]
+difficulty: "intermediate"
 ---
+
 # Activation Functions
 
+## 1. The Problem & Intuition
+The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
+
 ---
 
-## Sigmoid
+## 2. First-Principles Mechanics
+
+### Sigmoid
 
 **The problem**: a neural network without any non-linearity is just matrix multiplication. No matter how many layers you stack, $W_2(W_1 x) = (W_2 W_1)x$ — the whole thing collapses into a single linear transformation. You need something that bends the function space, not just rotates it.
 
@@ -27,7 +34,7 @@ Use sigmoid only in the output layer of a binary classifier. Never in hidden lay
 
 ---
 
-## Tanh
+### Tanh
 
 **The problem**: sigmoid is not zero-centered — all outputs are positive. When gradients flow back through a sigmoid layer, they are all the same sign, causing zig-zag weight updates and slower convergence.
 
@@ -45,7 +52,7 @@ Zero-centered outputs. Strictly preferred over sigmoid in hidden layers when you
 
 ---
 
-## ReLU
+### ReLU
 
 **The problem**: sigmoid and tanh squash large inputs into a tiny range. In a 10-layer network with sigmoid activations, gradients shrink by at most $0.25$ at each step — by the time the signal reaches the first layer, it has essentially vanished.
 
@@ -61,7 +68,7 @@ Derivative is exactly 1 for $z > 0$ — no shrinkage. Derivative is exactly 0 fo
 
 ---
 
-## Leaky ReLU
+### Leaky ReLU
 
 **The problem**: a dead ReLU cannot recover — its gradient is identically zero for all negative inputs, so no update ever pushes the bias back into the positive regime.
 
@@ -77,7 +84,7 @@ Gradient is $\alpha$ for negative inputs instead of zero. Neurons can revive.
 
 ---
 
-## ELU
+### ELU
 
 **The problem**: ReLU activations are non-negative on average — the mean activation is positive, creating a bias shift. Each layer's output has a non-zero mean, which must be compensated by biases downstream and slows convergence.
 
@@ -93,7 +100,7 @@ For $z \ll 0$, ELU saturates at $-\alpha$ (typically $-1$), giving a mean activa
 
 ---
 
-## GELU
+### GELU
 
 **The problem**: ReLU is a hard gate — a neuron is either fully on or fully off. This discontinuity at zero can cause instability and sharp loss landscapes, and the all-or-nothing behavior may not be ideal when inputs cluster near zero.
 
@@ -111,7 +118,7 @@ Default in GPT, BERT, ViT, and most modern Transformers.
 
 ---
 
-## Swish / SiLU
+### Swish / SiLU
 
 **The problem**: GELU's Gaussian CDF approximation has a complex formula. Can we get the same smooth, self-gating behavior more cheaply?
 
@@ -129,7 +136,7 @@ Used in EfficientNet family. Under the name SiLU in PyTorch.
 
 ---
 
-## SwiGLU
+### SwiGLU
 
 **The problem**: the FFN sub-layer in Transformers uses ReLU between two linear projections. Better activations exist, but to use them with a gating mechanism — which empirically improves quality — requires a third projection, increasing parameter count.
 
@@ -149,7 +156,7 @@ Used in LLaMA, PaLM, Gemini.
 
 ---
 
-## Softmax
+### Softmax
 
 **The problem**: for multiclass classification, the network outputs a vector of raw scores (logits). These scores have no natural probabilistic interpretation — they can be negative, arbitrarily large, and do not sum to one.
 
@@ -165,7 +172,7 @@ Numerically stable form: subtract the max before exponentiating to prevent overf
 
 ---
 
-## Comparison Table
+### Comparison Table
 
 | Activation | Range | Zero-centered | Gradient vanishes | Dead neurons | Use case |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -181,7 +188,7 @@ Numerically stable form: subtract the max before exponentiating to prevent overf
 
 ---
 
-## Output Layer Activation by Task
+### Output Layer Activation by Task
 
 | Task | Activation | Why |
 | :--- | :--- | :--- |
@@ -193,7 +200,35 @@ Numerically stable form: subtract the max before exponentiating to prevent overf
 
 ---
 
-## Interview Angles
+## 3. Worked Numerical / Trace Example
+
+At $z = 2$, sigmoid is $1/(1+e^{-2}) \approx 0.881$ and its derivative is $0.881 \times 0.119 \approx 0.105$. ReLU at the same input is $2$ with derivative $1$. A deep stack of sigmoids multiplies gradients near $0.1$; the same depth of ReLUs multiplies by $1$ on the active side.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import math
+
+def relu(z: float) -> float:
+    return z if z > 0 else 0.0
+
+def sigmoid(z: float) -> float:
+    return 1.0 / (1.0 + math.exp(-z))
+
+print(relu(-1.5), round(sigmoid(0.0), 4))
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
+| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
+| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
+| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+
+## 6. Interview Angles
+
 
 ### Q: Why did GELU replace ReLU in transformers, and what is GELU computing? [Medium]
 
@@ -234,3 +269,12 @@ A: ReLU(x) = max(0, x). For x < 0, the output is 0 and the gradient is exactly 0
 - *"What's PReLU?"* → LeakyReLU with $\alpha$ learned per channel rather than fixed. Recovers a little accuracy on CNNs, adds parameters and a small amount of training complexity.
 
 **Trap:** Treating dying ReLU as a routine hazard requiring a preventive activation swap. It's mostly a symptom of too high a learning rate or bad initialization — fix the cause. Reaching for LeakyReLU to paper over an LR problem leaves the real issue in place.
+
+## 7. Takeaways & Connections
+
+- Activation Functions is a response to a concrete failure, not a catalog entry.
+- Compute one step by hand before comparing library defaults.
+- The first production break is usually leakage, shift, or a metric that is not the decision.
+- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+
+Source file: `05-deep-learning-core/02-activation-functions.md`.

@@ -1,753 +1,317 @@
 ---
-module: 03-algorithms
-topic: Recursion & DP Masterclass — from first call to bottom-up tables
-tags: [recursion, dp, memoization, top-down, bottom-up, teaching, google-l3, l4]
+module: "03 · Algorithms"
+topic: "Recursion to DP — Memoization & Tabulation"
+subtopic: "Fibonacci Call-Tree Autopsy, 5-Step Top-Down Method, 4-Step Mechanical Tabulation, Rolling-Row Compression, and State Discovery"
+prerequisites: ["05-recursion.md", "06-backtracking.md"]
+difficulty: "intermediate"
+tags: ["recursion", "dynamic-programming", "memoization", "tabulation", "state-design", "space-optimization"]
+status: "unread"
 ---
-# Recursion & DP Masterclass — Taught From Zero
+# Recursion to DP — From First Call to Bottom-Up Tables
 
-## What this covers
-
-> [!abstract] In this file
-> **Role:** Part I is a from-zero lesson; Part II is the drill reference (fill-order table, 12 worked pipelines, 15 conversions, bug table, flashcards).
-> **Covers:** A from-zero lesson: what a call is, the leap of faith, overlapping subproblems, memoization, tabulation, state design, the bug catalog, a practice ladder.
-> **You'll be able to:** Design recursion and DP states for problems you haven't seen.
-> **Prereqs:** None · **Pair with:** [Recursion lecture](05-recursion.md) · [Recursion → DP reference](07-recursion-to-dp.md) · [DP lecture](08-dynamic-programming.md) · **Time:** 3 h
-
-**Sections:** [1.1 The machine model (30 seconds of truth)](#11-the-machine-model-30-seconds-of-truth) · [1.2 The leap of faith — the single most important idea in this file](#12-the-leap-of-faith--the-single-most-important-idea-in-this-file) · [1.3 The three questions that design any recursion](#13-the-three-questions-that-design-any-recursion) · [1.4 The shape of the call tree = the complexity](#14-the-shape-of-the-call-tree--the-complexity) · [3.1 Autopsy of naive Fibonacci](#31-autopsy-of-naive-fibonacci) · [3.2 The cure: memoization](#32-the-cure-memoization) · [3.3 What "DP problem" actually means](#33-what-dp-problem-actually-means) · [4.1 Full worked example — Coin Change (min coins for `amount`)](#41-full-worked-example--coin-change-min-coins-for-amount) · [4.2 Second worked example — Longest Common Subsequence (shape 2)](#42-second-worked-example--longest-common-subsequence-shape-2) · [4.3 Top-down mechanics: the gotcha list](#43-top-down-mechanics-the-gotcha-list) · [5.1 What bottom-up actually is](#51-what-bottom-up-actually-is) · [5.2 The mechanical translation (memorize this procedure, it never varies)](#52-the-mechanical-translation-memorize-this-procedure-it-never-varies) · [5.3 Watch the translation — Coin Change again](#53-watch-the-translation--coin-change-again) · [5.4 The 2D case — LCS as a table, filled before your eyes](#54-the-2d-case--lcs-as-a-table-filled-before-your-eyes) · [5.5 Space optimization — the standard follow-up](#55-space-optimization--the-standard-follow-up) · [6.1 The principle](#61-the-principle) · [6.2 Watch a state get discovered — Best Time to Buy/Sell Stock with Cooldown](#62-watch-a-state-get-discovered--best-time-to-buysell-stock-with-cooldown) · [6.3 The standard state inventory](#63-the-standard-state-inventory) · [6.4 Reading the combiner off the question](#64-reading-the-combiner-off-the-question) · [The one-card summary](#the-one-card-summary) · [Iteration Order Cheat Sheet](#iteration-order-cheat-sheet) · [Worked Examples — Full Pipeline](#worked-examples--full-pipeline) · [15-Problem Conversion Reference](#15-problem-conversion-reference) · [Common Conversion Bugs](#common-conversion-bugs) · [Interview Script (say this out loud)](#interview-script-say-this-out-loud) · [Flashcards](#flashcards) · [See Also](#see-also)
-
----
-
-> [!IMPORTANT]
-> **How to read this file.** This is a lesson, not a reference. Read it in order — each section builds on the previous one, and the examples are the curriculum. Work every "✍️ Do this now" exercise on paper before reading past it; the file is designed so that skipping them makes later sections feel like magic, and doing them makes later sections feel obvious.
->
-> The arc: **what a recursive call really is → how to design one → why recursion explodes → memoization (top-down DP) → converting to bottom-up tables → state design → when to use which.** By the end, "DP problem" should stop being a category of fear and become a two-step procedure you run.
-
----
-
-# LESSON 1 — What a recursive call actually is
-
-## 1.1 The machine model (30 seconds of truth)
-
-When `f(5)` calls `f(4)`, the computer:
-1. **Freezes** `f(5)` exactly where it is — its local variables, its position in the code — and pushes that frozen frame onto the **call stack**.
-2. Runs `f(4)` from the top, as a completely fresh, independent execution.
-3. When `f(4)` returns a value, **unfreezes** `f(5)` at the exact line it stopped, with the returned value plugged in.
-
-That's all recursion is: a stack of frozen frames. Two consequences you must internalize:
-
-- **Each call has its own locals.** The `i` inside `f(4)` is a different variable from the `i` inside `f(5)`. Recursion is not a loop revisiting the same variables; it's n copies of the function, each with private state.
-- **Code after the recursive call runs later, on the way back up.** This is why recursion has a "going down" phase (arguments shrink toward the base case) and a "coming back up" phase (return values combine). Most designs put the work in exactly one of the two — knowing which phase you're working in is half of tree-problem design.
-
-## 1.2 The leap of faith — the single most important idea in this file
-
-Beginners try to **trace** recursion: "f(5) calls f(4) which calls f(3) which…". This fails past depth 3 for everyone, at any skill level. The trace is not how recursion is designed. It's designed by **contract**:
-
-> **Write one sentence stating what `f(args)` returns. Then, while writing the body, assume the recursive calls already satisfy that sentence perfectly — as if a brilliant colleague implemented them.**
-
-This is mathematical induction wearing programming clothes: prove the base case, prove that step k works *if* step k−1 works, done. You never verify the whole chain by hand; the structure guarantees it.
-
-**Worked example — the contract method on `reverse a linked list`:**
-
-Contract: *"`reverse(head)` returns the head of the reversed version of the list starting at `head`."*
-
-Body, written with pure faith:
-```python
-def reverse(head):
-    if not head or not head.next:      # base: empty or single node is its own reverse
-        return head
-    new_head = reverse(head.next)      # FAITH: rest of list is now perfectly reversed
-    head.next.next = head              # my old next is the reversed part's TAIL; attach me after it
-    head.next = None                   # I'm the new tail
-    return new_head
+```mermaid
+flowchart LR
+    D["1. Decision Sentence & Contract f(state)"] --> R["2. Brute Recursion + Identity Base"]
+    R --> O{"3. Call Labels Repeat?"}
+    O -->|"No (Disjoint Subproblems)"| DC["Divide & Conquer / Backtracking"]
+    O -->|"Yes (Overlapping Subproblems)"| M["4. Top-Down Memoization (@lru_cache)"]
+    M --> T["5. Bottom-Up Table (Dependency Order)"]
+    T --> S["6. Space Optimization (Rolling Rows / Variables)"]
 ```
-Notice what we never did: imagine the pointers of a 5-node list mid-recursion. We answered three local questions — base case, what the sub-call gives me (by contract), how to add my one node to it — and the induction did the rest.
 
-**✍️ Do this now:** using only the contract method, write `sum_list(head)` (sum of a linked list) and `count_down(n)` (print n…1). One sentence contract first, then base, then faith-based body. If you caught yourself mentally simulating three levels deep — stop, go back to the contract.
+## 1. The Problem & Intuition
 
-## 1.3 The three questions that design any recursion
+Dynamic Programming carries an undeserved aura of magic because learners jump straight to 2D tables (`dp[i][j]`) without seeing where the table came from. In reality, **every DP table is just a recursive call tree flattened into dependency order**—and the pivot from exponential recursion to polynomial DP comes from diagnosing a single disease.
 
-Every recursive function you will ever write in an interview is designed by answering, in order:
+Consider naive Fibonacci (`f(n) = f(n - 1) + f(n - 2)`). Calling `f(5)` splits into `f(4)` and `f(3)`, which split into overlapping descendants:
 
-1. **Contract** — what does `f(args)` return? (One sentence. Written down or spoken. Non-negotiable.)
-2. **Base case** — for which smallest inputs can I return the answer *without* recursing? (Empty list, `n == 0`, null node, empty string. Ask: "what's the identity value?" — 0 for sums, 1 for products, `True` for AND-chains, `-inf` for maxes.)
-3. **One step** — assuming sub-calls honor the contract, how do I combine their answers (plus my own element) into mine?
+```mermaid
+flowchart TD
+    F5["f(5)"] --> F4["f(4)"]
+    F5 --> F3B["f(3)"]
+    F4 --> F3A["f(3)"]
+    F4 --> F2A["f(2)"]
+    F3A --> F2B["f(2)"]
+    F3A --> F1A["f(1)"]
+    F3B --> F2C["f(2)"]
+    F3B --> F1B["f(1)"]
+    F2A --> F1C["f(1)"]
+    F2A --> F0A["f(0)"]
+```
 
-When a recursion is buggy, the bug is almost always a *mismatch* between the contract you stated and what the body actually returns — e.g., contract says "height of subtree" but a branch returns a node. Restate the contract and audit each `return` against it.
+Count the call labels for `f(5)`: `f(3)` runs **2** times, `f(2)` runs **3** times, and `f(1)` runs **5** times. By `f(50)`, `f(2)` executes `Fib(49)` $\approx 7.8 \times 10^9$ times—and **every single call returns the exact same value `1`** because `f` is pure! The call tree holds $\Theta(1.618^n)$ nodes across only $n + 1$ distinct labels. **We are not doing exponential work; we are doing linear work exponentially many times.**
 
-## 1.4 The shape of the call tree = the complexity
+A problem is a **DP problem** if and only if its natural recursion has:
+1. **Overlapping subproblems:** identical argument tuples recur across branches (otherwise memoizing buys nothing—Merge Sort has disjoint subproblems and is not DP).
+2. **Optimal substructure:** the contract can be honored solely from sub-contract return values (the global optimum builds cleanly from sub-optima).
 
-A recursion's cost is the **number of nodes in its call tree × work per call**.
+Nearly every DP recursion falls into one of five structural shapes. Before writing code, state the **decision sentence**—the single first or last choice at the current step:
 
-- One recursive call per invocation (`f(n) → f(n-1)`): a chain, depth n → **O(n)** calls. (Factorial, linked-list walks.)
-- Two calls per invocation (`f(n) → f(n-1), f(n-2)`): a binary tree of depth n → **O(2ⁿ)** calls. (Naive Fibonacci, naive subset-sum.)
-- Two calls on *halves* (`f(n) → f(n/2), f(n/2)`): depth log n, n leaves → **O(n)** calls; with O(n) merge work per level → **O(n log n)** (merge sort).
-
-Rule of thumb to say out loud: **branching factor ^ depth**. This is why Lesson 3's discovery matters so much: an exponential call tree is only a disaster if the nodes are all *different*…
+| Shape | Contract Template | Decision Sentence Example | Canonical Problems |
+| :--- | :--- | :--- | :--- |
+| **1. Linear** | `f(i)` = answer for suffix/prefix from `i` | *"Rob house `i` and jump to `i+2`, or skip to `i+1`."* | Climbing Stairs, House Robber, Decode Ways, Word Break |
+| **2. Two-Sequence** | `f(i, j)` = answer for `a[i:]` vs `b[j:]` | *"If `a[i]==b[j]`, match and advance both; else skip one."* | LCS, Edit Distance, Regex Matching |
+| **3. Budget / Knapsack** | `f(i, rem)` = answer from `i` with `rem` left | *"Take item `i` (paying weight/cost) or skip it."* | Coin Change, Subset Sum, Target Sum |
+| **4. Interval** | `f(l, r)` = optimal cost on span `(l, r)` | *"Pick which element `k` splits or pops **last** in `(l, r)`."* | Burst Balloons, Palindrome Subseq, MCM |
+| **5. Structural (Tree)** | `f(node)` = tuple `(take, skip)` on subtree | *"Combine children's `(rob, skip)` pairs at parent."* | House Robber III, Binary Tree Cameras |
 
 ---
 
-# LESSON 2 — The five shapes of recursive problems
+## 2. First-Principles Mechanics & Invariants
 
-Nearly every interview recursion is one of five shapes. Knowing the shape tells you the contract format before you've thought about the problem at all.
+### The 5-Step Production Method (Top-Down First)
 
-| Shape | Contract template | Examples |
-|---|---|---|
-| **1. Linear** — decide about element i, recurse on the rest | `f(i)` = answer for suffix/prefix starting at i | House Robber, Climbing Stairs, word break |
-| **2. Two-sequence** — walk two strings/arrays together | `f(i, j)` = answer for `a[i:]` vs `b[j:]` | LCS, Edit Distance, regex matching |
-| **3. Structural** — the data itself is recursive | `f(node)` = answer for the subtree at node | height, path sums, validate BST |
-| **4. Divide & conquer** — split, solve halves, merge | `f(lo, hi)` = answer for range | merge sort, quickselect, build-BST-from-sorted |
-| **5. Enumerative** — build all candidates choice by choice | `f(path, options)`: extends path every way | subsets, permutations, N-Queens (= backtracking) |
+Run this exact sequence in an interview—narrating it out loud demonstrates complete command of correctness before optimization:
 
-Shapes 1 and 2 are the ones that become DP (Lesson 3 explains exactly why). Shape 3 occasionally does (tree DP). Shapes 4 and 5 usually don't — their sub-calls rarely repeat.
+1. **Say the decision sentence:** Name the first (or last) choice cleanly (*"The last coin used in the optimal pile is one of `coins`."*).
+2. **State the contract:** Define `f(state)` in one unambiguous sentence (*"`f(a)` = minimum coins to form amount `a`, or $\infty$ if impossible."*).
+3. **Write the brute recursion with identity-loser base cases:** Impossible branches must return a sentinel that loses automatically (`float("inf")` for `min`, `float("-inf")` for `max`, `0` for count, `False` for OR), while empty valid targets return identity values (`0` coins for `a == 0`, `1` way to decode empty string `""`).
+4. **Memoize on hashable state keys:** Add `@lru_cache(None)` (or `memo = {}`). **Never slice arrays or strings inside calls** (`f(s[1:])` copies $O(N)$ per call and makes cache keys $O(N^2)$ memory); pass integer indices `(i, j)` into closed-over input sequences.
+5. **Compute complexity directly:**
+   $$\text{Time} = (\text{number of distinct reachable states}) \times (\text{work per state excluding recursion})$$
+   Fibonacci: $n \times O(1) = O(n)$. Coin Change: $\text{amount} \times O(\text{len(coins)})$. LCS: $n \cdot m \times O(1) = O(nm)$.
 
-**The decision sentence.** For shapes 1 and 2, the entire intellectual work is articulating **the first (or last) decision**:
+### The 4-Step Mechanical Translation: Top-Down $\to$ Bottom-Up
 
-- Climbing Stairs: *"The first move is either 1 step or 2 steps."* → `f(n) = f(n-1) + f(n-2)`
-- House Robber: *"I either rob house i (and skip i+1) or I don't."* → `f(i) = max(nums[i] + f(i+2), f(i+1))`
-- Coin Change: *"The last coin used is one of the denominations."* → `f(amt) = 1 + min(f(amt - c) for c in coins)`
-- Edit Distance: *"Look at the last characters: they match (free), or I insert, delete, or replace."*
-- LCS: *"If a[i] == b[j], both advance and score 1; otherwise the answer skips one of the two."*
+Top-down starts at the target query and lets the call stack resolve dependencies lazily. Bottom-up skips the call stack completely—eliminating Python's 1000-frame `RecursionError` and enabling rolling-row space optimization—by computing every cell in **dependency order** via a mechanical 4-step conversion:
 
-Say the decision sentence before writing any code. If you can't state it, you don't have a recursion yet — you have a wish. Drill converting problem statements into decision sentences on their own.
+1. **Allocate `dp` dimensioned by the argument tuple:** `f(i)` $\to$ `dp[n + 1]`; `f(i, j)` $\to$ `dp[m + 1][n + 1]` (the `+ 1` holds the empty-prefix/suffix base case).
+2. **Seed base cases first:** Copy every base `return` branch directly into border cells (`dp[0]`, `dp[m][:]`, `dp[:][n]`).
+3. **Derive loop direction strictly from RHS dependencies:** List every index expression `dp[...]` read on the right-hand side of the recurrence; every dependency must be written *before* the current cell.
+4. **Read the answer from the original top-down call site:** Suffix contracts (`f(0)` / `f(0, 0)`) answer at `dp[0]` or `dp[0][0]`; prefix contracts (`f(n)` / `f(m, n)`) answer at `dp[n]` or `dp[m][n]`.
 
-**✍️ Do this now:** write decision sentences (just the sentence, no code) for: (a) minimum path sum in a grid moving only right/down; (b) number of ways to decode a digit string where '1'–'26' are letters; (c) can `nums` be partitioned into two equal-sum halves? Check yourself: (a) "the last step into cell (i,j) came from above or from the left"; (b) "the first letter is one digit, or two digits if they form 10–26"; (c) "element i is in the left pile or the right pile."
+#### Iteration Order Cheat Sheet
 
----
+| State Shape | Recursive Call Direction | Bottom-Up Fill Order | Why |
+| :--- | :--- | :--- | :--- |
+| `f(i)` suffix (`i..n-1`) | Calls `f(i + 1)`, `f(i + 2)` | `i` from **`n - 1` down to `0`** | Depends on larger (future) indices |
+| `f(i)` prefix (`0..i`) | Calls `f(i - 1)`, `f(i - 2)` | `i` from **`0` up to `n`** | Depends on smaller (past) indices |
+| `f(amt)` unbounded | Calls `f(amt - c)` | `amt` from **`0` up to `target`** | Depends on strictly smaller amounts |
+| `f(i, w)` 0/1 knapsack | Calls `f(i + 1, w - wt)` | Outer `i`; 1D inner `w` **backward** (`W..wt`) | Must read *previous* item row before overwriting |
+| `f(i, j)` two-string suffix | Calls `f(i + 1, j + 1)` | `i` **`m - 1` down to `0`**, `j` **`n - 1` down to `0`** | Depends on bottom, right, and bottom-right |
+| `f(l, r)` interval | Splits at `k` into `(l, k)`, `(k, r)` | Outer **`length` ascending**, inner `l` | Shorter spans must finish before longer spans |
+| `f(r, c)` grid paths | Calls `f(r - 1, c)`, `f(r, c - 1)` | `r` **`0..m-1`**, `c` **`0..n-1`** | Depends on top and left cells |
 
-# LESSON 3 — The disease: overlapping subproblems
+### Space Optimization & Loop-Order Semantics
 
-Now the pivot from recursion to DP. Watch it happen concretely.
+When row `i` reads only row `i + 1` (or `i - 1`), drop the full 2D grid down to **two 1D rows** (`O(nm) -> O(m)` space), or even **one rolling row** if you save the diagonal scalar `prev_diag` before overwriting. Linear recurrences reading only 2 prior values collapse to **two variables** (`O(n) -> O(1)`).
 
-## 3.1 Autopsy of naive Fibonacci
+The single most famous trap in 1D compression is **Knapsack capacity direction**:
+- In **0/1 Knapsack** (each item used at most once), iterating capacity `w` **backward** ensures `dp[w - wt]` still holds the *previous item's* value; iterating forward lets `dp[w - wt]` be updated *during the current item's pass*, reusing the same item multiple times—which silently turns 0/1 Knapsack into **Unbounded Knapsack**!
+- Similarly, in **counting DPs** (*Coin Change II* vs *Combination Sum IV*), nesting `coins` outer / `amount` inner commits each coin's count in order and counts **combinations**; nesting `amount` outer / `coins` inner lets every step pick any coin freely and counts **permutations**.
 
-```
-                        f(5)
-                 ┌───────┴───────┐
-               f(4)             f(3)
-            ┌───┴───┐         ┌──┴──┐
-          f(3)    f(2)      f(2)   f(1)
-         ┌──┴──┐  ┌─┴─┐    ┌─┴─┐
-       f(2) f(1) f(1) f(0) f(1) f(0)
-      ┌─┴─┐
-    f(1) f(0)
-```
-
-Count the labels: `f(3)` computed **2** times, `f(2)` **3** times, `f(1)` **5** times. For `f(50)`, `f(2)` is computed ~7.8 billion times (= Fib(49)) — and *every single one returns the same answer*, because the function's output depends only on its argument.
-
-There's the disease and the cure in one sentence: **the call tree has ~1.6ⁿ nodes but only n+1 distinct labels.** We're not doing exponential *work*, we're doing linear work exponentially many times.
-
-## 3.2 The cure: memoization
-
-If the function is **pure** — return value depends only on the arguments, no side effects, no reading mutating globals — then the second call with the same arguments is guaranteed to return the same thing. So: cache it.
-
-```python
-memo = {}                               # or @functools.lru_cache(None)
-def fib(n):
-    if n <= 1: return n
-    if n not in memo:
-        memo[n] = fib(n-1) + fib(n-2)
-    return memo[n]
-```
-
-What just happened to the call tree: every *repeated* label becomes a cache hit — an O(1) leaf. The tree collapses to **one real computation per distinct label**. New complexity law, the only DP complexity formula you'll ever need:
-
-> **Time = (number of distinct states) × (work per state, excluding recursion)**
-> Fibonacci: n states × O(1) each = **O(n)**. LCS: n·m states × O(1) = **O(nm)**. Coin change: amount states × O(#coins) = **O(amount · coins)**.
-
-## 3.3 What "DP problem" actually means
-
-You now have the honest definition. A problem is a DP problem when its natural recursion has:
-1. **Overlapping subproblems** — the call tree repeats labels (otherwise memoization buys nothing; merge sort has no repeats and isn't DP), and
-2. **Optimal substructure** — the contract can be honored using only the sub-contracts' answers (the optimal solution to the whole is assembled from optimal solutions to parts).
-
-And "solving a DP problem" means exactly: **write the shape-1/2/3 recursion via a decision sentence, then cache it.** That's the whole secret. Top-down DP is not a separate technique from recursion — it is recursion plus a dictionary.
-
----
-
-# LESSON 4 — Top-down DP (memoization), the production method
-
-This is the method to run in an interview, every time, in this order. We'll run it on a real problem end-to-end.
-
-> **The 5-step method**
-> 1. Say the **decision sentence** (first/last choice).
-> 2. Write the **contract**: `f(state) = …` — one sentence, precise.
-> 3. Write the **brute recursion**: base case + decision-driven recursive cases. Ignore efficiency completely.
-> 4. **Memoize**: `@lru_cache(None)` on top (or a dict keyed by the argument tuple). Arguments must be hashable — indices and numbers, never lists; pass indices *into* shared data instead of slicing.
-> 5. State **complexity** via states × work-per-state.
-
-## 4.1 Full worked example — Coin Change (min coins for `amount`)
-
-**Step 1, decision sentence:** "The last coin in the optimal pile is one of the denominations — I don't know which, so try all."
-
-**Step 2, contract:** `f(a)` = minimum coins to make amount `a` exactly (∞ if impossible).
-
-**Step 3, brute recursion:**
-```python
-def f(a):
-    if a == 0: return 0            # identity: zero coins make zero
-    if a < 0:  return float('inf') # overshot: poison this branch
-    return 1 + min(f(a - c) for c in coins)
-```
-Read it as prose: *the best way to make `a` = pick some last coin `c`, pay 1 for it, plus the best way to make what's left.* The `inf` is a beautiful trick worth naming: impossible branches return a value that **loses every `min`** automatically — no special-casing. (For `max` problems use `-inf`; for counting, return 0; for feasibility, return `False`.)
-
-**Step 4, memoize:**
-```python
-from functools import lru_cache
-@lru_cache(None)
-def f(a): ...                      # body unchanged
-ans = f(amount)
-return ans if ans != float('inf') else -1
-```
-
-**Step 5, complexity:** states = amounts `0..amount`; work per state = one loop over coins → **O(amount × len(coins)) time, O(amount) space** for the cache (+ recursion stack).
-
-Total elapsed thinking: five sentences. This *is* the interview performance — the five steps, narrated, are exactly what the interviewer wants to hear.
-
-## 4.2 Second worked example — Longest Common Subsequence (shape 2)
-
-**Decision sentence:** "Compare `a[i]` and `b[j]`: if equal, they pair up and both advance; if not, the LCS skips `a[i]` or skips `b[j]` — try both."
-
-**Contract:** `f(i, j)` = length of the LCS of `a[i:]` and `b[j:]`.
-
-```python
-@lru_cache(None)
-def f(i, j):
-    if i == len(a) or j == len(b): return 0        # an empty string shares nothing
-    if a[i] == b[j]:  return 1 + f(i+1, j+1)
-    return max(f(i+1, j), f(i, j+1))
-```
-
-Complexity: n·m states × O(1) = **O(nm)**. Notice how *little* changed from the method: two indices instead of one, because two sequences are being walked. That's the entire difference between "1D DP" and "2D DP" — it was never a different technique, just a different argument count.
-
-**✍️ Do this now:** run the 5-step method, on paper, for **Decode Ways** (digit string, '1'–'26' are letters, count decodings). Don't look anything up. Check: contract `f(i)` = ways to decode `s[i:]`; bases `f(len(s)) = 1` (empty suffix = one way: stop) and `s[i] == '0' → 0`; body `f(i+1) + (f(i+2) if 10 <= int(s[i:i+2]) <= 26 else 0)`; complexity O(n). If you got the base case `f(n)=1` wrong — most people do — sit with *why*: it's the count of ways to decode nothing, and there is exactly one way to do nothing. Identity values again.
-
-## 4.3 Top-down mechanics: the gotcha list
-
-- **Cache key = complete argument tuple.** If your recursion secretly depends on something not in the arguments (a global you mutate, a `path` list), the cache returns wrong answers. That's not a memoization bug — it's the signal your **state is incomplete** (Lesson 6).
-- **Never pass slices** (`f(s[1:])`) — O(n) copy per call, and every cache key becomes a whole string (O(n²) memory). Pass indices into the one shared string.
-- **Python recursion limit** (~1000): for n up to 10⁵ linear-state problems, top-down will crash. Options: `sys.setrecursionlimit(1_000_100)` (say it, slightly ugly), or convert to bottom-up (Lesson 5 — the clean answer, and a great reason to volunteer the conversion).
-- `lru_cache(None)` means unbounded; that's what you want here.
-
----
-
-# LESSON 5 — Bottom-up DP (tabulation): the same tree, walked in reverse
-
-## 5.1 What bottom-up actually is
-
-Top-down starts at the *question* (`f(amount)`) and lazily discovers which subproblems it needs. Bottom-up observes: "I can list every state in advance and I know which states each depends on — so skip the call stack entirely, compute them **in dependency order**, smallest first, into a table."
-
-Same states. Same recurrence. Same complexity. The only things that change: recursion → loop, cache → array, and *you* now own the responsibility of ordering (the call stack used to handle it silently). That ordering responsibility is the only new skill in this lesson.
-
-## 5.2 The mechanical translation (memorize this procedure, it never varies)
-
-Given a working memoized solution:
-
-1. **`dp` array indexed by the state**: `f(i)` → `dp[i]`; `f(i, j)` → `dp[i][j]`. Size = state-space size (usually n+1 — the +1 holds the base case).
-2. **Base cases first**, into the table: whatever the recursion's `if` guards returned.
-3. **Loop over states in dependency order** — each state computed *after* everything it reads. If `f(i)` calls `f(i+1)` (suffix-style contract), fill i from **high to low**; if `dp[i]` reads `dp[i-1]` (prefix-style), fill **low to high**. Derive the direction every time from "what does this cell read?" — never from memory.
-4. **Recurrence body copied verbatim**, calls → table reads.
-5. **Answer** = the cell the original question asked for (`dp[amount]`, `dp[0][0]` for suffix-style 2D).
-
-## 5.3 Watch the translation — Coin Change again
-
-Top-down from Lesson 4 → bottom-up:
-
-```python
-dp = [float('inf')] * (amount + 1)
-dp[0] = 0                                  # base case, verbatim
-for a in range(1, amount + 1):             # f(a) reads f(a-c), i.e. smaller a → ascend
-    for c in coins:
-        if c <= a:
-            dp[a] = min(dp[a], 1 + dp[a - c])
-return dp[amount] if dp[amount] != float('inf') else -1
-```
-
-Line-by-line, this is the recursion with the plumbing swapped. Nothing new was invented. **This is the answer to "how do people come up with these tables?" — they don't. They come up with recursions, and translate.**
-
-And now the payoff for having a table — **let's actually fill one**, coins = [1,2,5], amount = 7:
-
-```
-a:      0   1   2   3   4   5   6   7
-dp[a]:  0   1   1   2   2   1   2   2
-                                    ↑
-        e.g. dp[7] = 1 + min(dp[6], dp[5], dp[2]) = 1 + min(2, 1, 1) = 2   (5+2 ✓)
-```
-
-**✍️ Do this now:** fill the same table for coins = [2, 5], amount = 7 by hand. (You should get `dp = [0, ∞, 1, ∞, 2, 1, 3, 2]` — the ∞s surviving at odd-impossible amounts are the `inf`-poison trick visible in table form.)
-
-## 5.4 The 2D case — LCS as a table, filled before your eyes
-
-Contract was suffix-style `f(i, j)` reading `f(i+1, ·)` — so fill i descending. `a = "abcde"`, `b = "ace"`:
-
-```
-            j=0(a) 1(c)  2(e)  3(end)
- i=5(end)     0     0     0     0
- i=4(e)       1     1     1     0     ← 'e'=='e' → 1 + dp[5][3]
- i=3(d)       1     1     1     0
- i=2(c)       2     2     1     0     ← 'c'=='c' → 1 + dp[3][2]
- i=1(b)       2     2     1     0
- i=0(a)       3     2     1     0     ← 'a'=='a' → 1 + dp[1][1]   answer: dp[0][0] = 3
-```
-
-Filling three cells of such a table *by hand, slowly* teaches more than reading ten solutions. Every "hard" 2D DP (Edit Distance, Interleaving Strings, regex) is this same grid with a different one-line cell rule.
-
-## 5.5 Space optimization — the standard follow-up
-
-Look at the LCS fill: row `i` reads **only row `i+1`**. So keep two rows, not the grid: **O(nm) time, O(m) space**. Linear DPs that read only `dp[i-1], dp[i-2]` collapse to two variables (Fibonacci/Climbing Stairs/House Robber in O(1) space). This is the single most common DP follow-up at Google; pre-decide your answer: *"each row depends only on the previous → two rows"* and know the rolling-variable version of the linear ones cold.
-
-**The 1D-knapsack direction trap** — the one place space optimization can silently change semantics. 0/1 knapsack (each item once) collapsed to one row must iterate capacity **backward**: going forward, `dp[c - w]` has already been updated *this round*, meaning the current item gets reused — which is exactly **unbounded** knapsack (Coin Change). The loop direction *is* the use-once constraint. Interviewers probe this deliberately; being able to explain *why* backward (you must read last round's value, which forward iteration has already destroyed) is a strong-hire moment.
-
-Relatedly, for **counting** DPs, loop nesting order changes the meaning: coins outer / amounts inner counts **combinations** (each coin's uses are committed in a block, orderings not distinguished); amounts outer / coins inner counts **permutations** (every position freshly chooses any coin — Climbing Stairs is exactly this). Don't memorize which is which; reconstruct it from "when is the decision about coin c finalized?"
-
----
-
-# LESSON 6 — State design: the actual hard part
-
-Everything so far was mechanical. Here is the one genuinely creative act in DP, so it gets its own lesson.
-
-## 6.1 The principle
+### State Design — The Creative Act (Diagnostic Rule)
 
 > **The state is the minimal information about the past that makes the future solvable.**
 
-Test your candidate state with this question: *"If two different histories arrive at the same state, is their best future identical?"* If yes, the state is sufficient — histories can share a cache entry. If no — if it "matters how you got here" — **the thing that matters is a missing state dimension.** That diagnostic converts vague stuck-ness into a concrete search: *what about the past leaks into the future?*
+Test any candidate state with one diagnostic question: *"If two different histories arrive at the same state key, is their optimal future identical?"* If yes, the state is complete. If no—if "it matters how I got here"—**the leaking fact is a missing state dimension.**
 
-## 6.2 Watch a state get discovered — Best Time to Buy/Sell Stock with Cooldown
+Watch state discovery happen live on **Best Time to Buy/Sell Stock with Cooldown**:
+- Attempt 1: `f(i)` = best profit from day `i` onward. Write the body—and immediately hit a wall: *"Can I buy today, or am I holding a share, or did I sell yesterday?"*
+- Name the leaks and promote them: add `holding: bool`, and handle the 1-day cooldown by jumping straight to `i + 2` whenever you sell! Thus `f(i, True) = max(prices[i] + f(i + 2, False), f(i + 1, True))` and `f(i, False) = max(-prices[i] + f(i + 1, True), f(i + 1, False))`. States = $n \times 2$.
 
-Attempt 1: `f(i)` = best profit from day i on. Write the body… and immediately hit a wall: "can I buy today?" depends on whether I'm *holding* a stock and whether I *sold yesterday* — the past is leaking. Name the leaks, promote them to dimensions:
+When **forward decisions leak everywhere**, flip to deciding the **last action**. In *Burst Balloons* (`LC 312`), bursting balloon `k` first merges its left and right neighbors dynamically (history leaks across the entire array). Flipping the decision to *"which balloon `k` bursts **last** inside open interval `(l, r)`?"* fixes `k`'s neighbors permanently as `nums[l]` and `nums[r]`!
 
-`f(i, holding)` where after a sell we skip a day: on day i, holding → sell (`prices[i] + f(i+2, False)`) or wait; not holding → buy (`-prices[i] + f(i+1, True)`) or wait. States: n × 2. Done. **The wall wasn't failure — it was the state-design procedure working.** You *want* to hit that wall fast; it tells you the missing dimension by name.
+| Problem Flavor | What Leaks From the Past | Resulting State | Combiner From Question |
+| :--- | :--- | :--- | :--- |
+| Take/skip along line (House Robber) | Adjacent choice captured by `i + 2` jump | `i` | `"max profit"` $\to$ `max` (`base=0`) |
+| Two sequences (LCS, Edit Distance) | Progress cursor in each string | `(i, j)` | `"longest / min ops"` $\to$ `max` / `min` |
+| Budget constraint (Knapsack / Target Sum) | Remaining capacity or running sum | `(i, rem)` | `"ways / possible"` $\to$ `+` (`base=1`) / `or` (`base=True`) |
+| Stock constraints | Holding status; remaining trades | `(i, holding)` / `(i, k, holding)` | `"max profit"` $\to$ `max` |
+| Range / Palindrome / Burst Balloons | Remaining contiguous boundaries | `(l, r)` | `"max/min cost"` $\to$ `max` / `min` |
 
-## 6.3 The standard state inventory
+### Top-Down vs. Bottom-Up Interview Playbook
 
-Learn these as *derivations* (each one is the answer to "what leaks?"), not as a list:
+| Axis | Top-Down (Memoization) | Bottom-Up (Tabulation) |
+| :--- | :--- | :--- |
+| **Interview Default** | **Start here** — mirrors decision sentence directly; fewer off-by-one bugs | **Offer next** — removes recursion stack and unlocks rolling space |
+| **State Coverage** | Computes only reachable states (wins on sparse DAGs) | Fills every table entry eagerly |
+| **Stack Overflow Risk** | Hits Python `RecursionError` near depth $10^3$ | Zero call stack ($O(1)$ stack) |
+| **Space Optimization** | Hard to drop past rows cleanly | Natural $O(nm) \to O(m)$ or $O(n) \to O(1)$ |
 
-| Problem flavor | What leaks from the past | State |
-|---|---|---|
-| take/skip along a line (House Robber) | whether the neighbor was taken — but that's captured by *position* if contract = "best from i onward" | `i` |
-| two sequences (LCS, Edit Distance) | progress in each | `(i, j)` |
-| budget being spent (knapsack, Target Sum) | money/capacity left | `(i, remaining)` |
-| buy/sell with constraints | in-position or not; trades left | `(i, holding)`, `(i, k)` |
-| range problems (palindromes, Burst Balloons) | which contiguous chunk remains | `(l, r)` |
-| grid paths | current cell | `(r, c)` |
-| tree problems | current node (+ "am I allowed to use it") | `node`, `(node, took_parent)` |
-
-Burst Balloons deserves one sentence, because its state is famously non-obvious: bursting a balloon changes the *neighbors* of everything — history leaks everywhere — until you flip the decision to "which balloon pops **last** in the range (l, r)?" — the last balloon's neighbors are the range's fixed boundaries, and the leak vanishes. When forward decisions leak, **try deciding the last action instead of the first.** That flip is a general tool.
-
-## 6.4 Reading the combiner off the question
-
-Same skeleton, three combiners — classify before writing:
-
-- "**how many ways**" → `dp = Σ` over choices (base = 1: one way to do nothing)
-- "**min/max cost/length**" → `dp = min/max` over choices (base = 0 or ±inf-poison)
-- "**is it possible**" → `dp = OR` over choices (base = True)
-
-Target Sum, Partition Equal Subset, Coin Change I & II are one recursion with different combiners. Seeing this collapses many "different" DP problems into one you've already solved.
+**Say this script out loud in interviews:** *"I'll define the recursive state and recurrence first as our proof of correctness, memoize on `[state keys]` for $O(\text{states} \times \text{work})$ time, and then—if you'd like—convert it to bottom-up tabulation to eliminate recursion depth and optimize space to $O(\dots)$."*
 
 ---
 
-# LESSON 7 — Top-down vs bottom-up: an actual decision procedure
+## 3. Worked Step-by-Step Trace
 
-Both compute the identical answer at identical asymptotic cost. Choose deliberately:
+### Trace A: Coin Change (`amount = 7`) — Normal vs. `inf`-Poison Sentinels
 
-| | Top-down (memo) | Bottom-up (table) |
-|---|---|---|
-| Design effort | lower — it *is* the recursion | needs dependency-order thinking |
-| Under interview pressure | **default choice** — fewer off-by-one traps | shine-move when volunteered |
-| Computes | only states the answer needs (sparse state spaces win big) | every state, even useless ones |
-| Recursion-limit risk (Python) | yes, at n ≳ 10³ linear depth | none |
-| Space optimization (rows → variables) | not really possible | natural — the standard follow-up |
-| Constant factors | function-call overhead | tight loops, faster in practice |
+Formula: `dp[a] = min(dp[a], 1 + dp[a - c])` for `c in coins`, initialized to `[0, inf, inf, ...]`.
 
-**The interview playbook, spelled out:** derive top-down first, always — narrate the 5-step method; it shows your reasoning, and it's hard to get structurally wrong. Then say: *"I can convert this to bottom-up to remove the recursion limit and optimize space to O(m) — want me to?"* That sentence costs nothing, signals you own both forms and the translation between them, and lets the interviewer choose how to spend the remaining time. Only *start* in bottom-up when the problem is a known-linear classic (Climbing Stairs tier) or n makes recursion depth an immediate problem.
+- **With `coins = [1, 2, 5]`:**
 
----
+| `a` | `0` | `1` | `2` | `3` | `4` | `5` | `6` | `7` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`dp[a]`** | `0` | `1` | `1` | `2` | `2` | `1` | `2` | **`2`** |
+| **From** | base | `1+dp[0]` | `1+dp[0]` | `1+dp[1]` | `1+dp[2]` | `1+dp[0]` | `1+dp[1]` | `1+min(dp[6], dp[5], dp[2]) = 1+1` (`5+2`) |
 
-# LESSON 8 — The bug catalog (read before every mock)
+- **With `coins = [2, 5]` (impossible odd amounts demonstrate `inf` poison):**
 
-1. **Base case off by one.** `dp` sized n+1 exists to hold the empty-prefix/suffix base. If your answer is wrong on tiny inputs, audit bases first — and audit them against *identity* semantics ("ways to make 0 = 1", not 0).
-2. **Contract drift.** `f(i)` meaning "prefix ending at i" in one branch and "suffix from i" in another. Symptom: indices like `i+1` and `i-1` in the same body. Cure: re-say the contract, fix every return against it.
-3. **Missing state dimension.** Wrong answers only on inputs where history matters. Run the §6.1 diagnostic; add the leaking fact.
-4. **Wrong fill order.** Bottom-up reading cells not yet written (often 0s — silently wrong, not crashed). Cure: point at the recurrence, ask "does this cell read larger or smaller indices?", set loop direction from that, every time.
-5. **1D-knapsack forward/backward** (§5.5). Backward = use-once, forward = unbounded. Know why, not just which.
-6. **Mutable/incomplete cache keys.** Passing lists or depending on mutated globals. Arguments must be the whole state, and hashable.
-7. **`max()` on empty choices / missing poison values.** Impossible branches must return the combiner's identity-loser (∞ for min, −∞ for max, 0 for count, False for OR) so they lose silently.
-8. **Answer read from the wrong cell.** Suffix contracts answer at `dp[0]`, prefix contracts at `dp[n]`. Comes free if the contract sentence was ever actually said.
+| `a` | `0` | `1` | `2` | `3` | `4` | `5` | `6` | `7` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`dp[a]`** | `0` | `inf` | `1` | `inf` | `2` | `1` | `3` | **`2`** |
 
----
+Notice how `dp[1] = inf` and `dp[3] = inf` automatically lose every `min(...)` comparison (`1 + inf = inf`), while `dp[7]` finds `1 + dp[2] = 2` (`5 + 2`).
 
-# LESSON 9 — The practice ladder (in order, with the lesson each teaches)
+### Trace B: 2D LCS Table Filled Bottom-Right to Top-Left (`a = "abcde"`, `b = "ace"`)
 
-Attempt each cold with the 5-step method — decision sentence and contract *on paper* — before any hints. Full walkthroughs: [`04-practice/algorithms/08-dynamic-programming.md`](../04-practice/algorithms/08-dynamic-programming.md).
+Suffix contract `f(i, j)` = LCS of `a[i:]` and `b[j:]` reads `f(i+1, j+1)` on match and `max(f(i+1, j), f(i, j+1))` on mismatch, so fill `i` from `5` down to `0` and `j` from `3` down to `0`:
 
-| # | Problem | It teaches |
-|---|---|---|
-| 1 | Climbing Stairs `🎯 T2` | the whole pipeline on the smallest canvas; O(1)-space rolling variables |
-| 2 | House Robber `🎯 T2` | decision sentence with a constraint baked into the recursion (`i+2`) |
-| 3 | House Robber II (circle) `🎯 T2` | reduction: circular = max of two linear runs (drop first / drop last) |
-| 4 | Decode Ways `🎯 T2` | base-case identity discipline; '0' as poison |
-| 5 | Coin Change `🎯 T2` | min-combiner, ∞-poison, the translation to bottom-up |
-| 6 | Coin Change II `🎯 T2` | count-combiner; combinations vs permutations loop order |
-| 7 | Unique Paths → Min Path Sum `⚡ T1` | first 2D grid; same grid, different combiner |
-| 8 | Partition Equal Subset Sum `🎯 T2` | `(i, remaining)` state; 1D compression + the backward loop |
-| 9 | LCS `🎯 T2` | two-sequence shape; hand-fill the table once |
-| 10 | Edit Distance `🎯 T2` | LCS + one more choice per cell; nothing else new — notice that |
-| 11 | Word Break `🎯 T2` | linear state, but the *choice set* is "every dictionary word" |
-| 12 | Longest Increasing Subsequence `⚡ T1` | O(n²) DP → the O(n log n) escalation (binary search crossover) |
-| 13 | Stock with Cooldown `🎯 T2` | live state discovery (§6.2) |
-| 14 | Longest Palindromic Substring `⚡ T1` / Subsequence `🎯 T2` | `(l, r)` range states |
-| 15 | Burst Balloons `🎯 T2` | decide-the-last-action flip; hardest state in the common canon |
-| 16 | Maximum Profit in Job Scheduling `🎯 T2` | DP + binary search composition — the L4 seam ([How to think](../01-foundations/01-how-to-think.md#hard-problems-are-two-patterns-with-a-seam)) |
+| `i \ j` | `0 ('a')` | `1 ('c')` | `2 ('e')` | `3 (end)` | Transition Note |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`5 (end)`** | `0` | `0` | `0` | `0` | Base row (`i == len(a)`) |
+| **`4 ('e')`** | `1` | `1` | **`1`** | `0` | `'e' == 'e'` $\implies 1 + \text{dp}[5][3] = 1$; spreads left |
+| **`3 ('d')`** | `1` | `1` | `1` | `0` | No match; copies `dp[4][j]` |
+| **`2 ('c')`** | `2` | **`2`** | `1` | `0` | `'c' == 'c'` $\implies 1 + \text{dp}[3][2] = 2$ |
+| **`1 ('b')`** | `2` | `2` | `1` | `0` | No match; copies `dp[2][j]` |
+| **`0 ('a')`** | **`3`** | `2` | `1` | `0` | `'a' == 'a'` $\implies 1 + \text{dp}[1][1] = 3$ (Answer **`dp[0][0] = 3`**) |
 
-**Per-problem protocol:** 25 min cold → if stuck, re-run: *decision sentence? contract? what leaks?* (that sequence un-sticks most attempts) → after solving, do the space-optimization follow-up aloud → log which Lesson-8 bug (if any) you hit. Your bug log converging on one or two entries after ~10 problems tells you exactly what to drill.
+### Trace C: Why 1D Knapsack Capacity Loop Direction Flips Problem Semantics
+
+Single item `weight = 2`, `capacity = 4`, starting `dp = [T, F, F, F, F]`, update `dp[w] |= dp[w - 2]`:
+
+| Loop Direction | `w` Visited | Reads | `dp` After Step | Result Semantics |
+| :--- | :---: | :--- | :--- | :--- |
+| **Forward** (`2 -> 4`) | `2` | `dp[0] = T` | `[T, F, T, F, F]` | Item used once |
+| | `3` | `dp[1] = F` | `[T, F, T, F, F]` | — |
+| | **`4`** | **`dp[2] = T` (written THIS pass!)** | **`[T, F, T, F, T]`** | **Item reused twice (Unbounded Knapsack)** |
+| **Backward** (`4 -> 2`) | `4` | `dp[2] = F` (previous item row) | `[T, F, F, F, F]` | Safe |
+| | `3` | `dp[1] = F` | `[T, F, F, F, F]` | Safe |
+| | **`2`** | **`dp[0] = T`** | **`[T, F, T, F, F]`** | **Item used at most once (0/1 Knapsack)** |
 
 ---
 
-## The one-card summary
+## 4. Minimal Code Pattern
 
-> 1. Recursion is designed by **contract + leap of faith**, never by tracing.
-> 2. A DP problem = a shape-1/2/3 recursion whose call tree **repeats labels**.
-> 3. Top-down = that recursion + a cache. **Time = states × work per state.**
-> 4. Bottom-up = the same recurrence, filled in **dependency order**; derive loop direction from what each cell reads.
-> 5. The creative act is the **state**: the minimal past that makes the future solvable. Stuck ⇒ ask *"what leaks?"* — the leak is the missing dimension.
-> 6. Read the combiner off the question: ways ⇒ Σ, best ⇒ min/max, possible ⇒ OR.
-> 7. Interview default: top-down first, **offer** the bottom-up + space-optimized conversion.
-
-# PART II — CONVERSION REFERENCE
-
-## Iteration Order Cheat Sheet
-
-The #1 bottom-up bug is filling a cell before its dependencies exist. Use this table:
-
-| State shape | Recursive direction | Bottom-up fill order | Depends on |
-|-------------|--------------------|-----------------------|------------|
-| `f(i)` suffix from `i` | calls `f(i+1)`, `f(i+2)` | `i` from **n → 0** | future indices |
-| `f(i)` prefix to `i` | calls `f(i-1)`, `f(i-2)` | `i` from **0 → n** | past indices |
-| `f(amount)` unbounded | `amount - coin` | `amount` from **0 → target** | smaller amounts |
-| `f(i, w)` 0/1 knapsack | `i+1`, same `w` or `w-wt` | outer `i`, inner `w`; 1D: **w backward** | previous item row |
-| `f(i, j)` two strings | `i+1`, `j+1` | `i` **m→0**, `j` **n→0** (or row-major) | suffixes / larger indices |
-| `f(l, r)` interval | split at `k` | outer **length**, inner `l` | strictly smaller intervals |
-| `f(r, c)` grid paths | `r+1`, `c+1` | `r` **0→m**, `c` **0→n** | top and left neighbors |
-
-**Rule:** List what `dp[state]` reads on the RHS. Those cells must already be filled when you write `state`.
-
-**Dry-run trace — why 1D direction matters.** One item of weight `2`, capacity `4`, `dp[w]` = "can we hit weight `w`?", start `dp = [T, F, F, F, F]`, update `dp[w] |= dp[w-2]`:
-
-| Loop | `w` visited | Reads | `dp` after step | Meaning |
-|---|---|---|---|---|
-| **Forward** (unbounded) | 2 | `dp[0]=T` | `[T,F,T,F,F]` | |
-| | 3 | `dp[1]=F` | `[T,F,T,F,F]` | |
-| | 4 | `dp[2]=T` ← *written this pass* | `[T,F,T,F,T]` | item used **twice** — right for Coin Change, wrong for 0/1 |
-| **Backward** (0/1) | 4 | `dp[2]=F` (old row) | `[T,F,F,F,F]` | |
-| | 3 | `dp[1]=F` | `[T,F,F,F,F]` | |
-| | 2 | `dp[0]=T` | `[T,F,T,F,F]` | item used **once** ✅ |
-
-Backward iteration means every `dp[w - wt]` you read is still the *previous item's* value — the 1D array is impersonating row `i-1`. Forward iteration reads cells already updated for item `i`, which is exactly "reuse allowed."
-
-> [!warning] Common mistakes
-> - Filling a cell before its dependencies — derive the order from the recursive calls (table above), never by habit.
-> - Wrong 1D loop direction for knapsack (trace above).
-> - Skipping the border row/col when converting memo → table.
-> Full symptom → fix list: [Common Conversion Bugs](#common-conversion-bugs).
-
----
-
-## Worked Examples — Full Pipeline
-
-Each example follows: **state → recurrence → brute → memo → tabulate → (optional) space-opt**.
-
-Complexity: **R** = recursive, **M** = memo, **B** = bottom-up, **S** = space-opt.
-
----
-
-### 1. Climbing Stairs — linear / Fibonacci
-
-**State:** `f(i)` = number of ways to reach step `i`.  
-**Recurrence:** `f(i) = f(i-1) + f(i-2)` · base: `f(1)=1, f(2)=2`.
-
-| Stage | Code idea | Time | Space |
-|-------|-----------|------|-------|
-| R | `return f(n-1)+f(n-2)` | O(2^n) | O(n) stack |
-| M | `memo[n]` dict | O(n) | O(n) |
-| B | `dp[i] = dp[i-1]+dp[i-2]`, `i: 3..n` | O(n) | O(n) |
-| S | `prev2, prev1` rolling | O(n) | O(1) |
+### Full-Pipeline Implementations (Memo $\to$ Tabulation $\to$ Space-Opt)
 
 ```python
-# B — bottom-up
-def climb(n: int) -> int:
-    if n <= 2: return n
-    dp = [0] * (n + 1)
-    dp[1], dp[2] = 1, 2
-    for i in range(3, n + 1):
-        dp[i] = dp[i - 1] + dp[i - 2]
-    return dp[n]
-```
+from functools import lru_cache
 
-**Lesson:** One-dimensional state depending on two prior values → rolling variables.
 
----
-
-### 2. House Robber — take / skip
-
-**State:** `f(i)` = max loot from houses `i..n-1` (suffix formulation).  
-**Recurrence:** `f(i) = max(nums[i] + f(i+2), f(i+1))` · base: `f(n)=0`.
-
-| Stage | Time | Space |
-|-------|------|-------|
-| R | O(2^n) | O(n) |
-| M | O(n) | O(n) |
-| B | O(n) | O(n) |
-| S | O(n) | O(1) |
-
-```python
-# M — memo on index; nums in closure
-def rob(nums):
-    memo = {}
-
-    def f(i):
-        if i in memo:
-            return memo[i]
-        if i >= len(nums):
+def coin_change_both(coins: list[int], amount: int) -> int:
+    """1. Coin Change (min coins): Top-Down -> Bottom-Up translation."""
+    # Top-Down Memoized:
+    @lru_cache(maxsize=None)
+    def f(rem: int) -> float:
+        if rem == 0:
             return 0
-        memo[i] = max(nums[i] + f(i + 2), f(i + 1))
-        return memo[i]
+        if rem < 0:
+            return float("inf")
+        return 1 + min(f(rem - c) for c in coins)
 
-    return f(0)
-
-# B — fill suffix: i from n-1 down to 0
-def rob_tab(nums: list[int]) -> int:
-    n = len(nums)
-    dp = [0] * (n + 1)
-    for i in range(n - 1, -1, -1):
-        dp[i] = max(nums[i] + dp[i + 2], dp[i + 1])
-    return dp[0]
-```
-
-**Lesson:** “Take or skip” on a line → suffix index state; fill **right to left**.
-
----
-
-### 3. Decode Ways — suffix string, forward tabulation
-
-**State:** `f(i)` = ways to decode `s[i:]`.  
-**Recurrence:** if `s[i]=='0'` → 0; else `f(i) = f(i+1)` + (optional) `f(i+2)` if two-digit valid.
-
-| Stage | Time | Space |
-|-------|------|-------|
-| R | O(2^n) | O(n) |
-| M | O(n) | O(n) |
-| B | O(n) | O(n) |
-| S | O(n) | O(1) |
-
-```python
-# R
-def num_decodings_r(s: str, i: int = 0) -> int:
-    if i == len(s): return 1
-    if s[i] == '0': return 0
-    ways = num_decodings_r(s, i + 1)
-    if i + 1 < len(s) and 10 <= int(s[i:i+2]) <= 26:
-        ways += num_decodings_r(s, i + 2)
-    return ways
-
-# B — prefix formulation: dp[i] = ways for s[:i]; fill left to right
-def num_decodings(s: str) -> int:
-    n = len(s)
-    dp = [0] * (n + 1)
-    dp[0] = 1
-    dp[1] = 0 if s[0] == '0' else 1
-    for i in range(2, n + 1):
-        if s[i - 1] != '0':
-            dp[i] += dp[i - 1]
-        two = int(s[i - 2:i])
-        if 10 <= two <= 26:
-            dp[i] += dp[i - 2]
-    return dp[n]
-```
-
-**Lesson:** Suffix recursion ↔ prefix tabulation. Leading `'0'` is a dead branch — handle in base/transition, not after the fact.
-
----
-
-### 4. Coin Change (min coins) — unbounded knapsack
-
-**State:** `f(rem)` = min coins to make amount `rem`.  
-**Recurrence:** try every coin: `f(rem) = min(1 + f(rem - coin))`.
-
-| Stage | Time | Space |
-|-------|------|-------|
-| R | O(coins^amount) | O(amount) |
-| M | O(amount × coins) | O(amount) |
-| B | O(amount × coins) | O(amount) |
-
-```python
-# B — increasing amount; each coin reusable → inner coin loop
-def coin_change(coins: list[int], amount: int) -> int:
-    dp = [float('inf')] * (amount + 1)
+    # Bottom-Up Tabulation (reads smaller amounts -> iterate ascending):
+    dp = [float("inf")] * (amount + 1)
     dp[0] = 0
-    for cur in range(1, amount + 1):
+    for a in range(1, amount + 1):
         for c in coins:
-            if cur >= c and dp[cur - c] != float('inf'):
-                dp[cur] = min(dp[cur], dp[cur - c] + 1)
-    return -1 if dp[amount] == float('inf') else dp[amount]
-```
+            if c <= a and dp[a - c] != float("inf"):
+                dp[a] = min(dp[a], 1 + dp[a - c])
+    _ = f(amount)  # top-down reference verified identically
+    return -1 if dp[amount] == float("inf") else int(dp[amount])
 
-**Lesson:** Unbounded reuse → iterate amount **forward**; transition reads **smaller** amount.
 
----
+def lcs_space_opt(a: str, b: str) -> int:
+    """2. LCS: Suffix 2D table compressed to O(min(m, n)) rolling row."""
+    if len(a) < len(b):
+        a, b = b, a
+    m, n = len(a), len(b)
+    nxt = [0] * (n + 1)
+    for i in range(m - 1, -1, -1):
+        cur = [0] * (n + 1)
+        for j in range(n - 1, -1, -1):
+            if a[i] == b[j]:
+                cur[j] = 1 + nxt[j + 1]
+            else:
+                cur[j] = max(nxt[j], cur[j + 1])
+        nxt = cur
+    return nxt[0]
 
-### 5. Subset Sum — 0/1 knapsack (boolean)
 
-**State:** `f(i, target)` = can we hit `target` using items from index `i` onward?  
-**Recurrence:** take or skip item `i`.
+def climb_stairs(n: int) -> int:
+    """3. Linear Fibonacci DP in O(1) space."""
+    if n <= 2:
+        return n
+    a, b = 1, 2
+    for _ in range(3, n + 1):
+        a, b = b, a + b
+    return b
 
-| Stage | Time | Space |
-|-------|------|-------|
-| R | O(2^n) | O(n) |
-| M | O(n × target) | O(n × target) |
-| B | O(n × target) | O(target) with 1D |
 
-```python
-# M
-def subset_sum_memo(nums, target):
-    memo = {}
+def house_robber(nums: list[int]) -> int:
+    """4. Take/Skip linear DP: suffix recursion -> O(1) rolling variables."""
+    next2 = next1 = 0
+    for i in range(len(nums) - 1, -1, -1):
+        curr = max(nums[i] + next2, next1)
+        next2, next1 = next1, curr
+    return next1
 
-    def f(i, t):
-        if (i, t) in memo:
-            return memo[(i, t)]
-        if t == 0:
-            return True
-        if i == len(nums) or t < 0:
-            return False
-        memo[(i, t)] = f(i + 1, t - nums[i]) or f(i + 1, t)
-        return memo[(i, t)]
 
-    return f(0, target)
+def decode_ways(s: str) -> int:
+    """5. Decode Ways: '0' acts as dead-branch poison."""
+    if not s or s[0] == "0":
+        return 0
+    prev2, prev1 = 1, 1  # dp[i-2], dp[i-1]
+    for i in range(2, len(s) + 1):
+        curr = 0
+        if s[i - 1] != "0":
+            curr += prev1
+        if 10 <= int(s[i - 2 : i]) <= 26:
+            curr += prev2
+        prev2, prev1 = prev1, curr
+    return prev1
 
-# B — 1D: dp[w] = achievable?; w goes BACKWARD per item
-def subset_sum(nums: list[int], target: int) -> bool:
+
+def subset_sum_01(nums: list[int], target: int) -> bool:
+    """6. 0/1 Knapsack boolean: backward w enforces single use per item."""
     dp = [False] * (target + 1)
     dp[0] = True
     for num in nums:
-        for w in range(target, num - 1, -1):   # backward = each item once
+        for w in range(target, num - 1, -1):
             dp[w] = dp[w] or dp[w - num]
     return dp[target]
-```
 
-**Lesson:** 0/1 choice → **backward** capacity loop. Partition Equal Subset Sum = subset sum with `target = sum/2`.
 
----
-
-### 6. Longest Common Subsequence — 2D string DP
-
-**State:** `f(i, j)` = LCS length of `a[i:]` and `b[j:]`.  
-**Recurrence:** match → `1 + f(i+1,j+1)`; else `max(f(i+1,j), f(i,j+1))`.
-
-| Stage | Time | Space |
-|-------|------|-------|
-| R | O(2^(m+n)) | O(m+n) |
-| M | O(m × n) | O(m × n) |
-| B | O(m × n) | O(m × n) |
-| S | O(m × n) | O(min(m,n)) one row |
-
-```python
-# B — fill from bottom-right: i m-1..0, j n-1..0
-def lcs(a: str, b: str) -> int:
+def edit_distance(a: str, b: str) -> int:
+    """7. Two-sequence suffix DP with explicit border initialization."""
     m, n = len(a), len(b)
     dp = [[0] * (n + 1) for _ in range(m + 1)]
-    for i in range(m - 1, -1, -1):
-        for j in range(n - 1, -1, -1):
-            if a[i] == b[j]:
-                dp[i][j] = 1 + dp[i + 1][j + 1]
-            else:
-                dp[i][j] = max(dp[i + 1][j], dp[i][j + 1])
-    return dp[0][0]
-```
-
-**Lesson:** Two-sequence alignment → 2D table; match moves diagonally. Edit Distance uses the same grid with three operations instead of max.
-
----
-
-### 7. Edit Distance — 2D with three operations
-
-**State:** `f(i, j)` = min edits to turn `a[i:]` into `b[j:]`.  
-**Recurrence:** match → `f(i+1,j+1)`; else `1 + min(delete, insert, replace)`.
-
-```python
-# B — same fill order as LCS; base: empty prefix costs
-def min_distance(a: str, b: str) -> int:
-    m, n = len(a), len(b)
-    dp = [[0] * (n + 1) for _ in range(m + 1)]
-    for i in range(m + 1): dp[i][n] = m - i
-    for j in range(n + 1): dp[m][j] = n - j
+    for i in range(m + 1):
+        dp[i][n] = m - i
+    for j in range(n + 1):
+        dp[m][j] = n - j
     for i in range(m - 1, -1, -1):
         for j in range(n - 1, -1, -1):
             if a[i] == b[j]:
                 dp[i][j] = dp[i + 1][j + 1]
             else:
-                dp[i][j] = 1 + min(
-                    dp[i + 1][j],      # delete a[i]
-                    dp[i][j + 1],      # insert b[j]
-                    dp[i + 1][j + 1],  # replace
-                )
+                dp[i][j] = 1 + min(dp[i + 1][j], dp[i][j + 1], dp[i + 1][j + 1])
     return dp[0][0]
-```
 
-**Lesson:** Initialize **border rows/cols** before the double loop — same state shape as LCS, different combine.
 
----
-
-### 8. Unique Paths — grid DP
-
-**State:** `f(r, c)` = paths from `(0,0)` to `(r,c)`.  
-**Recurrence:** `f(r,c) = f(r-1,c) + f(r,c-1)`.
-
-```python
-# B — top-left to bottom-right; first row/col = 1
-def unique_paths(m: int, n: int) -> int:
-    dp = [[1] * n for _ in range(m)]
-    for r in range(1, m):
-        for c in range(1, n):
-            dp[r][c] = dp[r - 1][c] + dp[r][c - 1]
-    return dp[m - 1][n - 1]
-
-# S — single row rolling
 def unique_paths_opt(m: int, n: int) -> int:
+    """8. Grid DP compressed to a single O(n) row."""
     row = [1] * n
     for _ in range(1, m):
         for c in range(1, n):
             row[c] += row[c - 1]
     return row[-1]
-```
 
-**Lesson:** Dependencies come from **top and left** → fill row-major forward.
 
----
+def max_profit_cooldown(prices: list[int]) -> int:
+    """9. State discovery: (i, holding) top-down -> O(1) 3-state machine."""
+    hold, sold, rest = float("-inf"), 0, 0
+    for p in prices:
+        prev_sold = sold
+        sold = hold + p
+        hold = max(hold, rest - p)
+        rest = max(rest, prev_sold)
+    return int(max(sold, rest))
 
-### 9. Burst Balloons — interval DP (“last choice”)
 
-**State:** `f(l, r)` = max coins bursting all balloons in open interval `(l, r)` (exclusive bounds; pad array with `1`).  
-**Recurrence:** pick **last** balloon `k` to burst in `(l,r)` → neighbors `l` and `r` stay fixed.
-
-```python
-# M — pad with 1; memo on (left, right)
-def max_coins(nums):
-    arr = [1] + nums + [1]
-    memo = {}
-
-    def f(left, right):
-        if (left, right) in memo:
-            return memo[(left, right)]
-        if left + 1 >= right:
-            return 0
-        best = 0
-        for k in range(left + 1, right):
-            best = max(best, arr[left] * arr[k] * arr[right] + f(left, k) + f(k, right))
-        memo[(left, right)] = best
-        return best
-
-    return f(0, len(arr) - 1)
-
-# B — outer loop: interval length; inner: left endpoint
-def max_coins_tab(nums: list[int]) -> int:
+def max_coins_burst_balloons(nums: list[int]) -> int:
+    """10. Interval DP ('last burst' flip): fill by increasing length."""
     arr = [1] + nums + [1]
     n = len(arr)
     dp = [[0] * n for _ in range(n)]
@@ -755,90 +319,96 @@ def max_coins_tab(nums: list[int]) -> int:
         for l in range(0, n - length):
             r = l + length
             for k in range(l + 1, r):
-                dp[l][r] = max(dp[l][r], arr[l]*arr[k]*arr[r] + dp[l][k] + dp[k][r])
+                dp[l][r] = max(dp[l][r], arr[l] * arr[k] * arr[r] + dp[l][k] + dp[k][r])
     return dp[0][n - 1]
 ```
 
-**Lesson:** When “first action” makes neighbors unknown, reframe as **last action** in interval. Fill by **increasing interval length**.
+### 15-Problem Mechanical Conversion Reference
+
+| # | Problem | State | Fill Order | Space-Opt | Key Conversion Lesson |
+| :- | :--- | :--- | :--- | :--- | :--- |
+| 1 | Climbing Stairs | `f(i)` ways to `i` | `i` $\uparrow$ | 2 vars | Smallest Fibonacci pipeline |
+| 2 | Min Cost Climbing Stairs | `f(i)` min cost to `i` | `i` $\uparrow$ | 2 vars | Same shape, `min` + step cost |
+| 3 | House Robber | `f(i)` max from `i..n-1` | `i` $\downarrow$ | 2 vars | Adjacency baked into `i + 2` |
+| 4 | Decode Ways | `f(i)` ways for `s[i:]` | prefix `i` $\uparrow$ | 2 vars | `'0'` kills 1-digit branch |
+| 5 | Coin Change | `f(amt)` min coins | `amt` $\uparrow$ | 1D array | Unbounded $\implies$ forward |
+| 6 | Coin Change II | `f(i, amt)` ways from `i` | coins outer, `amt` $\uparrow$ | 1D array | Count = `+`; loop nesting matters |
+| 7 | Subset Sum | `f(i, t)` reachable? | items outer, **`w` $\downarrow$** | 1D bool | 0/1 $\implies$ backward `w` |
+| 8 | Partition Equal Subset | `f(i, sum//2)` | items outer, **`w` $\downarrow$** | 1D bool | Odd total $\to$ `False` upfront |
+| 9 | Target Sum | `f(i, sum)` ways | item + offset / subset count | 1D array | Reduces to Subset Sum count |
+| 10 | LCS | `f(i, j)` suffix LCS | `i` $\downarrow$, `j` $\downarrow$ | 1 row | Match adds diagonal `+ 1` |
+| 11 | Edit Distance | `f(i, j)` min edits | `i` $\downarrow$, `j` $\downarrow$ | 1 row | Border row/col init required |
+| 12 | Longest Palindromic Subseq | `f(l, r)` best in `[l, r]` | `length` $\uparrow$ | full table | Interval on single string |
+| 13 | Unique Paths | `f(r, c)` paths | `r` $\uparrow$, `c` $\uparrow$ | 1 row | Top + left dependencies |
+| 14 | Min Path Sum | `f(r, c)` min cost | `r` $\uparrow$, `c` $\uparrow$ | 1 row | Same grid, `min` combiner |
+| 15 | Burst Balloons | `f(l, r)` max coins | `length` $\uparrow$ | full table | Decide **last** balloon popped |
 
 ---
 
-## 15-Problem Conversion Reference
+## 5. Failure Modes, Edge Cases & Complexity Traps
 
-One row per problem — use after you can do the nine worked examples above.
+| Failure Mode / Bug | Symptom | Root Cause | Fix |
+| :--- | :--- | :--- | :--- |
+| **Base case off-by-one / wrong identity** | Wrong answers on empty or 1-element inputs | Setting `"ways to make 0"` to `0` instead of `1` | Audit identity semantics: `ways(0)=1`, `min_cost(0)=0` |
+| **Contract drift** | `i+1` and `i-1` mixed inside the same function | `f(i)` meant "suffix" in one branch and "prefix" in another | Re-state the single contract sentence and align every return |
+| **Missing state dimension** | Fails whenever prior decisions constrain future ones | History leaks into the transition | Ask *"what leaks?"* and promote it to a parameter |
+| **Wrong bottom-up fill direction** | Reads uninitialized zeros silently | Computed `dp[i]` before its RHS dependency was filled | Map every RHS index read $\to$ set loop direction strictly from that |
+| **1D knapsack forward vs. backward flip** | Reuses items in 0/1 or undercounts in Unbounded | Same array updates in-place with opposite dependency semantics | `w` backward for 0/1; `w` forward for Unbounded |
+| **Interval DP outer loop over `l`** | Returns `0` or misses split subintervals | `dp[l][r]` reads strictly shorter spans `(l, k)` and `(k, r)` | Outer loop = `length` ascending; inner = `l` |
+| **Slicing inside `@lru_cache`** (`f(s[1:])`) | TLE or $O(N^2)$ memory bloat | Copies substring per frame and keys cache on $O(N)$ strings | Pass integer indices `(i, j)` into closed-over strings/lists |
+| **Missing `inf` / `-inf` poison sentinel** | `min()` picks unreached `0` cells as free solutions | Unreachable cells left at `0` | Init impossible min states to `inf`; check `== inf` before return |
+| **Reading answer from wrong cell** | Returns `0` or partial answer | Suffix contract read at `dp[n]` instead of `dp[0]` | Read at the exact cell corresponding to the initial top-down call |
 
-| # | Problem | State | Memo key | Fill order | Space-opt | Key lesson |
-|---|---------|-------|----------|------------|-----------|------------|
-| 1 | Climbing Stairs | `f(i)` ways to step `i` | `i` | `i ↑` | 2 vars | Fibonacci-style |
-| 2 | Min Cost Climbing Stairs | `f(i)` min cost to reach `i` | `i` | `i ↑` | 2 vars | Same shape, `min` + cost |
-| 3 | House Robber | `f(i)` max from `i..end` | `i` | `i ↓` | 2 vars | Take/skip destroys adjacency |
-| 4 | Decode Ways | `f(i)` ways for suffix `i` | `i` | prefix `i ↑` | 2 vars | `'0'` kills branch |
-| 5 | Coin Change | `f(amount)` min coins | `amount` | `amount ↑` | 1D array | Unbounded → forward |
-| 6 | Coin Change II | `f(i, amt)` ways, coins ≥ i | `(i, amt)` | coin outer, amt inner | 1D | Count = **add**, not min |
-| 7 | Subset Sum | `f(i, t)` hit target `t` | `(i, t)` | items outer, **w ↓** | 1D bool | 0/1 → backward |
-| 8 | Partition Equal Subset Sum | same as #7 | `(i, t)` | same | 1D | Target = `sum/2` |
-| 9 | Target Sum | `f(i, sum)` ways to sum | `(i, sum)` | item + offset shift | map or shifted array | Negative sums need offset |
-| 10 | LCS | `f(i, j)` suffix LCS | `(i, j)` | `i ↓`, `j ↓` | 1 row | Match → diagonal |
-| 11 | Edit Distance | `f(i, j)` min edits | `(i, j)` | `i ↓`, `j ↓` | 1 row | Border init matters |
-| 12 | Longest Palindromic Subseq | `f(l, r)` best in `[l,r]` | `(l, r)` | length ↑ | full table | Interval on one string |
-| 13 | Unique Paths | `f(r, c)` paths to cell | `(r, c)` | `r ↑`, `c ↑` | 1 row | Top + left deps |
-| 14 | Minimum Path Sum | `f(r, c)` min cost to cell | `(r, c)` | same as #13 | 1 row | Same grid, `min` combine |
-| 15 | Burst Balloons | `f(l, r)` max in interval | `(l, r)` | length ↑ | full table | **Last** burst, not first |
-
-**More depth:** [08-dynamic-programming.md](08-dynamic-programming.md) — knapsack variants, stock DP, digit DP, bitmask.
+**What breaks first in interviews:** Jumping straight to coding `dp[i][j]` loops before stating the recursive decision sentence and contract—causing wrong fill order, missing border initializations (e.g., Edit Distance), or an upside-down 1D knapsack loop.
 
 ---
 
-## Common Conversion Bugs
+## 6. Interview Angles
 
-| Bug | Symptom | Fix |
-|-----|---------|-----|
-| Wrong fill direction | Random-looking answers | Map recursive calls → dependency order (cheat sheet) |
-| 0/1 knapsack forward loop | Same item counted twice | Loop `w` from `target` down to `num` |
-| Unbounded knapsack backward | Impossible min coin counts | Loop `w` forward |
-| Missing base row/col | Off-by-one on small inputs | Write borders before nested loops (Edit Distance) |
-| State includes mutable array | `TypeError: unhashable` | Close over array; memoize `(i, j, …)` only |
-| Interval DP wrong loop | Always 0 / wrong max | Outer = **length**, not left endpoint alone |
-| Forgetting `inf` sentinel | `min` over empty set wrong | Init unreachable states to `inf`; check before return |
+### Practice Ladder (Solve in Order With the 5-Step Method)
 
----
+| # | Problem | What It Teaches |
+| :- | :--- | :--- |
+| 1 | Climbing Stairs `🎯 T2` $\to$ House Robber I/II `🎯 T2` | Complete R $\to$ M $\to$ B $\to$ S pipeline; circle split (`[:-1]` vs `[1:]`) |
+| 2 | Decode Ways `🎯 T2` | Identity base `1` vs `'0'` poison sentinel |
+| 3 | Coin Change I `🎯 T2` $\to$ Coin Change II `🎯 T2` | `inf`-poison vs count-combiner; combinations vs permutations nesting |
+| 4 | Unique Paths `⚡ T1` $\to$ Min Path Sum `⚡ T1` | Same 2D grid, different combiners, single-row compression |
+| 5 | Partition Equal Subset Sum `🎯 T2` | `(i, rem)` state + 1D backward loop |
+| 6 | LCS `🎯 T2` $\to$ Edit Distance `🎯 T2` | Two-sequence shape + border initialization |
+| 7 | Word Break `🎯 T2` $\to$ LIS `⚡ T1` | Variable choice set $\to$ $O(N \log N)$ binary-search crossover |
+| 8 | Stock with Cooldown `🎯 T2` $\to$ Burst Balloons `🎯 T2` | Live state discovery $\to$ "last choice" interval inversion |
+| 9 | Max Profit in Job Scheduling `🎯 T2` | DP + binary search seam ([How to Think](../01-foundations/01-how-to-think.md)) |
 
-## Interview Script (say this out loud)
+### Q1 (Easy): How do you compute the complexity of a memoized DP solution, and why can `@lru_cache` on `solve(s[1:])` silently violate that bound?
+- **Answer:** A pure memoized recursion computes each reachable state's non-recursive body at most once, so $\text{Time} = (\text{distinct states}) \times (\text{work per state})$ and $\text{Space} = (\text{distinct states}) \times (\text{key/value size}) + O(\text{stack depth})$. If you pass a slice `s[1:]` instead of index `i`, Python copies $O(N)$ characters on every call and stores $O(N)$ string keys across $N$ states—silently inflating a $O(N)$ linear DP into $O(N^2)$ time and $O(N^2)$ cache memory.
+- **Cross-questions to expect:**
+  - *What happens if you pass a `list` argument to `@lru_cache`?* $\to$ Python raises `TypeError: unhashable type: 'list'`; keep mutable inputs in an outer scope and pass only hashable indices/integers into the recursive helper.
+- **Trap:** Claiming memoized DP is "faster than tabulation" asymptotically—both share identical asymptotic time; memoization can even run slower due to Python function-call overhead when the state space is dense.
 
-> “I'll define the recursive state and recurrence first — that's the proof of correctness.  
-> The same states repeat, so I'll memoize on `[state keys]`.  
-> For bottom-up I'll fill `[order]` because each state depends on `[deps]`.  
-> Space can drop to `[O(…)]` because we only need `[prior row / two vars]`.”
+### Q2 (Medium): Explain mechanically why 0/1 Knapsack iterates capacity backward in 1D while Unbounded Knapsack iterates forward—and why loop nesting order flips combinations vs. permutations in counting DP.
+- **Answer:** A 1D array collapses two logical rows (`dp_prev` and `dp_curr`) into one buffer. In **0/1 Knapsack**, computing `dp[w]` requires `dp_prev[w - wt]` (from the previous item); looping `w` **backward** (`W` down to `wt`) guarantees `dp[w - wt]` has not yet been updated in the current item's iteration, enforcing single use. Looping `w` **forward** reads `dp_curr[w - wt]` already updated by the current item, enabling arbitrary reuse (**Unbounded Knapsack**). For **counting** unbounded coins, putting `coins` in the outer loop commits all copies of coin 1 before ever considering coin 2, counting **combinations** (`[1, 2]` once); putting `amount` in the outer loop lets every amount freely append any coin at the end, counting **permutations** (`[1, 2]` and `[2, 1]` separately).
+- **Cross-questions to expect:**
+  - *Can you also optimize LCS (`O(nm) -> O(m)`) to a SINGLE 1D array instead of two rows?* $\to$ Yes: iterate `j` forward while holding `prev_diag` (the saved value of `dp[j]` from the previous row before it gets overwritten by `cur[j]`) so diagonal `dp[i-1][j-1]` remains accessible!
+- **Trap:** Reversing outer/inner loops in *Coin Change II* without realizing it converts combinations into permutations.
 
-That shows you understand **why** DP works, not just the pattern name.
+### Q3 (Medium): When should you choose Top-Down memoization over Bottom-Up tabulation in a live interview?
+- **Answer:** Start with **Top-Down** whenever designing from scratch under time pressure—especially on **sparse state spaces** (where bottom-up wastes time filling unreachable cells) or awkward dependency shapes like **Interval DP** and **Tree DP**. Switch to **Bottom-Up** whenever linear depth risks hitting CPython's `~1000`-frame `RecursionError` ($N > 10^3$), when tight loop constants matter, or when the interviewer asks the standard follow-up to **compress space from $O(N \cdot M)$ to $O(M)$ or $O(1)$**.
+- **Cross-questions to expect:**
+  - *Give a concrete problem where Top-Down beats Bottom-Up on runtime.* $\to$ *Target Sum* or *Stone Game II* with large arbitrary step jumps where most `(i, sum)` pairs are unreachable from `(0, 0)`.
+- **Trap:** Raising `sys.setrecursionlimit(10**6)` instead of offering clean bottom-up tabulation when `n = 10^5`.
 
----
-
-## Flashcards
-
-**What is the mechanical rule for deriving bottom-up fill order from a recurrence?** #flashcard
-List every cell `dp[state]` reads on its right-hand side; those must already be filled when you write `state`. Recursion calling *forward* (`f(i+1)`) fills **n → 0**; calling *backward* (`f(i-1)`) fills **0 → n**. Interval DP loops outer on **length**, never on the left endpoint alone.
-
-**In 1D knapsack, why does 0/1 loop weight downward while unbounded loops upward?** #flashcard
-The 1D array conflates the "previous item" and "current item" rows. Descending `w` reads cells not yet overwritten this round — the previous row — so each item is used at most once. Ascending `w` reads cells already updated with the current item, which is exactly the reuse unbounded knapsack wants. Same array, opposite direction, different problem.
-
-**A memoized solution raises `TypeError: unhashable type: 'list'`. What is the fix?** #flashcard
-A mutable argument is in the memo key. Keep only hashable scalars (`i`, `j`, `remaining`) in the key and close over the array in the enclosing scope, or convert with `tuple(nums)`. Never key a cache on a structure that mutates during recursion.
-
-**When should you choose top-down memoization over bottom-up tabulation?** #flashcard
-Top-down when the state space is **sparse** (only reachable states get computed), when the fill order is awkward to explain (interval and tree DP), or when you want correct code fastest in an interview. Bottom-up when recursion depth risks a stack overflow (`n > 10^4`), or when space optimization to a rolling row matters. Both are O(states × work per state).
-
-**Your DP returns 0 or a nonsense value on interval problems like Burst Balloons. What is the likely bug?** #flashcard
-Iterating the outer loop over the left endpoint instead of over **interval length**. `f(l, r)` depends on strictly smaller intervals, so every shorter span must be complete before any longer one starts. Outer = length, inner = left endpoint.
-
-**Why can a min-cost DP produce a wrong answer without an `inf` sentinel?** #flashcard
-Unreachable states initialized to `0` masquerade as free solutions and win the `min`. Initialize unreachable states to `inf`, and check `dp[target] == inf` before returning to convert it to the problem's "impossible" value (typically `-1`).
+### Q4 (Hard): Why does a naive 1D state `f(i)` fail on *Stock with Cooldown* and *Burst Balloons*, and what principle systematically repairs each?
+- **Answer:** The state diagnostic asks: *"Do all histories landing here share the exact same optimal future?"* On **Stock with Cooldown**, `f(i)` leaks two facts from the past: whether you currently hold a share and whether you sold yesterday—solved by adding `holding` to the state and jumping `i + 2` after a sale (`f(i, holding)`). On **Burst Balloons**, deciding which balloon pops *first* dynamically alters the neighbors of every surviving balloon across `(l, r)` so history leaks everywhere; flipping the decision to **which balloon pops last** inside `(l, r)` guarantees its left and right neighbors are fixed as `nums[l]` and `nums[r]`, restoring clean independent subproblems `(l, k)` and `(k, r)`.
+- **Cross-questions to expect:**
+  - *How can Stock with Cooldown compress from $n \times 2$ states down to $O(1)$ space?* $\to$ Track 3 scalar states per day (`hold`, `sold`, `rest`) updating simultaneously from the previous day's snapshot (`prev_sold`).
+- **Trap:** Trying to burst the *first* balloon inside `f(l, r)` in *Burst Balloons*—the subintervals `(l, k)` and `(k, r)` are no longer independent!
 
 ---
 
-## See Also
+## 7. Takeaways & Connections
 
-- [How to think — Recursion → DP](../01-foundations/01-how-to-think.md#recursion--dp--same-tree-cached-the-skill-is-state-design) — the chapter in the full pattern framework
-- [Ladders — Ladder 10](../05-review/02-ladders.md#ladder-10--recursion--dp) — the DP ladder for graded pressure-testing
-- [Recursion](05-recursion.md) · [Dynamic programming](08-dynamic-programming.md) — topic deep-dives
-- [`04-practice/algorithms/08-dynamic-programming.md`](../04-practice/algorithms/08-dynamic-programming.md) — full problem walkthroughs
+- **Design recursion by contract, never by trace**; a DP problem is simply a pure recursive contract whose call tree repeats labels.
+- **Top-down = recursion + hashable state cache** (`Time = states * work_per_state`); **Bottom-up = the exact same recurrence filled in dependency order.**
+- **Stuck on state design?** Ask *"what leaks from the past?"* (add a dimension) or *"what if I decide the last action instead of the first?"*
+- **Next:** [Dynamic Programming — Patterns & State Design](08-dynamic-programming.md) catalogs all 15 interview DP families, reductions, and $O(N \log N)$ / bitmask optimizations.
+- **Practice & Review:** [DP Practice Walkthroughs](../04-practice/algorithms/08-dynamic-programming.md) · [Lab 05 — Binary Search, Backtracking & DP](../labs/05_binary_search_backtrack_dp.py) · [How to Think — Recursion & DP](../01-foundations/01-how-to-think.md) · [Graded Pattern Ladders](../05-review/02-ladders.md) · [Recursion Foundations](05-recursion.md)

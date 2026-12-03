@@ -1,3 +1,10 @@
+---
+module: "System Design / Building Blocks"
+topic: "Networking & Routing"
+tags: ["system-design", "02-building-blocks"]
+status: "unread"
+---
+
 # Networking & Routing
 
 The components that decide how traffic gets from the internet to your service, and how services talk to each other internally.

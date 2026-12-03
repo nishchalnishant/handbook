@@ -1,3 +1,10 @@
+---
+module: "System Design / Scaling"
+topic: "Scaling"
+tags: ["system-design", "03-scaling"]
+status: "unread"
+---
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >

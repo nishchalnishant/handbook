@@ -1,280 +1,208 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a distributed job scheduler — executing millions of one-off and recurring jobs reliably with at-least-once guarantees, exactly-once prevention, and worker failure handling.
->
-> **Key design decisions:**
-> - Job store: PostgreSQL as source of truth; job row: {job_id, cron_expression, next_run_time, status, worker_id}; index on next_run_time for efficient polling
-> - Scheduler: leader node (via distributed lock) scans for due jobs (next_run_time ≤ now); claims job via CAS update (status: PENDING → CLAIMED); publishes to Kafka
-> - Worker pool: stateless workers pull from Kafka; execute job; update status to COMPLETED or FAILED in DB; heartbeat for long-running jobs
-> - At-least-once: if worker dies mid-job, timeout detection (last_heartbeat + timeout < now) → re-queue; idempotent job design required
-> - Exactly-once prevention: idempotency key per (job_id, scheduled_time) → deduplicate in DB with unique constraint; compensating rollback if re-run
-> - Distributed leader election: ZooKeeper / etcd ephemeral node; only leader schedules; follower promotes if leader crashes within TTL
-> - Monitoring: job execution latency, miss rate (jobs running past scheduled time), DLQ for repeatedly failed jobs
->
-> **Key takeaway:** CAS-based job claiming (optimistic locking on status field) prevents two workers running the same job — combine with idempotent job logic as defense in depth.
+---
+module: "System Design / HLD Problems"
+topic: "Distributed Job Scheduler"
+subtopic: "Lease-based job claiming, effectively-once execution, windowed look-ahead dispatch, jittered retries and DLQ"
+prerequisites: ["../../02-building-blocks/04-coordination/02-distributed-locks.md", "../../02-building-blocks/04-coordination/01-message-brokers.md"]
+difficulty: "advanced"
+tags: ["hld", "job-scheduler", "cron", "leases", "idempotency", "retry", "leader-election"]
+status: "unread"
+---
 
----
-module: 05-hld-problems
-topic: Hard
-status: unread
-tags: [05-hld-problems, system-design, hard, job-scheduler, cron, distributed, exactly-once]
----
 # Design a Distributed Job Scheduler
 
-> **Difficulty**: Hard | **Asked at**: Uber, Airbnb, LinkedIn, Amazon
-
----
-
-## Problem Statement
-
-Design a distributed job scheduler that executes millions of scheduled jobs at their configured times. Jobs can be one-off (run once at a specific time) or recurring (cron-style). The system must guarantee at-least-once execution, avoid duplicate execution, and handle worker failures gracefully.
-
----
-
-## Functional Requirements
-
-1. **Schedule jobs**: Create jobs with a cron expression or one-time timestamp
-2. **Execute jobs**: Dispatch jobs to workers at the scheduled time (within ±1 second)
-3. **Job types**: HTTP callback (webhook), or message queue publish
-4. **Job management**: Pause, resume, cancel, view history, retry on failure
-5. **At-least-once execution**: Job must execute even if the scheduler crashes
-6. **Deduplication**: Job must not execute twice for the same scheduled slot
-
----
-
-## Non-Functional Requirements
-
-- **Scale**: 10M active jobs; 100,000 job executions/sec at peak
-- **Timing accuracy**: Jobs fire within 1 second of their scheduled time
-- **Availability**: 99.99% — scheduler downtime = missed jobs
-- **Exactly-once**: Strong preference; at-least-once with idempotent workers acceptable
-- **Fault tolerance**: Worker crash must not prevent job execution (reassign to another worker)
-
----
-
-## Core Entities
-
-| Entity | Key Fields |
-|--------|-----------|
-| `Job` | job_id, name, schedule (cron / timestamp), job_type, payload, status, retry_config |
-| `JobExecution` | execution_id, job_id, scheduled_at, started_at, completed_at, status, worker_id, result |
-| `Worker` | worker_id, status (healthy/offline), last_heartbeat, current_job_count |
-
----
-
-## API Design
-
-```http
-POST /api/v1/jobs
-Body: {
-  "name": "daily-report",
-  "schedule": "0 9 * * 1-5",  # cron: 9 AM on weekdays
-  "job_type": "http_callback",
-  "payload": { "url": "https://reports.internal/generate", "method": "POST" },
-  "retry": { "max_attempts": 3, "backoff": "exponential" },
-  "timeout_seconds": 300
-}
-Response 201: { "job_id": "j123", "next_run": "2026-06-30T09:00:00Z" }
-
-DELETE /api/v1/jobs/{job_id}
-POST /api/v1/jobs/{job_id}/pause
-POST /api/v1/jobs/{job_id}/resume
-
-GET /api/v1/jobs/{job_id}/executions?limit=10
-Response 200: { "executions": [{ "execution_id": "...", "status": "success", "started_at": "..." }] }
+```mermaid
+flowchart LR
+    API["Job API"] --> PG["PostgreSQL: jobs, executions"]
+    L["Scheduler leader (advisory lock)"] -->|"read next 60 s window"| PG
+    L -->|"claim + publish"| K["Kafka: dispatch-queue"]
+    K --> W["Worker pool"]
+    W -->|"heartbeat + result"| PG
+    W -->|"max attempts exhausted"| D["DLQ topic"]
+    S["Sweeper"] -->|"expired lease and no heartbeat"| PG
 ```
 
----
+## 1. The Problem & Intuition
 
-## High-Level Design
+Everyone has a cron box; the trouble starts when the box dies at 08:59 and the 09:00 billing run silently never happens, or when two boxes both fire it. A distributed scheduler runs millions of one-off and cron-style jobs (HTTP callbacks or queue publishes) within about 1 second of their scheduled time, supports pause/resume/cancel/retry/history, tolerates scheduler and worker crashes, and never runs the same scheduled slot twice. Scale: 10M active jobs, 100,000 executions/s at peak, 99.99% availability.
 
-```
-API Service → Job Store (PostgreSQL) → parse cron + compute next_run_at
+Naive designs break in specific ways. One cron host is a single point of failure. Running cron on every host fires everything N times. A scheduler that polls `SELECT ... WHERE next_run_at <= now()` once a second against 10M rows spends its life scanning. And a scheduler that crashes between "published to Kafka" and "marked dispatched" will dispatch again on restart.
 
-Scheduler (central)
-  ├── Poll loop: SELECT jobs WHERE next_run_at <= now() AND status = 'active' LIMIT 1000
-  │   → for each job: claim it (optimistic lock), publish to Kafka dispatch-queue
-  │   → update next_run_at to next cron window
-  │
-  └── Heartbeat monitor: detect stale job executions (no heartbeat > 30s)
-       → requeue timed-out executions
+The honest framing is that **exactly-once execution is impossible** across a scheduler, a queue, a worker, and an external side effect. The design target is at-least-once dispatch plus idempotent execution, which behaves as effectively-once. Each mechanism below enforces one half of that sentence.
 
-Kafka: dispatch-queue (partitioned by job_id)
+## 2. First-Principles Mechanics
 
-Worker Pool (horizontally scaled)
-  ├── Consume job from Kafka
-  ├── Execute job (HTTP call / message publish)
-  ├── Send heartbeat every 5s during execution
-  └── Write result to PostgreSQL + ack Kafka offset
+### Entities and API
 
-PostgreSQL: jobs, job_executions
-Redis: distributed lock (claim job before dispatch)
-```
+| Entity | Key fields |
+|---|---|
+| `Job` | job_id, name, schedule (cron or timestamp), job_type, payload, status, retry_config, next_run_at |
+| `JobExecution` | execution_id, job_id, scheduled_at, started_at, completed_at, status, attempt, worker_id |
+| `Worker` | worker_id, last_heartbeat, current_job_count |
 
----
+`POST /api/v1/jobs` takes `schedule` (for example `"0 9 * * 1-5"`), `job_type`, `payload`, `retry {max_attempts, backoff}`, `timeout_seconds` and returns `job_id` and `next_run`. Also `DELETE /jobs/{id}`, `POST /jobs/{id}/pause`, `/resume`, and `GET /jobs/{id}/executions?limit=`.
 
-## Deep Dive 1: Preventing Duplicate Execution
+### Claim, lease, dispatch
 
-**Problem**: The scheduler crashes after dispatching a job to Kafka but before updating the job's `status` to `executing`. On restart, the scheduler sees the job as un-executed and dispatches it again → duplicate execution.
+The scheduler claims a due job with an atomic conditional update, an optimistic lock on `status`:
 
-**Two-phase claim with idempotency**:
-
-**Phase 1: Claim (atomic)**:
 ```sql
-UPDATE jobs
-SET status = 'executing',
-    execution_id = gen_uuid(),
-    locked_until = now() + interval '5 minutes'
-WHERE job_id = :job_id
-  AND status = 'active'
-  AND next_run_at <= now()
-RETURNING execution_id;
--- 0 rows: already claimed by another scheduler instance
+UPDATE jobs SET status='executing', execution_id=gen_random_uuid(),
+       locked_until = now() + interval '5 minutes'
+WHERE job_id = :id AND status='active' AND next_run_at <= now()
+RETURNING execution_id;   -- 0 rows means someone else claimed it
 ```
-Optimistic locking via `status` field. Only one scheduler wins the race.
 
-**Phase 2: Dispatch (idempotent)**:
-Publish to Kafka with `execution_id` as the message key. Workers check Redis `SETNX execution:{execution_id} "running" EX 3600` before executing — if key exists, the execution is already in progress → skip.
+The claim is a **lease**, not ownership: the job is leased for 5 minutes. The `execution_id` is stable, carried as the Kafka key and into the webhook payload. Workers gate on `SETNX execution:{execution_id} running EX 3600` and skip duplicates. A crash between publish and status update still double-dispatches, but the duplicate carries the same `execution_id`, so it becomes a no-op. The final dedupe of side effects belongs to the callback target, which can check the `execution_id`, since only it can truly dedupe its own effects. (Idempotency design: [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).)
 
-**Worker-side idempotency**: Each job's HTTP callback target should be designed to be idempotent (safe to call twice). Include `execution_id` in the webhook payload. The target service can check if it has already processed this execution_id.
+### Sweeper and heartbeats
 
-**Missed job detection**: A sweeper job runs every minute. It finds executions where `status = 'executing' AND locked_until < now()` → timed out. These are reset to `status = 'active'` and re-queued. The sweeper must check that the worker truly died (no heartbeat) before re-queuing.
+Workers heartbeat every 5 s. A sweeper reclaims executions only when **both** `locked_until < now()` and the heartbeat is stale (over 30 s). Reclaiming a slow but alive worker is exactly how "at-least-once" becomes "two running concurrently". Long jobs extend their lease with each heartbeat.
 
-> 🎯 **Staff signal:** The load-bearing statement is that **exactly-once execution is impossible, so the design is at-least-once dispatch + idempotent execution = effectively-once** — and every layer here exists to enforce that. The atomic claim (`UPDATE ... WHERE status='active' RETURNING`) wins the *dispatch* race via optimistic locking, but a crash between dispatch and status-update still double-dispatches, so a stable `execution_id` carried into Kafka and gated by worker-side `SETNX` is what makes the duplicate a no-op. The subtle E6 detail is the **lease** (`locked_until`): a claimed job isn't done, it's *leased for 5 minutes* — the sweeper can only reclaim it after the lease expires AND heartbeat is gone, because reclaiming a still-running-but-slow worker is exactly how you turn "at-least-once" into "run twice concurrently." Naming the lease-plus-heartbeat as the guard against premature reclaim, and pushing final idempotency to the callback target (it's the only place that can truly dedupe side effects), is the staff line. E5 says "use a lock"; E6 says the lock is a lease and the guarantee is effectively-once.
+### Scaling 10M jobs: windowed look-ahead
 
----
+Per-second `WHERE next_run_at <= now()` against all active jobs is the wrong access pattern. Instead:
 
-## Deep Dive 2: Scaling the Scheduler to 10M Jobs
+1. Range-partition `jobs` by `next_run_at`, with an index on `(next_run_at, status)` per partition, so only the current partition is scanned and retiring history is a partition drop.
+2. Once a minute the leader reads the next 60 seconds of due jobs (60x fewer queries) and hands them to a time-bucketed structure (Kafka partition = `scheduled_second % 60`, or a Redis sorted set `ZADD jobs:pending <run_at> <job_id>` polled with `ZRANGEBYSCORE`) that fires each at its second. The database no longer carries timing precision.
+3. HA: three scheduler instances; only the leader (a Postgres advisory lock `pg_try_advisory_lock`, or ZooKeeper/etcd ephemeral node, see [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md) and [ZooKeeper Internals](../../04-advanced-topics/03-internals/10-zookeeper-internals.md)) dispatches; followers take over within about 5 s. Poll-based scheduling trades up to 1 s of jitter for far less coordination than a timer per job. To go beyond one leader, shard jobs by `hash(job_id) % K` with one leader per shard.
 
-**Problem**: A single scheduler polling PostgreSQL for due jobs every second with 10M active jobs will struggle. `SELECT ... WHERE next_run_at <= now()` on 10M rows requires a full index scan unless the index is efficient.
+After dispatch, the scheduler advances `next_run_at` to the next cron fire time, computed from the expression and the job's time zone (state the DST policy for skipped or repeated local times explicitly).
 
-**Partitioned job table by `next_run_at`**:
+### Retries as re-inserted jobs
+
+A failed execution is simply re-inserted as a due job with `next_run_at = now() + backoff`, so the normal pick-up loop handles retries with no new machinery:
+
+```text
+PENDING -> EXECUTING -> SUCCESS
+                     -> FAILED (attempt < max) -> PENDING (delayed)
+                     -> DEAD   (attempt = max) -> DLQ topic
+```
+
+`delay = base * 2^(attempt-1)`, capped, with **jitter** (`random.uniform(0, delay)`): without it every job that failed against a downed dependency retries at the same instant and re-DDoSes it as it recovers. The DLQ gives a terminal, observable state instead of infinite silent retries.
+
+| Concern | Mechanism |
+|---|---|
+| Two schedulers fire one job | Atomic claim plus leader lock |
+| Crash after publish | Stable `execution_id`, worker SETNX, idempotent target |
+| Worker dies mid-job | Lease plus heartbeat, sweeper requeue |
+| Thundering retries | Exponential backoff with jitter, DLQ |
+| Midnight spike | Look-ahead window, prefetch, autoscaled workers |
+
+## 3. Worked Numerical / Trace Example
+
+(Source numbers conflicted: 10M active jobs / 100K exec per second in the NFRs versus 100M jobs/day in the estimate; below both are reconciled.)
+
+**Rates.** 100M executions/day / 86,400 = 1,157/s average. A 10x peak is 11.6K/s, and the NFR burst (monthly billing at midnight) is 100K/s for a short window. Record size about 500 B: 100K x 500 B = 50 MB/s during the burst, fine for Kafka; sustained DB writes at 11.6K/s x about 3 writes (claim, start, finish) = about 35K writes/s needs a partitioned or sharded Postgres with batched updates.
+
+**Storage.** 100M x 500 B = 50 GB/day; 30-day retention = 1.5 TB, daily partitions so purge is `DROP PARTITION`.
+
+**Look-ahead.** Per-second polling = 86,400 queries/day against the hot partition; per-minute windows = 1,440. A window at average rate holds 1,157 x 60 = about 70K pending jobs; in a Redis sorted set at about 100 B each that is about 7 MB. At the 100K/s burst a one-minute window is up to 6M jobs, which the leader must page in batches (LIMIT 1000-10000) and spread across Kafka partitions; this is why prefetch a minute ahead matters.
+
+**Workers (Little's law).** Concurrency = arrival rate x duration. Short HTTP jobs averaging 1 s at 100K/s need 100K in flight; I/O-bound workers at about 100 concurrent each means about 1,000 workers. If average duration is 5 minutes at the 1,157/s average rate, in-flight is 1,157 x 300 = about 347K executions, which at 100 per worker is about 3,500 workers. The old estimate of "1M concurrent / 8 threads = 125K machines" assumed one thread per queued job; queued jobs cost no worker.
+
+**Trace.** t=08:59:00 the leader reads jobs due 09:00:00-09:00:59. Job J (`0 9 * * 1-5`) is claimed (execution E1, lease until 09:05), published with key E1, `next_run_at` advanced to next weekday 09:00. Worker W1 SETNX-wins E1, POSTs the webhook with `execution_id=E1`, heartbeats every 5 s. W1 dies at 09:00:20. Heartbeat stales at 09:00:50 but the lease runs to 09:05, so the sweeper waits; at 09:05 it resets E1 and re-dispatches as attempt 2 with the same `execution_id`, so a target that already handled E1 safely ignores it.
+
+## 4. Minimal Code / Config / Execution Pattern
+
 ```sql
 CREATE TABLE jobs (
-  job_id text,
-  next_run_at timestamp,
-  ...
+  job_id       TEXT        NOT NULL,
+  name         TEXT        NOT NULL,
+  schedule     TEXT,                       -- cron expression or NULL for one-off
+  payload      JSONB       NOT NULL,
+  status       TEXT        NOT NULL DEFAULT 'active',  -- active|executing|paused|cancelled
+  execution_id UUID,
+  locked_until TIMESTAMPTZ,
+  next_run_at  TIMESTAMPTZ NOT NULL,
+  max_attempts INT         NOT NULL DEFAULT 3,
   PRIMARY KEY (job_id, next_run_at)
 ) PARTITION BY RANGE (next_run_at);
 
 CREATE TABLE jobs_2026_06 PARTITION OF jobs
   FOR VALUES FROM ('2026-06-01') TO ('2026-07-01');
-```
-Only the current-month partition is scanned for due jobs. Index on `(next_run_at, status)` within the partition.
+CREATE INDEX idx_jobs_due ON jobs (next_run_at, status);
 
-**Time-bucketed dispatch**: Instead of polling every second, the scheduler reads jobs due in the next 60 seconds (60× fewer polls). Publishes them to a Kafka topic with partition = `scheduled_seconds % 60`. Separate consumer groups read from each partition 1 second before jobs are due.
-
-**Distributed scheduler** (HA): Run 3 scheduler instances. Each instance uses a distributed lock (`SELECT pg_try_advisory_lock(1)` or Redis Redlock) to become the leader. Only the leader polls and dispatches. Follower instances take over within 5 seconds if the leader fails.
-
-> 🎯 **Staff signal:** The scaling insight is converting a *per-second full-table scan* into a *bounded look-ahead window*: instead of polling "what's due now" against 10M rows every second, read "what's due in the next 60s" once a minute and hand those jobs to a time-bucketed queue (Kafka partition = `scheduled_seconds % 60`) that fires them at the right second. That's a 60× reduction in query load and moves the precise-timing burden off the database and onto the queue. Partitioning the table by `next_run_at` so only the current window's partition is ever scanned is the second half — it turns an index scan over all-time jobs into a scan over one small partition (and makes retiring old jobs a partition drop, not a mass delete). The E6 note is the honesty that *poll-based scheduling trades timing precision for throughput*: you accept up-to-1s dispatch jitter to avoid a coordination-heavy exact-timer-per-job design, and you keep dispatch single-leader (advisory lock) so 3 HA instances don't each fire the same window. E5 optimizes the query; E6 changes the *access pattern* from scan-now to windowed-lookahead and names the precision tradeoff.
-
----
-
-## Deep Dive 3: Retry and Failure Handling
-
-**Problem**: A job's HTTP callback fails with a 500 error. The system must retry 3 times with exponential backoff, but not retry for too long.
-
-**Retry state machine**:
-```
-PENDING → EXECUTING → SUCCESS
-                    ↘ FAILED (attempt < max_attempts) → PENDING (with delay)
-                    ↘ DEAD (attempt = max_attempts)
+CREATE TABLE job_executions (
+  execution_id UUID PRIMARY KEY,
+  job_id       TEXT        NOT NULL,
+  scheduled_at TIMESTAMPTZ NOT NULL,
+  attempt      INT         NOT NULL DEFAULT 1,
+  status       TEXT        NOT NULL,       -- executing|success|failed|dead
+  worker_id    TEXT,
+  last_heartbeat TIMESTAMPTZ,
+  UNIQUE (job_id, scheduled_at, attempt)   -- one row per slot and attempt
+);
 ```
 
-**Retry scheduling**: After a failed execution, compute next retry time:
 ```python
-delay = base_delay * (2 ** (attempt_number - 1)) + jitter
-next_retry_at = now() + timedelta(seconds=min(delay, max_delay))
+import random
+from datetime import datetime, timedelta, timezone
+
+
+def next_retry_at(attempt: int, base: float = 2.0, cap: float = 300.0) -> datetime:
+    delay = min(base * (2 ** (attempt - 1)), cap)
+    delay = random.uniform(0, delay)          # full jitter
+    return datetime.now(timezone.utc) + timedelta(seconds=delay)
+
+
+def claim_sql() -> str:
+    return (
+        "UPDATE jobs SET status='executing', execution_id=gen_random_uuid(), "
+        "locked_until=now()+interval '5 minutes' "
+        "WHERE job_id=%s AND status='active' AND next_run_at<=now() "
+        "RETURNING execution_id"
+    )
+
+
+def run_worker_once(redis, execute, execution_id: str) -> bool:
+    if not redis.set(f"execution:{execution_id}", "running", nx=True, ex=3600):
+        return False                          # duplicate dispatch: skip
+    execute(execution_id)
+    return True
 ```
-Insert a new row in `job_executions` with `next_retry_at` as the `next_run_at`. The scheduler picks this up like any other due job.
 
-**Jitter**: Add random jitter (`random.uniform(0, delay)`) to prevent all failed jobs retrying at the same time (thundering herd on external services).
+## 5. Failure Modes, Tradeoffs & Reality
 
-**Dead letter queue**: After `max_attempts` exhausted, write the job execution to a DLQ (Kafka topic). Ops team can inspect and manually replay if needed.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Duplicate execution | Job ran twice for one slot | Crash after publish, or premature reclaim | Stable execution_id, worker SETNX, lease plus heartbeat, idempotent target |
+| Missed job | 09:00 job never ran | Leader died, no failover, or scheduler lag | Leader TTL about 5 s, followers, catch-up scan of overdue jobs, misfire policy |
+| Concurrent run of slow job | Two instances overlap | Lease too short, sweeper ignored heartbeat | Heartbeat-extended lease, require both conditions |
+| Retry storm | Dependency re-collapses on recovery | Synchronized backoff | Jitter, cap, circuit breaker, DLQ |
+| Midnight spike | Dispatch lag of minutes | 100x jobs due same second | Prefetch look-ahead, spread with jitter window, autoscale, priority lanes |
+| Hot DB partition | Claim latency grows | One partition takes all claims | Batch claims, `FOR UPDATE SKIP LOCKED`, shard by job_id |
+| Clock skew / DST | Fires an hour off | Local-time cron math | Store UTC plus time zone, explicit DST policy |
+| Zombie lock | Job stuck in `executing` | Lease never expires or sweeper down | Lease expiry plus monitored sweeper |
 
-**Alerting**: Prometheus counter `job_execution_failed{job_name, attempt_number}`. Alert when failure rate for a job exceeds 3 failures in 10 minutes.
+**What breaks first in practice:** correlated spikes (everyone schedules at :00) and the claim write path on the database, not the average rate. Spread schedules with a small deterministic jitter, claim in batches with `SKIP LOCKED`, and alert on miss rate (actual minus scheduled time) rather than only error rate.
 
-> 🎯 **Staff signal:** The elegant move is that retries are *not a separate mechanism* — a failed job simply re-inserts itself as a new due job with `next_run_at = now() + backoff`, so the scheduler's existing "pick up due jobs" loop handles retries with zero new machinery. That reuse is the design tell. The two E6 details: (1) **jitter is mandatory, not optional** — pure exponential backoff synchronizes every job that failed against a downed dependency to retry at the *same* instant, so the recovery attempt re-DDoSes the service just as it comes back; randomized jitter spreads the retry thundering herd, and it's the failure most candidates forget to name. (2) A bounded retry policy needs a **terminal state (DLQ)** — infinite retries silently pile up load and hide a persistently broken target, so after `max_attempts` the execution goes to a dead-letter topic for human inspection rather than looping forever. E5 says "retry with exponential backoff"; E6 adds jitter to protect the recovering dependency and a DLQ so failure is observable and bounded.
+## 6. Interview Angles
 
----
+**[Easy] What is at-least-once versus exactly-once execution, and what happens when a worker crashes?**
+At-least-once guarantees a run but may repeat; exactly-once is not achievable across a side effect. A crashed worker's lease and heartbeat lapse, the sweeper requeues the execution, and the idempotent job absorbs a possible repeat.
+**Cross-questions to expect:** How does the sweeper know the worker is dead? What if the worker is just slow?
+**Trap:** Promising exactly-once.
 
-## Interviewer Questions by Level
+**[Medium] How do you stop two scheduler instances from dispatching the same job?**
+Defense in depth: one leader via advisory lock or ZooKeeper ephemeral node, an atomic conditional-UPDATE claim as backstop for leader overlap, and a stable `execution_id` that makes duplicate dispatch a no-op downstream.
+**Cross-questions to expect:** What if the old leader pauses (GC) and wakes up after losing the lock? (Fencing token / the claim UPDATE protects.) How do you use `SKIP LOCKED`?
+**Trap:** Trusting a Redis lock alone for correctness.
 
-**Junior**:
-- What is a cron expression? Give an example.
-- What is at-least-once vs exactly-once job execution?
-- What happens if a worker crashes while executing a job?
+**[Hard] Design for 10M jobs and a 100x spike at midnight.**
+Partition by `next_run_at`, read a 60 s look-ahead window, push to a time-bucketed queue, shard the leader by `job_id` hash, prefetch before the spike, autoscale workers on queue depth (Little's law), apply priority and per-tenant rate limits, and spread low-priority jobs with jitter.
+**Cross-questions to expect:** How do you guarantee the 1 s accuracy during the spike? How do you handle a misfire (scheduler was down)? Fire-once-late versus skip versus fire-all?
+**Trap:** Scaling by adding more pollers; they contend on the same rows.
 
-**Mid-level**:
-- How do you prevent two scheduler instances from dispatching the same job twice?
-- How do you implement retry with exponential backoff?
-- How do you scale the scheduler from 1M to 10M active jobs?
+**[Hard] Where is the weakest link in the end-to-end guarantee?**
+The side effect at the callback target: scheduler and queue can dedupe on `execution_id`, but only the target can make its own effect idempotent. If it cannot, use an outbox-style transactional record on the target or accept at-most-once for that job type. See [Outbox Pattern](../../09-patterns/01-data-consistency/01-outbox-pattern.md).
+**Cross-questions to expect:** How do you make a payment webhook idempotent? How long do you retain execution ids?
+**Trap:** Believing Kafka transactions cover the external HTTP call.
 
-**Senior**:
-- Design the exactly-once execution guarantee end-to-end. What's the weakest link?
-- How do you handle a 100× spike in jobs due at the same second (e.g., all monthly billing jobs due at midnight)?
-- How do you implement distributed locking for the leader election without a single point of failure?
-- Design the job history and execution audit log for compliance — what must be stored, how long, and how do you query it efficiently?
+## 7. Takeaways & Connections
 
----
+- Exactly-once is impossible; at-least-once dispatch plus idempotent execution is the contract.
+- A claim is a lease, reclaimed only on expired lease and dead heartbeat.
+- Change the access pattern (windowed look-ahead, partitioned table), not just the query.
+- Retries are re-inserted jobs; jitter and a DLQ keep them safe and observable.
 
-## Back-of-Envelope Estimation
-
-**Scale inputs (given in NFRs):**
-- 100M jobs/day; 1M concurrent jobs; < 1 second scheduling latency
-
-**Job ingestion rate:**
-- 100M jobs/day ÷ 86,400 sec = **~1,157 job submissions/sec** average
-- Peak (morning batch launches): 10× = **~11,570 jobs/sec**
-- Each job record: `{job_id, type, payload, priority, schedule, status, created_at}` ≈ 500 bytes
-- Peak write throughput: 11,570 × 500 bytes = **~5.8 MB/sec** — trivial for a DB
-
-**Job queue depth:**
-- 1M concurrent jobs × average 5 min execution = **5M job-minutes** in flight at any given time
-- Jobs in "pending" state (scheduled but not yet picked up): assume 60-second window → 1,157 × 60 = **~70K pending jobs** in the queue at any moment
-- Redis sorted set (`ZADD jobs:pending {run_at_epoch} {job_id}`): 70K entries × 100 bytes/entry = **~7 MB** — trivial
-
-**Scheduler poll and dispatch:**
-- `< 1 second` scheduling latency: scheduler must poll the pending queue at least once per second
-- Polling query: `ZRANGEBYSCORE jobs:pending -inf {now} LIMIT 0 1000` — pop up to 1,000 due jobs
-- At 1,157 submissions/sec, 1,000 jobs/poll at 1 Hz keeps pace; at burst: increase to 10 Hz polling = 10,000 jobs/poll cycle
-- Polling at 10 Hz with 10 scheduler instances = 100 poll cycles/sec → Redis handles 100 ZRANGEBYSCORE ops/sec comfortably
-
-**Worker fleet sizing:**
-- 1M concurrent jobs; assume average job duration: 5 minutes
-- Workers needed = 1M jobs ÷ (1 worker handles 1 job at a time) ... but jobs are parallel across workers
-- If each job uses one worker thread for 5 min: need 1M worker slots simultaneously
-- At 8 threads per worker machine: **125,000 worker machines** — clearly impractical
-- Reframe: 1M "concurrent" includes jobs that are just queued, not actively running. Actually executing at any moment: assume 10% = **100K actively executing**, needing **12,500 8-core machines**
-- Typical reality: heterogeneous — short jobs (1s) dominate numerically; long jobs (1h) dominate machine-hours
-
-**State storage:**
-- Job states (pending → running → completed/failed) + history: 100M jobs/day × 500 bytes × 30-day retention = **~1.5 TB/month**
-- Partition by date: each day's jobs in one table partition → easy purge, efficient queries by `scheduled_date`
-
-**Architecture decisions driven by these numbers:**
-- **Redis sorted set for ready-queue, not polling DB**: At 10 Hz polling × 10 scheduler instances, a `SELECT ... WHERE run_at <= now() LIMIT 1000` on a DB with 70K pending rows requires an index scan under concurrent writes (new job submissions). Under peak burst, this causes index lock contention. Redis `ZRANGEBYSCORE` is O(log N + M) on an in-memory sorted set with no locking — it's ~0.01ms at 70K entries vs ~5ms for a DB query under load.
-- **At-least-once execution with idempotency, not exactly-once**: Exactly-once requires distributed transactions (scheduler + worker + DB). At the 1,157 jobs/sec rate, two-phase commit adds ~10ms of overhead per job — 11.57 seconds of overhead per second of throughput. Instead: detect duplicate execution (job_id uniqueness in the result table) and make jobs idempotent. Worker claims a job with `UPDATE ... SET status='running', worker_id=? WHERE job_id=? AND status='pending'` — a single atomic DB update.
-- **< 1 second scheduling latency drives in-memory queue**: If the pending queue lives only in PostgreSQL, the scheduler must execute a DB query round trip (5–10ms), parse results, then dispatch. At 11,570 jobs/sec burst, 10ms × 11,570 = 115 seconds of queue backlog accumulates per second — unacceptable. Redis sorted set enables 0.1ms dispatch, processing the full burst in under 1 second.
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md)
-- [ZooKeeper Internals](../../04-advanced-topics/03-internals/10-zookeeper-internals.md)
-- [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md)
-- [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md)
-- [Raft & Paxos](../../04-advanced-topics/03-internals/11-raft-paxos-conceptual.md)
-
-**Practice next**
-
-- [Distributed Message Queue](../03-hard/distributed-message-queue.md)
-- [Unique ID Generator](../01-easy/unique-id-generator.md)
-
-Both hinge on leader election and exactly-once delivery.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md) · [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md) · [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md) · [Raft & Paxos](../../04-advanced-topics/03-internals/11-raft-paxos-conceptual.md) · [ZooKeeper Internals](../../04-advanced-topics/03-internals/10-zookeeper-internals.md) · [Distributed Message Queue](distributed-message-queue.md) · [Unique ID Generator](../01-easy/unique-id-generator.md) · [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)

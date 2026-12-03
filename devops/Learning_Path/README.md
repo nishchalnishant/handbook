@@ -1,3 +1,9 @@
+---
+module: "DevOps"
+topic: "DevOps Learning Path"
+subtopic: "README"
+status: unread
+---
 # Senior DevOps Learning Path
 
 ```
@@ -78,12 +84,11 @@ Each phase follows the same pattern:
 
 After Phase 4, use the MLOps specialization if your target role includes ML platforms, training pipelines, model serving, or GPU-aware infrastructure:
 
-- `../17_MLOps/notes/MLOps.md`
-- `../07_Interview_Preparation/mlops-interview-playbook.md`
-- `../07_Interview_Preparation/mlops-interview-questions-easy.md`
-- `../07_Interview_Preparation/mlops-interview-questions-medium.md`
-- `../07_Interview_Preparation/mlops-interview-questions-hard.md`
-- `../07_Interview_Preparation/mlops-scenario-based-interview-drills.md`
+- [MLOps Overview](../17_MLOps/README.md)
+- [MLOps Start Here](../17_MLOps/00_start-here.md)
+- [MLOps Interview Q&A](../17_MLOps/interview.md)
+- [MLOps Pipelines (CI/CT/CD/CM)](../17_MLOps/05_pipelines-ci-ct-cd-cm.md)
+- [LLMOps & GenAI Serving](../17_MLOps/09_llmops-and-genai.md)
 
 ## Suggested 12-Week Deep Track
 
@@ -118,10 +123,10 @@ After Phase 4, use the MLOps specialization if your target role includes ML plat
 
 If you are already mid-level and preparing quickly:
 
-1. Read `REPO-AUDIT.md`
+1. Read the [Handbook Overview](../README.md)
 2. Do Phase 1 fast and confirm the exit criteria
 3. Focus heavily on Phases 2, 3, and 4
-4. Use `07_Interview_Preparation/devops-interview-playbook.md` and `07_Interview_Preparation/general-interview-questions.md` every week
+4. Use the [DevOps Interview Playbook](../Interview_Prep/devops-interview-playbook.md) and [Scenario Drills](../Interview_Prep/scenario-drills.md) every week
 5. Finish with at least one capstone and one mock incident walkthrough
 
 ## Ground Rules For Incremental Learning
@@ -149,6 +154,6 @@ If you are already mid-level and preparing quickly:
 
 ## Related Resources
 
-- [DevOps Interview Playbook](../07_Interview_Preparation/devops-interview-playbook.md)
-- [General Interview Questions](../07_Interview_Preparation/general-interview-questions.md)
+- [DevOps Interview Playbook](../Interview_Prep/devops-interview-playbook.md)
+- [Scenario-Based Interview Drills](../Interview_Prep/scenario-drills.md)
 - [Career and Community](../Career_and_Community.md)

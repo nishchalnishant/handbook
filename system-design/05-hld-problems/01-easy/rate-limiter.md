@@ -1,257 +1,197 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a distributed rate limiter — enforcing request limits per user/IP/API key across a cluster of servers without double-counting.
->
-> **Key design decisions:**
-> - Algorithm choice: Token Bucket (allows controlled burst, most common), Sliding Window Counter (accurate, low memory), Leaky Bucket (smooth output)
-> - Redis implementation: INCR + EXPIRE for fixed window; Lua script for atomic sliding window; sorted set (ZADD/ZREMRANGEBYSCORE) for sliding window log
-> - Distributed consistency: centralized Redis (accurate, single point) vs local counter with async sync (faster, slight over-count allowed)
-> - API Gateway vs application layer: prefer gateway (Nginx, Envoy) for centralized enforcement; application layer for fine-grained per-feature control
-> - Response headers: X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After on 429
-> - Rule configuration: store rules in Redis or config service; hot-reload without restart; different tiers (free/pro/enterprise)
-> - Failure mode: if Redis is down → fail open (allow requests) not fail closed (block everything) to maintain availability
->
-> **Key takeaway:** Token Bucket in Redis with Lua scripts for atomic operations — centralize the rate limit state in Redis, and fail open if Redis is unavailable.
+---
+module: "System Design / HLD Problems"
+topic: "Distributed Rate Limiter"
+subtopic: "Token bucket and sliding window in Redis Lua, fail-open policy, multi-region and hot-key handling"
+prerequisites: ["../../02-building-blocks/02-performance/02-rate-limiting.md"]
+difficulty: "intermediate"
+tags: ["hld", "rate-limiter", "token-bucket", "sliding-window", "redis", "lua", "429"]
+status: "unread"
+---
 
----
-module: 05-hld-problems
-topic: Easy
-status: unread
-tags: [05-hld-problems, system-design, easy, rate-limiting, token-bucket, sliding-window]
----
 # Design a Rate Limiter
 
-> **Difficulty**: Easy | **Asked at**: Amazon, Stripe, Cloudflare, Uber
-
----
-
-## Problem Statement
-
-Design a rate limiter that restricts the number of requests a client can make to an API within a time window. Clients that exceed the limit receive a 429 Too Many Requests response. The rate limiter should support multiple limiting strategies and be deployable as a distributed service.
-
----
-
-## Functional Requirements
-
-1. **Limit requests**: Reject requests that exceed a configured threshold (e.g., 100 requests/minute per user)
-2. **Multiple scopes**: Limit by user_id, API key, IP address, or endpoint
-3. **Multiple algorithms**: Support token bucket (steady rate) and sliding window (burst control)
-4. **Headers**: Return `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` in all responses
-5. **Rule configuration**: Rules are configurable per-endpoint and per-user-tier without code deploy
-
----
-
-## Non-Functional Requirements
-
-- **Latency**: Rate limit check must add < 1ms to every request (P99)
-- **Scale**: Handle 1M requests/sec across all users globally
-- **Availability**: Must not be a single point of failure — if the rate limiter is down, fail open (allow requests) or fail closed (block requests) per configuration
-- **Accuracy**: Allow some inaccuracy (< 0.1% over-limit in exchange for < 1ms latency)
-- **Distributed**: Works correctly across multiple app server instances
-
----
-
-## Core Entities
-
-| Entity | Key Fields |
-|--------|-----------|
-| `RateLimit Rule` | rule_id, scope (user/ip/endpoint), limit, window_seconds, algorithm |
-| `Counter` | key (user_id + endpoint + window), count, expires_at |
-| `Client` | client_id, tier, api_key |
-
----
-
-## API Design
-
-Rate limiting is typically a middleware layer, not a standalone REST API. It intercepts every inbound request before it reaches the handler.
-
-```
-Request → Rate Limiter Middleware → (allowed) → Handler
-                                 → (denied) → 429 Response
-
-Response headers (always):
-  X-RateLimit-Limit: 100
-  X-RateLimit-Remaining: 42
-  X-RateLimit-Reset: 1735689600   (Unix timestamp when window resets)
-
-Response on exceed:
-  HTTP 429 Too Many Requests
-  Retry-After: 30
+```mermaid
+flowchart LR
+    C["Client"] --> GW["API Gateway / Middleware"]
+    GW --> RC["Local Rule Cache (TTL 60s)"]
+    GW -->|"EVALSHA (atomic Lua)"| R["Redis Cluster (counters)"]
+    R -->|"allowed"| H["Handler"]
+    R -->|"denied"| X["429 + Retry-After"]
+    CFG["Config Service (rules by tier)"] -.->|"refresh"| RC
+    GW -.->|"Redis down: fail open or closed"| H
 ```
 
-**Rule config API** (admin-only):
-```http
-PUT /admin/rules/{rule_id}
-Body: { "scope": "user", "limit": 100, "window_seconds": 60, "algorithm": "sliding_window" }
-```
+## 1. The Problem & Intuition
 
----
+Asked at Amazon, Stripe, Cloudflare and Uber. A client that exceeds a configured threshold (for example 100 requests/minute) receives `429 Too Many Requests`. The limiter must work across a fleet of servers, not just one process.
 
-## High-Level Design
+**Functional requirements:** reject requests above a threshold; limit by user ID, API key, IP or endpoint; support token bucket (steady rate with burst) and sliding window (burst control); return `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` on every response and `Retry-After` on 429; rules configurable per endpoint and per tier without a deploy.
 
-```
-Client Request
-  │
-  ▼
-API Gateway / Load Balancer
-  │
-  ▼
-Rate Limiter Middleware (runs on each App Server)
-  │
-  ├─── Identify client (extract user_id / API key / IP)
-  │
-  ├─── Lookup rule (local cache of rule config, refreshed every 60s)
-  │
-  ├─── Redis INCR / EVALSHA (atomic Lua script)
-  │     │
-  │     ├── allowed → decrement remaining, set headers, pass to handler
-  │     └── denied → return 429
-  │
-  ▼
-Application Handler
-```
+**Non-functional requirements**
 
-**Redis as the counter store**: All app server instances share one Redis cluster. Redis is single-threaded → atomic operations. INCR + EXPIRE in a Lua script runs atomically with no race conditions.
+- Latency: under 1 ms added at P99.
+- Scale: 1M requests/s globally.
+- Availability: the limiter must not be a single point of failure; fail open or closed by policy.
+- Accuracy: under 0.1% over-limit is acceptable in exchange for the latency budget.
+- Distributed: correct across many app servers.
 
-**Rule config**: Stored in a configuration service (e.g., DynamoDB). Each app server caches rules locally with a 60-second TTL. Rule changes propagate within 60s.
+**Why the naive design breaks.** Per-process counters let a user send one request per server: with 10 servers they get 10x the limit. A shared counter fixes that but introduces a Redis round-trip on every request, and a non-atomic read-modify-write on that counter lets concurrent requests slip through. The design is therefore: shared state in Redis, atomic check-and-update via Lua, a cheap approximate algorithm, and a deliberate failure policy.
 
----
+## 2. First-Principles Mechanics
 
-## Deep Dive 1: Rate Limiting Algorithms
+Algorithm depth (token bucket vs leaky bucket derivations, tuning) lives in [Rate limiting](../../02-building-blocks/02-performance/02-rate-limiting.md); this lesson covers the system around it.
 
-**Token Bucket**:
-- Bucket holds up to `capacity` tokens. Tokens refill at `rate` per second.
-- Each request consumes 1 token. If bucket is empty → reject.
-- Allows short bursts (up to `capacity`) then enforces steady rate.
-- Implementation: store `(tokens, last_refill_time)` in Redis. On each request: compute tokens added since last refill, clamp to capacity, subtract 1.
+### Algorithms compared
 
-```
-tokens = min(capacity, tokens + rate × (now - last_refill_time))
-last_refill_time = now
+| Algorithm | State per key | Behavior | Weakness |
+|---|---|---|---|
+| Token bucket | `(tokens, last_refill)` | Bursts up to `capacity`, then steady `rate`; most common | Burst can hit downstream |
+| Leaky bucket | queue / level | Smooth constant output | Adds queueing delay |
+| Fixed window counter | one integer per window | `INCR` + `EXPIRE` on `ratelimit:{user}:{minute}` | Boundary burst: 100 at 11:59:59 plus 100 at 12:00:01 is 200 in 2 s |
+| Sliding window log | sorted set of timestamps | Exact | About 16 B x requests per user (100 requests is 1.6 KB) |
+| Sliding window counter | two integers | `prev x (1 - elapsed/window) + curr`; within about 1% of the log | Approximation |
+
+The sliding-window counter is a deliberate approximation of the log: O(1) memory instead of O(requests), at a quantified error. Token bucket refill:
+
+```text
+tokens = min(capacity, tokens + rate * (now - last_refill))
+last_refill = now
 if tokens >= 1: tokens -= 1; allow
 else: reject
 ```
 
-Redis Lua script makes this atomic:
-```lua
-local tokens = tonumber(redis.call('HGET', key, 'tokens'))
-local last = tonumber(redis.call('HGET', key, 'last'))
-local now = tonumber(ARGV[1])
-local rate = tonumber(ARGV[2])
-local capacity = tonumber(ARGV[3])
-tokens = math.min(capacity, tokens + rate * (now - last))
-redis.call('HSET', key, 'last', now)
-if tokens >= 1 then
-  redis.call('HSET', key, 'tokens', tokens - 1)
-  return 1
-else
-  redis.call('HSET', key, 'tokens', tokens)
-  return 0
-end
+### Distributed enforcement
+
+All servers share one Redis cluster as the authority; Redis is single-threaded per shard, so a Lua script (read, compute, write) is atomic with no race. Redis P99 inside a datacenter is about 0.3 ms, inside the 1 ms budget. Rules (endpoint-and-tier, then tier default, then global default) live in a config service (for example DynamoDB) and are cached locally for 60 s, so only the counter check touches Redis. Prefer enforcement at the gateway (Nginx, Envoy) for central control; add application-layer limits for fine-grained per-feature rules.
+
+### When Redis is down
+
+| Policy | Effect | Use for |
+|---|---|---|
+| Fail open | Allow all; protects availability, permits abuse | Public read APIs (alert on failure) |
+| Fail closed | Reject all; protects the system | `/login`, `/charge`, payments and auth |
+| Local fallback | Per-server counter; allows up to N x limit | Middle ground that caps the blast radius |
+
+Choose the policy against the cost of what the limiter protects: bypass on auth is a security incident, not a revenue dip.
+
+### Multi-region and hot keys
+
+Multi-region: (1) route a user to a home region by hash (accurate, adds latency for distant users); (2) enforce independently per region (simple, allows up to 2x over-limit); (3) async-replicate counters globally (lag causes slight inaccuracy, practical for most APIs). Hot key: a celebrity key checked by every server concentrates load on one Redis slot. Shard it as `ratelimit:{user}:{server_id}:{window}` and sum periodically (about 1 s accounting lag), or give each server a local token lease. Allowlists skip internal services and health checks; a local Bloom filter (refreshed every 60 s) denies known bad actors without a Redis call.
+
+## 3. Worked Numerical / Trace Example
+
+```text
+Global traffic:     1M req/s (peak 2x = 2M/s)
+Redis per shard:    ~80K Lua evals/s (conservative; plain INCR reaches ~100K+)
+Shards:             2M / 80K = 25 -> 32 shards (power of two, headroom)
+Per-request cost:   1 Redis RTT ~0.3 ms (same DC) -> within the 1 ms budget
+Active keys:        50M users * 2 windows (sliding counter) * ~100 B = ~10 GB
+                    -> ~0.3 GB per shard across 32 shards
+Token bucket key:   hash with 2 fields ~ 100 B -> 50M * 100 B = 5 GB
+Sliding log (cmp):  50M users * 1.6 KB       = 80 GB -> why the counter wins
+Network:            2M req/s * ~100 B round trip = 200 MB/s = 1.6 Gbps across shards
+Local-cache win:    rule lookups = 0 network hops (60s TTL), counters are the only Redis traffic
 ```
 
-**Fixed Window Counter**:
-- Count requests in the current minute (window `floor(now / 60)`). Reset to 0 at each minute boundary.
-- Problem: a user can make 100 requests at 11:59 and 100 more at 12:00 → 200 requests in 2 seconds.
-- Implementation: Redis key = `ratelimit:{user}:{minute}`. `INCR key; EXPIRE key 60`.
+Sliding-counter trace: limit 100/min, window length 60 s. Previous window count 80, current window count 30, we are 15 s into the current window (elapsed/window = 0.25). Estimated rate = 80 x (1 - 0.25) + 30 = 90 < 100, so allow and increment to 31. At 40 s in: 80 x (1 - 0.667) + 60 = 86.7 for example; once the estimate reaches 100, return 429 with `Retry-After` equal to the time until the estimate drops below the limit.
 
-**Sliding Window Log**:
-- Store timestamp of each request in a sorted set. Count entries in the past 60 seconds.
-- Exact but memory-heavy: 100 requests × ~16 bytes per timestamp = 1.6 KB per user per window.
-- Implementation: `ZADD key timestamp timestamp; ZREMRANGEBYSCORE key 0 (now-window); ZCARD key`.
+## 4. Minimal Code / Config / Execution Pattern
 
-**Sliding Window Counter** (recommended):
-- Hybrid: combine current window count + previous window count weighted by overlap.
-- `rate ≈ prev_count × (1 - elapsed/window) + curr_count`
-- Much cheaper than log — 2 integers per user. Accuracy within 1% of true sliding window.
-- Implementation: Two Redis keys per user per window. Fetch both, compute weighted sum.
+```text
+Request -> Rate Limiter Middleware -> allowed -> Handler
+                                   -> denied  -> 429
 
-> 🎯 **Staff signal:** The senior framing is that the sliding-window *counter* is a deliberate approximation of the sliding-window *log* — it stores 2 integers and interpolates instead of storing every timestamp, accepting ~1% error to drop memory from O(requests) to O(1) per user. Name the failure it fixes over fixed-window: the boundary burst, where 100 requests at 11:59:59 and 100 at 12:00:01 sail through as "two windows" despite being 200 in two seconds. Choosing the counter because you can *quantify* the accuracy you're trading (≤1%) for the memory you're saving — rather than reaching for the exact log — is the E5→E6 line.
+Always:      X-RateLimit-Limit: 100 | X-RateLimit-Remaining: 42 | X-RateLimit-Reset: 1735689600
+On 429:      HTTP 429 Too Many Requests, Retry-After: 30
+```
 
----
+```http
+PUT /admin/rules/{rule_id}
+{ "scope": "user", "limit": 100, "window_seconds": 60, "algorithm": "sliding_window" }
+```
 
-## Deep Dive 2: Distributed Rate Limiting
+```lua
+-- Token bucket, atomic. KEYS[1]=bucket key; ARGV: now(s), rate/s, capacity
+local now      = tonumber(ARGV[1])
+local rate     = tonumber(ARGV[2])
+local capacity = tonumber(ARGV[3])
+local data     = redis.call('HMGET', KEYS[1], 'tokens', 'last')
+local tokens   = tonumber(data[1])
+local last     = tonumber(data[2])
+if tokens == nil then tokens = capacity; last = now end   -- first request: full bucket
+tokens = math.min(capacity, tokens + rate * (now - last))
+local allowed = 0
+if tokens >= 1 then tokens = tokens - 1; allowed = 1 end
+redis.call('HSET', KEYS[1], 'tokens', tokens, 'last', now)
+redis.call('EXPIRE', KEYS[1], math.ceil(capacity / rate) * 2)
+return allowed
+```
 
-**Problem**: With 10 app servers, each has its own in-process counter. A user could send 10× the limit — 1 request per server — and all pass.
+```python
+import time
 
-**Solution: Shared Redis counter**. All servers share one Redis cluster as the authoritative counter. Every rate limit check requires a Redis round-trip.
 
-**Latency budget**: Redis P99 latency in the same datacenter: ~0.3ms. Target budget: < 1ms. Acceptable.
+def sliding_window_counter(redis, key, limit, window=60):
+    now = time.time()
+    curr_win = int(now // window)
+    curr_key = f"{key}:{curr_win}"
+    prev_key = f"{key}:{curr_win - 1}"
+    pipe = redis.pipeline()
+    pipe.get(prev_key)
+    pipe.get(curr_key)
+    prev, curr = pipe.execute()
+    prev = int(prev or 0)
+    curr = int(curr or 0)
+    elapsed = (now % window) / window
+    estimate = prev * (1 - elapsed) + curr
+    if estimate >= limit:
+        return False
+    pipe = redis.pipeline()
+    pipe.incr(curr_key)
+    pipe.expire(curr_key, window * 2)
+    pipe.execute()
+    return True
+```
 
-**Redis failure**: What if Redis is unavailable?
-- **Fail open**: Allow all requests. Protects revenue, allows abuse.
-- **Fail closed**: Reject all requests. Protects system, hurts revenue.
-- **Local fallback**: Fall back to in-process counter (per-server). Allows up to N× the limit (N servers), but better than total outage.
+The Python version has a small race between read and increment; for strict atomicity port it to a Lua script like the token bucket above.
 
-For most APIs: fail open + alert on Redis failure. For high-value APIs (payment, auth): fail closed.
+## 5. Failure Modes, Tradeoffs & Reality
 
-> 🎯 **Staff signal:** The move is recognizing that a shared Redis counter makes the rate limiter itself a dependency on your hot path, so the *whole* design question is "what happens when Redis is down?" — and the answer isn't one policy, it's a per-endpoint decision. Fail open for a public read API (abuse is cheaper than an outage), fail closed for `/login` and `/charge` (a rate-limit bypass on auth is a security incident, not a revenue dip), and local per-server fallback as the middle ground that caps blast radius at N× instead of ∞×. Naming that the failure mode of the rate limiter must be chosen against the cost of the thing it protects is the E5→E6 framing.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Limiter outage takes down API | All requests error | Hard dependency on Redis | Fail open with alerts; fail closed only for auth/payments |
+| N-times over-limit | Users exceed limit by server count | Per-process counters | Shared Redis state |
+| Boundary burst | 2x limit in a short span | Fixed window | Sliding window counter or token bucket |
+| Race over-admit | Slightly above limit under concurrency | Non-atomic read-modify-write | Lua script or `INCR` result check |
+| Hot key | One Redis slot at 100% | Celebrity or shared API key | Shard key by server, local token leases |
+| Slow checks | P99 above 1 ms | Cross-region Redis, no connection pooling | Same-AZ Redis, pipelining, local pre-check |
+| Stale rules | New limit ignored for a minute | 60 s local cache TTL | Accept, or push invalidation |
+| Clock skew | Bucket refill errors across servers | Server-supplied `now` | Use Redis `TIME` inside the script |
 
-**Multi-region**: Users can hit any region. A user in EU and a VPN hop to US could split their requests across two Redis clusters.
-- Option 1: Route all requests for a user_id to a single region (sticky routing by hash). Adds latency for users far from their "home" region.
-- Option 2: Accept some over-limit across regions (each region enforces limit independently). Simpler, allows 2× over-limit.
-- Option 3: Redis global replication (async). Slight inaccuracy due to replication lag. Practical for most APIs.
+**What breaks first in practice:** the limiter's own dependency on Redis (latency tails and failover) and hot keys, not the algorithm. A missing failure-policy decision turns a Redis blip into a full API outage.
 
----
+## 6. Interview Angles
 
-## Deep Dive 3: Rule Configuration and Hot Paths
+**[Easy] Explain the token bucket and what status code a limited request gets.**
+A bucket of `capacity` tokens refills at `rate`/s; each request takes one, empty means reject with HTTP 429 and `Retry-After`. It permits bursts up to capacity then enforces the steady rate.
+**Cross-questions to expect:** What do the rate limit headers mean? Where do you put the limiter (gateway vs app)?
+**Trap:** Calling a fixed window counter "accurate" ignoring the boundary burst.
 
-**Problem**: Different users have different rate limits (free tier: 100/min, pro: 10,000/min, enterprise: unlimited). Endpoint-level rules differ from user-level rules. Checking all rules for each request in Redis is expensive.
+**[Medium] Token bucket vs sliding window, and how do you make checks atomic?**
+Token bucket allows bursts and is cheap (2 fields); sliding window counter smooths boundaries with about 1% error and 2 integers per key; the log is exact but costs O(requests). Atomicity comes from a Lua script (or `INCR` and check the return value), since Redis executes each script without interleaving.
+**Cross-questions to expect:** Why does the fixed window fail at boundaries? How do you set `EXPIRE`? How do you pass time to the script?
+**Trap:** Using GET then SET from the client, which races.
 
-**Solution: Hierarchical rule lookup**:
-1. Endpoint-specific rule for this user tier (most specific)
-2. User-tier default rule
-3. Global default rule
+**[Hard] Multi-region users, Redis down, and byte-based streaming limits.**
+Multi-region: home-region routing for accuracy, independent per-region limits for simplicity (2x slack), or async global replication. Redis down: decide per endpoint (open for reads, closed for login and payments) with a local per-server fallback to cap blast radius. Streaming APIs: meter bytes by consuming N tokens per message or chunk, with the bucket refilling in bytes/s, and apply backpressure instead of hard rejects. Fairness under load: layer per-tenant quotas under a global concurrency limit (weighted fair queuing).
+**Cross-questions to expect:** How do you prevent one tenant starving others? How do you shard a hot key? How do you test limiter correctness?
+**Trap:** Giving a single global fail-open answer without considering what the endpoint protects.
 
-Rules are stored in a configuration service and cached locally on each app server (60-second TTL). Cache eliminates the network hop for rule lookup — only the counter check hits Redis.
+## 7. Takeaways & Connections
 
-**Hot key problem**: A single celebrity user with millions of followers may have their rate limit key as a Redis hot key (all servers hit the same key constantly). Mitigation:
-- Shard the key: `ratelimit:{user}:{server_id}:{window}`. Each server increments its own shard. Periodically sum shards for global count. Introduces ~1-second lag in global accounting.
-- Use Redis Cluster: the key hashes to a slot; that slot is on one node. Evenly distributed users don't create hot spots.
+- Shared state plus an atomic Lua check is the core; per-process counters are wrong by a factor of N.
+- Prefer token bucket or sliding window counter; know why fixed window bursts.
+- The failure policy is the real design question: open, closed, or local fallback, chosen per endpoint.
+- Cache rules locally so only the counter hits Redis; shard hot keys.
 
-**Allowlist and denylist**: 
-- Allowlist: skip rate limit check for internal services, health check IPs.
-- Denylist: immediately reject requests from known bad actors without Redis round-trip. Stored in a local bloom filter updated every 60s.
-
-> 🎯 **Staff signal:** The insight is that a *shared* counter creates a single hot Redis key for exactly the users you most need to limit — the celebrity every server checks simultaneously — turning your rate limiter into its own bottleneck. The senior fix is sharding the key by `server_id` (`ratelimit:{user}:{server_id}:{window}`) so each server owns a local counter and you sum shards for the global view, trading ~1s of accounting lag for eliminating the hot key. Pair it with local rule caching so only the counter check — never rule lookup — touches Redis. Seeing that the naive shared-counter design concentrates load precisely where load is highest is the E5→E6 line.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**:
-- What is a rate limiter and why do we need one?
-- Explain the token bucket algorithm. What does the bucket represent?
-- What HTTP status code does a rate-limited response return?
-
-**Mid-level**:
-- What's the difference between token bucket and sliding window? When do you use each?
-- Why does a fixed window counter have the boundary problem? How does a sliding window fix it?
-- How do you make rate limit checks atomic in Redis?
-
-**Senior**:
-- How do you handle rate limiting in a multi-region setup where the same user can hit any region?
-- What do you do when Redis is unavailable — fail open or fail closed? How does your answer change based on the API?
-- How would you implement rate limiting for a streaming API (WebSocket, gRPC streaming) where the unit is bytes transferred, not requests?
-- Design rate limits that are fair under shared resources — how do you prevent one user from starving others when the system is under load?
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [Rate Limiting](../../02-building-blocks/02-performance/02-rate-limiting.md)
-- [Redis Internals](../../04-advanced-topics/03-internals/04-redis-internals.md)
-- [Circuit Breaker](../../02-building-blocks/02-performance/03-circuit-breaker.md)
-- [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md)
-
-**Practice next**
-
-- [Unique ID Generator](../01-easy/unique-id-generator.md)
-- [Notification Service](../02-medium/notification-service.md)
-
-Notification fan-out needs the same token buckets for per-user caps.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [Rate limiting (algorithms)](../../02-building-blocks/02-performance/02-rate-limiting.md), [Redis internals](../../04-advanced-topics/03-internals/04-redis-internals.md), [Circuit breaker](../../02-building-blocks/02-performance/03-circuit-breaker.md), [Distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [Unique ID generator](unique-id-generator.md), [Notification service (medium)](../02-medium/notification-service.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

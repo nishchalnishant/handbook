@@ -1,281 +1,199 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a real-time gaming leaderboard at hard difficulty — multiple leaderboard scopes (global, regional, tournament, friends), sub-second updates, and millions of concurrent players.
->
-> **Key design decisions:**
-> - Core: Redis ZADD/ZREVRANK per leaderboard scope; O(log N) update and rank query; separate sorted set per scope (global, per-region, per-tournament)
-> - Friends leaderboard: can't pre-compute for all friend groups → query: fetch friend IDs (Redis set) → ZSCORE for each friend → sort client-side; or use secondary sorted set per user updated on score change
-> - Score aggregation: match end → Kafka → score aggregation service → atomic ZADD; batch updates to reduce Redis write load
-> - Tournament leaderboard: TTL-based sorted set per tournament; active tournament data in Redis; archive to PostgreSQL on completion
-> - Scale: 100M players × 8 bytes (score) ≈ 800 MB per sorted set; fits in one Redis node; shard by game_id for multiple concurrent games
-> - Nearby rank: ZREVRANK (player rank) → ZREVRANGE (rank-5 to rank+5) → get neighbor entries; O(log N) + O(K)
-> - Percentile: (total_players - rank) / total_players × 100; ZCARD O(1) for total count
->
-> **Key takeaway:** This is leaderboard easy problem × multiple scopes — the friends leaderboard is the hard part because you can't pre-compute; solve it with on-demand ZSCORE lookup for friend IDs.
+---
+module: "System Design / HLD Problems"
+topic: "Real-Time Gaming Leaderboard"
+subtopic: "Sharded sorted sets, score-histogram ranks, friends scope, tournament lifecycle and idempotent score ingestion"
+prerequisites: ["../01-easy/leaderboard.md", "../../04-advanced-topics/03-internals/04-redis-internals.md"]
+difficulty: "advanced"
+tags: ["leaderboard", "redis", "sorted-set", "gaming", "real-time", "sharding", "hld"]
+status: "unread"
+---
 
----
-module: 05-hld-problems
-topic: Hard
-status: unread
-tags: [05-hld-problems, system-design, hard, leaderboard, redis, sorted-set, gaming, real-time]
----
 # Design a Real-Time Gaming Leaderboard
 
-> **Difficulty**: Hard | **Asked at**: Riot Games, Roblox, Epic Games, Amazon
+```mermaid
+flowchart LR
+    G["Game Servers"] -->|"match result"| K["Kafka (score-updates)"]
+    K --> A["Score Aggregator (idempotent)"]
+    A -->|"ZADD GT / ZINCRBY"| R["Redis Shards (ZSET per scope)"]
+    A --> P["PostgreSQL (source of truth)"]
+    C["Clients"] -->|"rank / top / friends"| S["Leaderboard API"]
+    S --> R
+    S --> H["Rank Histogram Cache (1s refresh)"]
+    R --> F["Flink: top-20 snapshots"]
+    F -->|"Pub/Sub"| W["WebSocket Gateway"]
+    W --> C
+```
 
----
+The single-sorted-set fundamentals (ZADD, ZREVRANK, windows, percentile) are in [Leaderboard (easy)](../01-easy/leaderboard.md); this lesson assumes them and focuses on what changes at real-time scale: 100K writes/s, 1M rank reads/s, many scopes, and tournaments with money attached.
 
-## Problem Statement
+## 1. The Problem & Intuition
 
-Design a real-time leaderboard for a competitive game with millions of players. Players earn scores during matches; the leaderboard must show global rankings, a player's rank, and their neighbors (players ranked just above and below). Rankings update in near-real-time as scores change. Support multiple leaderboard scopes: global, regional, friends-only, and per-tournament.
+Design a leaderboard for a competitive game with millions of concurrent players. Players earn points in matches; the system shows global, regional, friends-only, and per-tournament rankings, a player's exact rank, and the neighbors just above and below.
 
----
+**Requirements.** 2M concurrent players; 100K score updates/s; 1M rank queries/s; update under 10 ms, rank under 20 ms, top-100 under 50 ms; rank accurate within 1 s of a score change; 99.99% availability; deterministic tie-breaking (equal scores ranked by earlier achievement time).
 
-## Functional Requirements
+**Why the naive design breaks.**
 
-1. **Score update**: When a player earns points, update their score on the leaderboard
-2. **Global rank**: Return a player's global rank (e.g., "Rank #12,345 out of 2M players")
-3. **Top-K**: Return the top 100 players with scores and usernames
-4. **Leaderboard page**: Return a page of 50 players around a given rank
-5. **Friends leaderboard**: Return rankings scoped to a player's friend list
-6. **Tournament leaderboard**: Isolated leaderboard per tournament with start/end times
+- SQL `ORDER BY score DESC LIMIT 50 OFFSET n` costs O(offset): deep pages count past every skipped row. A rank query is `SELECT COUNT(*) WHERE score > x`, an index range count, and an index updated 100K times a second creates heavy write contention.
+- The easy-version answer, one Redis sorted set, runs into physical limits: one Redis thread handles roughly 100K-200K ZSET commands/s unpipelined, so 100K writes plus 1M reads cannot share one primary, and one hot key cannot be spread over a cluster by hashing the key.
+- Ties without a total order make pages non-deterministic: players flicker between pages on refresh.
+- Friends scope cannot be precomputed per player without multiplying every write by friend count.
+- A tournament start is a thundering herd of writes, and prize payout cannot depend on a cache TTL.
 
----
+## 2. First-Principles Mechanics
 
-## Non-Functional Requirements
+### Core structure and tie-breaking
 
-- **Scale**: 2M concurrent players; 100K score updates/sec; 1M rank queries/sec
-- **Latency**: Score update < 10ms; rank query < 20ms; top-100 < 50ms
-- **Accuracy**: Rank must be accurate within 1 second of a score change
-- **Availability**: 99.99% — leaderboard visible even during partial failures
-- **Tie-breaking**: Players with equal scores ranked by achievement time (earlier = higher rank)
+A Redis ZSET is a skip list plus hash map: `ZINCRBY` O(log N), `ZREVRANK` O(log N), `ZREVRANGE` O(log N + K). To make ordering total, pack score and inverse time into one float64: `packed = raw_score * 2^32 + (2^32 - 1 - ts_seconds)`. A float64 has a 53-bit mantissa, so raw_score must stay under 2^21 (about 2.1M) for exactness; larger scores need a lexicographic secondary key or a coarser time unit. Higher raw score wins; for equal scores the earlier timestamp yields a larger packed value.
 
----
+### Making one hot ZSET scale
 
-## Core Entities
+A global board cannot be sharded by leaderboard_id, because it is one board. Two real options:
 
-| Entity | Key Fields |
-|--------|-----------|
-| `Player` | player_id, username, region, avatar_url |
-| `Score` | player_id, leaderboard_id, score, last_updated, rank |
-| `Leaderboard` | leaderboard_id, name, scope (global/regional/tournament), start_at, end_at |
-| `Tournament` | tournament_id, name, leaderboard_id, game_mode, start_at, end_at |
+| Strategy | Write path | Exact rank query | Weakness |
+|---|---|---|---|
+| Hash-shard players across N ZSETs | one shard per update | scatter-gather `ZCOUNT(shard, (score, +inf)` on all N, sum + 1 | N calls per rank, top-K needs N-way merge |
+| Score-range shards (bucket by score band) | one shard, but moves shard when crossing a band (ZREM + ZADD, not atomic) | `Σ ZCARD(higher bands) + ZREVRANK(own band)`, cached band sizes | hot top band, cross-shard move races |
+| Single primary + read replicas | all writes on one node | `ZREVRANK` on any replica | write ceiling about 100K/s, replication lag |
 
----
+At 100K writes/s, the practical answer is hash-sharding the writes across about 4-8 shards with replicas for reads, then relieving the read path with the next idea.
 
-## API Design
+### Precision is only needed at the top
+
+Nobody can tell rank 1,204,331 from 1,204,350. Keep an exact ZSET for the top 10K-100K, and for everyone else serve rank from a **score histogram** refreshed every second: bucket the score axis, keep counts per bucket, and rank = (players in higher buckets) + interpolation within the bucket. Exact rank at the top, approximate rank beyond, constant-time and cacheable for the 1M-QPS read path. Players who are about to enter the top zone get an exact lookup.
+
+### Scopes
+
+- **Global / regional / tournament**: one ZSET (sharded as above) per scope key like `lb:{game}:{scope}:{id}`.
+- **Friends**: a fan-out-on-write vs fan-out-on-read decision. Materializing a per-player friend ZSET multiplies every update by friend count: 100K x 200 = 20M writes/s, absurd for a rarely-opened tab. So default to read fan-out: pipeline 200 `ZSCORE` calls (one round trip, about 5 ms), sort in the app, cache for 30 s. Precompute only for accounts with very high in-degree.
+
+### Ingestion and idempotency
+
+Game servers emit results to Kafka keyed by player_id. The aggregator applies them to Redis and PostgreSQL (source of truth for history and payouts). `ZINCRBY` double-counts on a retry; use a per-(match, player) dedupe key (`SET match:{id}:{pid} NX EX 86400`) or, when scores are monotone, `ZADD ... GT` which is naturally idempotent. Pipelining 1,000 commands per round trip collapses 100K individual commands into 100 round trips per second.
+
+### Tournaments
+
+Lifecycle: create ZSET at registration; accept updates between start and end; at close, snapshot final rankings to PostgreSQL (authoritative for prizes), then TTL the Redis key (e.g. 7 days). Live viewers get top-20 pushes: a Flink job reads the Kafka stream, every 5 s runs `ZREVRANGE ... 0 19` and publishes to a pub/sub channel, and the WebSocket gateway fans out (see [WebSockets and SSE](../../02-building-blocks/01-networking/06-websockets-sse.md)).
+
+## 3. Worked Numerical / Trace Example
+
+**Write load.** 100K updates/s x 60 bytes (player_id, delta, match_id, ts) = 6 MB/s into Kafka, trivial. Each ZSET update is O(log N): log2(2M) = about 21 skip-list steps.
+
+**Single node check.** At about 150K commands/s capacity, 100K writes alone use 67% of one primary, leaving no room for reads. Shard writes across 4 primaries: 25K writes/s each, 17% utilization, plenty of headroom for burst and replication.
+
+**Read load.** 1M rank queries/s. A replica serves about 100K `ZREVRANK`/s, so exact rank for everyone needs 1M / 100K = 10 replicas, and with 4 shards a scatter-gather rank multiplies the cost 4x to 4M ZCOUNT/s = 40 replicas. With the histogram, only top-zone and own-rank refreshes touch Redis; assume 5% of 1M = 50K exact lookups/s over 4 shards (200K sub-lookups/s) = about 2-3 replicas, and the other 950K/s are served from an in-memory histogram or 1-s API cache at microsecond cost.
+
+**Memory.** 2M active players per global scope x about 100 B per ZSET entry = 200 MB; 20 scopes = 4 GB; fits on a few nodes. Regional boards are subsets of the global population, so total entries across region scopes are about equal to the global count, not 200x.
+
+**Tie-break trace.** Player A: 12,450 points at ts 1,000. Player B: 12,450 at ts 1,010. packed(A) = 12450 x 2^32 + (2^32 - 1 - 1000), packed(B) = 12450 x 2^32 + (2^32 - 1 - 1010). packed(A) is larger by 10, so A ranks above B, deterministically, on every page.
+
+**Tournament start flood.** 500K entrants submit within the first minute: at 500K / 60 = about 8.3K/s average, far under the 100K/s design, so the herd mostly hits the first seconds; Kafka absorbs it and the aggregator drains at pipeline speed (1,000 per batch; 25K/s per shard = 25 batches/s).
+
+**Friends request.** 200 `ZSCORE` in one pipeline: one RTT (about 0.5-1 ms in-DC) plus 200 x O(1) hash lookups, so about 5 ms with serialization; sort 200 items in microseconds.
+
+## 4. Minimal Code / Config / Execution Pattern
 
 ```http
-POST /api/v1/leaderboards/{lb_id}/scores
-Body: { "player_id": "p123", "score_delta": 450 }
-Response 200: { "new_score": 12450, "rank": 8341 }
-
-GET /api/v1/leaderboards/{lb_id}/top?limit=100
-Response 200: {
-  "entries": [
-    { "rank": 1, "player_id": "p999", "username": "ProSniper", "score": 99850 },
-    { "rank": 2, "player_id": "p888", "username": "DarkBlade", "score": 98200 }
-  ]
-}
-
-GET /api/v1/leaderboards/{lb_id}/players/{player_id}/rank
-Response 200: { "rank": 8341, "score": 12450, "neighbors": [...] }
-
-GET /api/v1/leaderboards/{lb_id}/players/{player_id}/friends
-Response 200: { "entries": [{ "rank": 3, "player_id": "p567", "username": "FriendA", "score": 11200 }] }
+POST /api/v1/leaderboards/{lb_id}/scores        {"player_id":"p123","match_id":"m77","score_delta":450}
+GET  /api/v1/leaderboards/{lb_id}/top?limit=100
+GET  /api/v1/leaderboards/{lb_id}/players/{pid}/rank?neighbors=5
+GET  /api/v1/leaderboards/{lb_id}/players/{pid}/friends
 ```
 
----
-
-## High-Level Design
-
-```
-Game Server (match outcome)
-  │ POST /scores with score_delta
-  ▼
-Score Service
-  │ 1. Compute new score: ZINCRBY lb:{lb_id} {delta} {player_id}
-  │ 2. Redis ZSET handles ranking automatically (O(log N))
-  │ 3. Publish score-update event → Kafka
-  │
-  ▼
-Redis ZSET: lb:{lb_id}
-  │ ZINCRBY: update score
-  │ ZREVRANK: get player's rank (0-indexed)
-  │ ZREVRANGE: top-K players
-  │ ZRANGEBYSCORE: page by score range
-  │
-  ▼
-Kafka: score-updates
-  ├── DB Writer: persist scores to PostgreSQL (source of truth)
-  └── Notification Service: push rank change alerts to players
-
-PostgreSQL: player profiles, leaderboard configs, historical scores
-Redis: live leaderboard data (primary serving layer)
+```sql
+CREATE TABLE score_events (
+  match_id   TEXT NOT NULL,
+  player_id  BIGINT NOT NULL,
+  lb_id      TEXT NOT NULL,
+  delta      INT NOT NULL,
+  ts         TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (match_id, player_id, lb_id)   -- idempotency key
+);
+CREATE TABLE final_rankings (
+  tournament_id TEXT NOT NULL,
+  player_id     BIGINT NOT NULL,
+  final_rank    INT NOT NULL,
+  final_score   BIGINT NOT NULL,
+  PRIMARY KEY (tournament_id, player_id)
+);
+CREATE INDEX idx_final_rank ON final_rankings (tournament_id, final_rank);
 ```
 
----
+```python
+import zlib
 
-## Deep Dive 1: Redis Sorted Set as Leaderboard
+SHARDS = 4
+TS_MASK = (1 << 32) - 1
 
-**Problem**: 2M players, 100K score updates/sec, 1M rank queries/sec. A SQL `ORDER BY score DESC` with OFFSET for pagination requires a full index scan for deep pages — too slow.
+def pack(score: int, ts: int) -> float:
+    assert score < (1 << 21), "float64 exactness limit"
+    return float(score * (1 << 32) + (TS_MASK - ts))
 
-**Redis Sorted Set (ZSET)**:
-- Data structure: skip list + hash map. Each member has a score (float64).
-- Rank queries are O(log N) — skip list traversal.
-- Range queries are O(log N + K) — K elements returned.
+def shard_of(player_id: str) -> int:
+    return zlib.crc32(player_id.encode()) % SHARDS
 
-**Core operations**:
-```redis
-# Update player score (add delta)
-ZINCRBY lb:global 450 "player:p123"  → new_score: 12450
+def apply_update(redis_shards, lb, player_id, match_id, new_score, ts):
+    r = redis_shards[shard_of(player_id)]
+    if not r.set(f"dedupe:{match_id}:{player_id}", 1, nx=True, ex=86400):
+        return False  # replayed event
+    r.zadd(f"lb:{lb}", {player_id: pack(new_score, ts)}, gt=True)
+    return True
 
-# Get player's 0-indexed rank (highest score = rank 0)
-ZREVRANK lb:global "player:p123"  → 8340  (rank 8341, 1-indexed)
+def exact_rank(redis_shards, lb, packed_score):
+    higher = sum(r.zcount(f"lb:{lb}", f"({packed_score}", "+inf") for r in redis_shards)
+    return higher + 1
 
-# Get top 100 players with scores
-ZREVRANGE lb:global 0 99 WITHSCORES
-
-# Get 50 players around rank 8341 (ranks 8316-8365)
-ZREVRANGE lb:global 8315 8364 WITHSCORES
+def friends_board(r, lb, friend_ids):
+    pipe = r.pipeline()
+    for fid in friend_ids:
+        pipe.zscore(f"lb:{lb}", fid)
+    scores = pipe.execute()
+    ranked = sorted(((s, f) for s, f in zip(scores, friend_ids) if s is not None), reverse=True)
+    return [(i + 1, f, s) for i, (s, f) in enumerate(ranked)]
 ```
 
-**Tie-breaking**: Players with equal scores must be ranked by achievement time (earlier = higher rank). Redis scores are float64; encode as: `score = raw_score * 1e10 + (MAX_TIME - achievement_timestamp)`. This ensures higher raw score wins; for equal raw scores, earlier timestamp wins.
+## 5. Failure Modes, Tradeoffs & Reality
 
-**Memory**: 2M players × ~100 bytes per ZSET entry = 200 MB — fits in a single Redis instance. For 20 leaderboards: 4 GB — use Redis Cluster or split across Redis instances by leaderboard_id.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Double-counted score | Player jumps after retry | `ZINCRBY` replayed after consumer retry | Dedupe key on (match, player) or idempotent `ZADD GT` with absolute scores |
+| Hot shard | One node CPU-bound at tournament start | Skewed hash or single hot board | More hash shards, pipeline batching, coalesce writes in 1-s windows |
+| Wrong ranks across shards | Rank off by hundreds | Scatter-gather summed over shards at different replication lag | Read from primaries for top zone, accept bounded staleness elsewhere |
+| Replica lag | Player does not see own new rank | Async replication | Read-your-writes: return rank from the write response, route own query to primary briefly |
+| Redis node loss | Board empty or stale | Primary died, no persistence | Replica promotion, rebuild from Kafka replay and PostgreSQL |
+| Non-deterministic pages | Duplicate/missing rows between pages | Tie without total order | Packed score with inverse timestamp |
+| Prize dispute | Payout differs from displayed board | Prizes computed from expired cache | Snapshot to PostgreSQL at close; payouts read the snapshot only |
+| Float precision loss | Different players share a packed score | Packed value beyond 2^53 | Bound raw score, or use secondary key / lexicographic ZSET |
 
-> 🎯 **Staff signal:** The reason a ZSET wins over `ORDER BY score DESC LIMIT ... OFFSET` isn't "Redis is fast" — it's that the two answer different questions. A SQL offset paginates in O(offset) because it must count past every skipped row, so `ORDER BY ... OFFSET 500000` scans half a million rows *per query*; the ZSET's skip list makes `ZREVRANK` and `ZREVRANGE` O(log N) and O(log N + K), so a player's exact rank and the window around it are both cheap regardless of depth. The tell-tale senior detail is *tie-breaking*: rank must be a total order or pagination is non-deterministic (players flicker between pages on refresh), so you pack score and inverse-timestamp into one float64 — higher score wins, earlier achievement breaks ties — turning two sort keys into one monotonic ZSET score. The tradeoff you name: this lives in RAM and is single-threaded, so a leaderboard bigger than one node's memory forces sharding by leaderboard_id, and cross-leaderboard global ranking then needs scatter-gather. E5 says "use a Redis sorted set"; E6 says "O(log N) rank vs O(offset) SQL pagination is the whole reason, and I encode score+time into one float so the ordering is *total* — otherwise deep pages are non-deterministic under ties."
+**What breaks first in practice.** The read path, not writes. A million rank queries per second is dominated by clients polling their own rank; cache it per player for 1 s and push top-20 updates over WebSocket instead of letting clients poll. Next is the tournament-start spike and the temptation to compute prizes from the hot store. Treat Redis as a disposable serving tier that can be rebuilt from the log.
 
----
+## 6. Interview Angles
 
-## Deep Dive 2: Friends Leaderboard at Scale
+**[Easy] Why a Redis sorted set rather than SQL ORDER BY?**
+Skip-list ZSET gives O(log N) rank and O(log N + K) range at any depth; SQL OFFSET is O(offset) and an index that is updated 100K times per second suffers write contention. The ZSET lives in RAM; SQL stays as durable history.
+**Cross-questions to expect:** Complexity of ZREVRANK? What if memory exceeds one node?
+**Trap:** Saying Redis is "just faster"; the point is the asymptotic difference for deep ranks.
 
-**Problem**: Each player has up to 200 friends. A player wants to see their ranking among their friends only. Naively, you'd query each friend's score individually and sort — 200 Redis calls per friends-leaderboard request.
+**[Medium] How do you break ties deterministically?**
+Encode score and inverse achievement time into one float64: score x 2^32 + (2^32 - 1 - ts). Higher score wins, earlier time wins ties, and the order is total so pagination is stable. Mind the 2^53 exactness limit.
+**Cross-questions to expect:** What if scores exceed 2^21? Can two players still tie?
+**Trap:** Using `score * 1e10 + timestamp` that ranks later achievers higher or overflows precision.
 
-**Approach 1: Redis pipeline** — Batch 200 `ZSCORE lb:global friend_id` calls in a single pipeline → 200 scores → sort in application → return ranked list. Latency: ~5ms (one round-trip). Sufficient for 200 friends.
+**[Hard] 1M rank queries/s and 100K writes/s on one global board. Walk through sharding and rank correctness.**
+Hash-shard writes across about 4 primaries with replicas; exact rank is the sum of `ZCOUNT` above the packed score over every shard plus one. That costs N calls per query, so keep an exact ZSET for the top 10K-100K and serve everyone else from a per-second score histogram with in-bucket interpolation; cache per-player rank for 1 s. Clients near the top zone get exact lookups.
+**Cross-questions to expect:** Score-range sharding trade-offs (cross-shard moves)? How stale is the histogram acceptable? How do you recover a lost shard?
+**Trap:** Sharding by leaderboard_id for a single global board, which does not split anything.
 
-**Approach 2: Per-player friends ZSET** — When a player's score updates, also update a ZSET for each of their followers/friends. Write amplification: one score update → up to 200 ZSET updates. Acceptable for 200 friends at 100K updates/sec = 20M Redis writes/sec — too high.
+**[Hard] Design the friends leaderboard and the tournament payout flow.**
+Friends: read fan-out with pipelined ZSCORE, 30-s cache, precompute only for high-degree accounts. Payout: ingest via Kafka with idempotent keys, snapshot rankings to PostgreSQL at close, pay from the snapshot, and let the Redis key expire later.
+**Cross-questions to expect:** Late-arriving match results after close? Disqualification and re-ranking? Anti-cheat score validation?
+**Trap:** Paying out from Redis or incrementing scores without idempotency.
 
-**Hybrid**: Use pipeline approach (Approach 1) for friends leaderboard (reads are rare; latency is acceptable). Reserve per-player ZSETs for celebrity players with 10K+ followers only.
+## 7. Takeaways & Connections
 
-**Cache**: Cache a player's friends leaderboard in Redis: `friends_lb:{player_id}` with TTL 30s. Valid for most use cases where friends lists don't change mid-session.
+- A ZSET gives O(log N) exact ranks, but one key cannot be spread over a cluster; shard writes by player hash, scale reads with replicas, and relieve them with a score histogram beyond the top zone.
+- Total ordering (packed score + inverse time) is what makes pagination and tournaments fair.
+- Friends scope is fan-out-on-read; precompute only for high in-degree players.
+- Idempotent ingestion plus a durable snapshot makes Redis a rebuildable cache, not the record of truth.
 
-> 🎯 **Staff signal:** This is a fan-out-on-write vs fan-out-on-read decision in disguise, and the senior answer refuses to pick one globally — it picks per-player based on follower count, exactly like Twitter's timeline. Materializing a per-player friends ZSET (write-fan-out) makes the read a single O(log N) range but multiplies every score update by the friend count; at 100K updates/sec × 200 friends that's 20M writes/sec, which is absurd for a feature that's read rarely. So the default flips to read-fan-out: a pipelined `ZSCORE` batch pulls the ~200 friend scores in one round-trip (~5ms) and sorts them app-side, paying the cost only when someone actually opens the friends tab. The hybrid exception is the *celebrity* case inverted — a player followed by 10K+ others is the one where read-fan-out gets expensive on their followers' reads, so those get precomputed. E5 says "just query each friend's score"; E6 says "read-fan-out via a pipelined ZSCORE batch by default because friends-leaderboard reads are rare and updates are hot, and I only precompute for high-in-degree players — the same asymmetry that governs feed fan-out."
-
----
-
-## Deep Dive 3: Tournament Leaderboard Lifecycle
-
-**Problem**: A weekend tournament starts at Saturday noon, ends Sunday midnight. 500K players participate. Scores accumulate during the tournament. At end, final rankings are frozen and prizes distributed.
-
-**Lifecycle management**:
-```
-Tournament created → Create ZSET lb:tournament:{t_id} in Redis
-Tournament starts → Accept score updates (ZINCRBY)
-Tournament ends → Snapshot final rankings to PostgreSQL; set Redis key TTL = 7 days
-Prize distribution → Query PostgreSQL snapshot (Redis may have expired)
-```
-
-**Score isolation**: Tournament scores are separate from global scores. A tournament ZINCRBY only affects `lb:tournament:{t_id}`, not `lb:global`.
-
-**Real-time score feed** (during tournament):
-```
-Top players' scores update every few seconds.
-Push top-20 leaderboard to all active tournament viewers via WebSocket.
-
-Flink job: read from Kafka score-updates (filter tournament events)
-→ every 5 seconds: ZREVRANGE lb:tournament:{t_id} 0 19 WITHSCORES
-→ publish to Pub/Sub channel "tournament:{t_id}:top20"
-→ WebSocket gateway fans out to all subscribed viewers
-```
-
-**Handling massive concurrent updates at tournament start**:
-- Tournament start triggers a flood of score submissions. Redis ZINCRBY is serialized (single-threaded Redis). At 100K writes/sec, Redis can handle this — Redis benchmarks at 1M simple ops/sec on modern hardware.
-- For extreme throughput: batch score updates with a 1-second tumbling window in the application layer before writing to Redis. `ZADD ... GT` (update only if greater) semantics can replace ZINCRBY if scores only go up.
-
-> 🎯 **Staff signal:** The lifecycle insight is that Redis is the *hot serving tier*, not the record of truth, and a tournament makes that split unavoidable: live ranking needs sub-millisecond ZSET ops, but prize distribution is a financial event that must survive a Redis eviction, a crash, or the 7-day TTL expiring. So the design snapshots final rankings to Postgres at tournament close and treats the durable store as authoritative for payouts — Redis is allowed to be ephemeral precisely because its output has been made durable at the one moment that matters. The subtle correctness point is idempotent aggregation under a flood: `ZADD ... GT` is chosen over `ZINCRBY` because a batched/replayed update must be safe to apply twice — "set if greater" is idempotent, "increment" double-counts on retry — which lets you coalesce the tournament-start thundering herd into 1-second windows without corrupting scores. E5 says "keep tournament scores in a Redis ZSET"; E6 says "Redis serves the live board but I snapshot to a durable store at close because prizes can't depend on a cache TTL, and I use idempotent GT-writes so batching and retries under the start flood can't double-count."
-
----
-
-## Interviewer Questions by Level
-
-**Junior**:
-- What is a leaderboard? What data does it show?
-- Why is Redis a good fit for a leaderboard? What data structure does it use?
-- What is the time complexity of getting a player's rank in a Redis sorted set?
-
-**Mid-level**:
-- How does Redis ZSET enable O(log N) rank queries? What data structure backs it?
-- How do you handle tie-breaking for players with equal scores?
-- How do you implement a friends leaderboard without fan-out writes?
-
-**Senior**:
-- Design the score update pipeline for 100K updates/sec — from game server to Redis to persistent storage.
-- How do you shard the global leaderboard across multiple Redis instances when 2M players exceed single-instance memory?
-- Design the tournament leaderboard lifecycle — creation, live updates, finalization, historical queries.
-- How do you handle rank accuracy during Redis node failure? What is the recovery path?
-
----
-
-## Back-of-Envelope Estimation
-
-**Scale inputs (given in NFRs):**
-- 10M concurrent players; 1B score updates/day; leaderboard read < 10ms; top-10 globally
-
-**Score update throughput:**
-- 1B score updates/day ÷ 86,400 sec = **~11,574 updates/sec** average
-- Peak (weekend prime time): 5× = **~57,870 updates/sec**
-- Each update: `{player_id, game_id, score_delta, ts}` ≈ 50 bytes
-- Peak write throughput: 57,870 × 50 bytes = **~2.9 MB/sec** — trivial for Kafka ingest
-
-**Redis sorted set for global leaderboard:**
-- 10M concurrent players in the sorted set: `ZADD leaderboard {score} {player_id}`
-- Memory per player: player_id (8 bytes) + score (8 bytes) + hash table overhead = ~50 bytes
-- Total: 10M × 50 bytes = **~500 MB** for the full global leaderboard in Redis
-- `ZADD` is O(log N): log₂(10M) ≈ 23 operations per update → at 57,870/sec = **~1.3M comparisons/sec** — Redis single thread handles ~10M comparisons/sec, so this is fine
-
-**Leaderboard read performance:**
-- `ZREVRANGE leaderboard 0 9 WITHSCORES` (top 10): O(log N + K) = O(23 + 10) ≈ O(33) operations
-- At 10M reads/day = **~115 reads/sec** average, peak 5× = 575 reads/sec
-- Redis handles 1M ops/sec; 575 ZREVRANGE ops/sec = **0.06% of Redis capacity**
-- < 10ms easily achieved: Redis ZREVRANGE latency is typically 0.1–0.5ms
-
-**Player rank lookup:**
-- `ZREVRANK leaderboard {player_id}`: O(log N) = ~23 operations
-- Each of 10M concurrent players checks their rank every 60 seconds = 10M/60 = **~167K rank lookups/sec**
-- Redis handles this comfortably at 1M ops/sec
-
-**Score update pipeline (high-frequency writes):**
-- 57,870 updates/sec directly to Redis: Redis ZADD is synchronous; at this rate, a single Redis instance is 5.8% saturated (57,870 ÷ 1M) — fine
-- But with 10M concurrent players all potentially sending updates simultaneously: burst to 10M/sec would require Kafka buffering → batch update Redis every 100ms
-
-**Sharding for regional leaderboards:**
-- Global leaderboard: one Redis sorted set (500 MB fits in one instance)
-- Regional leaderboards (top 100 per country): 200 countries × 500 MB = **~100 GB** → Redis cluster with 2 nodes (50 GB each)
-- Game-specific leaderboards: if 1M active games each have a leaderboard → would need 1M Redis sorted sets → impractical to keep all in RAM; use DB-backed leaderboards for low-volume games, Redis only for top-1000 most active games
-
-**Architecture decisions driven by these numbers:**
-- **Redis sorted set as the core data structure**: The leaderboard requires rank queries (`ZREVRANK`), range queries (`ZREVRANGE top-10`), and point updates (`ZADD`) all in O(log N). At 10M players, a DB `SELECT ... ORDER BY score DESC LIMIT 10` with a full table sort is O(N log N) = unacceptable. A DB with an index can do O(log N) for rank, but the index write overhead at 57,870 updates/sec causes lock contention. Redis sorted set is a native, lock-free skip list implementation optimized exactly for this pattern.
-- **Kafka buffer for burst absorption, not direct Redis writes**: At peak, 57,870 updates/sec to Redis is fine (5.8% utilization). But at flash game events with 10M simultaneous score submissions, direct Redis writes would spike to 10M/sec (100% Redis utilization, queueing). Kafka absorbs the spike; a consumer batch-processes updates every 100ms using Redis `ZADD` pipeline calls (pipeline 1,000 ZADDs in one roundtrip) — 57 pipeline calls vs 57,870 individual calls.
-- **500 MB in-memory global leaderboard enables < 10ms reads**: Storing the leaderboard in PostgreSQL and querying `SELECT ... ORDER BY score DESC LIMIT 10` at 575 reads/sec requires an index on `score DESC`. At 10M rows × 57,870 updates/sec, index maintenance would cause significant write amplification. Redis sorted set's 500 MB footprint fits in L3 cache on modern servers, giving sub-millisecond reads without any disk I/O.
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [Redis Internals](../../04-advanced-topics/03-internals/04-redis-internals.md)
-- [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md)
-- [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md)
-- [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md)
-
-**Practice next**
-
-- [Leaderboard](../01-easy/leaderboard.md)
-- [Metrics Monitoring System](../03-hard/metrics-monitoring-system.md)
-
-Start with the easy leaderboard for the sorted-set fundamentals.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [Leaderboard (easy)](../01-easy/leaderboard.md) · [Redis internals](../../04-advanced-topics/03-internals/04-redis-internals.md) · [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md) · [Consistent hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md) · [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md) · [WebSockets and SSE](../../02-building-blocks/01-networking/06-websockets-sse.md) · [Metrics monitoring system](metrics-monitoring-system.md) · [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)

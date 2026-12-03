@@ -1,129 +1,119 @@
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Step 3 of the LLD process — for every pair of related classes from Step 2, deciding the relationship type (association / aggregation / composition / inheritance) and cardinality, then drawing the actual UML class diagram.
->
-> **Key ideas:**
-> - Four relationship questions, asked in order, for every class pair: (1) Is it IS-A or HAS-A? (2) If HAS-A, does the part's lifecycle depend on the whole? (3) Can the part be shared across multiple wholes? (4) What's the cardinality on each side?
-> - Composition (filled diamond) = part dies with whole, not shared. Aggregation (hollow diamond) = part outlives whole, can be shared. Association = a plain "uses/knows about" link, often via a method parameter, no ownership implied.
-> - Default to composition or association; reach for inheritance only when LSP holds (see [Liskov Substitution](../02-solid-principles/03-liskov-substitution.md)) — prefer composition over inheritance when in doubt.
-> - Draw the diagram as boxes with a 3-part layout (name / fields / methods) connected by typed arrows — the notation itself is documented in [uml-diagrams.md](../01-oop-fundamentals/uml-diagrams.md).
->
-> **Key takeaway:** The relationship type isn't a UML trivia question — it dictates real code (does the constructor take the object or create it? does deleting the parent cascade-delete the child?). Get the relationship right and the code follows almost mechanically.
-
 ---
-module: 06-lld
-topic: Methodology
-status: unread
-tags: [06-lld, methodology, uml, relationships, class-diagram]
----
-# Step 3 — Relationships & UML
-
-You have a list of classified classes from [02-nouns-to-classes.md](02-nouns-to-classes.md). Now you connect them. This step is where "I know what a composition arrow looks like" (declarative knowledge, covered in [uml-diagrams.md](../01-oop-fundamentals/uml-diagrams.md)) turns into "I know which arrow this specific pair needs" (the actual interview skill).
-
+module: "System Design / Low-Level Design"
+topic: "Relationships and UML"
+subtopic: "Inheritance, composition, aggregation, association, cardinality"
+prerequisites: ["02-nouns-to-classes.md"]
+difficulty: "intermediate"
+tags: ["06-lld", "methodology", "uml", "relationships", "class-diagram"]
+status: "unread"
 ---
 
-## The 4 relationship questions
+# Step 3: Relationships and UML
 
-Run every plausible pair of classes through this in order. Stop at the first "yes."
-
-```
-[Relationship Decision Tree — for classes A and B]
-├── Q1: Is B fundamentally a specialized type of A — will this remain
-│       true for the life of the system, and can B be used anywhere
-│       an A is expected (Liskov)?
-│   ├── YES → Inheritance (B extends A) or Interface implementation
-│   │         Example: Car IS-A Vehicle; CreditCardPayment IS-A PaymentMethod
-│   └── NO → continue to Q2
-├── Q2: Does A "have" B such that B has no meaning or reason to exist
-│       once A is gone — B is created and destroyed with A?
-│   ├── YES → Composition (filled diamond, A *-- B)
-│   │         Example: ParkingFloor *-- ParkingSpot (a spot doesn't exist
-│   │         outside its floor); Order *-- OrderLineItem
-│   └── NO → continue to Q3
-├── Q3: Does A "have" B, but B has independent lifecycle/meaning and
-│       could be shared by multiple As or outlive A?
-│   ├── YES → Aggregation (hollow diamond, A o-- B)
-│   │         Example: Driver o-- Vehicle (vehicle exists before/after
-│   │         this driver relationship; could reassign); Department o-- Employee
-│   └── NO → continue to Q4
-└── Q4: Does A merely use, reference, or call B — e.g. as a method
-        parameter or return type — without owning it at all?
-    ├── YES → Association (plain line, or dashed for a transient "uses")
-    │         Example: TripMatcher uses Location to compute distance;
-    │         PaymentService depends on PaymentGateway
-    └── NO → There's probably no direct relationship — don't draw one
+```mermaid
+classDiagram
+    Rider "1" --> "0..*" Trip
+    Trip "0..*" --> "0..1" Driver
+    Trip *-- Fare
+    Driver --> Location
+    Trip ..> FareCalculator : uses
+    FareCalculator <|.. FlatFareCalculator
+    FareCalculator <|.. SurgeFareCalculator
 ```
 
-Full notation reference (arrow styles, multiplicity syntax) lives in [uml-diagrams.md](../01-oop-fundamentals/uml-diagrams.md) — this doc is about *deciding which one applies*, not the drawing syntax itself.
+## 1. The Problem & Intuition
 
-### Why Q2 vs Q3 trips people up
+[Step 2](02-nouns-to-classes.md) left you with disconnected boxes. Knowing what a diamond looks like (covered in [uml-diagrams.md](../01-oop-fundamentals/uml-diagrams.md)) is declarative knowledge; the interview skill is knowing which arrow a specific pair needs. That matters because the relationship dictates real code: does the constructor receive the object or create it? Does deleting the parent cascade to the child?
 
-The test isn't "is A's field type B" — both composition and aggregation look identical in code as `private List<B> bs`. The test is **lifecycle and shareability**:
+Both composition and aggregation look identical in code (`private List<B> bs`). The difference is lifecycle and shareability, so a wrong guess leads to wrong deletion semantics.
 
-- `ParkingFloor` and `ParkingSpot`: if you delete the floor, the spots are meaningless — they were built into that floor. **Composition.**
-- `Driver` and `Vehicle`: a vehicle can exist in the system before a driver is assigned to it, and could be reassigned to a different driver later. **Aggregation.**
+## 2. First-Principles Mechanics
 
-If you're unsure, ask: "if I delete the parent object right now, should the child be deleted too?" Yes → composition. No → aggregation.
+Ask four questions in order for each plausible pair (A, B) and stop at the first yes.
 
-### Default to composition/association over inheritance
+| Question | Yes means | Notation | Example |
+|---|---|---|---|
+| Q1: Is B a specialized A for the life of the system, usable anywhere A is expected (Liskov)? | Inheritance or interface implementation | `A <|-- B` | Car IS-A Vehicle; CreditCardPayment IS-A PaymentMethod |
+| Q2: Does A own B, which has no meaning once A is gone? | Composition | `A *-- B` | ParkingFloor *-- ParkingSpot; Order *-- OrderLineItem |
+| Q3: Does A hold B, but B can be shared or outlive A? | Aggregation | `A o-- B` | Driver o-- Vehicle; Department o-- Employee |
+| Q4: Does A merely use B (parameter, return type) without owning it? | Association / dependency | line or dashed arrow | TripMatcher uses Location; PaymentService depends on PaymentGateway |
+| none | No direct relationship; do not draw one | | |
 
-Per [principles.md](../01-oop-fundamentals/principles.md), inheritance is the highest-commitment relationship — it couples subclass to superclass implementation details and is hard to change later. Use it only when Q1's IS-A + substitutability test genuinely holds. When in doubt, prefer composition: give `A` a `B` field and delegate, rather than having `A extends B`.
+The lifecycle test: "if I delete the parent right now, should the child be deleted too?" Yes means composition, no means aggregation. Delete a floor and its spots are meaningless; a vehicle exists before and after any one driver.
 
-A concrete smell: if you're about to write `class ElectricCar extends Car` just to override `refuel()` into `recharge()`, and the two don't share meaningful behavior otherwise, you likely want a `FuelStrategy`/`EnergySource` interface (composition) instead of inheritance — see [Strategy pattern](../03-design-patterns/03-behavioral/strategy-pattern.md).
+Prefer composition over inheritance. Inheritance couples subclass to superclass internals and is hard to change ([principles.md](../01-oop-fundamentals/principles.md), [Liskov](../02-solid-principles/03-liskov-substitution.md)). A smell: `class ElectricCar extends Car` only to turn `refuel()` into `recharge()`; use an `EnergySource` interface instead ([Strategy](../03-design-patterns/03-behavioral/strategy-pattern.md)).
 
----
+Cardinality: state both sides (`1`, `0..1`, `1..*`, `0..*`). `ParkingFloor "1" *-- "0..*" ParkingSpot`; `Rider "1" -- "0..*" Trip`; `Driver "1" -- "0..1" Trip` for the active trip, a business rule worth saying aloud. Cardinality often reveals a missing class: a many-to-many with its own attributes (a `Booking` with `bookedAt`) needs an explicit join entity, exactly like a DB join table.
 
-## Cardinality
+## 3. Worked Numerical / Trace Example
 
-For every relationship, state both sides' multiplicity: `1`, `0..1`, `1..*`, or `0..*`.
+Applying the questions to the ride-sharing entities:
 
-- `ParkingFloor "1" *-- "0..*" ParkingSpot` — one floor has zero-or-more spots; a spot belongs to exactly one floor.
-- `Rider "1" -- "0..*" Trip` — a rider can have many trips over time; each trip has exactly one rider.
-- `Driver "1" -- "0..1" Trip` (active trip only) — a driver has at most one active trip at a time; this constraint is worth calling out verbally since it's a business rule, not just a UML fact.
+| Pair | Question that fired | Relationship |
+|---|---|---|
+| Trip - Rider (1) | Q4 | Association; riders exist independently of a trip |
+| Trip - Driver (0..1) | Q4 | Association; trip does not own driver lifecycle |
+| Trip - Fare | Q2 | Composition; fare is meaningless detached from its trip |
+| Trip - TripStatus | none | Typed field, no arrow worth drawing |
+| Driver - Location | Q4 | Association; location is a value replaced over time |
+| FareCalculator - Flat/Surge | Q1 | Interface implementation; names Strategy in Step 5 |
 
-Cardinality often reveals a missing class: if `Rider` and `Trip` are many-to-many and the relationship itself needs attributes (e.g., a `Booking` needs a `bookedAt` timestamp separate from either side), that's a sign you need an explicit join entity, same as a many-to-many table in a DB schema.
+Seven relationships from six pairs, one of them (Trip-TripStatus) deliberately not drawn.
 
----
+## 4. Minimal Code / Config / Execution Pattern
 
-## Worked mini-example: ride-sharing diagram
+How each relationship shows up in Java:
 
-Applying the tree to the entities from [02-nouns-to-classes.md](02-nouns-to-classes.md):
-
-- `Trip` **association** `Rider` (1) and `Trip` **association** `Driver` (0..1) — a trip references both, but doesn't own their lifecycle (riders/drivers exist independently of any one trip).
-- `Trip` **composition** `Fare` — a fare is computed for and belongs entirely to one trip; it has no meaning detached from that trip.
-- `Trip` **association** `TripStatus` (just a typed field, not really a UML relationship worth drawing as an arrow).
-- `Driver` **association** `Location` — driver has a current location value object, replaced over time, not "owned" in a deletion-cascade sense.
-- `FareCalculator` **interface**, with `FlatFareCalculator` and `SurgeFareCalculator` **implementing** it — this is inheritance-of-interface (Q1: IS-A "a way of calculating fare"), and it's what Step 5 will name as Strategy.
-
+```java
+class ParkingFloor {                          // composition: floor creates its spots
+    private final List<ParkingSpot> spots = new ArrayList<>();
+    ParkingFloor(int n) { for (int i = 0; i < n; i++) spots.add(new ParkingSpot(i)); }
+}
+class Driver {                                // aggregation: vehicle passed in, outlives driver
+    private Vehicle vehicle;
+    void assign(Vehicle v) { this.vehicle = v; }
+}
+class TripMatcher {                           // association: uses Location, owns nothing
+    double distance(Location a, Location b) { /* ... */ return 0; }
+}
 ```
-        Rider "1"────────"0..*" Trip "0..1"────────"1" Driver
-                            |                            |
-                    composition (owns)              association
-                            |                    (current location)
-                            v                            v
-                          Fare                        Location
 
-                     Trip --> uses --> FareCalculator (interface)
-                                          ^         ^
-                                          |         |
-                              FlatFareCalculator  SurgeFareCalculator
-```
+The constructor creating parts (composition) versus receiving them (aggregation) is the practical difference.
 
----
+## 5. Failure Modes, Tradeoffs & Reality
 
-## Common mistakes
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Inheritance for a role | `Driver extends Rider` | A User can hold two roles; not IS-A | Model roles by composition from `User` |
+| Missing join entity | `List<>` on both sides of many-to-many | Relationship has its own data | Create the join class (`Booking`) |
+| Composition mis-picked | Deleting a Trip would delete the Driver | Owner assumed wrongly | Apply the delete test; use association/aggregation |
+| Cardinality ambiguity | "Can a driver have two active trips?" at the end | Not decided in Step 1 | Resolve in clarifying questions |
+| Arrow for everything | Spaghetti diagram | Drawing non-relationships | Drop pairs where Q4 is no |
 
-- **Drawing inheritance for what's really a role.** "A `Driver` is also a `Rider` sometimes" is not IS-A — it's two independent roles a `User` can hold. Model as composition/association from `User`, not as `Driver extends Rider`.
-- **Forgetting the join entity.** Many-to-many relationships with their own data (timestamps, status, amount) need their own class, not a `List<>` on either side.
-- **Composition where aggregation belongs.** If deleting the diagram's obvious "owner" class would incorrectly cascade-delete something that should survive (e.g., deleting a `Trip` shouldn't delete the `Driver`), you've mis-picked composition over association/aggregation.
+What breaks first in practice is the composition-versus-aggregation call under questioning; answer with the lifecycle test rather than UML trivia.
 
----
+## 6. Interview Angles
 
-## Interview Angles
+**[Easy] Composition versus aggregation?**
+Composition: part cannot exist without the whole and is not shared. Aggregation: part has independent lifecycle and can be shared.
+**Cross-questions to expect:** Code difference? (Who constructs the part.)
+**Trap:** Saying they differ in field types.
 
-- Draw the diagram incrementally on the whiteboard/doc as you reason through each pair out loud — don't disappear and present a finished diagram. The reasoning is the signal.
-- If asked "why aggregation and not composition here," answer with the lifecycle test verbatim: "because a Vehicle can exist and be reassigned independent of any one Driver."
-- Cardinality gaps are a common interviewer probe ("can a driver have two active trips?") — decide and state this during Step 1 clarifying questions if it's ambiguous, not on the fly here.
+**[Medium] Why not `Driver extends Rider`?**
+Being both is two roles, not IS-A, and substitutability fails. Model roles by association from a `User`.
+**Cross-questions to expect:** What if drivers and riders share fields? (Shared `User` or an embedded profile.)
+**Trap:** Using inheritance for code reuse.
 
-**Next:** [04-verbs-to-methods-and-interfaces.md](04-verbs-to-methods-and-interfaces.md) — put behavior on these boxes.
+**[Hard] When does a many-to-many need its own class?**
+When the link carries attributes or behavior (status, timestamp, amount); otherwise a collection suffices. A `Booking` between Member and GymClass is the canonical case.
+**Cross-questions to expect:** Who owns the join entity? Cascade on delete?
+**Trap:** Putting the timestamp on one side.
+
+Draw incrementally while reasoning aloud; the reasoning is the signal.
+
+## 7. Takeaways & Connections
+
+- Four questions in order: IS-A, owned, shared, merely uses.
+- Default to composition and association; inheritance only when Liskov holds.
+- Always state cardinality; use it to find missing join entities.
+- Previous: [Step 2](02-nouns-to-classes.md). Next: [Step 4, Verbs to Methods](04-verbs-to-methods-and-interfaces.md). See [UML reference](../01-oop-fundamentals/uml-diagrams.md), [LLD template](../../07-interview-templates/01-frameworks/02-lld-template.md).

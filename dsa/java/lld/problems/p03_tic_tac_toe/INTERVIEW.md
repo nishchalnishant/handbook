@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "p03 Tic-Tac-Toe — THE SCRIPT, run end to end"
+subtopic: "lld/problems/p03_tic_tac_toe"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # p03 Tic-Tac-Toe — THE SCRIPT, run end to end
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Decision tree: `../../../notes/TEXT_TO_CODE.md`.

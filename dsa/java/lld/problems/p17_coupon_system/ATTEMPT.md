@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Coupon System — my attempt"
+subtopic: "lld/problems/p17_coupon_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Coupon System — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

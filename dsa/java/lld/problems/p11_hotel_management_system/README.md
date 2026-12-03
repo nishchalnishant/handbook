@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design a Hotel Management System"
+subtopic: "lld/problems/p11_hotel_management_system"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design a Hotel Management System
 
 > **Difficulty**: Medium  |  **Asked at**: Amazon, Booking.com
@@ -20,7 +29,7 @@ Design a hotel booking system where guests can search for available rooms by typ
    Procedure: `../../../notes/THE_SCRIPT.md`.
 2. Write the code in this folder. `javac X.java && java X`.
 3. **Only then** open the answer key:
-   `../../../../SystemDesign/06-lld/06-problems/02-frequent-problems/11-design-hotel-management.md`
+   `../../../../system-design/06-lld/06-problems/02-frequent-problems/11-design-hotel-management.md`
 
 The key is a full worked solution with Java. Opening it before you attempt
 turns production practice back into reading — which is the exact gap this

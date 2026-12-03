@@ -1,3 +1,12 @@
+---
+module: "Practical"
+topic: "README"
+subtopic: "Reference notes"
+difficulty: "intermediate"
+tags: [ml]
+status: "unread"
+---
+
 # Interview ML/DL/LLM Cheat Sheet
 
 ## Folder map

@@ -1,3 +1,12 @@
+---
+module: "java"
+topic: "Design Chess — my attempt"
+subtopic: "lld/problems/p07_chess"
+prerequisites: "none"
+difficulty: "intermediate"
+tags: ["dsa", "java"]
+status: "unread"
+---
 # Design Chess — my attempt
 
 Procedure: `../../../notes/THE_SCRIPT.md`. Fill this in **before** opening the key.

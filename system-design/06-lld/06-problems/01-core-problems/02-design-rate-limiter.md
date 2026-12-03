@@ -1,3 +1,12 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Problems"
+tags: ["06-lld", "lld", "rate-limiter", "strategy", "token-bucket", "sliding-window"]
+status: "unread"
+---
+
+# Design a Rate Limiter
+
 > [!NOTE]
 > **📋 5-Minute Summary**
 >
@@ -12,13 +21,6 @@
 >
 > **Key takeaway:** If you implement Token Bucket, use lazy refill and `ConcurrentHashMap` for storing buckets per user ID. For Sliding Window, use a thread-safe Deque or Redis Sorted Sets.
 
----
-module: 06-lld
-topic: Problems
-status: unread
-tags: [06-lld, lld, rate-limiter, strategy, token-bucket, sliding-window]
----
-# Design a Rate Limiter
 
 > **Difficulty**: Medium  
 > **Asked at**: Amazon, Google, Meta  

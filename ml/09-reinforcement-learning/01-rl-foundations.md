@@ -5,12 +5,16 @@ subtopic: ""
 status: unread
 tags: [rl, mdp, bellman, value-functions]
 prerequisites: [probability, expectation, dynamic-programming]
+difficulty: "intermediate"
 ---
+
 # RL Foundations — MDPs, Returns, and the Bellman Equations
 
+## 1. The Problem & Intuition
+
 ---
 
-## The Problem It Solves
+### The Problem It Solves
 
 Supervised learning needs labels: for every input, someone tells you the right answer. An enormous class of problems has no such labels. What is the "correct" move in chess at turn 14? The correct action for a game's matchmaking system? Nobody can label these, because the quality of a decision depends on everything that happens *afterward*.
 
@@ -23,7 +27,7 @@ Two properties make this genuinely harder than supervised learning, and intervie
 
 ---
 
-## Intuition
+### Intuition
 
 Think of training a dog with treats. You never explain the desired behavior — you only reward outcomes. The dog explores, occasionally does the right thing, gets a treat, and gradually shifts toward behaviors that historically produced treats.
 
@@ -34,7 +38,8 @@ Two things make this hard, and they map exactly onto the technical problems:
 
 ---
 
-## The Mechanics
+## 2. First-Principles Mechanics
+
 
 ### The Markov Decision Process
 
@@ -92,7 +97,9 @@ That $\max$ is the entire difference between evaluating a policy and finding the
 
 ---
 
-## Worked Example
+## 3. Worked Numerical / Trace Example
+
+### Worked Example
 
 A three-state chain. $\gamma = 0.9$. From $S_1$ you may go **right** (reward 0, to $S_2$) or **stay** (reward 1, to $S_1$). $S_2$ transitions to terminal $S_3$ with reward 10.
 
@@ -123,7 +130,21 @@ This is the example worth remembering: $\gamma$ is not a minor hyperparameter th
 
 ---
 
-## When It Breaks
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+import math
+
+def log_loss(y: int, p: float) -> float:
+    p = min(max(p, 1e-8), 1 - 1e-8)
+    return -(y * math.log(p) + (1 - y) * math.log(1 - p))
+
+print(round(log_loss(1, 0.8), 4))
+```
+
+## 5. Failure Modes, Edge Cases & Reality
+
+### When It Breaks
 
 | Failure | Mechanism | What you see |
 | :--- | :--- | :--- |
@@ -137,7 +158,7 @@ This is the example worth remembering: $\gamma$ is not a minor hyperparameter th
 
 ---
 
-## Production Notes
+### Production Notes
 
 - **Sample efficiency is the binding constraint.** RL routinely needs 10⁶–10⁸ environment interactions. Viable when interaction is cheap (a simulator); often prohibitive when it is not (real users, physical robots).
 - **Simulator fidelity determines transfer.** A policy trained in simulation inherits every inaccuracy in that simulation. Domain randomization — training across randomized simulator parameters — is the standard mitigation.
@@ -147,7 +168,8 @@ This is the example worth remembering: $\gamma$ is not a minor hyperparameter th
 
 ---
 
-## Interview Angles
+## 6. Interview Angles
+
 
 ### Q: What is the Markov property, and why does it matter? [Easy]
 
@@ -218,7 +240,9 @@ Start by interrogating the framing rather than accepting it — that is what's b
 
 ---
 
-## Connections
+## 7. Takeaways & Connections
+
+### Connections
 
 - **Next:** [02-bandits-and-exploration.md](02-bandits-and-exploration.md) — the stateless special case, and the one you should usually try first
 - **Value methods:** [03-value-based-methods.md](03-value-based-methods.md) — Q-learning, DQN, and the deadly triad

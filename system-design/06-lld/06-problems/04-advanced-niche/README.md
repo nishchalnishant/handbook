@@ -1,3 +1,10 @@
+---
+module: "System Design / Low-Level Design"
+topic: "Advanced and Niche Problems (Tier 3)"
+tags: ["system-design", "06-lld"]
+status: "unread"
+---
+
 # Advanced and Niche Problems (Tier 3)
 
 Read these for one specific algorithm or concurrency technique each. The last three are pure concurrency and are the most senior-relevant of the group.
