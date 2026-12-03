@@ -1,270 +1,207 @@
 ---
 module: "System Design / HLD Problems"
-topic: "Medium"
-tags: ["05-hld-problems", "system-design", "medium", "whatsapp", "messaging", "websocket", "end-to-end-encryption"]
+topic: "WhatsApp (Real-Time Messaging)"
+subtopic: "Pinned WebSockets, persist-then-route over Redis pub/sub, Cassandra ordering, and Signal Protocol E2EE"
+prerequisites: ["../../02-building-blocks/01-networking/06-websockets-sse.md", "../../04-advanced-topics/03-internals/05-cassandra-internals.md"]
+difficulty: "medium"
+tags: ["hld", "whatsapp", "messaging", "websocket", "cassandra", "signal-protocol", "e2ee"]
 status: "unread"
 ---
 
 # Design WhatsApp (Real-Time Messaging)
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design WhatsApp — real-time messaging with WebSocket connections, delivery receipts, group messaging, and end-to-end encryption at billions of messages per day.
->
-> **Key design decisions:**
-> - Connection management: persistent WebSocket per client; connection server stores {user_id → connection_id}; Redis tracks which server holds each user's connection
-> - Message routing: sender → connection server → message queue (Kafka) → recipient's connection server → WebSocket push
-> - Delivery receipts: single check (sent), double check (delivered), blue double check (read); each state stored in message DB
-> - Offline delivery: messages stored in Cassandra if recipient offline; delivered on reconnect; TTL = 30 days
-> - Group messaging: group message fan-out to all member connections; capped at 256/1024 members for performance
-> - End-to-end encryption: Signal Protocol (Double Ratchet); keys never leave devices; server only routes ciphertext
-> - Media: images/videos sent as S3 URLs; metadata in message; recipient downloads directly from CDN
->
-> **Key takeaway:** The key insight is routing — a connection registry (Redis: user_id → server_id) tells the routing layer which WebSocket server to forward the message to.
+```mermaid
+flowchart LR
+    CA["Client A"] <-->|"WebSocket"| CSA["Chat Server A"]
+    CSA -->|"1. Persist first"| CASS[("Cassandra (conversation_id, message_id)")]
+    CSA -->|"2. Publish to inbox"| PUB["Redis Pub/Sub + Routing Registry"]
+    PUB -->|"online: push"| CSB["Chat Server B"]
+    CSB <-->|"WebSocket"| CB["Client B"]
+    PUB -.->|"offline: no sub"| PUSH["Notification Service (FCM / APNs)"]
+    CA -.->|"encrypted media blob"| S3[("S3 + CDN (Media Storage)")]
+```
 
+## 1. The Problem & Intuition
 
-> **Difficulty**: Medium | **Asked at**: Meta, Telegram, Slack, Discord
+Asked at Meta, Telegram, Slack, and Discord. A real-time messaging platform must deliver 1-on-1 and group chats in under 100 ms with ordered delivery, sent/delivered/read receipts, offline buffering, and strict end-to-end encryption (E2EE) so the server itself never sees plaintext.
 
----
+**Clarifying scope and functional requirements:** 1-on-1 messaging, group messaging up to 256 members (or 1,024 with capped fan-out), Sent (`✓`) -> Delivered (`✓✓`) -> Read (`blue ✓✓`) receipts, media sharing up to 100 MB, persistent searchable chat history on device, and online/last-seen presence.
 
-## Problem Statement
+**Non-functional requirements:**
 
-Design a real-time messaging system like WhatsApp that supports 1-on-1 and group messaging. Messages must be delivered in order, with delivery receipts (sent ✓, delivered ✓✓, read ✓✓). The system must handle billions of messages per day with end-to-end encryption.
+- Scale: 2B registered users, 500M–600M concurrent connections, 100B messages/day (~1.16M messages/s).
+- Latency: P99 message delivery under 100 ms for online recipients.
+- Ordering: messages render in causal/send order within each conversation.
+- Reliability: at-least-once delivery; offline messages retained durably on the server (30-day TTL) until acknowledged.
+- Privacy: end-to-end encryption where servers route only ciphertext blobs.
 
----
+**Why the naive design breaks.** HTTP short polling drains mobile batteries and multiplies QPS into tens of millions of empty requests. Routing directly server-to-server before persisting loses messages whenever a recipient's mobile socket drops mid-flight. Writing 350 MB/s of messages into a single relational database saturates random B-tree I/O, while trying to enforce strict global total order across 10,000 stateful chat servers introduces head-of-line blocking.
 
-## Functional Requirements
+## 2. First-Principles Mechanics
 
-1. **1-on-1 messaging**: Send/receive messages between two users in real time
-2. **Group messaging**: Send messages to groups of up to 256 members
-3. **Delivery status**: Sent → Delivered → Read receipts
-4. **Media sharing**: Photos, videos, documents up to 100MB
-5. **Message history**: Persistent chat history, searchable by the user
-6. **Online presence**: Show when a contact was last seen
+### Stateful WebSockets and persist-then-route
 
----
+Because WebSocket connections are long-lived and stateful, User B's active socket is pinned to one specific server among ~10,000 chat servers (holding ~50K–100K connections each via Go goroutines or epoll event loops). The architecture cleanly separates a **durable log** from a **volatile routing accelerator**:
 
-## Non-Functional Requirements
+1. **Connection registry (Redis):** Stores `user:{user_id}:server = "chat-server-7"` and `user:{user_id}:online = 1` with a 30-second TTL refreshed by client heartbeats (so abrupt mobile disconnects expire naturally without relying on TCP FIN packets).
+2. **Persist-then-route:** Chat Server A writes the ciphertext to Cassandra *before* publishing to Redis pub/sub channel `user:{B}:inbox`. Pub/sub is merely a best-effort real-time accelerator; if User B is offline (no subscriber) or Chat Server B crashes mid-push, the message is already durable. The Notification Service sends a lightweight FCM/APNs push carrying only `message_id`, and User B pulls unread rows from Cassandra upon reconnecting.
 
-- **Scale**: 2B users, 100B messages/day → 1.16M messages/sec
-- **Latency**: Message delivery < 100ms P99 for online users
-- **Ordering**: Messages must be delivered in-order within a conversation
-- **Reliability**: At-least-once delivery; message must not be lost even if recipient is offline
-- **End-to-end encryption**: Server never sees message plaintext
+### Why Cassandra over PostgreSQL for chat storage
 
----
+| Dimension | Cassandra | PostgreSQL |
+|---|---|---|
+| Write path | Append-only LSM memtable + SSTables (no random B-tree updates) | B-tree page updates + WAL + vacuum overhead |
+| Partitioning | Native consistent hashing on `conversation_id` | Manual sharding + cross-shard tooling |
+| Clustering sort | Rows stored sorted on disk by `(conversation_id, message_id)` | Separate index scan required |
+| 30-day offline TTL | Native per-row TTL compaction | Costly `DELETE` jobs causing bloat |
 
-## Core Entities
+Partitioning by `conversation_id` and clustering by `message_id` means fetching unread messages since `last_read_message_id` is a single sequential disk range scan on one replica set.
 
-| Entity | Key Fields |
-|--------|-----------|
-| `User` | user_id, phone_number, display_name, last_seen |
-| `Message` | message_id, conversation_id, sender_id, content_encrypted, type (text/image/video), created_at, client_timestamp |
-| `Conversation` | conversation_id, type (direct/group), members[], created_at |
-| `MessageStatus` | message_id, user_id, status (sent/delivered/read), updated_at |
-| `DeviceKey` | user_id, device_id, public_key (for E2E key exchange) |
+### Ordering, idempotency, and watermark receipts
 
----
+True "exactly-once" delivery across unreliable mobile networks does not exist; instead, split the contract across two distinct identifiers:
 
-## API Design
+- **Idempotency (`client_msg_id`):** The sender generates a local UUID. On retry, Chat Server A checks Redis `SETNX dedup:{client_msg_id} 1 EX 86400` and returns the existing `message_id` instead of storing a duplicate.
+- **Total order within a conversation (`message_id` + `client_timestamp`):** The server assigns a time-ordered Snowflake `message_id` as the Cassandra clustering key. Clients buffer out-of-order network arrivals briefly and render them in sequence order.
+- **Watermark read receipts:** Rather than updating 500 individual rows when a user opens a chat, store a single monotonic `last_read_message_id` watermark per `(conversation_id, user_id)`. One `O(1)` update marks every earlier message read.
 
-**Connection**: WebSocket (persistent, bidirectional). HTTP for REST operations.
+### Group messaging and media separation
+
+For groups up to 256 (or 1,024) members, the server looks up the member list and fans out the message reference to each member's inbox channel (bounded fan-out-on-write). Media files (images/videos up to 100 MB) never flow through the messaging database: the client encrypts the file with a fresh symmetric AES key, uploads the blob directly to S3 via presigned URL, and sends only the CDN URL plus decryption key inside the E2EE text message.
+
+### Signal Protocol E2EE and architectural inversion
+
+E2EE does not bolt onto the side—it *inverts* what the backend can do:
+
+1. **X3DH key exchange:** Clients upload public identity and one-time pre-keys (`PUT /api/v1/keys/public`). User A fetches B's bundle and derives a shared secret via Elliptic Curve Diffie-Hellman without transmitting the secret.
+2. **Double Ratchet:** Each message advances the ratchet to derive a unique AES-256 key, giving **forward secrecy** (stealing today's key cannot decrypt yesterday's messages).
+3. **Server inversion:** Because servers hold only ciphertext, full-text chat search moves client-side (local SQLite FTS), spam/abuse moderation loses message text and relies on metadata/graph velocity signals, and **multi-device sync** requires User A's client to encrypt *N* separate ciphertexts (one per linked device key for User B and User A's own companion devices). Out-of-band **Security Code** key fingerprints let users detect key-substitution MITM attacks.
+
+## 3. Worked Numerical / Trace Example
+
+```text
+Message rate:      100B messages/day / 86,400 s   = ~1.16M messages/s
+Avg payload size:  ~200 B text + E2EE overhead    = ~300 bytes/msg
+Write bandwidth:   1.16M msg/s * 300 B            = ~350 MB/s -> 10-20 Cassandra nodes (30-50K/s each)
+30-day offline:    30 * 100B * 300 B              = 900 TB raw -> 2.7 PB (RF=3) -> ~600-900 TB Snappy
+Concurrent WS:     500M online / 50K conns/server = 10,000 chat servers (~10 KB + 1 FD/conn)
+Status transitions:3 events (sent/deliv/read) * 1.16M = ~3.5M status writes/s (Redis + Cassandra)
+Media storage:     5% * 100B = 5B media/day * 2 MB blended = ~10 PB/day in S3
+```
+
+**Delivery trace (User A on Chat Server 1 -> User B on Chat Server 7):**
+
+1. Client A encrypts `"Hey"` using its Double Ratchet session key for B's device and sends `{client_msg_id: "uuid-91", encrypted_payload: "..."}` over its pinned WebSocket.
+2. Chat Server 1 runs `SETNX dedup:uuid-91 1 EX 86400` (succeeds), generates Snowflake `message_id = m123`, writes `(conv456, m123, payload)` to Cassandra, and sends `ack` back to A (Client A displays single tick `✓`).
+3. Chat Server 1 publishes to Redis channel `user:B:inbox`. Chat Server 7 (subscribed for B) receives the event and pushes `m123` down B's WebSocket (< 100 ms total).
+4. Client B decrypts, sends `delivered` ack -> Chat Server 7 notifies A (double tick `✓✓`). When B opens `conv456`, B sends `{last_read_message_id: "m123"}`, updating the watermark and turning A's ticks blue (`blue ✓✓`). If B had been offline, step 3 has no Redis subscriber, FCM/APNs wakes B's phone, and B fetches `message_id > last_read` from Cassandra on reconnect.
+
+## 4. Minimal Code / Schema / Execution Pattern
 
 ```http
 WebSocket: wss://msg.whatsapp.com/connect?user_id=u123&token=<auth>
-  → client connected, server registers connection in routing table
 
-WS message (client → server):
-{
-  "type": "message",
-  "conversation_id": "conv456",
-  "recipient_id": "u789",
-  "encrypted_payload": "<base64>",
-  "client_msg_id": "msg-uuid-local",
-  "client_timestamp": 1735689600000
-}
+WS client -> server:
+{ "type": "message", "conversation_id": "conv456", "recipient_id": "u789",
+  "encrypted_payload": "<base64>", "client_msg_id": "uuid-91", "client_timestamp": 1735689600000 }
 
-WS message (server → client):
-{ "type": "message", "message_id": "m123", "conversation_id": "...", ... }
-{ "type": "ack", "client_msg_id": "msg-uuid-local", "server_message_id": "m123" }
+WS server -> client:
+{ "type": "ack", "client_msg_id": "uuid-91", "server_message_id": "m123" }
 { "type": "status", "message_id": "m123", "status": "delivered", "user_id": "u789" }
 
 REST:
 GET /api/v1/conversations/{conv_id}/messages?before=<msg_id>&limit=50
-POST /api/v1/conversations/group
-PUT /api/v1/conversations/{conv_id}/read?last_message_id=m999
+PUT /api/v1/conversations/{conv_id}/read?last_message_id=m123
+PUT /api/v1/keys/public
 ```
 
----
+```sql
+-- Cassandra schema: clustered by time-ordered Snowflake message_id
+CREATE TABLE messages (
+    conversation_id UUID,
+    message_id      BIGINT,
+    sender_id       UUID,
+    encrypted_body  BLOB,
+    client_ts       BIGINT,
+    PRIMARY KEY ((conversation_id), message_id)
+) WITH CLUSTERING ORDER BY (message_id ASC)
+  AND default_time_to_live = 2592000;
 
-## High-Level Design
-
-```
-Client A                              Client B
-  │  WebSocket                          │  WebSocket
-  ▼                                     ▼
-Chat Server A                       Chat Server B
-  │  (stateful: holds WS connections)   │
-  │                                     │
-  ▼                                     ▼
-Message Router (Redis pub/sub)
-  │  chat_server_A subscribes to user_A's channel
-  │  chat_server_B subscribes to user_B's channel
-  │
-  ▼
-Message Service
-  │
-  ├── Message Store (Cassandra — partitioned by conversation_id, ordered by created_at)
-  ├── Message Queue (Kafka — durability for offline delivery)
-  └── Status Service → Redis (online presence) + Cassandra (status history)
-
-Offline delivery path:
-  User B offline → Message saved to Cassandra → Push notification via FCM/APNs
-  User B comes online → WebSocket connect → pull undelivered messages
+CREATE TABLE conversation_watermarks (
+    conversation_id UUID,
+    user_id         UUID,
+    last_delivered  BIGINT,
+    last_read       BIGINT,
+    PRIMARY KEY ((conversation_id), user_id)
+);
 ```
 
----
+```python
+def persist_and_route(redis_client, cassandra, id_gen, push_svc, msg: dict) -> int:
+    dedup_key = f"dedup:{msg['client_msg_id']}"
+    existing_id = redis_client.get(dedup_key)
+    if existing_id is not None:
+        return int(existing_id)
 
-## Deep Dive 1: Message Routing and WebSocket Management
+    message_id = id_gen.next_id()
+    if not redis_client.set(dedup_key, str(message_id), nx=True, ex=86400):
+        cached = redis_client.get(dedup_key)
+        if cached is not None:
+            return int(cached)
 
-**Problem**: With 2B users and millions of concurrent connections, how does the server route a message from User A (connected to Server 1) to User B (connected to Server 7)?
+    # 1. Persist durably BEFORE real-time routing
+    cassandra.insert_message(
+        conversation_id=msg["conversation_id"],
+        message_id=message_id,
+        sender_id=msg["sender_id"],
+        encrypted_body=msg["encrypted_payload"],
+        client_ts=msg["client_timestamp"],
+    )
 
-**Connection registry** (Redis):
+    # 2. Best-effort real-time push via Redis pub/sub; fallback to push notification
+    inbox_channel = f"user:{msg['recipient_id']}:inbox"
+    receivers = redis_client.publish(inbox_channel, {"message_id": message_id, **msg})
+    if receivers == 0:
+        push_svc.notify_new_message(msg["recipient_id"], msg["conversation_id"], message_id)
+    return message_id
 ```
-user:{user_id}:server = "chat-server-7"   # which server holds the WS
-user:{user_id}:online = 1                  # TTL = 30s, refreshed via heartbeat
-```
 
-**Message routing flow**:
-1. User A sends message to Chat Server A
-2. Chat Server A: save message to Cassandra (durable), publish to Redis channel `user:{B}:inbox`
-3. Chat Server B (subscribed to `user:{B}:inbox` via Redis pub/sub) receives the event
-4. Chat Server B: push message to User B's WebSocket connection
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-**User B offline**: Redis pub/sub has no subscriber. Message is already in Cassandra. Notification service sends push notification. When B reconnects: pull unread messages from Cassandra since `last_read_message_id`.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Message loss on socket drop | Sender sees sent `✓`, recipient never gets message | Routing to pub/sub *before* durable persistence | Always persist to Cassandra first; replay since watermark on reconnect |
+| Reconnect thundering herd | Chat tier & Cassandra spike after PoP outage | Millions of mobile clients reconnect & sync at once | Jittered exponential backoff on client + connection admission rate limits |
+| Duplicate messages on 3G | Recipient sees identical message twice | Mobile retries before receiving server `ack` | Idempotent `SETNX dedup:{client_msg_id}` returning original `message_id` |
+| Presence broadcast storm | Presence updates dwarf actual message traffic | Pushing online/offline changes to all 500 contacts | Lazy presence fetch on chat open + debounce + 30 s heartbeat TTL |
+| Hot group partition | One active 1,000-user group lags a Cassandra node | All rows share one `conversation_id` partition key | Bucket partition key `(conversation_id, time_bucket)` or cap group size |
+| Multi-device fan-out bloat | Group message multiplies into thousands of blobs | Per-device E2EE ciphertexts x 256 members x 4 devices | Cap linked devices (e.g., 4) and use Sender Keys for group E2EE |
+| Key substitution MITM | Compromised server swaps B's public key | Clients blindly trust key server responses | Expose out-of-band Security Code fingerprints + key transparency logs |
 
-**Chat server scalability**: Each chat server holds ~100K WebSocket connections (Go goroutines or Node.js event loop handle this efficiently). 2B users × 30% concurrently active = 600M connections → 6,000 chat servers.
+**What breaks first in practice:** thundering-herd WebSocket reconnect storms (when a regional gateway restarts and millions of phones immediately re-authenticate and query Cassandra history) and presence fan-out amplification—not raw Cassandra text ingestion.
 
-> 🎯 **Staff signal:** The insight is that the connection is *stateful and pinned* — User B's live socket lives on exactly one of 6,000 servers — so the system decomposes into a durable store (Cassandra, always written first) plus a volatile routing layer (Redis) that only answers "which server holds B right now." The ordering that matters is *persist-then-route*: write to Cassandra **before** publishing to Redis pub/sub, so an offline recipient or a crashed chat server never loses the message — it's already durable, and reconnect replays from `last_read_message_id`. The naive design routes server-to-server directly and loses the message when B's server isn't found; the E6 framing is that pub/sub is a *best-effort delivery accelerator layered over a durable log*, not the delivery guarantee itself. That separation is also why online/offline is a 30s-TTL heartbeat key, not a connection callback — the routing layer must tolerate the socket vanishing without notice.
+## 6. Interview Angles
 
----
+**[Easy] Why WebSockets over HTTP polling, how do ✓ / ✓✓ / blue ✓✓ work, and what happens offline?**
+WebSockets hold a persistent full-duplex TCP connection so the server pushes messages in < 100 ms without polling overhead or battery drain. Single `✓` = server persisted to Cassandra; double `✓✓` = recipient's device acknowledged delivery over WebSocket; blue `✓✓` = recipient updated their `last_read_message_id` watermark. If offline, the message stays in Cassandra (30-day TTL), FCM/APNs wakes the device with just the `message_id`, and the client syncs unread messages on reconnect.
+**Cross-questions to expect:** Why shouldn't the FCM/APNs payload carry the message body? What if the user deletes the app?
+**Trap:** Putting plaintext or large payloads inside Apple/Google push notifications, leaking metadata or violating E2EE.
 
-## Deep Dive 2: Message Ordering and Exactly-Once Delivery
+**[Medium] How does routing work across 10,000 chat servers, how do you guarantee ordering, and why Cassandra?**
+Redis tracks which chat server holds each user's live WebSocket (`user:{id}:server`) and each server subscribes to its connected users' pub/sub channels. Chat Server A persists to Cassandra *first*, then publishes to `user:{B}:inbox`. Ordering splits into `client_msg_id` (UUID for `SETNX` idempotency) and server Snowflake `message_id` (Cassandra clustering key); the client buffers brief out-of-order arrivals. Cassandra wins over PostgreSQL at 350 MB/s because append-only LSM writes avoid random B-tree page updates and scale horizontally across partitions.
+**Cross-questions to expect:** What happens if Chat Server B dies between Redis publish and WebSocket write? How do read receipts avoid O(N) database writes?
+**Trap:** Conflating `client_msg_id` and `message_id`, or routing before persisting.
 
-**Problem**: Messages must arrive in order. User A sends M1, M2, M3 — B must see them as M1, M2, M3 even if M2 arrives before M1.
+**[Hard] Multi-device sync under Signal E2EE, group fan-out at 256 members, and encrypted search.**
+Signal Protocol uses X3DH to derive a shared secret from public pre-keys and Double Ratchet to rotate per-message AES-256 keys (forward secrecy). Because servers never see plaintext, multi-device requires encrypting a separate ciphertext per recipient and sender companion device (or Sender Keys in groups so one sender uploads one ciphertext per group epoch instead of `N` copies). Group fan-out pushes lightweight references to 256 member inboxes while media lives once as an encrypted blob in S3/CDN. Full-text search must run locally on the client's encrypted device database (SQLite FTS), because server-side plaintext indexing violates E2EE.
+**Cross-questions to expect:** What happens to server-side spam/abuse detection under E2EE? How do you detect if a compromised server swaps a public key?
+**Trap:** Proposing server-side Elasticsearch indexing of message bodies while claiming the system is end-to-end encrypted.
 
-**Client-side timestamps + server-side sequencing**:
-1. Client attaches a monotonically increasing `client_timestamp` to each message
-2. Server assigns a `message_id` (Snowflake — time-ordered)
-3. Cassandra stores messages by `(conversation_id, message_id)` — clustering key ensures sort order
+## 7. Takeaways & Connections
 
-**Client-side ordering**: Client renders messages sorted by `client_timestamp`. If a message arrives out of order (network reorder), client holds it in a buffer and renders once the gap is filled.
+- Separate **durable storage** (Cassandra, written *first*) from **volatile real-time routing** (Redis pub/sub across pinned WebSocket servers).
+- Split delivery correctness into two IDs: `client_msg_id` (`SETNX` idempotency) + Snowflake `message_id` (storage order) + `last_read_message_id` (O(1) receipt watermark).
+- End-to-end encryption inverts the architecture: search moves to the device, media goes to S3 as encrypted blobs, and multi-device sync multiplies client-side encryption.
+- Model presence with TTL heartbeats and pull-on-open rather than eager broadcast to every contact.
 
-**Deduplication**: Client attaches a `client_msg_id` (UUID generated locally). Server checks Redis `SETNX dedup:{client_msg_id} 1 EX 86400` before saving. If key exists → duplicate → return existing `message_id`.
-
-**Read receipt ordering**: "Read" status for a conversation is stored as `last_read_message_id` per user. When A opens the chat and reads up to M99, A sends `{ "conversation_id": ..., "last_read_message_id": "M99" }`. Server updates Cassandra and notifies B's client to show double blue checkmarks up to M99.
-
-> 🎯 **Staff signal:** "Exactly-once" over a network is impossible, so the design deliberately splits the problem: **server-assigned Snowflake `message_id` gives a total order** (used as the Cassandra clustering key, so storage is already sorted), while **client-generated `client_msg_id` (UUID) plus `SETNX dedup:{id}` gives idempotency** on retries. Two different IDs doing two different jobs is the tell — conflating them is the SDE-2 mistake. Ordering is then *client-reconstructed*: the client buffers an out-of-order arrival and renders only when the sequence gap fills, because the network reorders and enforcing order server-side would mean head-of-line blocking across 6,000 routing servers. And read receipts are modeled as a single monotonic *watermark* (`last_read_message_id`), not a per-message flag — one write covers "read up to here," which is O(1) instead of O(messages). E6 names *at-least-once transport + idempotent apply = effectively-once*, and points out where each guarantee actually lives.
-
----
-
-## Deep Dive 3: End-to-End Encryption (Signal Protocol)
-
-**Problem**: WhatsApp must not be able to read user messages, even with server access. Messages must be encrypted on the client device and decrypted only on the recipient's device.
-
-**Signal Protocol (simplified)**:
-1. **Key generation**: Each user generates a public/private key pair on their device. Public key uploaded to WhatsApp servers: `PUT /api/v1/keys/public`.
-2. **Key exchange (X3DH)**: Before the first message to User B, User A fetches B's public key. Uses Elliptic Curve Diffie-Hellman to derive a shared secret without transmitting it. Both A and B can independently compute the same shared secret.
-3. **Double Ratchet**: Shared secret seeds a Double Ratchet algorithm that generates a new encryption key for every message. Forward secrecy: compromising today's key doesn't reveal past messages.
-4. **Message encryption**: Message plaintext encrypted with AES-256 using the per-message key. Server receives and stores only ciphertext.
-5. **Server's role**: Store ciphertext blobs, route messages, store public keys. Server never holds the shared secret or plaintext.
-
-**Multi-device challenge**: User B has iPhone + laptop. Both need the same messages. Each device has its own key pair. When A sends a message to B, the client encrypts separately for each of B's devices and sends multiple ciphertexts to the server. Server delivers each ciphertext to the appropriate device.
-
-**Key transparency**: WhatsApp provides a "Security Code" (fingerprint of the shared key pair) that users can verify out-of-band. Mismatched code = man-in-the-middle attack.
-
-> 🎯 **Staff signal:** E2E encryption isn't a feature bolted on — it *inverts* what the server is allowed to do, and the senior move is stating that inversion explicitly: the server becomes a blind relay of ciphertext blobs that can never decrypt, so *every server-side feature that assumed plaintext must be re-derived*. Search must move client-side, spam/abuse detection loses message content and falls back to metadata (frequency, graph shape), and multi-device fans out **N ciphertexts per message** (one per recipient device, each with its own key) because there's no server-side key to share. The mechanism to name is the Double Ratchet giving *forward secrecy* (a stolen current key doesn't decrypt past messages) via a fresh per-message key, seeded by X3DH which derives a shared secret without ever transmitting it. The residual attack the design still has to answer is key-substitution MITM at exchange time — hence the out-of-band Security Code fingerprint. E5 says "use Signal"; E6 traces which server capabilities E2E *takes away* and what each replacement costs.
-
----
-
-## Back-of-Envelope Estimation
-
-**Scale inputs (given in NFRs):**
-- 2B users; 100B messages/day → ~1.16M messages/sec
-
-**Message size:**
-- Average text message: ~200 bytes (text + metadata)
-- With encrypted payload overhead (E2E): ~300 bytes
-- Media (photos/videos): excluded from message row; stored in object storage separately
-
-**Message write throughput:**
-- 1.16M msg/sec × 300 bytes = **~350 MB/sec** inbound to message store
-- Cassandra handles this with 10–20 nodes at ~30–50K writes/sec per node
-
-**Storage:**
-- Message retention: users keep history indefinitely on device; server stores for 30 days for offline delivery
-- 30 days × 100B msgs/day × 300 bytes = **~900 TB/month** raw
-- With Cassandra replication factor 3: **~2.7 PB** total. In practice, compress with Snappy (3–5× ratio) → ~600 TB–900 TB physical storage across the cluster
-
-**WebSocket connections:**
-- WhatsApp has ~2B registered users; assume 500M online concurrently (25% daily active, mostly mobile)
-- Each connection requires a file descriptor + ~10 KB memory on the chat server
-- 500M connections / 50K connections/server = **10,000 chat servers** for connection routing
-- This is the primary driver for the Redis pub/sub routing layer — each server only holds a fraction of connections and must route via Redis
-
-**Delivery status writes:**
-- Each message generates 3 status transitions (sent → delivered → read) × 1.16M msg/sec = **~3.5M status writes/sec**
-- Status stored in Redis (hot, sub-second TTL) and Cassandra (durable history)
-
-**Media storage:**
-- Assume 5% of messages contain media (photos/videos)
-- 100B × 5% = 5B media messages/day
-- Average compressed photo: 500 KB; average video (30s): 10 MB; blended average: ~2 MB
-- 5B × 2 MB = **~10 PB/day** object storage — this is why WhatsApp compresses aggressively and stores media separately from messages
-
-**Architecture decisions driven by these numbers:**
-- **Cassandra over PostgreSQL**: 350 MB/sec writes to a single PostgreSQL instance would saturate disk I/O. Cassandra's append-only LSM storage and horizontal scale across 10–20 nodes handle this trivially. Partition key = `conversation_id` distributes load across nodes.
-- **Redis for routing, not PostgreSQL**: 500M concurrent WebSocket connections require sub-millisecond lookup of "which server holds user X's connection." A Redis hash (`user_id → server_id`) with in-memory lookup is the only option at this latency.
-- **Push notifications for offline delivery**: Rather than polling, FCM/APNs push to offline users. The message is durably stored in Cassandra; the push notification only carries the message_id. This avoids storing messages in Apple/Google's push infrastructure.
-- **10,000 chat servers**: This scale means stateless routing is impossible without a coordination layer. Redis pub/sub is the cheapest option — each chat server subscribes to channels for its connected users.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**:
-- Why do messaging apps use WebSockets instead of HTTP polling?
-- What is a delivery receipt (✓ vs ✓✓ vs blue ✓✓)? How is it implemented?
-- What happens to a message when the recipient is offline?
-
-**Mid-level**:
-- How does the message router know which server holds a user's WebSocket connection?
-- How do you handle message ordering across a distributed system?
-- Why is Cassandra a better choice than PostgreSQL for storing chat messages?
-
-**Senior**:
-- Design the multi-device message sync — how do messages appear on all a user's devices?
-- Explain the Signal Protocol at a high level — why does it provide forward secrecy?
-- A group has 256 members. When one member sends a message, how is it delivered to all 256? What's the server-side load?
-- How would you design message search (search across the user's entire message history) while maintaining E2E encryption?
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [WebSockets & SSE](../../02-building-blocks/01-networking/06-websockets-sse.md)
-- [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md)
-- [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md)
-- [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md)
-
-**Practice next**
-
-- [Chat System](../03-hard/chat-system.md)
-- [Notification Service](../02-medium/notification-service.md)
-
-The hard chat-system problem generalises this to groups and presence.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [WebSockets & SSE](../../02-building-blocks/01-networking/06-websockets-sse.md), [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), [Cassandra Internals](../../04-advanced-topics/03-internals/05-cassandra-internals.md), [Chat System](../03-hard/chat-system.md), [Notification Service](notification-service.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

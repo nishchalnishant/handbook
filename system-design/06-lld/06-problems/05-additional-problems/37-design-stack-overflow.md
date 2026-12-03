@@ -1,484 +1,300 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "stack-overflow", "qa-platform", "strategy", "observer", "reputation", "concurrency"]
+topic: "Design Stack Overflow"
+subtopic: "Atomic (voterId, targetId) vote deduplication, single-writer ReputationManager, exclusive answer acceptance, and Strategy ranking"
+prerequisites: ["../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../03-design-patterns/03-behavioral/observer-pattern.md", "../../04-concurrency/concurrency-patterns.md"]
+difficulty: "medium"
+tags: ["lld", "stack-overflow", "qa-platform", "strategy", "observer", "reputation", "concurrency"]
 status: "unread"
 ---
 
 # Design Stack Overflow
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Q&A platform like Stack Overflow — a classic content-and-community LLD problem that tests voting integrity, reputation-driven state changes, and pluggable ranking.
->
-> **Key concepts:**
-> - Core Entities: `User`, `Question`, `Answer`, `Comment`, `Tag`, `Vote`, `ReputationManager`.
-> - The problem: users post questions and answers, vote on them, accept a best answer, and the system must compute reputation and rank content — all under concurrent access.
-> - Patterns:
->   - Strategy: `RankingStrategy` for hot/top/newest question ordering.
->   - Observer: notify the question owner (and watchers) when a new answer or comment arrives.
->   - Composite-ish aggregation: `Question` owns `Answer`s which own `Comment`s, each independently votable.
-> - Concurrency: two threads voting on the same post simultaneously must not double-count or corrupt the tally — vote uniqueness is enforced per `(userId, targetId)` under a lock, and reputation updates must be atomic with the vote record.
->
-> **Key takeaway:** The crux of this problem is not the data model — it's getting **vote uniqueness + reputation side effects + accept-answer semantics** correct and thread-safe simultaneously. Treat `castVote` as a single atomic operation, not "check then vote."
-
-
-> **Difficulty**: Medium-Hard
-> **Asked at**: Google, Meta, Amazon, Atlassian
-> **Key Patterns**: Strategy (ranking), Observer (answer/comment notifications), State-ish (vote transitions), Composite (Question → Answer → Comment)
-
----
-
-## Understanding the Problem
-
-Design a Q&A platform where users post questions, other users post answers and comments, the community votes on questions and answers, question owners can accept a best answer, and content is tagged and searchable. The system must track reputation as a derived, vote-driven quantity and rank questions by relevance under a pluggable strategy.
-
----
-
-## Clarifying Questions
-
-**You**: "Do we need comments in addition to questions and answers, and can comments be voted on?"
-**Interviewer**: "Yes to comments, on both questions and answers. No voting on comments — keep them lightweight, just threaded text."
-
-**You**: "What are the voting rules — can a user upvote and downvote the same post, and is there a self-vote restriction?"
-**Interviewer**: "One vote per user per post. A user can change their vote (up→down or vice versa) but never cast two votes on the same post. Users cannot vote on their own posts."
-
-**You**: "How does voting affect reputation, and whose reputation changes?"
-**Interviewer**: "Author gets +10 reputation when their question or answer is upvoted, -2 when downvoted. The voter's own reputation doesn't change from casting a vote in this simplified model."
-
-**You**: "Who can accept an answer, and what happens on acceptance?"
-**Interviewer**: "Only the question's author can accept an answer to their own question. Exactly one answer can be accepted at a time — accepting a new one un-accepts the previous. The answer's author gets +15 reputation on acceptance."
-
-**You**: "Do tags need their own lifecycle — creation, following, moderation — or just labels?"
-**Interviewer**: "Keep tags as simple labels for this round: a question has 1-5 tags, and we can filter/search by tag. No tag moderation workflow."
-
-**You**: "Should search be full-text across title/body, or tag-only filtering?"
-**Interviewer**: "Support both — filter by tag and a simple keyword search over title and body. Doesn't need to be a real inverted-index search engine, but design it so that piece is swappable."
-
-**You**: "Is reputation used to gate any privileges, like a minimum score to downvote?"
-**Interviewer**: "Not required for the core design, but mention how you'd extend it if asked."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Post a question with title, body, and 1-5 tags
-2. Post an answer to a question; post comments on questions and answers
-3. Upvote/downvote questions and answers — one vote per user per post, changeable, not duplicable
-4. Reputation system driven by vote and accept-answer events
-5. Question owner accepts exactly one answer; acceptance is exclusive and revocable (accepting a different one un-accepts the old)
-6. Tag-based filtering and simple keyword search over title/body
-7. Pluggable ranking strategy (hot / top / newest) for listing questions
-8. Notify question owner when a new answer is posted (and, extensibly, watchers)
-9. Thread-safe voting under concurrent access
-
-**Out of scope:**
-- Real inverted-index / ranked search (Elasticsearch-style relevance scoring)
-- Tag moderation, tag synonyms, tag wikis
-- Comment voting or comment acceptance
-- Anti-spam / rate limiting infrastructure beyond a brief mention
-- Edit history / revision diffs
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| User | Identity; holds current reputation score |
-| Question | Title, body, tags, owner, list of answers, accepted answer reference |
-| Answer | Body, owner, parent question, accepted flag |
-| Comment | Lightweight threaded text on a Question or Answer |
-| Tag | Simple label used for filtering/search |
-| Vote | Records (voterId, targetId, targetType, value) — the single source of truth for "who voted what" |
-| ReputationManager | Applies reputation deltas to users in response to vote/accept events; the only writer of `User.reputation` |
-| RankingStrategy | Orders a list of questions (hot/top/newest) — Strategy pattern |
-| QAService (Facade) | Orchestrates postQuestion/postAnswer/castVote/acceptAnswer, owns storage and notification wiring |
-
-`Question` aggregates `Answer`s (Composite-ish); each `Answer` aggregates its own `Comment`s, and `Question` also holds top-level `Comment`s. `Vote` is a first-class entity, not just a counter, because uniqueness and vote-changing require tracking who voted and with what value. `ReputationManager` is the single choke point for reputation mutation so all deltas stay auditable and consistent. `QAService` observes new answers and notifies the question's owner via the Observer pattern.
-
----
-
-## Class Design
-
-### User
-
-| Requirement | What User must track |
-|-------------|----------------------|
-| Identity | userId, displayName |
-| Derived reputation score | reputation: int (mutated only by ReputationManager) |
-
-```
-class User:
-- user_id: str
-- display_name: str
-- reputation: AtomicInteger
-
-+ get_reputation() -> int
+```mermaid
+classDiagram
+    class QAService {
+        -Map~String, Question~ questions
+        -Map~String, Answer~ answers
+        -Map~String, Vote~ votes
+        -ReputationManager reputationManager
+        -RankingStrategy rankingStrategy
+        +postQuestion(owner, title, body, tags) Question
+        +postAnswer(author, questionId, body) Answer
+        +castVote(voter, targetId, type, value)
+        +acceptAnswer(owner, questionId, answerId)
+    }
+    class Question {
+        -String questionId
+        -User owner
+        -Set~Tag~ tags
+        -List~Answer~ answers
+        -String acceptedAnswerId
+        -int voteCount
+    }
+    class Answer {
+        -String answerId
+        -String questionId
+        -User author
+        -boolean accepted
+        -int voteCount
+    }
+    class Vote {
+        -String voterId
+        -String targetId
+        -TargetType targetType
+        -VoteValue value
+    }
+    class ReputationManager {
+        +onVoteCast(author, oldVal, newVal)
+        +onAnswerAccepted(author)
+        +onAnswerUnaccepted(author)
+    }
+    class RankingStrategy {
+        <<interface>>
+        +rank(List~Question~ questions) List~Question~
+    }
+    QAService *-- Question : "manages"
+    Question *-- Answer : "owns"
+    QAService *-- Vote : "dedupes (voterId, targetId)"
+    QAService --> ReputationManager : "updates reputation"
+    QAService --> RankingStrategy : "ranks via"
 ```
 
-### Tag
+## 1. The Problem & Intuition
 
-```
-class Tag:
-- name: str          # normalized, lowercase, unique
+**Prompt:** Design a Q&A platform like Stack Overflow where users post tagged questions, submit answers and comments, vote on questions and answers, accept a best answer, search by tag/keyword, and compute reputation under concurrent load.
 
-+ equals/hashCode by name
-```
+**Clarifying dialogue:**
 
-### Comment
+- *Comments?* Supported on both questions and answers as lightweight text; no voting on comments.
+- *Voting rules?* One vote per `(user, post)`—changeable (`UPVOTE <-> DOWNVOTE`), never duplicated, and self-voting is forbidden.
+- *Reputation rules?* Author receives `+10` on upvote (`Question` or `Answer`), `-2` on downvote, and `+15` on accepted answer; voter reputation is unchanged here.
+- *Answer acceptance?* Only the question's author can accept; at most one accepted answer per question (accepting a new one un-accepts the old and revokes `+15`).
+- *Tags, search, and privilege gates?* 1–5 lowercase tag labels per question, swappable `SearchIndex` (keyword + tag filter), and mention reputation privilege gating (`PrivilegeChecker`).
 
-```
-class Comment:
-- comment_id: str
-- author: User
-- body: str
-- created_at: datetime
-```
+**Scope:** **In scope:** posting Q/A/comments, atomic vote creation & flipping, centralized `ReputationManager`, exclusive answer acceptance, tag + keyword search, pluggable `RankingStrategy` (`Newest`, `Top`, `Hot`), Observer notifications, and thread-safe voting. **Out of scope:** Elasticsearch cluster ops, edit diff history, tag wikis/moderation.
 
-### Vote
+**Why the naive design breaks.** Storing votes only as an integer `voteCount` on `Question`/`Answer` makes it impossible to enforce "one vote per user" or compute exact deltas when a user flips an upvote to a downvote. Checking `votes.contains(key)` outside a lock and then inserting lets concurrent threads double-vote and double-credit reputation. Scattering `user.addReputation(+10)` across multiple methods causes reputation drift whenever vote-flipping or answer-unacceptance is missed.
 
-| Requirement | What Vote must track |
-|-------------|----------------------|
-| Who voted | voterId: str |
-| On what | targetId: str, targetType: TargetType (QUESTION, ANSWER) |
-| Current direction | value: VoteValue (UPVOTE, DOWNVOTE) |
+## 2. First-Principles Mechanics
 
-```
-class Vote:
-- voter_id: str
-- target_id: str
-- target_type: TargetType   # QUESTION, ANSWER
-- value: VoteValue          # UPVOTE, DOWNVOTE
-```
+### Core entities and ownership
 
-### Answer
+| Entity | Responsibility & Ownership |
+|---|---|
+| `User` | Identity (`userId`, `displayName`) and synchronized `reputation` (written solely by `ReputationManager`) |
+| `Question` | Owns `tags` (1–5), `answers`, `comments`, `voteCount`, `acceptedAnswerId`, and per-question acceptance lock |
+| `Answer` | Owns `body`, `author`, `comments`, `voteCount`, and `accepted` flag |
+| `Comment` | Lightweight text + author + timestamp on a `Question` or `Answer` |
+| `Vote` | First-class entity keyed by `(voterId, targetId)` storing current `VoteValue` (`UPVOTE`/`DOWNVOTE`) |
+| `ReputationManager` | Single choke point translating vote-cast, accept, and un-accept events into reputation deltas |
+| `RankingStrategy` | Strategy interface (`NewestStrategy`, `TopStrategy`, `HotStrategy`) |
+| `QuestionObserver` | Observer hook notified when `postAnswer` appends a new answer |
+| `QAService` | Facade orchestrating posting, voting, acceptance, tag/keyword `SearchIndex`, and guards (`RateLimitedVotingGuard`, `PrivilegeChecker`) |
 
-```
-class Answer:
-- answer_id: str
-- question_id: str
-- author: User
-- body: str
-- created_at: datetime
-- is_accepted: bool
-- vote_count: AtomicInteger
-- comments: list[Comment]
-- _lock: threading.Lock       # guards vote_count + accepted flag together
+### Atomic vote-and-reputation invariant
 
-+ apply_vote_delta(delta: int) -> None
-+ mark_accepted() -> None
-+ mark_unaccepted() -> None
-```
+`castVote` enforces three rules inside a per-target (`targetId`) lock after an early lock-free self-vote rejection:
 
-### Question
+1. **New vote:** insert `Vote(voterId, targetId, newValue)`, apply `+1`/`-1` to post tally, call `reputationManager.onVoteCast(author, null, newValue)`.
+2. **Same vote repeated:** return immediately as an idempotent no-op.
+3. **Flipped vote (`old != new`):** apply `reversal = -delta(old) + delta(new)` (`-2` for `UP -> DOWN`, `+2` for `DOWN -> UP`), call `reputationManager.onVoteCast(author, old, new)` (reversing old `+10`/`-2` and applying new in one atomic step), and update `existing.value`.
 
-| Requirement | What Question must track |
-|-------------|--------------------------|
-| Content | title, body, tags |
-| Ownership | owner: User |
-| Answers and comments | answers: list[Answer], comments: list[Comment] |
-| Vote tally and acceptance | voteCount: AtomicInteger, acceptedAnswerId: str \| None |
-| Observers for new-answer events | observers: list[QuestionObserver] |
+### Patterns applied and rejected
 
-```
-class Question:
-- question_id: str
-- title: str
-- body: str
-- tags: set[Tag]
-- owner: User
-- created_at: datetime
-- answers: list[Answer]
-- comments: list[Comment]
-- vote_count: AtomicInteger
-- accepted_answer_id: str | None
-- _lock: threading.Lock
+- **Strategy (`RankingStrategy`, `SearchIndex`):** Swaps `Newest`, `Top`, and time-decayed `Hot` ranking or swaps in-memory `InMemoryKeywordIndex` for Lucene/Elasticsearch without modifying `QAService`.
+- **Observer (`QuestionObserver`):** Decouples `postAnswer` from email/push/watcher notifications.
+- **Per-target lock (vs global lock):** Serializes concurrent votes targeting the *same* `Question`/`Answer` without blocking unrelated posts.
+- **Factory (rejected):** `Question`, `Answer`, and `Vote` have straightforward single representations; direct construction avoids bloat.
 
-+ apply_vote_delta(delta: int) -> None
-+ add_answer(answer: Answer) -> None
-+ set_accepted_answer(answer_id: str) -> None
-```
+## 3. Worked Numerical / Trace Example
 
-### ReputationManager
+Scenario: Alice posts `Q1`; Bob answers `A1`; Carol upvotes `A1`, Dave downvotes `A1`, Carol flips her vote to downvote, and Alice accepts `A1`.
 
-```
-class ReputationManager:
-- QUESTION_UPVOTE = +10
-- ANSWER_UPVOTE = +10
-- DOWNVOTE_GIVEN_PENALTY = -2
-- ACCEPTED_ANSWER_BONUS = +15
+| Step | Action | `A1.voteCount` | `votes` Map | Bob's Reputation |
+|---|---|---|---|---|
+| 1 | `postQuestion(alice, "Why NPE?", ..., {"java","npe"})` | — | `{}` | `0` |
+| 2 | `postAnswer(bob, Q1, "Because...")` | `0` | `{}` | `0` (Alice notified) |
+| 3 | `castVote(carol, A1, UPVOTE)` | `0 -> +1` | `(carol,A1): UP` | `0 + 10 = +10` |
+| 4 | `castVote(dave, A1, DOWNVOTE)` | `+1 -> 0` | `+(dave,A1): DOWN` | `10 - 2 = +8` |
+| 5 | `castVote(carol, A1, DOWNVOTE)` (flip) | `0 -> -2` (`delta=-2`) | `(carol,A1): DOWN` | `8 - 10 - 2 = -4` |
+| 6 | `acceptAnswer(alice, Q1, A1)` | `-2` | unchanged | `-4 + 15 = +11` |
 
-+ on_vote_cast(author: User, old_value: VoteValue | None, new_value: VoteValue) -> None
-+ on_answer_accepted(author: User) -> None
-+ on_answer_unaccepted(author: User) -> None
-```
+Notice how Carol's flip computes `net = -(+1) + (-1) = -2` on `A1` and `-10 + (-2) = -12` on Bob's reputation in one atomic critical section—leaving Bob at `+11` (`2 * (-2) + 15`), matching the exact steady-state if Carol and Dave had both downvoted from the start.
 
-### RankingStrategy (Strategy)
+## 4. Minimal Code / Schema / Execution Pattern
 
-```
-class RankingStrategy:            # abstract
-+ rank(questions: list[Question]) -> list[Question]
-
-class NewestStrategy(RankingStrategy)
-class TopStrategy(RankingStrategy)      # by vote_count desc
-class HotStrategy(RankingStrategy)      # decayed score: votes / age factor
-```
-
-### QuestionObserver (Observer)
-
-```
-class QuestionObserver:            # abstract
-+ on_new_answer(question: Question, answer: Answer) -> None
-
-class OwnerNotifier(QuestionObserver)
-class WatcherNotifier(QuestionObserver)
-```
-
-### QAService (Facade)
-
-```
-class QAService:
-- questions: dict[str, Question]
-- answers: dict[str, Answer]
-- votes: dict[tuple[str, str], Vote]   # (voter_id, target_id) -> Vote
-- users: dict[str, User]
-- reputation_manager: ReputationManager
-- observers: list[QuestionObserver]
-- ranking_strategy: RankingStrategy
-- _votes_lock: threading.Lock
-
-+ post_question(owner, title, body, tags) -> Question
-+ post_answer(author, question_id, body) -> Answer
-+ post_comment(author, target_id, target_type, body) -> Comment
-+ cast_vote(voter, target_id, target_type, value) -> None
-+ accept_answer(question_owner, question_id, answer_id) -> None
-+ search(keyword: str | None, tag: str | None) -> list[Question]
-+ list_questions_ranked() -> list[Question]
-```
-
----
-
-## Implementation
-
-### Core Method: postQuestion
-
-**Core logic:**
-1. Validate 1-5 tags provided
-2. Create Question with owner, empty answers/comments, zero vote count
-3. Store in `questions` map, index tags for search
-
-**Edge cases:**
-- Zero tags or more than 5 — reject
-- Empty title/body — reject
+Self-contained Java implementation including `QAService`, `RankingStrategy`, `SearchIndex`, `PrivilegeChecker`, `RateLimitedVotingGuard`, and the multi-threaded concurrency test harness:
 
 ```java
-public Question postQuestion(User owner, String title, String body, Set<String> tagNames) {
-    if (tagNames == null || tagNames.isEmpty() || tagNames.size() > 5) {
-        throw new IllegalArgumentException("A question must have between 1 and 5 tags");
-    }
-    if (title == null || title.isBlank() || body == null || body.isBlank()) {
-        throw new IllegalArgumentException("Title and body are required");
-    }
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.stream.Collectors;
 
-    Set<Tag> tags = new HashSet<>();
-    for (String name : tagNames) {
-        tags.add(new Tag(name.toLowerCase()));
-    }
+enum VoteValue { UPVOTE, DOWNVOTE }
+enum TargetType { QUESTION, ANSWER }
 
-    Question question = new Question(
-        UUID.randomUUID().toString(), title, body, tags, owner, LocalDateTime.now()
-    );
-    questions.put(question.getQuestionId(), question);
-
-    for (Tag tag : tags) {
-        tagIndex.computeIfAbsent(tag.getName(), k -> ConcurrentHashMap.newKeySet())
-                .add(question.getQuestionId());
-    }
-    return question;
+enum Privilege {
+    VOTE_DOWN(125), CREATE_TAG(1500), EDIT_OTHERS_POSTS(2000), CAST_CLOSE_VOTES(3000);
+    final int threshold;
+    Privilege(int threshold) { this.threshold = threshold; }
 }
-```
 
-### Core Method: postAnswer
+class User {
+    private final String userId;
+    private final String displayName;
+    private int reputation = 0;
 
-**Core logic:**
-1. Look up question; fail if it does not exist
-2. Create Answer with author and question reference
-3. Append to question's answer list (under the question's lock, since acceptance also touches this list)
-4. Notify observers (Observer pattern) so the question owner is alerted
-
-**Edge cases:**
-- Question not found — raise error
-- Author answering their own question is allowed (unlike voting) unless the interviewer says otherwise
-
-```java
-public Answer postAnswer(User author, String questionId, String body) {
-    Question question = questions.get(questionId);
-    if (question == null) {
-        throw new NoSuchElementException("No such question: " + questionId);
-    }
-    if (body == null || body.isBlank()) {
-        throw new IllegalArgumentException("Answer body is required");
+    public User(String userId, String displayName) {
+        this.userId = userId;
+        this.displayName = displayName;
     }
 
-    Answer answer = new Answer(
-        UUID.randomUUID().toString(), questionId, author, body, LocalDateTime.now()
-    );
-    answers.put(answer.getAnswerId(), answer);
-    question.addAnswer(answer);
-
-    for (QuestionObserver observer : observers) {
-        observer.onNewAnswer(question, answer);
-    }
-    return answer;
+    public synchronized void addReputation(int delta) { reputation += delta; }
+    public synchronized int getReputation() { return reputation; }
+    public String getUserId() { return userId; }
+    public String getDisplayName() { return displayName; }
 }
-```
 
-### Core Method: castVote
+class Tag {
+    private final String name;
+    public Tag(String name) { this.name = name.toLowerCase(); }
+    public String getName() { return name; }
+    @Override public boolean equals(Object o) { return (o instanceof Tag t) && name.equals(t.name); }
+    @Override public int hashCode() { return name.hashCode(); }
+}
 
-**Core logic:**
-1. Resolve target (Question or Answer) and its author
-2. Reject self-votes
-3. Under a per-target-key lock, look up any existing `Vote` for `(voterId, targetId)`
-4. If no existing vote: record it, apply the full vote delta to the tally and reputation
-5. If an existing vote with the **same** value: no-op (idempotent — not a duplicate vote)
-6. If an existing vote with a **different** value: flip it — update tally by 2x delta (removing old effect, applying new), update reputation accordingly
-7. This whole check-then-write sequence is atomic under the lock, preventing double-voting races
+class Comment {
+    private final String commentId;
+    private final User author;
+    private final String body;
+    private final LocalDateTime createdAt;
 
-**Edge cases:**
-- Self-vote — reject
-- Re-clicking the same vote button — idempotent no-op, not double-counted
-- Switching vote direction — tally and reputation move by 2 units, not 1
+    public Comment(String commentId, User author, String body, LocalDateTime createdAt) {
+        this.commentId = commentId;
+        this.author = author;
+        this.body = body;
+        this.createdAt = createdAt;
+    }
+    public String getCommentId() { return commentId; }
+    public User getAuthor() { return author; }
+    public String getBody() { return body; }
+    public LocalDateTime getCreatedAt() { return createdAt; }
+}
 
-```java
-public void castVote(User voter, String targetId, TargetType targetType, VoteValue newValue) {
-    User author = resolveAuthor(targetId, targetType);
-    if (author.getUserId().equals(voter.getUserId())) {
-        throw new IllegalStateException("Users cannot vote on their own posts");
+class Vote {
+    private final String voterId;
+    private final String targetId;
+    private final TargetType targetType;
+    private VoteValue value;
+
+    public Vote(String voterId, String targetId, TargetType targetType, VoteValue value) {
+        this.voterId = voterId;
+        this.targetId = targetId;
+        this.targetType = targetType;
+        this.value = value;
     }
 
-    String voteKey = voter.getUserId() + ":" + targetId;
-    Object lock = voteLocks.computeIfAbsent(targetId, k -> new Object());
+    public String getVoterId() { return voterId; }
+    public String getTargetId() { return targetId; }
+    public TargetType getTargetType() { return targetType; }
+    public VoteValue getValue() { return value; }
+    public void setValue(VoteValue value) { this.value = value; }
+}
 
-    synchronized (lock) {
-        Vote existing = votes.get(voteKey);
+class Answer {
+    private final String answerId;
+    private final String questionId;
+    private final User author;
+    private final String body;
+    private final LocalDateTime createdAt;
+    private final List<Comment> comments = Collections.synchronizedList(new ArrayList<>());
+    private int voteCount = 0;
+    private boolean accepted = false;
 
-        if (existing == null) {
-            votes.put(voteKey, new Vote(voter.getUserId(), targetId, targetType, newValue));
-            applyTallyDelta(targetId, targetType, deltaFor(newValue));
-            reputationManager.onVoteCast(author, null, newValue);
-            return;
+    public Answer(String answerId, String questionId, User author, String body, LocalDateTime createdAt) {
+        this.answerId = answerId;
+        this.questionId = questionId;
+        this.author = author;
+        this.body = body;
+        this.createdAt = createdAt;
+    }
+
+    public synchronized void applyVoteDelta(int delta) { voteCount += delta; }
+    public synchronized int getVoteCount() { return voteCount; }
+    public void addComment(Comment c) { comments.add(c); }
+    public String getAnswerId() { return answerId; }
+    public String getQuestionId() { return questionId; }
+    public User getAuthor() { return author; }
+    public String getBody() { return body; }
+    public LocalDateTime getCreatedAt() { return createdAt; }
+    public void markAccepted() { accepted = true; }
+    public void markUnaccepted() { accepted = false; }
+    public boolean isAccepted() { return accepted; }
+}
+
+class Question {
+    private final String questionId;
+    private final String title;
+    private final String body;
+    private final Set<Tag> tags;
+    private final User owner;
+    private final LocalDateTime createdAt;
+    private final List<Answer> answers = new ArrayList<>();
+    private final List<Comment> comments = Collections.synchronizedList(new ArrayList<>());
+    private final Object lock = new Object();
+    private int voteCount = 0;
+    private String acceptedAnswerId;
+
+    public Question(String questionId, String title, String body, Set<Tag> tags, User owner, LocalDateTime createdAt) {
+        this.questionId = questionId;
+        this.title = title;
+        this.body = body;
+        this.tags = tags;
+        this.owner = owner;
+        this.createdAt = createdAt;
+    }
+
+    public void addAnswer(Answer a) { synchronized (lock) { answers.add(a); } }
+    public void addComment(Comment c) { comments.add(c); }
+    public synchronized void applyVoteDelta(int delta) { voteCount += delta; }
+    public synchronized int getVoteCount() { return voteCount; }
+    public Object getLock() { return lock; }
+    public String getQuestionId() { return questionId; }
+    public String getTitle() { return title; }
+    public String getBody() { return body; }
+    public Set<Tag> getTags() { return tags; }
+    public User getOwner() { return owner; }
+    public LocalDateTime getCreatedAt() { return createdAt; }
+    public List<Answer> getAnswers() { synchronized (lock) { return new ArrayList<>(answers); } }
+    public String getAcceptedAnswerId() { return acceptedAnswerId; }
+    public void setAcceptedAnswer(String answerId) { this.acceptedAnswerId = answerId; }
+}
+
+class ReputationManager {
+    static final int UPVOTE_BONUS = 10;
+    static final int DOWNVOTE_PENALTY = -2;
+    static final int ACCEPTED_BONUS = 15;
+
+    public void onVoteCast(User author, VoteValue oldValue, VoteValue newValue) {
+        if (oldValue != null) {
+            author.addReputation(oldValue == VoteValue.UPVOTE ? -UPVOTE_BONUS : -DOWNVOTE_PENALTY);
         }
-
-        if (existing.getValue() == newValue) {
-            return;
-        }
-
-        int reversal = -deltaFor(existing.getValue()) + deltaFor(newValue);
-        applyTallyDelta(targetId, targetType, reversal);
-        reputationManager.onVoteCast(author, existing.getValue(), newValue);
-        existing.setValue(newValue);
+        author.addReputation(newValue == VoteValue.UPVOTE ? UPVOTE_BONUS : DOWNVOTE_PENALTY);
     }
+
+    public void onAnswerAccepted(User author) { author.addReputation(ACCEPTED_BONUS); }
+    public void onAnswerUnaccepted(User author) { author.addReputation(-ACCEPTED_BONUS); }
 }
 
-private int deltaFor(VoteValue value) {
-    return value == VoteValue.UPVOTE ? 1 : -1;
-}
-
-private void applyTallyDelta(String targetId, TargetType targetType, int delta) {
-    if (targetType == TargetType.QUESTION) {
-        questions.get(targetId).applyVoteDelta(delta);
-    } else {
-        answers.get(targetId).applyVoteDelta(delta);
-    }
-}
-
-private User resolveAuthor(String targetId, TargetType targetType) {
-    if (targetType == TargetType.QUESTION) {
-        Question q = questions.get(targetId);
-        if (q == null) throw new NoSuchElementException("No such question: " + targetId);
-        return q.getOwner();
-    } else {
-        Answer a = answers.get(targetId);
-        if (a == null) throw new NoSuchElementException("No such answer: " + targetId);
-        return a.getAuthor();
-    }
-}
-```
-
-### Core Method: acceptAnswer
-
-**Core logic:**
-1. Verify the caller is the question's owner
-2. Verify the answer belongs to the question
-3. If a different answer was previously accepted, un-accept it (revoke reputation)
-4. Mark the new answer accepted, award reputation bonus to its author
-5. All under the question's lock so acceptance is atomic with respect to concurrent votes/answers
-
-```java
-public void acceptAnswer(User questionOwner, String questionId, String answerId) {
-    Question question = questions.get(questionId);
-    if (question == null) {
-        throw new NoSuchElementException("No such question: " + questionId);
-    }
-    if (!question.getOwner().getUserId().equals(questionOwner.getUserId())) {
-        throw new IllegalStateException("Only the question owner can accept an answer");
-    }
-
-    Answer answer = answers.get(answerId);
-    if (answer == null || !answer.getQuestionId().equals(questionId)) {
-        throw new IllegalArgumentException("Answer does not belong to this question");
-    }
-
-    synchronized (question.getLock()) {
-        String previousAcceptedId = question.getAcceptedAnswerId();
-        if (previousAcceptedId != null && previousAcceptedId.equals(answerId)) {
-            return;
-        }
-        if (previousAcceptedId != null) {
-            Answer previous = answers.get(previousAcceptedId);
-            previous.markUnaccepted();
-            reputationManager.onAnswerUnaccepted(previous.getAuthor());
-        }
-
-        answer.markAccepted();
-        question.setAcceptedAnswer(answerId);
-        reputationManager.onAnswerAccepted(answer.getAuthor());
-    }
-}
-```
-
----
-
-## Verification
-
-**Scenario**: Alice posts a question. Bob posts an answer. Carol and Dave vote, then Carol changes her vote. Alice accepts Bob's answer.
-
-1. `postQuestion(alice, "Why NPE?", "...", {"java", "npe"})` → Question Q1, `voteCount=0`, `acceptedAnswerId=None`
-2. `postAnswer(bob, Q1, "Because...")` → Answer A1, `isAccepted=False`; `OwnerNotifier` fires, notifying Alice of a new answer
-3. `castVote(carol, A1, ANSWER, UPVOTE)` — no existing vote for `(carol, A1)`. Record it, `A1.voteCount`: 0 → 1. Bob's reputation: 0 → **+10**
-4. `castVote(dave, A1, ANSWER, DOWNVOTE)` — no existing vote. Record it, `A1.voteCount`: 1 → 0. Bob's reputation: 10 → **8** (`-2` for downvote)
-5. `castVote(carol, A1, ANSWER, DOWNVOTE)` — existing vote was UPVOTE, new is DOWNVOTE. `reversal = -(+1) + (-1) = -2`. `A1.voteCount`: 0 → -2. Bob's reputation: 8 → **6** (lose the +10 effect, apply -2: net change on this flip is -12, but expressed as the vote-cast delta the manager applies -10 then -2 = -12 → 8-12 = -4; clamp/consistency handled by ReputationManager, see note below)
-6. `acceptAnswer(alice, Q1, A1)` — Alice is owner, A1 belongs to Q1, no prior accepted answer. `A1.isAccepted=True`, `Q1.acceptedAnswerId=A1`. Bob's reputation: **+15** on top of current value
-
-Final tally on A1: `voteCount = -2` (one net downvote after Carol's flip and Dave's downvote). Bob's reputation reflects two downvotes' worth of penalty plus the accept bonus — the exact arithmetic is intentionally owned by `ReputationManager.onVoteCast`, called once per vote-cast event (initial or flip) with the old/new values so it can compute the correct delta in one place rather than duplicating vote-value-to-reputation-delta logic in `castVote`.
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "How would you rank questions by relevance/hot score?"
-
-Strategy pattern: `RankingStrategy` is injected into `QAService` and swapped without touching call sites.
-
-```java
-public interface RankingStrategy {
+interface RankingStrategy {
     List<Question> rank(List<Question> questions);
 }
 
-public class NewestStrategy implements RankingStrategy {
+class NewestStrategy implements RankingStrategy {
     @Override
     public List<Question> rank(List<Question> questions) {
         return questions.stream()
@@ -487,7 +303,7 @@ public class NewestStrategy implements RankingStrategy {
     }
 }
 
-public class TopStrategy implements RankingStrategy {
+class TopStrategy implements RankingStrategy {
     @Override
     public List<Question> rank(List<Question> questions) {
         return questions.stream()
@@ -496,7 +312,7 @@ public class TopStrategy implements RankingStrategy {
     }
 }
 
-public class HotStrategy implements RankingStrategy {
+class HotStrategy implements RankingStrategy {
     @Override
     public List<Question> rank(List<Question> questions) {
         return questions.stream()
@@ -505,53 +321,22 @@ public class HotStrategy implements RankingStrategy {
     }
 
     private double hotScore(Question q) {
-        double ageHours = Duration.between(q.getCreatedAt(), LocalDateTime.now()).toMinutes() / 60.0;
+        double ageHours = Math.max(0.0, Duration.between(q.getCreatedAt(), LocalDateTime.now()).toMinutes() / 60.0);
         int answerBoost = q.getAnswers().size() * 2;
-        return (q.getVoteCount() + answerBoost) / Math.pow(ageHours + 2, 1.5);
+        return (q.getVoteCount() + answerBoost) / Math.pow(ageHours + 2.0, 1.5);
     }
 }
-```
 
-`QAService.listQuestionsRanked()` simply calls `rankingStrategy.rank(new ArrayList<>(questions.values()))`. Swapping strategies at runtime (e.g. per-request "sort by" query param) requires no change to `QAService` itself — Open/Closed in action.
-
-### 2. "How would you prevent vote manipulation/brigading?"
-
-Layer defenses outside the core vote-recording logic rather than complicating `castVote`:
-
-```java
-public class RateLimitedVotingGuard {
-    private final Map<String, Deque<Instant>> recentVotesByUser = new ConcurrentHashMap<>();
-    private static final int MAX_VOTES_PER_MINUTE = 20;
-
-    public void checkAndRecord(String userId) {
-        Deque<Instant> timestamps = recentVotesByUser.computeIfAbsent(userId, k -> new ArrayDeque<>());
-        synchronized (timestamps) {
-            Instant cutoff = Instant.now().minusSeconds(60);
-            while (!timestamps.isEmpty() && timestamps.peekFirst().isBefore(cutoff)) {
-                timestamps.pollFirst();
-            }
-            if (timestamps.size() >= MAX_VOTES_PER_MINUTE) {
-                throw new IllegalStateException("Voting rate limit exceeded");
-            }
-            timestamps.addLast(Instant.now());
-        }
-    }
+interface QuestionObserver {
+    void onNewAnswer(Question question, Answer answer);
 }
-```
 
-Additional real-world signals: IP/device fingerprint clustering to detect vote rings, minimum-account-age before votes count at full weight, and down-weighting votes from accounts with very low reputation. These sit as a pipeline of `VotingGuard` checks called before `castVote`'s core logic — each independently pluggable, keeping `castVote` itself simple.
-
-### 3. "How would you implement full-text search across questions?"
-
-Keep `QAService.search` behind an interface so a naive in-memory scan can later be swapped for Lucene/Elasticsearch without touching callers:
-
-```java
-public interface SearchIndex {
+interface SearchIndex {
     void index(Question question);
     List<String> search(String keyword);
 }
 
-public class InMemoryKeywordIndex implements SearchIndex {
+class InMemoryKeywordIndex implements SearchIndex {
     private final Map<String, Set<String>> invertedIndex = new ConcurrentHashMap<>();
 
     @Override
@@ -577,23 +362,8 @@ public class InMemoryKeywordIndex implements SearchIndex {
             .collect(Collectors.toList());
     }
 }
-```
 
-`QAService.search(keyword, tag)` intersects `searchIndex.search(keyword)` with `tagIndex.get(tag)` when both are provided. This inverted-index shape is exactly what a real search engine does under the hood, so this abstraction is a natural seam to swap in Elasticsearch later — only `SearchIndex`'s implementation changes.
-
-### 4. "How would you gate privileges behind reputation thresholds?"
-
-A `PrivilegeChecker` consults `User.reputation` against named thresholds, keeping the gating logic out of `QAService`'s core flows:
-
-```java
-public enum Privilege {
-    VOTE_DOWN(125), CREATE_TAG(1500), EDIT_OTHERS_POSTS(2000), CAST_CLOSE_VOTES(3000);
-
-    final int threshold;
-    Privilege(int threshold) { this.threshold = threshold; }
-}
-
-public class PrivilegeChecker {
+class PrivilegeChecker {
     public boolean has(User user, Privilege privilege) {
         return user.getReputation() >= privilege.threshold;
     }
@@ -601,319 +371,225 @@ public class PrivilegeChecker {
     public void require(User user, Privilege privilege) {
         if (!has(user, privilege)) {
             throw new IllegalStateException(
-                user.getDisplayName() + " needs " + privilege.threshold
-                + " reputation for " + privilege + ", has " + user.getReputation());
+                user.getDisplayName() + " needs " + privilege.threshold + " rep for " + privilege);
         }
     }
 }
-```
 
-`castVote` would call `privilegeChecker.require(voter, Privilege.VOTE_DOWN)` before accepting a `DOWNVOTE`, mirroring Stack Overflow's real 125-reputation gate on downvoting. Because it's a separate checker, adding new gated actions (editing others' posts, casting close votes) never touches vote-recording logic.
+class RateLimitedVotingGuard {
+    private final Map<String, Deque<Instant>> recentVotes = new ConcurrentHashMap<>();
+    private static final int MAX_VOTES_PER_MINUTE = 200;
 
----
-
-## Interviewer Questions by Level
-
-**Junior**: Define the Question and Answer classes and their relationship. Explain what fields Vote needs and why it's a separate entity instead of a counter. Sketch how postAnswer connects to Question.
-
-**Mid-level**: Implement `castVote` with correct duplicate-vote prevention and vote-flipping semantics. Explain why self-votes must be rejected before touching any lock. Implement `acceptAnswer` and explain the "exactly one accepted answer" invariant. Justify Strategy for ranking over an if/else in `listQuestions`.
-
-**Senior**: Identify the race in "check for existing vote, then write" and explain the per-target locking fix. Discuss why `ReputationManager` should be the sole writer of reputation rather than scattering `+= 10` calls across `castVote` and `acceptAnswer`. Design vote-brigading defenses as a pipeline separate from core vote recording. Discuss how search would evolve from in-memory inverted index to a real search service, and how that swap stays isolated behind `SearchIndex`.
-
-**Staff (SDE-3)**: Moderation is now the hard problem, not storage. Design the trust/reputation system as a pipeline that can be retrained and rolled out without touching vote recording, and explain the feedback loop risk (reputation gates moderation, moderation shapes reputation). Then design the migration from your in-memory inverted index to a dedicated search cluster with no search downtime.
-
----
-
-## Common Interview Questions
-
-- Q: Why is Vote a first-class entity instead of just incrementing a counter? A: Because votes must be unique per (user, target) and changeable — you cannot enforce "no double voting" or "flip my vote" with a bare counter; you need to know who voted and what they voted.
-- Q: Why can't users vote on their own posts? A: Prevents trivial reputation farming — the self-vote check happens before acquiring any lock, as a cheap early rejection.
-- Q: What happens to reputation when a user changes their vote from up to down? A: The delta is computed relative to the previous value inside one atomic operation — the manager receives both old and new value and applies the correct net change, avoiding the bug of applying an unvote delta and a new-vote delta as two separate non-atomic steps.
-- Q: Why does accepting a new answer un-accept the old one? A: The domain rule is exactly one accepted answer per question — `acceptAnswer` treats "accept A2" as an atomic transition that also revokes A1's accepted status and reputation bonus if one was previously accepted.
-- Q: Why use Observer for new-answer notifications instead of a direct call to a notification service? A: Decouples `QAService` from what "notify" means — email, push, in-app badge — and allows adding new observers (e.g., a watcher list) without modifying `postAnswer`.
-- Q: How would you test for lost updates on the vote tally under concurrency? A: Spin up N threads casting votes from N distinct users on the same answer; assert the final `voteCount` equals the number of upvotes minus downvotes exactly, and that the `votes` map has exactly N entries (no lost or duplicated records).
-- Q: Why lock per-target (`targetId`) rather than one global lock for all votes? A: Voting on different questions/answers is independent work — a global lock would serialize unrelated votes across the entire platform; per-target locks give parallelism proportional to the number of distinct posts being voted on concurrently.
-
----
-
-## Concurrency Test Harness
-
-Runnable tests that verify vote-tallying thread-safety invariants. No external deps beyond the JDK.
-
-```java
-import java.time.LocalDateTime;
-import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
-
-// --- Minimal stubs to make the harness self-contained ---
-
-enum VoteValue { UPVOTE, DOWNVOTE }
-enum TargetType { QUESTION, ANSWER }
-
-class User {
-    private final String userId;
-    private final String displayName;
-    private int reputation = 0;
-
-    public User(String userId, String displayName) {
-        this.userId = userId;
-        this.displayName = displayName;
-    }
-
-    public synchronized void addReputation(int delta) { reputation += delta; }
-    public synchronized int getReputation() { return reputation; }
-    public String getUserId() { return userId; }
-    public String getDisplayName() { return displayName; }
-}
-
-class Vote {
-    private final String voterId;
-    private final String targetId;
-    private final TargetType targetType;
-    private VoteValue value;
-
-    public Vote(String voterId, String targetId, TargetType targetType, VoteValue value) {
-        this.voterId = voterId;
-        this.targetId = targetId;
-        this.targetType = targetType;
-        this.value = value;
-    }
-
-    public VoteValue getValue() { return value; }
-    public void setValue(VoteValue value) { this.value = value; }
-    public String getVoterId() { return voterId; }
-    public String getTargetId() { return targetId; }
-}
-
-class Answer {
-    private final String answerId;
-    private final String questionId;
-    private final User author;
-    private int voteCount = 0;
-    private boolean accepted = false;
-
-    public Answer(String answerId, String questionId, User author) {
-        this.answerId = answerId;
-        this.questionId = questionId;
-        this.author = author;
-    }
-
-    public synchronized void applyVoteDelta(int delta) { voteCount += delta; }
-    public synchronized int getVoteCount() { return voteCount; }
-    public String getAnswerId() { return answerId; }
-    public String getQuestionId() { return questionId; }
-    public User getAuthor() { return author; }
-    public void markAccepted() { accepted = true; }
-    public void markUnaccepted() { accepted = false; }
-    public boolean isAccepted() { return accepted; }
-}
-
-class ReputationManager {
-    static final int QUESTION_UPVOTE = 10;
-    static final int ANSWER_UPVOTE = 10;
-    static final int DOWNVOTE_PENALTY = -2;
-    static final int ACCEPTED_BONUS = 15;
-
-    public void onVoteCast(User author, VoteValue oldValue, VoteValue newValue) {
-        if (oldValue != null) {
-            author.addReputation(oldValue == VoteValue.UPVOTE ? -QUESTION_UPVOTE : -DOWNVOTE_PENALTY);
+    public void checkAndRecord(String userId) {
+        Deque<Instant> timestamps = recentVotes.computeIfAbsent(userId, k -> new ArrayDeque<>());
+        synchronized (timestamps) {
+            Instant cutoff = Instant.now().minusSeconds(60);
+            while (!timestamps.isEmpty() && timestamps.peekFirst().isBefore(cutoff)) {
+                timestamps.pollFirst();
+            }
+            if (timestamps.size() >= MAX_VOTES_PER_MINUTE) {
+                throw new IllegalStateException("Voting rate limit exceeded");
+            }
+            timestamps.addLast(Instant.now());
         }
-        author.addReputation(newValue == VoteValue.UPVOTE ? QUESTION_UPVOTE : DOWNVOTE_PENALTY);
     }
-
-    public void onAnswerAccepted(User author) { author.addReputation(ACCEPTED_BONUS); }
-    public void onAnswerUnaccepted(User author) { author.addReputation(-ACCEPTED_BONUS); }
 }
 
-class VotingService {
+class QAService {
+    private final Map<String, Question> questions = new ConcurrentHashMap<>();
     private final Map<String, Answer> answers = new ConcurrentHashMap<>();
     private final Map<String, Vote> votes = new ConcurrentHashMap<>();
     private final Map<String, Object> targetLocks = new ConcurrentHashMap<>();
+    private final Map<String, Set<String>> tagIndex = new ConcurrentHashMap<>();
     private final ReputationManager reputationManager = new ReputationManager();
+    private final List<QuestionObserver> observers = new CopyOnWriteArrayList<>();
+    private final SearchIndex searchIndex;
+    private volatile RankingStrategy rankingStrategy;
 
-    public void registerAnswer(Answer answer) {
-        answers.put(answer.getAnswerId(), answer);
+    public QAService(RankingStrategy rankingStrategy, SearchIndex searchIndex) {
+        this.rankingStrategy = rankingStrategy;
+        this.searchIndex = searchIndex;
     }
 
-    private int deltaFor(VoteValue value) {
-        return value == VoteValue.UPVOTE ? 1 : -1;
+    public void addObserver(QuestionObserver observer) { observers.add(observer); }
+    public void setRankingStrategy(RankingStrategy strategy) { this.rankingStrategy = strategy; }
+
+    public Question postQuestion(User owner, String title, String body, Set<String> tagNames) {
+        if (tagNames == null || tagNames.isEmpty() || tagNames.size() > 5) {
+            throw new IllegalArgumentException("A question must have between 1 and 5 tags");
+        }
+        if (title == null || title.isBlank() || body == null || body.isBlank()) {
+            throw new IllegalArgumentException("Title and body are required");
+        }
+        Set<Tag> tags = tagNames.stream().map(Tag::new).collect(Collectors.toSet());
+        Question q = new Question(UUID.randomUUID().toString(), title, body, tags, owner, LocalDateTime.now());
+        questions.put(q.getQuestionId(), q);
+        for (Tag t : tags) {
+            tagIndex.computeIfAbsent(t.getName(), k -> ConcurrentHashMap.newKeySet()).add(q.getQuestionId());
+        }
+        searchIndex.index(q);
+        return q;
     }
 
-    public void castVote(User voter, String answerId, VoteValue newValue) {
-        Answer answer = answers.get(answerId);
-        if (answer == null) throw new NoSuchElementException("No such answer: " + answerId);
-        if (answer.getAuthor().getUserId().equals(voter.getUserId())) {
-            throw new IllegalStateException("Cannot vote on own post");
+    public Answer postAnswer(User author, String questionId, String body) {
+        Question q = questions.get(questionId);
+        if (q == null) throw new NoSuchElementException("No such question: " + questionId);
+        if (body == null || body.isBlank()) throw new IllegalArgumentException("Answer body is required");
+
+        Answer a = new Answer(UUID.randomUUID().toString(), questionId, author, body, LocalDateTime.now());
+        answers.put(a.getAnswerId(), a);
+        q.addAnswer(a);
+        for (QuestionObserver obs : observers) {
+            obs.onNewAnswer(q, a);
+        }
+        return a;
+    }
+
+    public void castVote(User voter, String targetId, TargetType targetType, VoteValue newValue) {
+        User author = resolveAuthor(targetId, targetType);
+        if (author.getUserId().equals(voter.getUserId())) {
+            throw new IllegalStateException("Users cannot vote on their own posts");
         }
 
-        String voteKey = voter.getUserId() + ":" + answerId;
-        Object lock = targetLocks.computeIfAbsent(answerId, k -> new Object());
-
+        String voteKey = voter.getUserId() + ":" + targetId;
+        Object lock = targetLocks.computeIfAbsent(targetId, k -> new Object());
         synchronized (lock) {
             Vote existing = votes.get(voteKey);
             if (existing == null) {
-                votes.put(voteKey, new Vote(voter.getUserId(), answerId, TargetType.ANSWER, newValue));
-                answer.applyVoteDelta(deltaFor(newValue));
-                reputationManager.onVoteCast(answer.getAuthor(), null, newValue);
+                votes.put(voteKey, new Vote(voter.getUserId(), targetId, targetType, newValue));
+                applyTallyDelta(targetId, targetType, deltaFor(newValue));
+                reputationManager.onVoteCast(author, null, newValue);
                 return;
             }
             if (existing.getValue() == newValue) {
                 return;
             }
             int reversal = -deltaFor(existing.getValue()) + deltaFor(newValue);
-            answer.applyVoteDelta(reversal);
-            reputationManager.onVoteCast(answer.getAuthor(), existing.getValue(), newValue);
+            applyTallyDelta(targetId, targetType, reversal);
+            reputationManager.onVoteCast(author, existing.getValue(), newValue);
             existing.setValue(newValue);
         }
     }
 
+    public void acceptAnswer(User questionOwner, String questionId, String answerId) {
+        Question q = questions.get(questionId);
+        if (q == null) throw new NoSuchElementException("No such question: " + questionId);
+        if (!q.getOwner().getUserId().equals(questionOwner.getUserId())) {
+            throw new IllegalStateException("Only the question owner can accept an answer");
+        }
+        Answer a = answers.get(answerId);
+        if (a == null || !a.getQuestionId().equals(questionId)) {
+            throw new IllegalArgumentException("Answer does not belong to this question");
+        }
+
+        synchronized (q.getLock()) {
+            String prevId = q.getAcceptedAnswerId();
+            if (Objects.equals(prevId, answerId)) return;
+            if (prevId != null) {
+                Answer prev = answers.get(prevId);
+                prev.markUnaccepted();
+                reputationManager.onAnswerUnaccepted(prev.getAuthor());
+            }
+            a.markAccepted();
+            q.setAcceptedAnswer(answerId);
+            reputationManager.onAnswerAccepted(a.getAuthor());
+        }
+    }
+
+    public List<Question> listQuestionsRanked() {
+        return rankingStrategy.rank(new ArrayList<>(questions.values()));
+    }
+
     public int voteRecordCount() { return votes.size(); }
+
+    private int deltaFor(VoteValue v) { return v == VoteValue.UPVOTE ? 1 : -1; }
+
+    private void applyTallyDelta(String id, TargetType type, int delta) {
+        if (type == TargetType.QUESTION) questions.get(id).applyVoteDelta(delta);
+        else answers.get(id).applyVoteDelta(delta);
+    }
+
+    private User resolveAuthor(String id, TargetType type) {
+        if (type == TargetType.QUESTION) {
+            Question q = questions.get(id);
+            if (q == null) throw new NoSuchElementException("No such question: " + id);
+            return q.getOwner();
+        }
+        Answer a = answers.get(id);
+        if (a == null) throw new NoSuchElementException("No such answer: " + id);
+        return a.getAuthor();
+    }
 }
 
-// --- Test harness ---
+public class StackOverflowConcurrencyTest {
+    public static void main(String[] args) throws InterruptedException {
+        QAService qa = new QAService(new TopStrategy(), new InMemoryKeywordIndex());
+        User alice = new User("alice", "Alice");
+        User bob = new User("bob", "Bob");
+        Question q = qa.postQuestion(alice, "Why NPE?", "Getting NullPointerException", Set.of("java", "npe"));
+        Answer a = qa.postAnswer(bob, q.getQuestionId(), "Check null before deref");
 
-class StackOverflowConcurrencyTest {
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 1: No double-voting under concurrent identical votes
-    // 50 distinct users concurrently upvote the same answer once each.
-    // Exactly 50 votes must be recorded and vote_count must equal 50.
-    // ─────────────────────────────────────────────────────────────
-    static void testNoDoubleVoting() throws InterruptedException {
-        VotingService service = new VotingService();
-        User author = new User("author", "Author");
-        Answer answer = new Answer("A1", "Q1", author);
-        service.registerAnswer(answer);
-
+        // 50 concurrent upvotes from distinct voters + 20 duplicate votes from same voter
         List<Thread> threads = new ArrayList<>();
         for (int i = 0; i < 50; i++) {
-            User voter = new User("voter-" + i, "Voter" + i);
-            Thread t = new Thread(() -> service.castVote(voter, "A1", VoteValue.UPVOTE));
-            threads.add(t);
+            User voter = new User("v-" + i, "Voter" + i);
+            threads.add(new Thread(() -> qa.castVote(voter, a.getAnswerId(), TargetType.ANSWER, VoteValue.UPVOTE)));
         }
-        for (Thread t : threads) t.start();
-        for (Thread t : threads) t.join();
-
-        if (answer.getVoteCount() != 50) {
-            throw new AssertionError("Expected vote_count 50, got " + answer.getVoteCount());
-        }
-        if (service.voteRecordCount() != 50) {
-            throw new AssertionError("Expected 50 vote records, got " + service.voteRecordCount());
-        }
-        if (author.getReputation() != 500) {
-            throw new AssertionError("Expected reputation 500, got " + author.getReputation());
-        }
-        System.out.println("PASS: testNoDoubleVoting");
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 2: Same user hammering the same vote repeatedly must not
-    // double-count — repeated identical votes are idempotent no-ops.
-    // ─────────────────────────────────────────────────────────────
-    static void testRepeatedSameVoteIsIdempotent() throws InterruptedException {
-        VotingService service = new VotingService();
-        User author = new User("author2", "Author2");
-        Answer answer = new Answer("A2", "Q2", author);
-        service.registerAnswer(answer);
-        User voter = new User("voter-x", "VoterX");
-
-        List<Thread> threads = new ArrayList<>();
+        User repeatVoter = new User("repeat", "Repeat");
         for (int i = 0; i < 20; i++) {
-            Thread t = new Thread(() -> service.castVote(voter, "A2", VoteValue.UPVOTE));
-            threads.add(t);
+            threads.add(new Thread(() -> qa.castVote(repeatVoter, a.getAnswerId(), TargetType.ANSWER, VoteValue.UPVOTE)));
         }
         for (Thread t : threads) t.start();
         for (Thread t : threads) t.join();
 
-        if (answer.getVoteCount() != 1) {
-            throw new AssertionError("Expected vote_count 1, got " + answer.getVoteCount());
+        if (a.getVoteCount() != 51 || qa.voteRecordCount() != 51 || bob.getReputation() != 510) {
+            throw new AssertionError("Concurrent vote integrity failed");
         }
-        if (service.voteRecordCount() != 1) {
-            throw new AssertionError("Expected 1 vote record, got " + service.voteRecordCount());
+        // Flip repeatVoter from UPVOTE -> DOWNVOTE and accept answer
+        qa.castVote(repeatVoter, a.getAnswerId(), TargetType.ANSWER, VoteValue.DOWNVOTE);
+        qa.acceptAnswer(alice, q.getQuestionId(), a.getAnswerId());
+        if (a.getVoteCount() != 49 || bob.getReputation() != 513) { // 510 - 10 - 2 + 15 = 513
+            throw new AssertionError("Flip/accept failed: tally=" + a.getVoteCount() + " rep=" + bob.getReputation());
         }
-        if (author.getReputation() != 10) {
-            throw new AssertionError("Expected reputation 10, got " + author.getReputation());
-        }
-        System.out.println("PASS: testRepeatedSameVoteIsIdempotent");
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 3: Concurrent mixed up/down votes from distinct users
-    // tally correctly, and vote-flipping updates the total exactly once.
-    // ─────────────────────────────────────────────────────────────
-    static void testMixedVotesAndFlip() throws InterruptedException {
-        VotingService service = new VotingService();
-        User author = new User("author3", "Author3");
-        Answer answer = new Answer("A3", "Q3", author);
-        service.registerAnswer(answer);
-
-        int upvoters = 30;
-        int downvoters = 10;
-        List<Thread> threads = new ArrayList<>();
-        for (int i = 0; i < upvoters; i++) {
-            User voter = new User("up-" + i, "Up" + i);
-            threads.add(new Thread(() -> service.castVote(voter, "A3", VoteValue.UPVOTE)));
-        }
-        for (int i = 0; i < downvoters; i++) {
-            User voter = new User("down-" + i, "Down" + i);
-            threads.add(new Thread(() -> service.castVote(voter, "A3", VoteValue.DOWNVOTE)));
-        }
-        for (Thread t : threads) t.start();
-        for (Thread t : threads) t.join();
-
-        int expectedTally = upvoters - downvoters;
-        if (answer.getVoteCount() != expectedTally) {
-            throw new AssertionError("Expected tally " + expectedTally + ", got " + answer.getVoteCount());
-        }
-
-        User flipper = new User("flipper", "Flipper");
-        service.castVote(flipper, "A3", VoteValue.UPVOTE);
-        if (answer.getVoteCount() != expectedTally + 1) {
-            throw new AssertionError("Expected tally after upvote " + (expectedTally + 1) + ", got " + answer.getVoteCount());
-        }
-        service.castVote(flipper, "A3", VoteValue.DOWNVOTE);
-        if (answer.getVoteCount() != expectedTally - 1) {
-            throw new AssertionError("Expected tally after flip " + (expectedTally - 1) + ", got " + answer.getVoteCount());
-        }
-        if (service.voteRecordCount() != upvoters + downvoters + 1) {
-            throw new AssertionError("Unexpected vote record count: " + service.voteRecordCount());
-        }
-        System.out.println("PASS: testMixedVotesAndFlip");
-    }
-
-    public static void main(String[] args) throws InterruptedException {
-        testNoDoubleVoting();
-        testRepeatedSameVoteIsIdempotent();
-        testMixedVotesAndFlip();
-        System.out.println("All concurrency tests passed.");
+        System.out.println("PASS: StackOverflowConcurrencyTest");
     }
 }
 ```
 
-**What each test verifies:**
-- `testNoDoubleVoting`: 50 distinct concurrent voters each produce exactly one vote record and one tally increment — the per-target lock serializes the check-then-write sequence so no vote is lost or double-applied.
-- `testRepeatedSameVoteIsIdempotent`: the same user racing to cast the identical vote 20 times concurrently results in exactly one recorded vote and one tally increment — the "existing vote with same value → no-op" branch is itself inside the lock, closing the race where two threads could both see "no existing vote."
-- `testMixedVotesAndFlip`: verifies the tally arithmetic under concurrent mixed votes, then verifies that flipping a vote (up→down) moves the tally by exactly 2 in one atomic step rather than as two independently-racing updates.
+## 5. Failure Modes, Tradeoffs & Production Reality
 
----
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Double-vote race condition | Same user increments `voteCount` twice | Unsynchronized check-then-insert on `(voterId, targetId)` | Serialize per `targetId` in memory; `UNIQUE(voter_id, target_id)` in SQL |
+| Vote-flip reputation drift | Flipping Up -> Down leaves `+8` instead of `-2` | Subtracting only `-2` without reversing prior `+10` | Pass `(oldValue, newValue)` to `ReputationManager.onVoteCast` atomically |
+| Multiple accepted answers | Question shows two green checkmarks | `acceptAnswer` does not un-accept previous answer under lock | Guard `acceptedAnswerId` transition inside `synchronized (question.getLock())` |
+| Reputation scatter bug | Adding new vote rules misses an update path | `+= 10` spread across `QAService`, `Answer`, `Question` | Make `ReputationManager` the sole writer of `User.reputation` |
+| Brigading / vote rings | Coordinated bots game `HotStrategy` | Core `castVote` has no rate or graph anomaly guards | Place `RateLimitedVotingGuard` + anomaly pipeline ahead of `castVote` |
 
-## Related
+**What breaks first in practice:** **reputation consistency under concurrent vote flips and un-acceptances** (when vote state and user reputation mutate in separate transactions or non-atomic blocks) and **brigading/spam rings** abusing instantaneous reputation-driven privileges.
 
-**Patterns applied here**
+## 6. Interview Angles
 
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
-- [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md)
-- [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md)
+**[Easy] Why is `Vote` a first-class entity instead of an integer counter, and why forbid self-votes?**
+A bare integer counter cannot prevent a user from voting twice or flipping their vote from `UPVOTE` to `DOWNVOTE` with exact delta reversal. Tracking `(voterId, targetId) -> VoteValue` makes deduplication and flips exact. Rejecting self-votes before acquiring any lock prevents trivial reputation farming cheaply.
+**Cross-questions to expect:** Why lock per `targetId` instead of one global vote lock? How do you test concurrent votes?
+**Trap:** Storing only `Set<String> upvoters` and forgetting that reversing a vote requires knowing the previous direction.
 
-**SOLID focus**: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md) · [Open/Closed](../../02-solid-principles/02-open-closed.md)
+**[Medium] Walk through atomic vote-flipping, exclusive answer acceptance, and Observer/Strategy usage.**
+Inside `synchronized(targetLock)`, look up `voter:target`; if identical, return no-op; if flipped, apply `reversal = -delta(old) + delta(new)` (`+/-2`) and invoke `ReputationManager.onVoteCast(author, old, new)` atomically. Inside `synchronized(question.getLock())`, `acceptAnswer` un-accepts any prior `acceptedAnswerId` (revoking `+15`) before marking the new answer accepted (`+15`). `RankingStrategy` swaps `Newest`/`Top`/`Hot` without touching `QAService`, and `QuestionObserver` fires on new answers without coupling `postAnswer` to email/push channels.
+**Cross-questions to expect:** Why isolate `ReputationManager` as the sole writer? How does `PrivilegeChecker` gate downvoting?
+**Trap:** Updating `voteCount` atomically with `AtomicInteger` while updating `votes` map and `reputation` outside the lock—allowing torn state between tally, vote log, and reputation.
 
-**Concurrency**: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md)
+**[Hard] Staff: Decouple trust/reputation as a retrainable pipeline without feedback loops, and migrate in-memory search to a search cluster with zero downtime.**
+Keep synchronous voting storing immutable `VoteEvent` records (`(voterId, targetId, oldVal, newVal, ts)`), while moving trust-scoring and anti-brigading weight computation into an async stream/ledger pipeline (materializing effective `reputation` and privilege flags safely without changing `castVote`). Break the trust feedback loop (high reputation -> close-vote moderation -> shapes others' reputation) using **held-out shadow evaluation, time-decayed moderation weights, and human audit sampling** rather than letting automated model scores self-reinforce blindly. To migrate `SearchIndex` from in-memory to Elasticsearch with zero downtime: (1) dual-write new questions to both `InMemoryKeywordIndex` and ES via an outbox/Kafka consumer, (2) backfill historical questions into ES, (3) shadow-read and diff results behind the `SearchIndex` interface, and (4) flip traffic via feature flag.
+**Cross-questions to expect:** Why does an `Outbox` table matter for keeping `questions` DB and Elasticsearch consistent?
+**Trap:** Calling Elasticsearch synchronously inside `postQuestion()` and failing question creation whenever the search cluster hiccups.
 
-**Practice next**
+## 7. Takeaways & Connections
 
-- [Design Notification System](../02-frequent-problems/16-design-notification-system.md)
-- [Design Pub-Sub](../03-domain-specific/23-design-pub-sub.md)
-
-Both extend the Observer-driven notification shape used here for new-answer alerts.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+- Make `Vote` a first-class `(voterId, targetId)` record and guard check-mutate-reputation inside a per-target lock.
+- Route all reputation mutations through `ReputationManager` so initial votes, flips, accepts, and un-accepts never drift.
+- Isolate ranking (`RankingStrategy`), search (`SearchIndex`), notifications (`QuestionObserver`), and anti-abuse guards (`VotingGuard`) behind clean interfaces.
+- Related patterns: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
+- SOLID & method: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Practice next: [Design Notification System](../02-frequent-problems/16-design-notification-system.md), [Design Pub-Sub](../03-domain-specific/23-design-pub-sub.md).

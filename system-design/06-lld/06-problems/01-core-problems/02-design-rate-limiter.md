@@ -1,673 +1,328 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "rate-limiter", "strategy", "token-bucket", "sliding-window"]
+topic: "Design a Rate Limiter"
+subtopic: "Strategy-pluggable Token Bucket (lazy refill), Sliding Window Log, Fixed Window, double-checked per-user isolation, and Composite multi-key limiting"
+prerequisites: ["../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../04-concurrency/concurrency-patterns.md", "../../02-solid-principles/02-open-closed.md"]
+difficulty: "intermediate"
+tags: ["06-lld", "lld", "rate-limiter", "token-bucket", "sliding-window", "strategy", "concurrency"]
 status: "unread"
 ---
 
 # Design a Rate Limiter
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Rate Limiter — an essential system design and LLD problem focusing on algorithms, concurrency, and time-based state management.
->
-> **Key concepts:**
-> - Algorithms: Token Bucket (most common, used by AWS), Leaking Bucket (queue-based), Fixed Window, Sliding Window Log, Sliding Window Counter.
-> - Core Entities: `RateLimiter` (interface), `TokenBucketLimiter` (implementation), `UserRule` (limits per user/IP).
-> - The problem: efficiently tracking requests and dropping those that exceed the limit without locking up the system.
-> - Concurrency: Highly concurrent. `allowRequest()` must be thread-safe. Use `AtomicInteger` or explicit locking.
-> - Lazy Refill: Instead of a background thread constantly refilling buckets (expensive), refill tokens *on-demand* when the next request arrives by calculating time elapsed since the last request.
->
-> **Key takeaway:** If you implement Token Bucket, use lazy refill and `ConcurrentHashMap` for storing buckets per user ID. For Sliding Window, use a thread-safe Deque or Redis Sorted Sets.
-
-
-> **Difficulty**: Medium  
-> **Asked at**: Amazon, Google, Meta  
-> **Key Patterns**: Strategy (algorithm), per-user bucket isolation, lazy refill
-
----
-
-## Understanding the Problem
-
-Design a rate limiter that decides whether an incoming request from a user is allowed or rejected, based on a configurable limit (e.g., 100 requests per minute per user), with pluggable algorithm support.
-
----
-
-## Clarifying Questions
-
-**You**: "Is this per-user, per-IP, or per API key?"  
-**Interviewer**: "Per user for now. Make it easy to extend to other keys later."
-
-**You**: "What's the primary algorithm you want?"  
-**Interviewer**: "Token Bucket as the default. But make it pluggable — we might want Sliding Window or Fixed Window."
-
-**You**: "What should happen when a request is rejected — return false or throw?"  
-**Interviewer**: "Return false. The caller decides whether to retry or return 429."
-
-**You**: "Does the refill happen on a background thread or lazily?"  
-**Interviewer**: "Lazy refill is fine — refill tokens when a request comes in, based on elapsed time since the last refill."
-
-**You**: "Is this single-node or distributed across multiple servers?"  
-**Interviewer**: "Single-node for now. We can discuss distributed as a follow-up."
-
-**You**: "Can burst traffic be allowed?"  
-**Interviewer**: "Yes — that's one of the advantages of Token Bucket. A user can use accumulated tokens in a burst."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. `allow(userId) -> bool` — primary API
-2. Token Bucket as the default algorithm with lazy refill
-3. Pluggable algorithm via Strategy pattern
-4. Per-user isolation — each user gets their own bucket/window
-5. Thread-safe for concurrent requests from the same user
-
-**Out of scope:**
-- Distributed rate limiting (Redis, etc.)
-- HTTP layer integration (middleware wiring)
-- Persistent storage of token state
-- Rate limiting by endpoint or method
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| RateLimiter | Entry point; routes requests to per-user algorithm instance |
-| RateLimitAlgorithm | Abstract strategy interface |
-| TokenBucket | Implements token refill + consumption |
-| SlidingWindowLog | Implements sliding window with request timestamps |
-| FixedWindow | Implements fixed time-window counter |
-| UserBucketStore | Stores per-user algorithm instances |
-
-RateLimiter holds a factory for creating algorithm instances and a store mapping userId to their instance. On each `allow(userId)` call, it retrieves or creates the user's instance and delegates the decision.
-
----
-
-## Class Design
-
-### RateLimitAlgorithm (abstract)
-
-```
-class RateLimitAlgorithm:     # abstract
-+ allow() -> bool             # called per request for this user
+```mermaid
+classDiagram
+    class RateLimiter {
+        -algorithm_factory: Callable
+        -user_store: dict~str, RateLimitAlgorithm~
+        -store_lock: threading.Lock
+        +allow(user_id) bool
+        +get_or_create(user_id) RateLimitAlgorithm
+    }
+    class RateLimitAlgorithm {
+        <<interface>>
+        +allow() bool
+    }
+    class TokenBucket {
+        -capacity: int
+        -refill_rate: float
+        -tokens: float
+        -last_refill: float
+        -lock: threading.Lock
+        +allow() bool
+    }
+    class SlidingWindowLog {
+        -max_requests: int
+        -window_seconds: float
+        -request_log: deque~float~
+        -lock: threading.Lock
+        +allow() bool
+    }
+    class FixedWindow {
+        -max_requests: int
+        -window_seconds: float
+        -count: int
+        -window_start: float
+        -lock: threading.Lock
+        +allow() bool
+    }
+    class CompositeRateLimiter {
+        -rules: list~tuple~
+        +allow(request) bool
+    }
+    RateLimiter "1" o-- "0..*" RateLimitAlgorithm
+    RateLimitAlgorithm <|.. TokenBucket
+    RateLimitAlgorithm <|.. SlidingWindowLog
+    RateLimitAlgorithm <|.. FixedWindow
+    CompositeRateLimiter "1" o-- "1..*" RateLimiter
 ```
 
-### TokenBucket
+## 1. The Problem & Intuition
 
-| Requirement | What TokenBucket must track |
-|-------------|----------------------------|
-| Current token count | tokens: float |
-| When last refill happened | lastRefillTime: float (epoch seconds) |
-| Configuration | capacity: int, refillRate: float (tokens/sec) |
-| Thread safety | _lock: threading.Lock |
+Asked at Amazon, Google, and Meta. Design an in-process rate limiter library with `allow(user_id) -> bool` that throttles per-user requests according to configurable limits (e.g., 100 requests/minute), supports pluggable throttling algorithms (Token Bucket default, Sliding Window Log, Fixed Window), and stays thread-safe under high concurrency.
 
-```
+**Clarifying Q&A and scope:**
+
+- *Limiting key?* Per `user_id` first, structured so IP, API key, or composite multi-dimension checks plug in cleanly.
+- *Refill model?* Lazy refill on `allow()` using elapsed monotonic time—no background timer threads waking up for millions of idle users.
+- *Rejection contract?* Return `False` (caller maps to HTTP `429` or retries); single-node in-memory first, with distributed Redis Lua discussed as an extension.
+- *Bursts?* Permitted up to bucket `capacity` in Token Bucket.
+
+**Why naive designs break.** Spawning a background thread to refill every user's bucket wastes CPU and triggers lock contention across idle accounts. Forgetting to cap accumulated tokens at `capacity` lets an idle user hoard millions of tokens over a week and flood the server in one millisecond. Synchronizing the entire `RateLimiter` map on every `allow()` check serializes unrelated users behind one global mutex, while unsynchronized `get_or_create()` creates duplicate bucket objects on a user's first concurrent burst.
+
+## 2. First-Principles Mechanics
+
+### Core entities and algorithm tradeoffs
+
+| Entity | Responsibility | Memory / Time Cost | Tradeoff |
+|---|---|---|---|
+| `RateLimitAlgorithm` | Strategy interface exposing `allow() -> bool` | — | Decouples `RateLimiter` from policy math |
+| `TokenBucket` | Tracks `(tokens, last_refill)` with lazy refill capped at `capacity` | O(1) memory, O(1) time | Smooth sustained rate + controlled burst; floating-point monotonic elapsed check |
+| `SlidingWindowLog` | `deque` of recent request timestamps pruned by `now - window` | O(max_requests) memory, O(1) amortized time | Exact sliding enforcement; high RAM at large limits |
+| `FixedWindow` | Tracks `(window_start, count)` per discrete window | O(1) memory, O(1) time | Simplest counter, but permits 2x boundary bursts (`11:59:59` + `12:00:01`) |
+| `RateLimiter` | Routes `user_id` to isolated per-user algorithm instance | O(active users) | Per-user locks prevent cross-user blocking |
+| `CompositeRateLimiter` | Evaluates `(key_extractor, RateLimiter)` chains | O(dimensions) | Enforces IP + user + API-key quotas simultaneously |
+
+### GoF patterns applied and rejected
+
+- **Strategy (`RateLimitAlgorithm`):** Swaps `TokenBucket`, `SlidingWindowLog`, and `FixedWindow` cleanly without touching `RateLimiter` store or concurrency wiring.
+- **Composite (`CompositeRateLimiter`):** Chains multiple `RateLimiter` dimensions (e.g., 1,000/min by IP, 100/min by user ID, 500/min by API key) behind one `allow(request)` contract.
+- **Rejected (`Singleton`):** Hardcoding a global Singleton `RateLimiter` prevents running different policies for `/login` vs `/search` in the same process. Pass an `algorithm_factory` into each `RateLimiter` instance instead.
+
+### Concurrency design
+
+Two separate locks prevent both cross-user blocking and bucket-creation races:
+
+1. **Double-checked `get_or_create(user_id)` with `_store_lock`:** Fast-path read checks if `user_id` already exists; only cold-start misses acquire `_store_lock` and re-check before calling `algorithm_factory()` (using `dict.setdefault` under lock so 500 concurrent threads hitting a brand-new user share the exact same bucket object).
+2. **Per-bucket `threading.Lock`:** `refill()` + `tokens >= 1` check + decrement execute atomically inside the user's own bucket lock, so User A's traffic burst never delays User B. Always use monotonic clock (`time.monotonic()`), never wall-clock `time.time()`, so NTP clock jumps never generate negative elapsed times or phantom tokens.
+
+## 3. Worked Numerical / Trace Example
+
+Trace `TokenBucket(capacity=5, refill_rate=1.0 token/sec)` starting full at `t = 0.0s`:
+
+| Time `t` | Elapsed | Refill Added | `tokens` Before Check | Decision | `tokens` After |
+|---|---|---|---|---|---|
+| `0.0s` | `0.0s` | `+0.0` | `5.0` (capped at 5) | **Allow** (`5.0 >= 1`) | `4.0` |
+| `0.1s` | `0.1s` | `+0.1` | `4.1` | **Allow** | `3.1` |
+| `0.2s` | `0.1s` | `+0.1` | `3.2` | **Allow** | `2.2` |
+| `0.3s` | `0.1s` | `+0.1` | `2.3` | **Allow** | `1.3` |
+| `0.4s` | `0.1s` | `+0.1` | `1.4` | **Allow** | `0.4` |
+| `0.5s` | `0.1s` | `+0.1` | `0.5` | **Reject** (`0.5 < 1`) | `0.5` |
+| `1.6s` | `1.1s` | `+1.1` | `1.6` | **Allow** | `0.6` |
+
+Compare `FixedWindow(max_requests=5, window=60s)`: 5 requests at `t=59.9s` plus 5 requests at `t=60.0s` both pass (10 requests in 0.1s—a 2x boundary spike), whereas `TokenBucket` and `SlidingWindowLog` block the second burst.
+
+## 4. Minimal Code / Schema / Execution Pattern
+
+```python
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections import deque
+import threading
+import time
+from typing import Callable, Optional
+
+
+class RateLimitAlgorithm(ABC):
+    @abstractmethod
+    def allow(self) -> bool:
+        raise NotImplementedError
+
+
 class TokenBucket(RateLimitAlgorithm):
-- capacity: int
-- refill_rate: float          # tokens added per second
-- tokens: float
-- last_refill_time: float
-- _lock: threading.Lock
+    def __init__(
+        self,
+        capacity: int,
+        refill_rate: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if capacity <= 0 or refill_rate < 0:
+            raise ValueError("capacity must be > 0 and refill_rate >= 0")
+        self.capacity = capacity
+        self.refill_rate = refill_rate
+        self._clock = clock
+        self.tokens: float = float(capacity)
+        self.last_refill: float = clock()
+        self._lock = threading.Lock()
 
-+ allow() -> bool
-- _refill() -> None           # lazy refill based on elapsed time
-```
+    def _refill(self) -> None:
+        now = self._clock()
+        elapsed = max(0.0, now - self.last_refill)
+        self.tokens = min(float(self.capacity), self.tokens + elapsed * self.refill_rate)
+        self.last_refill = now
 
-### SlidingWindowLog
+    def allow(self) -> bool:
+        with self._lock:
+            self._refill()
+            if self.tokens >= 1.0:
+                self.tokens -= 1.0
+                return True
+            return False
 
-```
+
 class SlidingWindowLog(RateLimitAlgorithm):
-- max_requests: int
-- window_seconds: float
-- request_log: deque[float]   # timestamps of recent requests
-- _lock: threading.Lock
+    def __init__(
+        self,
+        max_requests: int,
+        window_seconds: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._clock = clock
+        self._log: deque[float] = deque()
+        self._lock = threading.Lock()
 
-+ allow() -> bool
-```
+    def allow(self) -> bool:
+        with self._lock:
+            now = self._clock()
+            cutoff = now - self.window_seconds
+            while self._log and self._log[0] <= cutoff:
+                self._log.popleft()
+            if len(self._log) < self.max_requests:
+                self._log.append(now)
+                return True
+            return False
 
-### FixedWindow
 
-```
 class FixedWindow(RateLimitAlgorithm):
-- max_requests: int
-- window_seconds: float
-- count: int
-- window_start: float
-- _lock: threading.Lock
+    def __init__(
+        self,
+        max_requests: int,
+        window_seconds: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._clock = clock
+        self._count = 0
+        self._window_start = clock()
+        self._lock = threading.Lock()
 
-+ allow() -> bool
-```
+    def allow(self) -> bool:
+        with self._lock:
+            now = self._clock()
+            if now - self._window_start >= self.window_seconds:
+                self._window_start = now
+                self._count = 0
+            if self._count < self.max_requests:
+                self._count += 1
+                return True
+            return False
 
-### RateLimiter
 
-```
 class RateLimiter:
-- algorithm_factory: Callable[[], RateLimitAlgorithm]
-- user_store: dict[str, RateLimitAlgorithm]
-- _store_lock: threading.Lock
+    def __init__(self, algorithm_factory: Callable[[], RateLimitAlgorithm]) -> None:
+        self._factory = algorithm_factory
+        self._store: dict[str, RateLimitAlgorithm] = {}
+        self._store_lock = threading.Lock()
 
-+ allow(user_id: str) -> bool
-- _get_or_create(user_id: str) -> RateLimitAlgorithm
+    def get_or_create(self, key: str) -> RateLimitAlgorithm:
+        algo = self._store.get(key)
+        if algo is not None:
+            return algo
+        with self._store_lock:
+            algo = self._store.get(key)
+            if algo is None:
+                algo = self._factory()
+                self._store[key] = algo
+            return algo
+
+    def allow(self, key: str) -> bool:
+        return self.get_or_create(key).allow()
+
+
+class CompositeRateLimiter:
+    """Enforces multiple limit dimensions (e.g., IP + user_id + api_key)."""
+
+    def __init__(self, checks: list[tuple[Callable[[dict[str, str]], str], RateLimiter]]) -> None:
+        self._checks = checks
+
+    def allow(self, request: dict[str, str]) -> bool:
+        return all(limiter.allow(extractor(request)) for extractor, limiter in self._checks)
+
+
+if __name__ == "__main__":
+    # 1. Deterministic lazy-refill trace test
+    fake_now = [0.0]
+    tb = TokenBucket(capacity=5, refill_rate=1.0, clock=lambda: fake_now[0])
+    for t in [0.0, 0.1, 0.2, 0.3, 0.4]:
+        fake_now[0] = t
+        assert tb.allow() is True
+    fake_now[0] = 0.5
+    assert tb.allow() is False
+    fake_now[0] = 1.6
+    assert tb.allow() is True
+
+    # 2. Concurrency test: 200 threads race on capacity=100 -> exactly 100 pass
+    limiter = RateLimiter(lambda: TokenBucket(capacity=100, refill_rate=0.0))
+    results: list[bool] = []
+    res_lock = threading.Lock()
+
+    def fire(uid: str) -> None:
+        ok = limiter.allow(uid)
+        with res_lock:
+            results.append(ok)
+
+    threads = [threading.Thread(target=fire, args=("user-A",)) for _ in range(200)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert results.count(True) == 100 and results.count(False) == 100
+
+    # 3. Single bucket object created under 200 concurrent cold-start calls
+    cold_limiter = RateLimiter(lambda: TokenBucket(capacity=10, refill_rate=1.0))
+    ids: set[int] = set()
+    id_threads = [
+        threading.Thread(
+            target=lambda: ids.add(id(cold_limiter.get_or_create("brand-new-user")))
+        )
+        for _ in range(200)
+    ]
+    for th in id_threads:
+        th.start()
+    for th in id_threads:
+        th.join()
+    assert len(ids) == 1
 ```
 
----
-
-## Implementation
-
-### Core Method: TokenBucket.allow
-
-**Core logic:**
-1. Acquire lock
-2. Compute elapsed time since last refill; add `elapsed * refillRate` tokens, capped at capacity
-3. If tokens >= 1, consume one token, return True
-4. Otherwise return False
-
-**Edge cases:**
-- First request ever — `lastRefillTime` initialized at construction time, so elapsed = 0 on first call but bucket starts full
-- Very long gap since last request — tokens capped at capacity, not unbounded
-
-```java
-public boolean allow() {
-    synchronized (lock) {
-        refill();
-        if (tokens >= 1) {
-            tokens -= 1;
-            return true;
-        }
-        return false;
-    }
-}
-
-private void refill() {
-    long now = System.nanoTime();
-    double elapsedSeconds = (now - lastRefillTime) / 1_000_000_000.0;
-    tokens = Math.min(capacity, tokens + elapsedSeconds * refillRate);
-    lastRefillTime = now;
-}
-```
-
-### Core Method: SlidingWindowLog.allow
-
-**Core logic:**
-1. Acquire lock
-2. Remove timestamps from the front of the deque that are older than `now - windowSeconds`
-3. If length of deque < maxRequests, append current timestamp and return True
-4. Otherwise return False
-
-**Edge cases:**
-- Deque grows to maxRequests and no old entries expire — correctly rejects
-- Burst at window boundary — sliding window handles this naturally (no reset artifact)
-
-```java
-public boolean allow() {
-    synchronized (lock) {
-        double now = System.nanoTime() / 1_000_000_000.0;
-        double cutoff = now - windowSeconds;
-        while (!requestLog.isEmpty() && requestLog.peekFirst() < cutoff) {
-            requestLog.pollFirst();
-        }
-        if (requestLog.size() < maxRequests) {
-            requestLog.addLast(now);
-            return true;
-        }
-        return false;
-    }
-}
-```
-
-### Core Method: RateLimiter.allow
-
-**Core logic:**
-1. Get or create the per-user algorithm instance (with a store-level lock for creation only)
-2. Delegate to the algorithm's `allow()` method (which has its own lock)
-
-```java
-public boolean allow(String userId) {
-    RateLimitAlgorithm algo = getOrCreate(userId);
-    return algo.allow();
-}
-
-private RateLimitAlgorithm getOrCreate(String userId) {
-    RateLimitAlgorithm existing = userStore.get(userId);
-    if (existing != null) {
-        return existing;
-    }
-    synchronized (storeLock) {
-        // double-check after acquiring lock
-        return userStore.computeIfAbsent(userId, id -> algorithmFactory.get());
-    }
-}
-```
-
-### FixedWindow.allow
-
-```java
-public boolean allow() {
-    synchronized (lock) {
-        double now = System.nanoTime() / 1_000_000_000.0;
-        if (now - windowStart >= windowSeconds) {
-            windowStart = now;
-            count = 0;
-        }
-        if (count < maxRequests) {
-            count += 1;
-            return true;
-        }
-        return false;
-    }
-}
-```
-
----
-
-## Verification
-
-**Scenario**: Token Bucket with capacity=5, refillRate=1 token/sec.
-
-1. t=0.0s: Bucket initialized, tokens=5. Request 1 → refill adds 0 (elapsed=0) → tokens=5 → consume → tokens=4 → **allowed**
-2. t=0.1s: Request 2 → refill adds 0.1 → tokens=4.1 → consume → 3.1 → **allowed**
-3. t=0.2s through t=0.4s: Requests 3, 4, 5 — tokens drop to ~0.5
-4. t=0.5s: Request 6 → refill adds 0.1 → tokens~0.6 → **allowed** (just enough)
-5. t=0.6s: Request 7 → tokens~0.1 → cannot consume 1 → **rejected**
-6. t=1.6s: 1 second passes → refill adds 1.0 → tokens~1.1 → Request 8 → **allowed**
-
-The bucket correctly allows bursts up to capacity, then throttles to refillRate over time.
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "How would you make this work across multiple servers (distributed)?"
-
-In a distributed system, each server has its own in-memory state — they don't share token counts. A user hitting server A can send 100 req/min there, and another 100 req/min on server B.
-
-**Solution: centralized state with Redis.**
-
-```java
-public class RedisTokenBucket implements RateLimitAlgorithm {
-    private final JedisPool redisPool;
-    private final int capacity;
-    private final double refillRate;
-
-    private static final String LUA_SCRIPT =
-        "local tokens = tonumber(redis.call('GET', KEYS[1]) or ARGV[1]) " +
-        "local last = tonumber(redis.call('GET', KEYS[2]) or ARGV[2]) " +
-        "local elapsed = tonumber(ARGV[2]) - last " +
-        "tokens = math.min(tonumber(ARGV[1]), tokens + elapsed * tonumber(ARGV[3])) " +
-        "if tokens >= 1 then " +
-        "    tokens = tokens - 1 " +
-        "    redis.call('SET', KEYS[1], tokens) " +
-        "    redis.call('SET', KEYS[2], ARGV[2]) " +
-        "    return 1 " +
-        "end " +
-        "return 0";
-
-    public RedisTokenBucket(JedisPool redisPool, int capacity, double refillRate) {
-        this.redisPool = redisPool;
-        this.capacity = capacity;
-        this.refillRate = refillRate;
-    }
-
-    @Override
-    public boolean allow(String userId) {
-        String key = "rate:" + userId;
-        double now = System.currentTimeMillis() / 1000.0;
-
-        try (Jedis redis = redisPool.getResource()) {
-            Object result = redis.eval(
-                LUA_SCRIPT,
-                List.of(key + ":tokens", key + ":time"),
-                List.of(String.valueOf(capacity), String.valueOf(now), String.valueOf(refillRate))
-            );
-            return ((Long) result) == 1L;
-        }
-    }
-}
-```
-
-The Lua script runs atomically on Redis, so no race condition between read and write. Downside: one Redis round-trip per request adds ~1ms latency. Use Redis Cluster for high availability.
-
-### 2. "What are the trade-offs between Sliding Window Log and Token Bucket?"
-
-| Dimension | Token Bucket | Sliding Window Log |
-|-----------|-------------|-------------------|
-| Memory | O(1) per user | O(maxRequests) per user — stores each timestamp |
-| Burst handling | Allows burst up to capacity | Allows burst up to maxRequests |
-| Boundary artifact | None (continuous) | None (true sliding) |
-| Precision | Approximate (lazy refill) | Exact |
-| Implementation | Simple | Moderate |
-
-**Fixed Window** has a boundary artifact: a user can make maxRequests at 11:59:59, then maxRequests again at 12:00:01 — effectively 2× the limit in 2 seconds. Sliding Window and Token Bucket both avoid this.
-
-Use Token Bucket when you want burst allowance and low memory. Use Sliding Window Log when you need exact enforcement with no boundary artifact and memory is not a concern.
-
-### 3. "How would you handle burst traffic — should bursts be limited?"
-
-Token Bucket naturally handles this: a user who hasn't made requests for 10 seconds accumulates up to `capacity` tokens and can burst them all at once. This is intentional.
-
-To **limit burst size** independently of sustained rate:
-
-```java
-public class BurstLimitedTokenBucket extends TokenBucket {
-    private final int maxBurst;  // max tokens consumable in one burst window
-    private int burstCount;
-
-    public BurstLimitedTokenBucket(int capacity, double refillRate, int maxBurst) {
-        super(capacity, refillRate);
-        this.maxBurst = maxBurst;
-    }
-
-    @Override
-    public boolean allow() {
-        synchronized (lock) {
-            refill();
-            if (tokens >= 1 && burstCount < maxBurst) {
-                tokens -= 1;
-                burstCount += 1;
-                return true;
-            }
-            return false;
-        }
-    }
-}
-```
-
-Alternatively, cap `capacity` equal to `maxBurst` — simpler and achieves the same effect since tokens can never exceed capacity.
-
-### 4. "How would you rate limit by IP, user, and API key simultaneously?"
-
-The key insight: the identifier is just a string key. Make it composable:
-
-```java
-public class CompositeRateLimiter {
-    // Each entry is a (key extractor, rate limiter) pair
-    private final List<Map.Entry<Function<Request, String>, RateLimiter>> limiters;
-
-    public CompositeRateLimiter(List<Map.Entry<Function<Request, String>, RateLimiter>> limiters) {
-        this.limiters = limiters;
-    }
-
-    public boolean allow(Request request) {
-        for (Map.Entry<Function<Request, String>, RateLimiter> entry : limiters) {
-            Function<Request, String> extractor = entry.getKey();
-            RateLimiter limiter = entry.getValue();
-            if (!limiter.allow(extractor.apply(request))) {
-                return false;
-            }
-        }
-        return true;
-    }
-}
-```
-
-Configure three limiters: one keyed by IP (1000/min), one by userId (100/min), one by API key (500/min). A request must pass all three. This is the same Strategy pattern with composition.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: Explain what a rate limiter does and why it's needed. Describe the Token Bucket algorithm — what does a token represent? Implement `allow()` with a simple fixed window counter.
-
-**Mid-level**: Implement Token Bucket with lazy refill. Explain why per-user isolation matters. Use Strategy pattern to plug in different algorithms. Identify the race condition in `getOrCreate` and fix with double-checked locking.
-
-**Senior**: Design distributed rate limiting with Redis and atomic Lua scripts. Compare Token Bucket vs. Sliding Window Log on memory/precision trade-offs. Implement `CompositeRateLimiter` for multi-dimension limiting. Analyze what happens at very high concurrency (lock contention, Redis RTT).
-
-**Staff (SDE-3)**: The rate limiter is now a shared library used by 30 teams. Two teams disagree: one wants fail-open on Redis outage, one wants fail-closed. Design the contract that lets both coexist without forking the library, and state what you'd default to and why. Then quantify the cost of your Lua-script approach at 500k req/s — how many Redis shards, what's the p99 added latency, and at what point do you move to a local-token-bucket-plus-async-sync model and accept the overshoot?
-
----
-
-## Common Interview Questions
-
-- Q: Why Token Bucket over Fixed Window? A: Fixed Window has a boundary artifact — a user can double their effective rate limit by sending requests at the end and start of consecutive windows. Token Bucket provides smooth rate limiting without this artifact.
-- Q: How do you make the check-and-decrement atomic? A: In single-node, a per-user lock ensures the refill + consume sequence is atomic. In distributed, a Redis Lua script runs atomically on the server side.
-- Q: What breaks at high concurrency with a global lock? A: All requests to the same userId queue behind one mutex. This is fine in practice since each user's bucket operation is microseconds. The bigger risk is lock contention when millions of distinct users share the store-level creation lock — solved by double-checked locking.
-- Q: Redis vs in-memory — when would you choose each? A: In-memory for single-node services where speed is critical and state loss on restart is acceptable. Redis for distributed systems where rate limit state must be shared across servers and survive restarts.
-- Q: How does lazy refill work and what's its downside? A: On each `allow()` call, compute elapsed time since last refill and add proportional tokens. The downside: if the system is idle for hours, the first request will see a full bucket regardless — which is usually the desired behavior (burst for returning users).
-- Q: What happens if you don't cap tokens at capacity? A: Tokens accumulate unboundedly. A user inactive for a week could make millions of requests in a burst. Always cap at `capacity`.
-- Q: How do you handle user eviction from the store if there are millions of users? A: Use an LRU cache or TTL-based eviction for the userStore. If a user hasn't made a request in 1 hour, evict their entry — next request creates a fresh bucket.
-
----
-
-## Concurrency Test Harness
-
-Runnable tests verifying thread-safety invariants of the Token Bucket implementation. No external deps — stdlib only.
-
-```java
-import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
-
-// ── Minimal Token Bucket implementation (self-contained) ──
-
-class TokenBucket {
-    private final int capacity;
-    private final double refillRate;   // tokens per second
-    double tokens;
-    private long lastRefill;
-    final Object lock = new Object();
-
-    public TokenBucket(int capacity, double refillRate) {
-        this.capacity = capacity;
-        this.refillRate = refillRate;
-        this.tokens = capacity;
-        this.lastRefill = System.nanoTime();
-    }
-
-    private void refill() {
-        long now = System.nanoTime();
-        double elapsedSeconds = (now - lastRefill) / 1_000_000_000.0;
-        lastRefill = now;
-        tokens = Math.min(capacity, tokens + elapsedSeconds * refillRate);
-    }
-
-    public boolean allow() {
-        synchronized (lock) {
-            refill();
-            if (tokens >= 1) {
-                tokens -= 1;
-                return true;
-            }
-            return false;
-        }
-    }
-}
-
-
-class RateLimiter {
-    private final int capacity;
-    private final double refillRate;
-    final Map<String, TokenBucket> store = new HashMap<>();
-    private final Object storeLock = new Object();
-
-    public RateLimiter(int capacity, double refillRate) {
-        this.capacity = capacity;
-        this.refillRate = refillRate;
-    }
-
-    TokenBucket getOrCreate(String userId) {
-        if (!store.containsKey(userId)) {
-            synchronized (storeLock) {
-                store.computeIfAbsent(userId, id -> new TokenBucket(capacity, refillRate));  // double-checked
-            }
-        }
-        return store.get(userId);
-    }
-
-    public boolean allow(String userId) {
-        TokenBucket bucket = getOrCreate(userId);
-        return bucket.allow();
-    }
-}
-
-
-public class RateLimiterConcurrencyTest {
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 1: Exact capacity enforcement under concurrency
-    // 200 threads simultaneously call allow() for the same user
-    // whose bucket has capacity=100. Exactly 100 must be allowed.
-    // ─────────────────────────────────────────────────────────────
-    static void testExactCapacityEnforcement() throws InterruptedException {
-        RateLimiter limiter = new RateLimiter(100, 0);  // no refill during test
-        List<Integer> allowed = Collections.synchronizedList(new ArrayList<>());
-        List<Integer> denied = Collections.synchronizedList(new ArrayList<>());
-
-        List<Thread> threads = new ArrayList<>();
-        for (int i = 0; i < 200; i++) {
-            Thread t = new Thread(() -> {
-                boolean result = limiter.allow("user-A");
-                (result ? allowed : denied).add(1);
-            });
-            threads.add(t);
-        }
-        for (Thread t : threads) t.start();
-        for (Thread t : threads) t.join();
-
-        if (allowed.size() != 100) throw new AssertionError("Expected 100 allowed, got " + allowed.size());
-        if (denied.size() != 100) throw new AssertionError("Expected 100 denied, got " + denied.size());
-        // No race: tokens never go negative
-        if (limiter.store.get("user-A").tokens < 0) throw new AssertionError("Tokens went negative");
-        System.out.println("PASS: testExactCapacityEnforcement");
-    }
-
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 2: Per-user isolation
-    // 10 users each fire 200 concurrent requests against a bucket
-    // with capacity=100. Each user must see exactly 100 allowed,
-    // and no user's count bleeds into another's.
-    // ─────────────────────────────────────────────────────────────
-    static void testPerUserIsolation() throws InterruptedException {
-        RateLimiter limiter = new RateLimiter(100, 0);
-        Map<String, List<Integer>> perUserAllowed = new ConcurrentHashMap<>();
-        for (int i = 0; i < 10; i++) {
-            perUserAllowed.put("user-" + i, Collections.synchronizedList(new ArrayList<>()));
-        }
-
-        List<Thread> threads = new ArrayList<>();
-        for (String uid : perUserAllowed.keySet()) {
-            for (int i = 0; i < 200; i++) {
-                Thread t = new Thread(() -> {
-                    boolean result = limiter.allow(uid);
-                    if (result) {
-                        perUserAllowed.get(uid).add(1);
-                    }
-                });
-                threads.add(t);
-            }
-        }
-
-        for (Thread t : threads) t.start();
-        for (Thread t : threads) t.join();
-
-        for (Map.Entry<String, List<Integer>> entry : perUserAllowed.entrySet()) {
-            if (entry.getValue().size() != 100) {
-                throw new AssertionError(entry.getKey() + ": expected 100 allowed, got " + entry.getValue().size());
-            }
-        }
-
-        System.out.println("PASS: testPerUserIsolation");
-    }
-
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 3: Refill replenishes tokens correctly
-    // Start with capacity=10. Drain fully. Wait for refill.
-    // After refill, exactly 10 more requests must succeed.
-    // ─────────────────────────────────────────────────────────────
-    static void testRefillReplenishes() throws InterruptedException {
-        RateLimiter limiter = new RateLimiter(10, 10);  // 10 tokens/sec
-
-        // Drain all tokens
-        boolean allDrained = true;
-        for (int i = 0; i < 10; i++) {
-            allDrained &= limiter.allow("user-B");
-        }
-        if (!allDrained) throw new AssertionError("Could not drain full capacity");
-
-        // Immediately after drain, next request must fail
-        if (limiter.allow("user-B")) throw new AssertionError("Expected denial after drain");
-
-        // Wait 1 second for full refill
-        Thread.sleep(1100);
-
-        // Now should allow up to 10 again
-        int refilledCount = 0;
-        for (int i = 0; i < 10; i++) {
-            if (limiter.allow("user-B")) refilledCount++;
-        }
-        if (refilledCount != 10) throw new AssertionError("Expected 10 allowed after refill, got " + refilledCount);
-
-        // 11th must fail (bucket refilled to capacity, not beyond)
-        if (limiter.allow("user-B")) throw new AssertionError("Expected denial after second drain");
-        System.out.println("PASS: testRefillReplenishes");
-    }
-
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 4: No data race on bucket creation (getOrCreate)
-    // 500 threads simultaneously ask for the same new user_id.
-    // Only one TokenBucket object must be created (not 500 copies).
-    // ─────────────────────────────────────────────────────────────
-    static void testSingleBucketPerUser() throws InterruptedException {
-        RateLimiter limiter = new RateLimiter(50, 0);
-        Set<Integer> bucketIds = Collections.synchronizedSet(new HashSet<>());
-
-        List<Thread> threads = new ArrayList<>();
-        for (int i = 0; i < 500; i++) {
-            Thread t = new Thread(() -> {
-                TokenBucket bucket = limiter.getOrCreate("new-user");
-                bucketIds.add(System.identityHashCode(bucket));
-            });
-            threads.add(t);
-        }
-        for (Thread t : threads) t.start();
-        for (Thread t : threads) t.join();
-
-        if (bucketIds.size() != 1) {
-            throw new AssertionError("Expected 1 bucket, got " + bucketIds.size() + " (race in getOrCreate)");
-        }
-        System.out.println("PASS: testSingleBucketPerUser");
-    }
-
-
-    public static void main(String[] args) throws InterruptedException {
-        testExactCapacityEnforcement();
-        testPerUserIsolation();
-        testRefillReplenishes();
-        testSingleBucketPerUser();
-        System.out.println("All concurrency tests passed.");
-    }
-}
-```
-
-**What each test verifies:**
-- `testExactCapacityEnforcement`: The per-bucket lock prevents two threads from both reading `tokens >= 1` and both decrementing. Without the lock, more than 100 requests can be admitted.
-- `testPerUserIsolation`: Each user's bucket is independent; a burst by one user must not consume tokens from another's bucket.
-- `testRefillReplenishes`: Lazy refill correctly adds tokens proportional to elapsed time; capacity cap prevents overflow.
-- `testSingleBucketPerUser`: Double-checked locking in `getOrCreate` prevents creating duplicate `TokenBucket` instances when hundreds of threads race to create the first bucket for a new user.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
-
-**SOLID focus**: [Open/Closed](../../02-solid-principles/02-open-closed.md) · [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md)
-
-**Concurrency**: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md)
-
-**Practice next**
-
-- [Design Notification System](../02-frequent-problems/16-design-notification-system.md)
-- [Design a High-Contention Counter](../04-advanced-niche/36-design-high-contention-counter.md)
-
-The counter problem is this one stripped to its contention core.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Race over-admits requests | 105 requests pass a `capacity=100` limit | Unsynchronized read of `tokens >= 1` then decrement | Wrap `_refill()` + check + decrement inside per-bucket `threading.Lock` (or Redis Lua script) |
+| Duplicate bucket creation | First 10 requests each get a fresh full bucket | Unsynchronized `if key not in store: store[key] = ...` | Double-checked locking inside `get_or_create()` |
+| Unbounded memory leak | Process OOMs after millions of unique IPs | User map grows forever with no eviction | Back `_store` with an LRU + idle TTL eviction policy |
+| Clock jump corruption | Negative tokens or sudden full refills | Using wall-clock `time.time()` instead of monotonic time | Use `time.monotonic()` in-process or Redis `TIME` in Lua |
+| Fixed-window 2x spike | Downstream sees double load at minute turn | Requests straddle `11:59:59` and `12:00:01` | Prefer `TokenBucket` or `SlidingWindowLog` (or sliding counter) |
+| Composite partial burn | Request fails 2nd check after consuming 1st bucket token | Short-circuiting `all(...)` already decremented earlier limiter | Order cheapest/strictest checks first, or support two-phase `can_allow` + `consume` |
+
+**What breaks first in practice:** **unbounded memory growth** in `_store` from one-off IP addresses (solved with LRU + TTL eviction) and **clock/eviction synchronization across nodes** once you move beyond a single host.
+
+## 6. Interview Angles
+
+**[Easy] How does Token Bucket with lazy refill work, and why avoid a background refill thread?**
+Each bucket stores `(tokens, last_refill)` and starts at `capacity`. On `allow()`, compute `elapsed * refill_rate`, add it to `tokens` capped at `capacity`, and consume `1` if `tokens >= 1`. Lazy refill is O(1) with zero idle background threads or timer contention.
+**Cross-questions to expect:** Why cap tokens at `capacity`? What happens with `FixedWindow` at minute boundaries?
+**Trap:** Spawning a per-user timer thread or forgetting `min(capacity, ...)` so idle users accumulate infinite bursts.
+
+**[Medium] Compare Token Bucket vs Sliding Window Log, and explain how `RateLimiter` avoids both cross-user blocking and cold-start races.**
+Token Bucket uses O(1) memory and allows bursts up to `capacity`; Sliding Window Log uses O(max_requests) memory to store every timestamp and enforces exact sliding counts. Putting a dedicated lock on each bucket isolates users from each other, while double-checked locking on `_store_lock` ensures two threads hitting a new `user_id` simultaneously never allocate two separate buckets.
+**Cross-questions to expect:** How do you rate-limit by IP, user ID, and API key together? How do you evict stale users?
+**Trap:** Wrapping the entire `RateLimiter.allow()` in a single global lock, turning User A's check into User B's latency bottleneck.
+
+**[Hard] Scale this library across 30 teams: distributed Redis Lua vs local-lease overshoot, and fail-open vs fail-closed contracts.**
+Move shared state to Redis using an atomic `EVALSHA` Lua script (`HMGET` + refill + `HSET` + `EXPIRE`), costing ~0.3–1 ms RTT inside a datacenter; at 500K req/s, shard across ~8–16 Redis shards, or switch hot keys to **local token leases** (each app server leases batches of tokens every ~500 ms—cutting Redis QPS 100x while accepting small bounded overshoot). Expose a mandatory `FailurePolicy` enum (`FAIL_OPEN` with metrics/alerts for public reads, `FAIL_CLOSED` for `/login` and `/charge`, or `LOCAL_FALLBACK`) so 30 teams share one library without forking it.
+**Cross-questions to expect:** Why can't you just `GET` then `SET` in Redis from Python? What happens when `CompositeRateLimiter` rejects on the third check after burning tokens on the first two?
+**Trap:** Hardcoding a single global fail-open or fail-closed policy across both public search endpoints and payment/auth endpoints.
+
+## 7. Takeaways & Connections
+
+- **Lazy refill + capacity cap** gives O(1) per-user state with zero background threads.
+- **Double-checked locking for creation + per-bucket locks for updates** prevents cold-start duplicate buckets without global contention.
+- **Strategy + Composite** decouples throttling math (`TokenBucket`, `SlidingWindowLog`, `FixedWindow`) from multi-dimension composition (IP + user + API key).
+- Use **`time.monotonic()`** in single-node implementations and **atomic Lua scripts** when moving state to Redis.
+
+Related: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Design Notification System](../02-frequent-problems/16-design-notification-system.md), [Design High-Contention Counter](../04-advanced-niche/36-design-high-contention-counter.md), [HLD Rate Limiter](../../../05-hld-problems/01-easy/rate-limiter.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

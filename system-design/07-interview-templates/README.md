@@ -44,6 +44,6 @@ Templates and cheat sheets for **system design** and **low-level design** interv
 | **SDE-3 Rapid-Recall Bank** | [sde3-rapid-recall-bank.md](04-practice-and-prep/05-sde3-rapid-recall-bank.md) | Staff-level flashcard deck — quantified tradeoffs and failure modes, for daily pre-onsite drilling |
 | **The 45-Minute Walkthrough** | [45-minute-walkthrough.md](04-practice-and-prep/06-45-minute-walkthrough.md) | Minute-by-minute pacing rubric for reaching the deep dive that decides your level |
 
-See also **[SYSTEM_DESIGN_INTERVIEW_FRAMEWORK.md](../SYSTEM_DESIGN_INTERVIEW_FRAMEWORK.md)** at the repo root for the seven-phase interview approach.
+See also **[HLD Interview Framework](01-frameworks/01-hld-template.md)** and **[45-Minute Walkthrough](04-practice-and-prep/06-45-minute-walkthrough.md)** for the complete seven-phase execution flow.
 
 These are linked from **5. Interview Templates** in the main [SUMMARY](../SUMMARY.md) (via 5.-07-interview-templates/README.md).

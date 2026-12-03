@@ -1,157 +1,138 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Design Patterns"
-subtopic: "Structural"
-tags: ["06-lld", "system-design", "design-patterns"]
+topic: "Flyweight Pattern"
+subtopic: "Minimizing RAM footprint by sharing immutable intrinsic state across millions of contexts carrying extrinsic state"
+prerequisites: ["../../02-solid-principles/01-single-responsibility.md", "../01-creational/factory-pattern.md"]
+difficulty: "intermediate"
+tags: ["lld", "design-patterns", "structural", "flyweight", "memory-optimization", "immutability"]
 status: "unread"
 ---
 
 # Flyweight Pattern
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Flyweight Pattern — minimizes memory usage by sharing as much data as possible with similar objects, instead of keeping all data in each object.
->
-> **Key concepts:**
-> - The problem: an app crashes due to OutOfMemory because it creates millions of small objects (e.g., 1 million Trees in a forest game, or 100,000 characters in a text editor).
-> - Intrinsic vs Extrinsic state: The key to Flyweight.
-> - Intrinsic state: state that is shared and unchanging (e.g., a Tree's 3D mesh and texture). This is stored *inside* the Flyweight object.
-> - Extrinsic state: state that is unique per instance (e.g., the `x, y` coordinates of a specific Tree). This is passed *into* the Flyweight methods by the client.
-> - Factory/Cache: a `FlyweightFactory` pools these objects. `getTreeType("Oak")` returns the shared "Oak" flyweight (only 1 exists in memory). The client maintains an array of `(x, y, oak_reference)`.
->
-> **Key takeaway:** Only use Flyweight when you have a memory problem caused by a massive number of similar objects. It is the textbook solution for "design a text editor" (characters) or "design a game environment" (trees/particles).
-
-
-> 🔵 **Java idiom:** Split intrinsic (shared, immutable) from extrinsic (context-supplied) state and pool the intrinsic objects, usually behind a factory with a `Map` cache. **JDK equivalent:** `Integer.valueOf()` caches −128..127 (why `Integer.valueOf(100) == Integer.valueOf(100)` but `valueOf(200) != valueOf(200)`); `String` interning in the string pool; `Boolean.valueOf()`. **Interview gotcha:** flyweights must be **immutable** (they're shared across contexts — a mutation leaks everywhere), and this is the classic reason `==` vs `.equals()` bites people on boxed `Integer`. Quantify the win: N glyphs/particles/tiles collapse to K distinct shared instances.
-
-## Question
-
-You are building a 2D forest game. You create 1,000,000 `Tree` objects. Each tree has: `type` (Oak, Pine, Birch), `texture` (50KB image), `color`, `x`, `y`. How much memory does this use? What is wrong with creating a distinct object per tree?
-
-Try to reason through the memory math before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Flyweight Pattern]
-├── Problem It Solves
-│   ├── 1M Tree objects × 50KB texture = 50GB memory
-│   ├── Most data (type, texture, color) is shared across trees
-│   └── Only position (x, y) differs per tree instance
-├── Core Structure
-│   ├── Intrinsic state (TreeType): type, texture, color — shared, immutable
-│   ├── Extrinsic state (Tree): x, y — per-instance, passed at call time
-│   ├── TreeFactory: cache of TreeType objects by type name
-│   └── Client: creates Tree(x, y, factory.getTreeType("Oak"))
-├── Memory Math
-│   ├── Without Flyweight: 1M × 50KB = 50GB
-│   ├── With Flyweight: 3 TreeType objects × 50KB = 150KB + 1M × (8 bytes x,y) = ~8MB
-│   └── Savings: ~99.98% memory reduction
-├── TreeFactory (Registry)
-│   ├── Map<String, TreeType> cache
-│   ├── getTreeType(name): return cached or create and cache new
-│   └── Client never calls new TreeType() directly
-├── Analogy
-│   ├── Google Maps: one icon image for each POI type (hotel, restaurant)
-│   ├── Position is extrinsic; icon texture is intrinsic flyweight
-│   └── Uber: one car icon shared across thousands of driver pins on map
-├── Real-World Java
-│   ├── String Pool: identical literals share same String object
-│   ├── Integer.valueOf(-128 to 127): cached, not re-created
-│   └── Character cache, Boolean.TRUE/FALSE singletons
-├── When to Use
-│   ├── Large number of fine-grained objects with shared state
-│   ├── Memory is the bottleneck (game objects, map pins, font glyphs)
-│   └── Intrinsic and extrinsic state can be clearly separated
-├── When NOT to Use
-│   ├── Object count is small — premature optimization
-│   └── State cannot be cleanly split into intrinsic/extrinsic
-└── Interview Angles
-    ├── What is the difference between intrinsic and extrinsic state?
-    ├── How does Java String Pool implement Flyweight?
-    └── How do you prevent cache growth from becoming a memory leak?
+```mermaid
+classDiagram
+    class TreeType {
+        -String name
+        -String color
+        -byte[] texture
+        +draw(int x, int y)
+    }
+    class Tree {
+        -int x
+        -int y
+        -TreeType type
+        +draw()
+    }
+    class TreeFactory {
+        -Map~String, TreeType~ cache$
+        +getTreeType(String name, String color, byte[] texture)$ TreeType
+    }
+    class Forest {
+        -List~Tree~ trees
+        +plantTree(int x, int y, String name, String color, byte[] texture)
+        +draw()
+    }
+    Tree o-- TreeType : "shares immutable intrinsic state"
+    TreeFactory o-- TreeType : "pools"
+    Forest --> Tree : "owns 1M extrinsic instances"
+    Forest ..> TreeFactory : "uses"
 ```
 
-## Problem Without the Pattern
+## 1. The Problem & Intuition
+
+You are rendering a 2D map or forest with 1,000,000 `Tree` objects. Each tree carries `type` (`Oak`, `Pine`, `Birch`), a 50 KB bark/leaf `texture`, `color`, and coordinates `(x, y)`. Storing every field directly inside each `Tree` object copies the 50 KB texture a million times:
 
 ```java
-class Tree {
-    private final String type;
-    private final byte[] texture;  // separate copy per instance (50KB per tree)
-    private final String color;
-    private final int x;
-    private final int y;
-
-    Tree(String type, byte[] texture, String color, int x, int y) {
-        this.type = type;
-        this.texture = texture;
-        this.color = color;
-        this.x = x;
-        this.y = y;
-    }
-}
-
-// Creating 1,000,000 trees:
-List<Tree> trees = new ArrayList<>();
-Random random = new Random();
 for (int i = 0; i < 1_000_000; i++) {
-    trees.add(new Tree("Oak", loadTexture("oak.png"), "green", random.nextInt(1000), random.nextInt(1000)));
+    trees.add(new Tree("Oak", loadTexture("oak.png"), "green", x, y));
 }
-// Memory: 1,000,000 × 50KB = 50GB — system crash
+// 1,000,000 x 50 KB = 50 GB RAM -> OutOfMemoryError
 ```
 
-**What breaks**:
-1. **Identical data duplicated per instance**: All Oak trees have the same `texture` and `color`. Each of 1M trees allocates its own 50KB copy.
-2. **Memory exhaustion**: 1M × 50KB = 50GB just for textures.
-3. **GC pressure**: 1M large objects constantly stress the garbage collector.
+Three things break immediately. Duplicating identical textures exhausts RAM (50 GB for 1M trees). Garbage collection pauses spike scanning 1M heavy heap allocations. And loading/parsing `oak.png` repeatedly burns CPU and I/O at startup.
 
-**Key insight**: There are only 3 tree types, but 1,000,000 trees. The type, texture, and color are **intrinsic** (shared, immutable). Only `x` and `y` are **extrinsic** (unique per instance).
+The **Flyweight pattern** collapses memory from `O(instances * heavy_state)` to `O(distinct_types * heavy_state + instances * tiny_coords)` by splitting every object's state into **intrinsic** (shared, immutable) state stored once in a pooled flyweight (`TreeType`) and **extrinsic** (unique, per-instance) state (`x, y`) passed in at draw time.
 
----
+## 2. First-Principles Mechanics
 
-## Derive the Minimal Fix
+Four participants carry the pattern:
 
-The constraint: **share the invariant state across instances; keep only the unique state per object**.
+- **Flyweight (`TreeType`, font `CharacterGlyph`)**: stores immutable **intrinsic state** (`name`, `color`, `50 KB texture`) that never depends on where the object is used.
+- **Flyweight Factory (`TreeFactory`)**: caches flyweights in a `Map<Key, Flyweight>` (or `computeIfAbsent`), guaranteeing identical intrinsic keys share the exact same instance.
+- **Context (`Tree`)**: stores only unique **extrinsic state** (`x`, `y`, `health`) plus a pointer to the shared `TreeType`.
+- **Client (`Forest`)**: creates contexts via `TreeFactory` and passes extrinsic coordinates into `treeType.draw(x, y)`.
 
-Step 1 — extract the shared (intrinsic) state into a separate `TreeType` object:
+### Why immutability is non-negotiable
+
+Because 1,000,000 `Tree` instances share one `TreeType` reference, mutating `treeType.color = "red"` on one tree silently turns the entire forest red. Flyweights **must be immutable**.
+
+Real-world & JDK examples:
+
+- **Java `String` pool & `Integer.valueOf(-128..127)`**: identical string literals and boxed integers in `-128..127` return cached flyweights—which is why `Integer.valueOf(100) == Integer.valueOf(100)` is `true` while `Integer.valueOf(200) == Integer.valueOf(200)` is `false`!
+- **Text editors (Word / VS Code)**: 500,000 characters on a document reuse ~100 shared `(font, size, bold)` glyph flyweights while each character cell holds only `(char_code, row, col)`.
+- **Google Maps / Uber**: 10,000 car/restaurant map pins share 10 cached icon bitmaps; only `(lat, lng, heading)` are per-pin extrinsic fields.
+
+## 3. Worked Numerical / Trace Example
+
+Compare memory for `N = 1,000,000` trees across `K = 3` species (`Oak`, `Pine`, `Birch`), each with a `50 KB` texture:
+
+| Design | Shared Intrinsic Memory | Per-Instance Memory | Total RAM |
+|---|---|---|---|
+| Naive (`Tree` owns texture) | `0` | `1,000,000 x ~50 KB` | **~50 GB (crash)** |
+| **Flyweight** (`3 TreeType` + `1M Tree`) | `3 x 50 KB = 150 KB` | `1,000,000 x ~24 bytes` (`x, y, ref + header`) | **~24 MB (~99.95% saved)** |
+
+**Call trace (`forest.plantTree(10, 20, "Oak", "Green", oakBytes)` twice, then `"Pine"`):**
+
+1. Call 1: `TreeFactory.getTreeType("Oak:Green")` misses cache -> allocates `TreeType #1`, caches it (`cacheSize = 1`), creates `Tree(10, 20, #1)`.
+2. Call 2: `forest.plantTree(55, 80, "Oak", "Green", oakBytes)` -> hits cache -> returns `TreeType #1` (zero texture allocation), creates `Tree(55, 80, #1)`.
+3. Call 3: `forest.plantTree(90, 12, "Pine", "DarkGreen", pineBytes)` -> misses cache -> allocates `TreeType #2` (`cacheSize = 2`). Across 1.5M trees of two species, `TreeFactory.cacheSize()` stays **2**.
+
+## 4. Minimal Code / Config / Execution Pattern
+
 ```java
-class TreeType {
-    private final String type;
-    private final byte[] texture;  // loaded once, shared by all trees of this type
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+// 1. Flyweight — immutable intrinsic state shared across millions of contexts
+final class TreeType {
+    private final String name;
     private final String color;
+    private final String texture;
 
-    TreeType(String type, byte[] texture, String color) {
-        this.type = type;
-        this.texture = texture;
+    TreeType(String name, String color, String texture) {
+        this.name = name;
         this.color = color;
+        this.texture = texture;
     }
 
+    // Extrinsic state (x, y) passed in per call
     void draw(int x, int y) {
-        // render this tree type at the given coordinates
+        System.out.println("Drawing " + name + " (" + color + ") at (" + x + ", " + y + ")");
     }
 }
-```
 
-Step 2 — a factory ensures each type is created only once:
-```java
+// 2. Flyweight Factory — pools and reuses distinct TreeType keys
 class TreeFactory {
     private static final Map<String, TreeType> CACHE = new HashMap<>();
 
-    static TreeType getTreeType(String type, byte[] texture, String color) {
-        return CACHE.computeIfAbsent(type, t -> new TreeType(t, texture, color));
+    static TreeType getTreeType(String name, String color, String texture) {
+        String key = name + "|" + color + "|" + texture;
+        return CACHE.computeIfAbsent(key, k -> new TreeType(name, color, texture));
+    }
+
+    static int cacheSize() {
+        return CACHE.size();
     }
 }
-```
 
-Step 3 — the `Tree` object holds only extrinsic state (unique position) and a reference to the shared `TreeType`:
-```java
+// 3. Context — holds lightweight extrinsic state + shared reference
 class Tree {
     private final int x;
     private final int y;
-    private final TreeType type;  // shared reference — not a copy
+    private final TreeType type;
 
     Tree(int x, int y, TreeType type) {
         this.x = x;
@@ -163,307 +144,80 @@ class Tree {
         type.draw(x, y);
     }
 }
-```
 
-Memory: 3 `TreeType` objects × 50KB = 150KB (shared). 1M `Tree` objects × 8 bytes (x, y + reference) = ~8MB. Total: ~8MB vs 50GB.
-
----
-
-## Real-Life Analogy
-
-You are building a video game with a forest of **1 million trees**.
-
-Each tree has:
-- **Species, color, bark texture, leaf shape** — same for every Oak tree. Same for every Pine tree.
-- **X coordinate, Y coordinate, health** — unique to each individual tree.
-
-**Without Flyweight**: You store all of this in every tree object.
-```
-1,000,000 trees × (species + color + texture + bark + x + y + health)
-= 1,000,000 × 100 KB = 100 GB of RAM
-```
-Your game crashes at launch.
-
-**With Flyweight**: You separate shared data from unique data.
-```
-3 TreeType objects × 100 KB each = 300 KB  (shared/intrinsic state)
-1,000,000 Tree objects × (x + y + health) = ~24 MB  (unique/extrinsic state)
-```
-Total: ~24 MB. Game runs fine.
-
-The **shared data** (stored once per species) is called **intrinsic state**.  
-The **unique data** (stored per instance) is called **extrinsic state**.
-
----
-
-## Core Concepts
-
-| Term | Definition | Example |
-|---|---|---|
-| **Intrinsic State** | Immutable, shared data stored inside the flyweight object. Context-independent. | Tree species, color, texture |
-| **Extrinsic State** | Context-specific data passed in by the client. Not stored in flyweight. | Tree position (x, y) |
-| **Flyweight Object** | The shared, immutable object reused across many contexts. | `TreeType` |
-| **Flyweight Factory** | Ensures flyweights are reused, not recreated. Returns existing instance if available. | `TreeFactory` |
-
----
-
-## Understanding the Problem
-
-Rendering a forest on a map like Google Maps:
-
-```java
-// ================ Tree Class =================
-class Tree {
-    // Attributes that keep on changing, plus attributes that remain constant —
-    // duplicated for every tree!
-    private final int x;
-    private final int y;
-    private final String name;
-    private final String color;
-    private final String texture;
-
-    Tree(int x, int y, String name, String color, String texture) {
-        this.x = x;
-        this.y = y;
-        this.name = name;
-        this.color = color;
-        this.texture = texture;
-    }
-
-    void draw() {
-        System.out.println("Drawing tree at (" + x + ", " + y + ") with type " + name);
-    }
-}
-
-// ================ Forest Class =================
 class Forest {
     private final List<Tree> trees = new ArrayList<>();
 
     void plantTree(int x, int y, String name, String color, String texture) {
-        Tree tree = new Tree(x, y, name, color, texture);
-        trees.add(tree);
-    }
-
-    void draw() {
-        for (Tree tree : trees) {
-            tree.draw();
-        }
-    }
-}
-
-// =============== Client Code ==================
-public class Main {
-    public static void main(String[] args) {
-        Forest forest = new Forest();
-
-        // Planting 1 million trees — all storing identical name/color/texture
-        for (int i = 0; i < 1_000_000; i++) {
-            forest.plantTree(i, i, "Oak", "Green", "Rough");
-        }
-
-        System.out.println("Planted 1 million trees.");
+        trees.add(new Tree(x, y, TreeFactory.getTreeType(name, color, texture)));
     }
 }
 ```
 
-**Problems**:
-- 1 million `Tree` objects each store `"Oak"`, `"Green"`, `"Rough"` redundantly.
-- Same data copied a million times.
-- Memory usage is proportional to number of trees × total data per tree.
+Python equivalent using frozen `@dataclass` (enforcing immutability) and `dict` pooling:
 
----
+```python
+from dataclasses import dataclass
 
-## Solution: Flyweight Pattern
 
-```java
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+@dataclass(frozen=True)
+class TreeType:
+    name: str
+    color: str
+    texture_id: str
 
-// ============= TreeType Class (FLYWEIGHT) ================
-// Stores only the SHARED (intrinsic) data — created once per species
-class TreeType {
-    private final String name;
-    private final String color;
-    private final String texture;
+    def render(self, x: int, y: int) -> str:
+        return f"{self.name}({self.color})@({x},{y})"
 
-    TreeType(String name, String color, String texture) {
-        this.name = name;
-        this.color = color;
-        this.texture = texture;
-    }
 
-    // Extrinsic state (x, y) is passed in — NOT stored here
-    void draw(int x, int y) {
-        System.out.println("Drawing " + name + " tree at (" + x + ", " + y + ")");
-    }
-}
+class TreeFactory:
+    def __init__(self) -> None:
+        self._pool: dict[tuple[str, str, str], TreeType] = {}
 
-// ================ Tree Class =================
-// Stores only UNIQUE (extrinsic) data + a reference to the shared flyweight
-class Tree {
-    private final int x;              // Unique per tree
-    private final int y;              // Unique per tree
-    private final TreeType treeType;  // Shared reference — NOT a copy
+    def get_tree_type(self, name: str, color: str, texture_id: str) -> TreeType:
+        key = (name, color, texture_id)
+        if key not in self._pool:
+            self._pool[key] = TreeType(name, color, texture_id)
+        return self._pool[key]
 
-    Tree(int x, int y, TreeType treeType) {
-        this.x = x;
-        this.y = y;
-        this.treeType = treeType;
-    }
-
-    void draw() {
-        treeType.draw(x, y);  // Passes extrinsic state to flyweight
-    }
-}
-
-// ============ TreeFactory Class (FLYWEIGHT FACTORY) ==============
-// The factory guarantees reuse — no duplicate TreeType objects ever created
-class TreeFactory {
-    private static final Map<String, TreeType> TREE_TYPE_MAP = new HashMap<>();
-
-    static TreeType getTreeType(String name, String color, String texture) {
-        String key = name + " - " + color + " - " + texture;
-        if (!TREE_TYPE_MAP.containsKey(key)) {
-            TREE_TYPE_MAP.put(key, new TreeType(name, color, texture));
-            System.out.println("Created new TreeType: " + key);
-        }
-        return TREE_TYPE_MAP.get(key);
-    }
-
-    static int cacheSize() {
-        return TREE_TYPE_MAP.size();
-    }
-}
-
-// ================ Forest Class =================
-class Forest {
-    private final List<Tree> trees = new ArrayList<>();
-
-    void plantTree(int x, int y, String name, String color, String texture) {
-        TreeType treeType = TreeFactory.getTreeType(name, color, texture);  // Reuses existing
-        Tree tree = new Tree(x, y, treeType);
-        trees.add(tree);
-    }
-
-    void draw() {
-        for (Tree tree : trees) {
-            tree.draw();
-        }
-    }
-}
-
-// =============== Client Code ==================
-public class Main {
-    public static void main(String[] args) {
-        Forest forest = new Forest();
-
-        // 1 million Oak trees — only ONE TreeType("Oak","Green","Rough") object created
-        for (int i = 0; i < 1_000_000; i++) {
-            forest.plantTree(i, i, "Oak", "Green", "Rough");
-        }
-
-        // Adding Pine trees — ONE new TreeType object created, reused for all pine trees
-        for (int i = 0; i < 500_000; i++) {
-            forest.plantTree(i, i + 1_000_000, "Pine", "Dark Green", "Smooth");
-        }
-
-        // Only 2 regardless of 1.5M trees
-        System.out.println("Total TreeType objects: " + TreeFactory.cacheSize());
-    }
-}
+    def pool_size(self) -> int:
+        return len(self._pool)
 ```
 
-**Result**: 1,500,000 trees exist, but only 2 `TreeType` objects are ever created. Memory for shared data: essentially zero.
+## 5. Failure Modes, Tradeoffs & Production Reality
 
----
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Mutable flyweight leak | Changing one tree's color mutates 500,000 trees | Adding setters or exposing mutable arrays (`byte[]`) | Make flyweight fields `final` / `frozen=True` and copy defensive buffers |
+| Unbounded factory cache OOM | Factory `HashMap` grows forever over app lifetime | High-cardinality or dynamic keys never evicted from pool | Use weak/soft references (`WeakHashMap`) or bounded LRU eviction |
+| Thread-unsafe pool race | Two threads create duplicate flyweights or corrupt `HashMap` | Unsynchronized `HashMap` in `TreeFactory` | Use `ConcurrentHashMap.computeIfAbsent` (and avoid `==` assumptions on non-interned objects) |
+| Premature optimization | Added factory & split-state complexity for 50 objects | Applying Flyweight when object count is small | Profile memory first; optimize only when `N >> K` creates measurable RAM/GC pressure |
+| Identity vs equality bug | `Integer.valueOf(200) == Integer.valueOf(200)` returns `false` | Relying on flyweight pointer equality outside pool bounds | Always compare value objects with `.equals()`, never `==` |
 
-## Class Diagram
+**What breaks first in practice:** **accidental mutability** (one shared setter or mutable `byte[]` corrupting thousands of instances simultaneously) and **unbounded cache leaks** when keys include user-generated or high-cardinality styles that are never evicted.
 
-```mermaid
-classDiagram
-    class TreeType {
-        -String name
-        -String color
-        -String texture
-        +TreeType(String name, String color, String texture)
-        +draw(int x, int y)
-    }
+## 6. Interview Angles
 
-    class Tree {
-        -int x
-        -int y
-        -TreeType treeType
-        +Tree(int x, int y, TreeType treeType)
-        +draw()
-    }
+**[Easy] Explain intrinsic vs extrinsic state with a concrete example.**
+**Intrinsic state** is constant, context-independent data shared safely across many instances (a tree's species, color, and 50 KB mesh, or a font's glyph bitmap). **Extrinsic state** is unique per instance (`x, y` coordinates, or row/column in a document) and is passed into the flyweight's methods at call time rather than stored inside it.
+**Cross-questions to expect:** Why must flyweights be immutable? Give two JDK examples (`String` intern pool, `Integer.valueOf(-128..127)`).
+**Trap:** Storing `(x, y)` inside the shared `TreeType` object, which overwrites every tree's position on every `plantTree()` call.
 
-    class TreeFactory {
-        -Map~String, TreeType~ treeTypeMap$
-        +getTreeType(String name, String color, String texture)$ TreeType
-    }
+**[Medium] How does `TreeFactory` guarantee reuse safely under concurrency, and how do you prevent memory leaks in the cache?**
+Use a `ConcurrentHashMap` keyed by canonical intrinsic attributes via `computeIfAbsent` so concurrent threads share one `TreeType` instance without races. To avoid pinning obsolete flyweights (e.g., unused custom fonts) forever in RAM, back the pool with `WeakHashMap` / weak-value references or a bounded LRU cache so unreferenced flyweights can be garbage-collected.
+**Cross-questions to expect:** When is Flyweight overkill? Compare Flyweight vs [Singleton](../01-creational/singleton.md).
+**Trap:** Confusing Flyweight with Singleton: Singleton allows *at most one* instance globally (often mutable), whereas Flyweight pools *many distinct immutable* instances (one per unique intrinsic key).
 
-    class Forest {
-        -List~Tree~ trees
-        +plantTree(int x, int y, String name, String color, String texture)
-        +draw()
-    }
+**[Hard] Design a collaborative text editor storing 10M characters with rich formatting (font, size, color, bold, italic).**
+Separate `CharacterStyle` (intrinsic flyweight: `(font, size, color, flags)`, pooled via `StyleFactory` so 10M characters share ~50 style objects) from the document buffer storing lightweight `(char, style_ref)` pairs or piece-table runs. Pair Flyweight with [Composite](composite-pattern.md) for paragraph/block layout trees, and keep `Style` strictly immutable so undo/redo snapshots (Memento/CRDT ops) can share style pointers safely across document revisions with zero defensive copying.
+**Cross-questions to expect:** How does CPU-vs-RAM tradeoff change when passing extrinsic state on every draw? How do you handle per-character edits without mutating shared flyweights?
+**Trap:** Creating one mutable `Character` object per keystroke with full font/color metadata, causing multi-GB heap bloat and GC stalls.
 
-    class Main {
-        +main(String[] args)
-    }
+## 7. Takeaways & Connections
 
-    Tree o-- TreeType : shared reference
-    TreeFactory o-- TreeType : manages pool
-    Forest --> Tree : contains
-    Forest ..> TreeFactory : uses
-    Main ..> Forest : uses
-```
-
----
-
-## How Flyweight Solves the Issue
-
-| Problem | Solution |
-|---|---|
-| **1M duplicate `name/color/texture` fields** | `TreeType` stores shared data once. All 1M Oak trees reference the same `TreeType` object. |
-| **Memory proportional to tree count** | Memory for shared data is constant (one object per species). Only positions scale with tree count. |
-| **Slow rendering, high GC pressure** | Far fewer large objects means faster GC and lower memory bandwidth. |
-
----
-
-## When to Use Flyweight Pattern
-
-- You have a **large number of similar objects** (thousands to millions).
-- **Memory or performance** is a bottleneck.
-- The objects have **clearly separable intrinsic (shared) and extrinsic (unique) state**.
-- The intrinsic state is **immutable** (flyweights are typically immutable to be safely shared).
-
----
-
-## Real-World Applications
-
-| Application | Flyweight Use |
-|---|---|
-| **Google Maps** | Tree/landmark icons: millions of the same icon rendered at different coordinates. Icon data (image, color) shared; position is extrinsic. |
-| **Uber Driver Map** | Car icons: all cars use the same icon data. Only GPS coordinates differ. |
-| **Game Engines (Unity)** | Mesh, material, and texture data shared across thousands of instances via GPU instancing. |
-| **Web Browsers** | CSS rules and font objects reused across thousands of DOM elements with the same style. |
-| **Java String Pool** | String literals with the same value point to the same object in memory. `"hello" == "hello"` is true in Java because of the string pool. |
-| **Java Integer Cache** | `Integer.valueOf(127) == Integer.valueOf(127)` is true because Integers from -128 to 127 are cached (flyweights). |
-
----
-
-## Advantages
-
-- Dramatically reduces memory when many objects share data.
-- Improves performance in memory-constrained or rendering-heavy environments.
-- Faster object creation (reuse instead of instantiate).
-
-## Disadvantages
-
-- **Added complexity**: Factory management, two-tier state separation, more classes.
-- **Harder to debug**: Shared state means a bug in a flyweight affects many objects simultaneously.
-- **Immutability required**: Flyweight objects must not be modified after sharing or you corrupt many contexts at once.
-- **Extrinsic state management**: The client must track and pass in extrinsic state, which adds cognitive overhead.
+- Flyweight trades a small factory lookup and extrinsic argument passing for massive RAM/GC savings when `N` instances share `K` distinct immutable templates (`N >> K`).
+- **Intrinsic = shared, immutable, stored in flyweight**; **Extrinsic = unique, passed in by client**.
+- Always enforce immutability, thread-safe pooling (`ConcurrentHashMap`), and bounded/weak eviction when keys are dynamic.
+- Siblings & contrast: [Singleton](../01-creational/singleton.md) (one global instance vs many pooled keys), [Composite](composite-pattern.md) (frequently shares Flyweight leaves in trees), [Factory](../01-creational/factory-pattern.md) (pools flyweights).
+- Principles & method: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Applied in: [Design a Text Editor](../../06-problems/04-advanced-niche/31-design-text-editor.md).

@@ -1,217 +1,87 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
+topic: "Design a Car Rental System"
+subtopic: "Half-open interval overlap scheduling, per-vehicle locking, RentalAgreement billing, and PricingStrategy"
+prerequisites: ["../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../03-design-patterns/01-creational/factory-pattern.md", "../../04-concurrency/concurrency-patterns.md"]
+difficulty: "medium"
 tags: ["06-lld", "lld", "car-rental", "strategy", "factory", "concurrency"]
 status: "unread"
 ---
 
 # Design a Car Rental System
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Car Rental System — a multi-branch reservation problem that tests date-range availability checking, atomic hold-and-confirm booking, and late/damage fee computation.
->
-> **Key concepts:**
-> - Core Entities: `Vehicle`, `Branch`, `Reservation`, `Customer`, `RentalAgreement`, `PricingStrategy`.
-> - Date-based Inventory: Same shape as hotel booking — a vehicle is available for a date range only if no existing reservation for that vehicle overlaps `[startDate, endDate)`. The overlap check is `existing.start < requestedEnd AND existing.end > requestedStart`.
-> - Multi-branch: Vehicles belong to a home branch; search filters by branch + category before running the availability check.
-> - Patterns:
->   - Strategy: pluggable pricing (daily rate by category, surge/seasonal pricing).
->   - Factory: creating vehicle instances by category (Economy/SUV/Luxury).
-> - Concurrency: Two customers can race to reserve the last SUV for overlapping dates. `createReservation` must atomically check-and-hold — a per-vehicle lock (or DB row lock / unique constraint) guards the check + insert.
->
-> **Key takeaway:** This is fundamentally an interval-scheduling problem wearing a car-rental costume. Nail the overlap formula and the atomic check-and-hold, then layer pricing, late fees, and one-way rentals on top.
-
-
-> **Difficulty**: Medium  
-> **Asked at**: Uber, Enterprise, Turo, Amazon  
-> **Key Patterns**: Strategy (pricing), Factory (vehicle creation), interval-overlap scheduling
-
----
-
-## Understanding the Problem
-
-Design a car rental system operating across multiple branches. Customers search for available vehicles by branch, category, and date range; reserve a vehicle in advance; pick it up (starting a rental agreement); and return it (which computes any late or damage fees). The system must never double-book the same physical vehicle for overlapping date ranges.
-
----
-
-## Clarifying Questions
-
-**You**: "Is this a single rental location or a multi-branch operation?"  
-**Interviewer**: "Multi-branch. Assume dozens of branches, each with its own fleet."
-
-**You**: "Do customers reserve ahead of time with a date range, or is this walk-up/rent-now only?"  
-**Interviewer**: "Both, but model it as a date-range reservation in all cases — a walk-up rental is just a reservation whose start date is now. That keeps one code path for availability."
-
-**You**: "What vehicle categories do we need?"  
-**Interviewer**: "Economy, SUV, and Luxury to start. Each category has a different daily rate. Make it easy to add more categories later."
-
-**You**: "How should late returns and damage be handled?"  
-**Interviewer**: "If the car comes back after the agreed end date, charge a late fee per extra day. If the inspector flags damage at return, add a flat or itemized damage fee. Both should be computed at return time and added to the final bill."
-
-**You**: "What's the cancellation policy?"  
-**Interviewer**: "Customers can cancel a reservation before pickup. Refund logic can be simplified — assume free cancellation more than 24 hours before pickup, no refund inside 24 hours. Cover the details in a deep dive if asked."
-
-**You**: "Should a vehicle only be searchable at its home branch, or can it be picked up at one branch and returned at another?"  
-**Interviewer**: "Start with same-branch pickup/return. Mention one-way rentals as an extension."
-
-**You**: "Is thread safety a concern — can two customers try to book the same car for overlapping dates at the same time?"  
-**Interviewer**: "Yes, assume concurrent booking attempts and design for it."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Search available vehicles by branch, category, and date range
-2. Create a reservation with an atomic availability check (no double-booking)
-3. Pick up a vehicle — convert a reservation into an active `RentalAgreement`
-4. Return a vehicle — compute base cost, late fee, and damage fee; close the agreement
-5. Cancel a reservation before pickup
-6. Pluggable pricing strategy per vehicle category
-7. Thread-safe reservation creation across concurrent requests
-
-**Out of scope:**
-- Payment processing / gateway integration
-- Driver's license verification and insurance underwriting
-- Loyalty programs and discount codes
-- Fleet redistribution logistics between branches (mentioned in one-way deep dive only)
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|----------------|
-| Vehicle | Physical car — category, home branch, license plate, its own reservation list |
-| Branch | Location holding a fleet of vehicles; entry point for search |
-| Reservation | Links customer + vehicle + date range; tracks lifecycle (CONFIRMED, ACTIVE, COMPLETED, CANCELLED) |
-| Customer | Identity of the renter |
-| RentalAgreement | Created at pickup; captures odometer/fuel snapshot, drives the return-time billing |
-| PricingStrategy | Computes daily rate for a vehicle category (injected, swappable) |
-
-`Branch` owns a list of `Vehicle`s. `Vehicle` owns its own `Reservation` list, which keeps the overlap check local to the vehicle rather than scanning the whole system. `Reservation` transitions to `RentalAgreement` at pickup; `RentalAgreement` is closed at return, at which point `PricingStrategy` plus late/damage rules produce the final bill.
-
----
-
-## Class Design
-
-### Vehicle
-
-| Requirement | What Vehicle must track |
-|-------------|--------------------------|
-| Identity & category | vehicleId, licensePlate, category: VehicleCategory |
-| Home location | homeBranchId |
-| Own bookings for overlap checks | reservations: list[Reservation] |
-| Physical state | status: VehicleStatus (AVAILABLE, RESERVED, RENTED, MAINTENANCE) |
-
-```
-class Vehicle:
-- vehicle_id: str
-- license_plate: str
-- category: VehicleCategory      # ECONOMY, SUV, LUXURY
-- home_branch_id: str
-- status: VehicleStatus
-- reservations: list[Reservation]
-- _lock: threading.Lock          # per-vehicle lock guards check+hold
-
-+ has_conflict(start: date, end: date) -> bool
-+ hold(reservation: Reservation) -> None
-+ release(reservation_id: str) -> None
+```mermaid
+flowchart LR
+    CRS["CarRentalSystem"] --> Branch["Branch (Fleet)"]
+    Branch -->|"searches [start, end)"| Vehicle["Vehicle (ReentrantLock)"]
+    Vehicle -->|"0..* active"| Res["Reservation (CONFIRMED -> ACTIVE -> COMPLETED)"]
+    Res -->|"at pickup"| RA["RentalAgreement (Odometer + Damage)"]
+    RA -->|"closes using"| Strat["PricingStrategy (Standard / Seasonal / Demand)"]
+    RA -->|"produces"| Bill["Bill (Base + Late + Damage)"]
 ```
 
-### Branch
+## 1. The Problem & Intuition
 
-```
-class Branch:
-- branch_id: str
-- name: str
-- vehicles: list[Vehicle]
+**Prompt:** Design a multi-branch car rental system where customers search available vehicles by branch, category, and date range, create reservations without double-booking, pick up vehicles into an active rental agreement, and return them with automated base, late, and damage billing.
 
-+ search_available(category: VehicleCategory, start: date, end: date) -> list[Vehicle]
-```
+### Clarifying Questions & Scope
 
-### Reservation
+- **Multi-branch:** *"Single location or multi-branch?"* Multi-branch (dozens of branches, each with its own fleet).
+- **Walk-up vs. advance booking:** Model both uniformly as a date-range reservation—a walk-up rental simply sets `startDate = today`.
+- **Categories:** `ECONOMY`, `SUV`, `LUXURY`, extensible to new tiers with category-specific daily rates.
+- **Late returns & damage:** Charge a per-day late fee after `endDate` plus a flat/itemized damage fee if flagged at return inspection.
+- **Cancellation & one-way:** Free cancellation before pickup (>24h full refund, <24h no refund); start with same-branch return and treat one-way rentals as an extension.
+- **Concurrency:** Multiple customers can race to reserve the last SUV for overlapping dates simultaneously.
 
-```
-class Reservation:
-- reservation_id: str
-- customer: Customer
-- vehicle: Vehicle
-- start_date: date
-- end_date: date
-- status: ReservationStatus       # CONFIRMED, ACTIVE, COMPLETED, CANCELLED
-- created_at: datetime
+**In scope:** Date-range search, atomic check-and-reserve, pickup (`RentalAgreement`), return billing (base + late + damage), cancellation, pluggable `PricingStrategy`, per-vehicle concurrency control. **Out of scope:** Payment gateway settlement, driver's license verification, inter-branch truck redistribution logistics.
 
-+ cancel() -> None
-```
+### The Core Naive Bug
 
-### RentalAgreement
+Checking `vehicle.getStatus() == VehicleStatus.AVAILABLE` for availability fails immediately: a car parked on the lot *today* (`AVAILABLE`) may already have a `CONFIRMED` reservation starting tomorrow, and a car `RENTED` today is free next month. Availability is strictly an **interval-overlap predicate** over `[startDate, endDate)` guarded by a per-vehicle lock so two concurrent threads cannot both pass `hasConflict()` before either inserts.
 
-```
-class RentalAgreement:
-- agreement_id: str
-- reservation: Reservation
-- pickup_time: datetime
-- return_time: datetime | None
-- odometer_start: int
-- odometer_end: int | None
-- damage_reported: bool
-- damage_notes: str | None
-- final_bill: Bill | None
+## 2. First-Principles Mechanics
 
-+ close(return_time, odometer_end, damage_reported, damage_notes) -> Bill
-```
+### Core Entities & Ownership
 
-### PricingStrategy
+| Entity | Responsibility | Key Fields / Invariants |
+|---|---|---|
+| `Vehicle` | Physical car owning its own `reservations` list and `ReentrantLock` | `vehicleId`, `licensePlate`, `category`, `homeBranchId`, `status`; localizes conflict checks |
+| `Branch` | Rental location owning a fleet of `Vehicle`s | `branchId`, `name`, `searchAvailable(category, start, end)` |
+| `Reservation` | Advance or walk-up booking intent (`CONFIRMED`, `ACTIVE`, `COMPLETED`, `CANCELLED`) | `customer`, `vehicle`, half-open `[startDate, endDate)` |
+| `Customer` | Renter identity | `customerId`, `name`, `licenseNumber` |
+| `RentalAgreement` | Operational contract created at pickup; drives return billing | `pickupTime`, `returnTime`, `odometerStart`, `odometerEnd`, `damageReported`, `finalBill` |
+| `PricingStrategy` | Swappable daily rate & optional one-way fee calculator | `StandardPricing`, `SeasonalPricing`, `DemandBasedPricing` |
+| `CarRentalSystem` | Facade coordinating branches, reservations, agreements, and pricing | Validates `startDate < endDate` and drives lifecycle transitions |
 
-```
-class PricingStrategy:                  # abstract
-+ daily_rate(category: VehicleCategory) -> float
+### Patterns Justified vs. Rejected
 
-class StandardPricing(PricingStrategy):
-- rates: dict[VehicleCategory, float]
+- **Strategy (`PricingStrategy`) + Decorator (`SeasonalPricing`, `DemandBasedPricing`):** Justified because base category rates, peak-month surge multipliers, and branch-utilization pricing vary independently of `RentalAgreement.close()`.
+- **Factory (Optional for `VehicleFactory`):** Justified if vehicle categories bundle complex default trims/rate metadata; simple construction works for pure value fields.
+- **Singleton (Rejected for `Branch` / `CarRentalSystem`):** Multiple branches and test instances must coexist cleanly via dependency injection.
 
-class SeasonalPricing(PricingStrategy):
-- base: PricingStrategy
-- peak_months: set[int]
-- surge_multiplier: float
+### Half-Open Interval Overlap Rule
+
+Using half-open ranges `[startDate, endDate)` lets one customer return a car on `2024-07-04` and the next pick it up on `2024-07-04` without false conflict. Two non-cancelled intervals `[s1, e1)` and `[s2, e2)` overlap **if and only if**:
+
+```text
+s1 < e2  AND  e1 > s2
 ```
 
-### CarRentalSystem
+## 3. Worked Numerical / Trace Example
 
-```
-class CarRentalSystem:
-- branches: dict[str, Branch]
-- reservations: dict[str, Reservation]
-- agreements: dict[str, RentalAgreement]
-- pricing_strategy: PricingStrategy
-- _reservations_lock: threading.Lock
+Branch `"SFO"` has 1 SUV (`V1`). `StandardPricing`: `ECONOMY = $40/day`, `SUV = $70/day`, `LUXURY = $150/day`; late fee = `$60/day`; damage fee = `$250`.
 
-+ search_available_vehicles(branch_id, category, start, end) -> list[Vehicle]
-+ create_reservation(customer, branch_id, category, start, end) -> Reservation
-+ pickup_vehicle(reservation_id, odometer_start) -> RentalAgreement
-+ complete_return(agreement_id, return_time, odometer_end, damage_reported, damage_notes) -> Bill
-+ cancel_reservation(reservation_id) -> None
-```
+| Step | Action | Overlap / State Check | Result / Billing Math |
+|---|---|---|---|
+| 1 | `searchAvailableVehicles("SFO", SUV, 2024-07-01, 2024-07-04)` | `V1` has 0 active reservations | Returns `[V1]` |
+| 2 | `createReservation(bob, "SFO", SUV, 2024-07-01, 2024-07-04)` | Acquires `V1.lock`, `hasConflict` is `false`, appends `R1` | `R1` (`CONFIRMED`) |
+| 3 | `searchAvailableVehicles("SFO", SUV, 2024-07-02, 2024-07-03)` | `07-01 < 07-03` AND `07-04 > 07-02` $\rightarrow$ `true` | Returns `[]` (no double-book) |
+| 4 | `pickupVehicle(R1, odometerStart=12000)` | `R1: CONFIRMED -> ACTIVE`, `V1: RENTED` | `RentalAgreement A1` created |
+| 5 | `completeReturn(A1, 2024-07-06T10:00, 12450, false, null)` | Planned = 3 days (`3 * 70 = 210`); Late = 2 days (`2 * 60 = 120`); Damage = `0` | `Bill.total = \$330.00`; `V1` $\rightarrow$ `AVAILABLE` |
 
----
+## 4. Minimal Code / Config / Execution Pattern
 
-## Implementation
-
-### Core Method: searchAvailableVehicles
-
-**Core logic:**
-1. Look up the branch; filter its fleet by `category` and `status != MAINTENANCE`
-2. For each candidate vehicle, check whether any non-cancelled reservation overlaps `[start, end)`
-3. Overlap formula: `existing.start < requestedEnd AND existing.end > requestedStart`
-4. Return vehicles with no conflict
-
-**Edge cases:**
-- `start >= end` — reject with `IllegalArgumentException`
-- Vehicle in MAINTENANCE — excluded regardless of reservations
-- Branch not found — raise `NoSuchElementException`
+Self-contained Java implementation including `SeasonalPricing`, `DemandBasedPricing`, `oneWayFee` hook, scenario verification, and the 3-test concurrency harness:
 
 ```java
 import java.time.LocalDate;
@@ -222,9 +92,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 enum VehicleCategory { ECONOMY, SUV, LUXURY }
-
 enum VehicleStatus { AVAILABLE, RESERVED, RENTED, MAINTENANCE }
-
 enum ReservationStatus { CONFIRMED, ACTIVE, COMPLETED, CANCELLED }
 
 class Customer {
@@ -249,16 +117,21 @@ class Reservation {
     private final Vehicle vehicle;
     private final LocalDate startDate;
     private final LocalDate endDate;
+    private final String pickupBranchId;
+    private final String returnBranchId;
     private ReservationStatus status;
     private final LocalDateTime createdAt;
 
     public Reservation(String reservationId, Customer customer, Vehicle vehicle,
-                        LocalDate startDate, LocalDate endDate) {
+                       LocalDate startDate, LocalDate endDate,
+                       String pickupBranchId, String returnBranchId) {
         this.reservationId = reservationId;
         this.customer = customer;
         this.vehicle = vehicle;
         this.startDate = startDate;
         this.endDate = endDate;
+        this.pickupBranchId = pickupBranchId;
+        this.returnBranchId = returnBranchId;
         this.status = ReservationStatus.CONFIRMED;
         this.createdAt = LocalDateTime.now();
     }
@@ -275,6 +148,8 @@ class Reservation {
     public Vehicle getVehicle() { return vehicle; }
     public LocalDate getStartDate() { return startDate; }
     public LocalDate getEndDate() { return endDate; }
+    public String getPickupBranchId() { return pickupBranchId; }
+    public String getReturnBranchId() { return returnBranchId; }
     public ReservationStatus getStatus() { return status; }
     public void setStatus(ReservationStatus status) { this.status = status; }
     public LocalDateTime getCreatedAt() { return createdAt; }
@@ -284,7 +159,7 @@ class Vehicle {
     private final String vehicleId;
     private final String licensePlate;
     private final VehicleCategory category;
-    private final String homeBranchId;
+    private String homeBranchId;
     private VehicleStatus status;
     private final List<Reservation> reservations = new ArrayList<>();
     private final ReentrantLock lock = new ReentrantLock();
@@ -312,11 +187,11 @@ class Vehicle {
     public ReentrantLock getLock() { return lock; }
     public void addReservation(Reservation r) { reservations.add(r); }
     public List<Reservation> getReservations() { return reservations; }
-
     public String getVehicleId() { return vehicleId; }
     public String getLicensePlate() { return licensePlate; }
     public VehicleCategory getCategory() { return category; }
     public String getHomeBranchId() { return homeBranchId; }
+    public void setHomeBranchId(String branchId) { this.homeBranchId = branchId; }
     public VehicleStatus getStatus() { return status; }
     public void setStatus(VehicleStatus status) { this.status = status; }
 }
@@ -324,7 +199,7 @@ class Vehicle {
 class Branch {
     private final String branchId;
     private final String name;
-    private final List<Vehicle> vehicles = new ArrayList<>();
+    private final List<Vehicle> vehicles = Collections.synchronizedList(new ArrayList<>());
 
     public Branch(String branchId, String name) {
         this.branchId = branchId;
@@ -332,24 +207,23 @@ class Branch {
     }
 
     public void addVehicle(Vehicle vehicle) { vehicles.add(vehicle); }
+    public void removeVehicle(Vehicle vehicle) { vehicles.remove(vehicle); }
     public List<Vehicle> getVehicles() { return vehicles; }
     public String getBranchId() { return branchId; }
     public String getName() { return name; }
 
     public List<Vehicle> searchAvailable(VehicleCategory category, LocalDate start, LocalDate end) {
         List<Vehicle> results = new ArrayList<>();
-        for (Vehicle v : vehicles) {
-            if (v.getStatus() == VehicleStatus.MAINTENANCE) {
-                continue;
-            }
-            if (category != null && v.getCategory() != category) {
-                continue;
-            }
+        List<Vehicle> snapshot;
+        synchronized (vehicles) {
+            snapshot = new ArrayList<>(vehicles);
+        }
+        for (Vehicle v : snapshot) {
+            if (v.getStatus() == VehicleStatus.MAINTENANCE) continue;
+            if (category != null && v.getCategory() != category) continue;
             v.getLock().lock();
             try {
-                if (!v.hasConflict(start, end)) {
-                    results.add(v);
-                }
+                if (!v.hasConflict(start, end)) results.add(v);
             } finally {
                 v.getLock().unlock();
             }
@@ -360,6 +234,9 @@ class Branch {
 
 interface PricingStrategy {
     double dailyRate(VehicleCategory category);
+    default double oneWayFee(String pickupBranchId, String returnBranchId) {
+        return pickupBranchId.equals(returnBranchId) ? 0.0 : 75.0;
+    }
 }
 
 class StandardPricing implements PricingStrategy {
@@ -370,277 +247,9 @@ class StandardPricing implements PricingStrategy {
     );
 
     @Override
-    public double dailyRate(VehicleCategory category) {
-        return RATES.get(category);
-    }
+    public double dailyRate(VehicleCategory category) { return RATES.get(category); }
 }
 
-class Bill {
-    private final String agreementId;
-    private final double baseCost;
-    private final double lateFee;
-    private final double damageFee;
-    private final double total;
-
-    public Bill(String agreementId, double baseCost, double lateFee, double damageFee) {
-        this.agreementId = agreementId;
-        this.baseCost = baseCost;
-        this.lateFee = lateFee;
-        this.damageFee = damageFee;
-        this.total = baseCost + lateFee + damageFee;
-    }
-
-    public String getAgreementId() { return agreementId; }
-    public double getBaseCost() { return baseCost; }
-    public double getLateFee() { return lateFee; }
-    public double getDamageFee() { return damageFee; }
-    public double getTotal() { return total; }
-}
-
-class RentalAgreement {
-    private static final double LATE_FEE_PER_DAY = 60.0;
-    private static final double FLAT_DAMAGE_FEE = 250.0;
-
-    private final String agreementId;
-    private final Reservation reservation;
-    private final LocalDateTime pickupTime;
-    private LocalDateTime returnTime;
-    private final int odometerStart;
-    private Integer odometerEnd;
-    private boolean damageReported;
-    private String damageNotes;
-    private Bill finalBill;
-
-    public RentalAgreement(String agreementId, Reservation reservation,
-                            LocalDateTime pickupTime, int odometerStart) {
-        this.agreementId = agreementId;
-        this.reservation = reservation;
-        this.pickupTime = pickupTime;
-        this.odometerStart = odometerStart;
-    }
-
-    public Bill close(PricingStrategy pricingStrategy, LocalDateTime returnTime, int odometerEnd,
-                       boolean damageReported, String damageNotes) {
-        this.returnTime = returnTime;
-        this.odometerEnd = odometerEnd;
-        this.damageReported = damageReported;
-        this.damageNotes = damageNotes;
-
-        long plannedDays = ChronoUnit.DAYS.between(
-            reservation.getStartDate(), reservation.getEndDate());
-        plannedDays = Math.max(plannedDays, 1);
-        double dailyRate = pricingStrategy.dailyRate(reservation.getVehicle().getCategory());
-        double baseCost = plannedDays * dailyRate;
-
-        LocalDate actualReturnDate = returnTime.toLocalDate();
-        long lateDays = ChronoUnit.DAYS.between(reservation.getEndDate(), actualReturnDate);
-        double lateFee = lateDays > 0 ? lateDays * LATE_FEE_PER_DAY : 0.0;
-
-        double damageFee = damageReported ? FLAT_DAMAGE_FEE : 0.0;
-
-        this.finalBill = new Bill(agreementId, baseCost, lateFee, damageFee);
-        return this.finalBill;
-    }
-
-    public String getAgreementId() { return agreementId; }
-    public Reservation getReservation() { return reservation; }
-    public LocalDateTime getPickupTime() { return pickupTime; }
-    public LocalDateTime getReturnTime() { return returnTime; }
-    public int getOdometerStart() { return odometerStart; }
-    public Integer getOdometerEnd() { return odometerEnd; }
-    public boolean isDamageReported() { return damageReported; }
-    public String getDamageNotes() { return damageNotes; }
-    public Bill getFinalBill() { return finalBill; }
-}
-
-class CarRentalSystem {
-    private final Map<String, Branch> branches = new HashMap<>();
-    private final Map<String, Reservation> reservations = new ConcurrentHashMap<>();
-    private final Map<String, RentalAgreement> agreements = new ConcurrentHashMap<>();
-    private final PricingStrategy pricingStrategy;
-
-    public CarRentalSystem(PricingStrategy pricingStrategy) {
-        this.pricingStrategy = pricingStrategy;
-    }
-
-    public void addBranch(Branch branch) {
-        branches.put(branch.getBranchId(), branch);
-    }
-
-    public List<Vehicle> searchAvailableVehicles(String branchId, VehicleCategory category,
-                                                  LocalDate start, LocalDate end) {
-        if (!start.isBefore(end)) {
-            throw new IllegalArgumentException("start must be before end");
-        }
-        Branch branch = branches.get(branchId);
-        if (branch == null) {
-            throw new NoSuchElementException("Branch " + branchId + " not found");
-        }
-        return branch.searchAvailable(category, start, end);
-    }
-
-    public Reservation createReservation(Customer customer, String branchId, VehicleCategory category,
-                                          LocalDate start, LocalDate end) {
-        if (!start.isBefore(end)) {
-            throw new IllegalArgumentException("start must be before end");
-        }
-        Branch branch = branches.get(branchId);
-        if (branch == null) {
-            throw new NoSuchElementException("Branch " + branchId + " not found");
-        }
-
-        for (Vehicle vehicle : branch.getVehicles()) {
-            if (vehicle.getStatus() == VehicleStatus.MAINTENANCE) {
-                continue;
-            }
-            if (category != null && vehicle.getCategory() != category) {
-                continue;
-            }
-            vehicle.getLock().lock();
-            try {
-                if (!vehicle.hasConflict(start, end)) {
-                    Reservation reservation = new Reservation(
-                        UUID.randomUUID().toString(), customer, vehicle, start, end);
-                    vehicle.addReservation(reservation);
-                    reservations.put(reservation.getReservationId(), reservation);
-                    return reservation;
-                }
-            } finally {
-                vehicle.getLock().unlock();
-            }
-        }
-        throw new NoSuchElementException("No vehicle available for requested category/dates");
-    }
-
-    public RentalAgreement pickupVehicle(String reservationId, int odometerStart) {
-        Reservation reservation = getReservation(reservationId);
-        if (reservation.getStatus() != ReservationStatus.CONFIRMED) {
-            throw new IllegalStateException("Cannot pick up from status " + reservation.getStatus());
-        }
-        reservation.setStatus(ReservationStatus.ACTIVE);
-        reservation.getVehicle().setStatus(VehicleStatus.RENTED);
-
-        RentalAgreement agreement = new RentalAgreement(
-            UUID.randomUUID().toString(), reservation, LocalDateTime.now(), odometerStart);
-        agreements.put(agreement.getAgreementId(), agreement);
-        return agreement;
-    }
-
-    public Bill completeReturn(String agreementId, LocalDateTime returnTime, int odometerEnd,
-                                boolean damageReported, String damageNotes) {
-        RentalAgreement agreement = agreements.get(agreementId);
-        if (agreement == null) {
-            throw new NoSuchElementException("Agreement " + agreementId + " not found");
-        }
-        Bill bill = agreement.close(pricingStrategy, returnTime, odometerEnd, damageReported, damageNotes);
-
-        Reservation reservation = agreement.getReservation();
-        reservation.setStatus(ReservationStatus.COMPLETED);
-        reservation.getVehicle().setStatus(VehicleStatus.AVAILABLE);
-        return bill;
-    }
-
-    public void cancelReservation(String reservationId) {
-        Reservation reservation = getReservation(reservationId);
-        reservation.cancel();
-    }
-
-    private Reservation getReservation(String reservationId) {
-        Reservation reservation = reservations.get(reservationId);
-        if (reservation == null) {
-            throw new NoSuchElementException("Reservation " + reservationId + " not found");
-        }
-        return reservation;
-    }
-}
-```
-
----
-
-## Verification
-
-**Scenario**: Bob reserves an SUV at branch `SFO` for 2024-07-01 to 2024-07-04 (3 planned days, $70/day).
-
-1. `searchAvailableVehicles("SFO", SUV, 2024-07-01, 2024-07-04)` → returns [Vehicle V1] (fleet has one SUV, no conflicting reservations)
-2. `createReservation(bob, "SFO", SUV, 2024-07-01, 2024-07-04)` — vehicle lock acquired, `hasConflict` returns false, Reservation `r1` created and appended to V1's reservation list, status `CONFIRMED`
-3. `searchAvailableVehicles("SFO", SUV, 2024-07-02, 2024-07-03)` → V1 NOT returned (conflict: `r1.start=07-01 < 07-03` and `r1.end=07-04 > 07-02`)
-4. `pickupVehicle("r1", odometerStart=12000)` → `r1.status = ACTIVE`, `V1.status = RENTED`, RentalAgreement `a1` created with `pickupTime = now`
-
-**Return on 2024-07-06 (2 days late), no damage:**
-1. `completeReturn("a1", 2024-07-06T10:00, odometerEnd=12450, damageReported=false, null)`
-2. `plannedDays = 3` → `baseCost = 3 * 70 = $210`
-3. `lateDays = days(07-04, 07-06) = 2` → `lateFee = 2 * 60 = $120`
-4. `damageFee = $0`
-5. `Bill.total = 210 + 120 + 0 = $330`
-6. `r1.status = COMPLETED`, `V1.status = AVAILABLE` — V1 is now bookable again for dates on/after 2024-07-06
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "How do you prevent two customers from double-booking the same vehicle for overlapping dates under concurrency?"
-
-The check (`hasConflict`) and the mutation (`addReservation`) must be atomic as a single critical section, per vehicle. `createReservation` above already does this: it acquires `vehicle.getLock()`, checks for conflicts, and appends the reservation before releasing the lock. Two threads racing for the same vehicle serialize on that lock — the second thread re-evaluates `hasConflict` and sees the first thread's reservation, so it correctly fails or falls through to try another vehicle.
-
-```java
-vehicle.getLock().lock();
-try {
-    if (!vehicle.hasConflict(start, end)) {
-        Reservation reservation = new Reservation(UUID.randomUUID().toString(), customer, vehicle, start, end);
-        vehicle.addReservation(reservation);
-        reservations.put(reservation.getReservationId(), reservation);
-        return reservation;
-    }
-} finally {
-    vehicle.getLock().unlock();
-}
-```
-
-Per-vehicle locking (rather than one global lock) gives parallelism proportional to fleet size — a booking attempt on vehicle A never blocks a booking attempt on vehicle B. In a distributed system, replace the in-memory lock with a DB transaction using `SELECT ... FOR UPDATE` on the vehicle row, or an exclusion constraint (`EXCLUDE USING gist (vehicleId WITH =, daterange(startDate, endDate) WITH &&)` in Postgres) so the database itself rejects overlapping inserts even across multiple application servers.
-
-### 2. "How would you support one-way rentals (pick up at branch A, return at branch B)?"
-
-Add `pickupBranchId` and `returnBranchId` to `Reservation`, and an optional `oneWayFee` in `PricingStrategy`. The vehicle's `homeBranchId` no longer determines where it must be returned — instead, `Vehicle.status` transitions to `AVAILABLE` at the *return* branch, not the pickup branch, meaning the vehicle effectively "moves" between branches' fleets.
-
-```java
-class Reservation {
-    private final String pickupBranchId;
-    private final String returnBranchId;
-    // ...constructor sets both; if equal, it's a same-branch rental
-}
-
-interface PricingStrategy {
-    double dailyRate(VehicleCategory category);
-    default double oneWayFee(String pickupBranchId, String returnBranchId) {
-        return pickupBranchId.equals(returnBranchId) ? 0.0 : 75.0;
-    }
-}
-```
-
-`completeReturn` must move the vehicle from the pickup branch's fleet to the return branch's fleet:
-
-```java
-public Bill completeReturn(String agreementId, String actualReturnBranchId, LocalDateTime returnTime,
-                            int odometerEnd, boolean damageReported, String damageNotes) {
-    RentalAgreement agreement = agreements.get(agreementId);
-    Vehicle vehicle = agreement.getReservation().getVehicle();
-    Branch oldBranch = branches.get(agreement.getReservation().getPickupBranchId());
-    Branch newBranch = branches.get(actualReturnBranchId);
-
-    oldBranch.getVehicles().remove(vehicle);
-    newBranch.addVehicle(vehicle);
-    vehicle.setStatus(VehicleStatus.AVAILABLE);
-    // ... rest of billing logic, plus oneWayFee if branches differ
-}
-```
-
-This creates a fleet-imbalance problem (every vehicle drifting toward high-demand drop-off branches) — worth mentioning that production systems run a separate rebalancing job, out of scope here.
-
-### 3. "How would you add dynamic pricing based on demand/season?"
-
-Wrap the base `PricingStrategy` with a decorator that adjusts the daily rate based on external signals — season, local demand, or day of week — without touching `RentalAgreement.close()`.
-
-```java
 class SeasonalPricing implements PricingStrategy {
     private final PricingStrategy base;
     private final Set<Integer> peakMonths;
@@ -675,63 +284,195 @@ class DemandBasedPricing implements PricingStrategy {
 
     @Override
     public double dailyRate(VehicleCategory category) {
-        long totalOfCategory = branch.getVehicles().stream()
-            .filter(v -> v.getCategory() == category).count();
-        long rentedOfCategory = branch.getVehicles().stream()
-            .filter(v -> v.getCategory() == category && v.getStatus() == VehicleStatus.RENTED)
-            .count();
-        double utilization = totalOfCategory == 0 ? 0.0 : (double) rentedOfCategory / totalOfCategory;
+        List<Vehicle> fleet = new ArrayList<>(branch.getVehicles());
+        long total = fleet.stream().filter(v -> v.getCategory() == category).count();
+        long rented = fleet.stream()
+            .filter(v -> v.getCategory() == category && v.getStatus() == VehicleStatus.RENTED).count();
+        double utilization = total == 0 ? 0.0 : (double) rented / total;
         double baseRate = base.dailyRate(category);
-        if (utilization <= surgeThreshold) {
-            return baseRate;
-        }
-        double surge = 1.0 + (utilization - surgeThreshold) / (1 - surgeThreshold);
+        if (utilization <= surgeThreshold) return baseRate;
+        double surge = 1.0 + (utilization - surgeThreshold) / (1.0 - surgeThreshold);
         return baseRate * Math.min(surge, maxMultiplier);
     }
 }
-```
 
-Because `RentalAgreement.close()` only calls `pricingStrategy.dailyRate(category)`, any of these strategies can be swapped in without changing booking or billing logic — the Strategy pattern keeps pricing rules fully decoupled from the reservation lifecycle.
+class Bill {
+    private final String agreementId;
+    private final double baseCost;
+    private final double lateFee;
+    private final double damageFee;
+    private final double oneWayFee;
+    private final double total;
 
----
+    public Bill(String agreementId, double baseCost, double lateFee, double damageFee, double oneWayFee) {
+        this.agreementId = agreementId;
+        this.baseCost = baseCost;
+        this.lateFee = lateFee;
+        this.damageFee = damageFee;
+        this.oneWayFee = oneWayFee;
+        this.total = baseCost + lateFee + damageFee + oneWayFee;
+    }
 
-## Interviewer Questions by Level
+    public double getBaseCost() { return baseCost; }
+    public double getLateFee() { return lateFee; }
+    public double getDamageFee() { return damageFee; }
+    public double getTotal() { return total; }
+}
 
-**Junior**: Define the `Reservation` and `RentalAgreement` classes and explain the difference between them. Walk through what fields each needs and why they're separate objects rather than one class.
+class RentalAgreement {
+    private static final double LATE_FEE_PER_DAY = 60.0;
+    private static final double FLAT_DAMAGE_FEE = 250.0;
 
-**Mid-level**: Implement `createReservation` with the date-overlap check. Explain the overlap formula and why `start < end` matters. Implement `completeReturn` including late fee computation. Justify per-vehicle locking over a single global lock.
+    private final String agreementId;
+    private final Reservation reservation;
+    private final LocalDateTime pickupTime;
+    private LocalDateTime returnTime;
+    private final int odometerStart;
+    private Integer odometerEnd;
+    private boolean damageReported;
+    private String damageNotes;
+    private Bill finalBill;
 
-**Senior**: Two customers hit "Book Now" on the same SUV for overlapping dates within milliseconds of each other in a distributed, multi-instance deployment — the in-memory lock in this design does not help. How do you guarantee exactly one succeeds? (Expect: DB transaction + row lock or exclusion constraint, idempotency key on the request.) Design one-way rentals and discuss the fleet-imbalance consequence. Discuss how you'd evolve `PricingStrategy` into a full rules engine without an explosion of `if` statements.
+    public RentalAgreement(String agreementId, Reservation reservation,
+                           LocalDateTime pickupTime, int odometerStart) {
+        this.agreementId = agreementId;
+        this.reservation = reservation;
+        this.pickupTime = pickupTime;
+        this.odometerStart = odometerStart;
+    }
 
-**Staff (SDE-3)**: Fleet utilization is the business metric and it conflicts with availability guarantees. Design the overbooking-and-upgrade policy, quantify the cost of a walk (no car available), and explain the pricing/inventory feedback loop. Then design the one-way-rental problem: cars accumulate in the wrong cities. What's the rebalancing signal and who acts on it?
+    public Bill close(PricingStrategy pricingStrategy, String actualReturnBranchId,
+                      LocalDateTime returnTime, int odometerEnd,
+                      boolean damageReported, String damageNotes) {
+        this.returnTime = returnTime;
+        this.odometerEnd = odometerEnd;
+        this.damageReported = damageReported;
+        this.damageNotes = damageNotes;
 
----
+        long plannedDays = Math.max(ChronoUnit.DAYS.between(reservation.getStartDate(), reservation.getEndDate()), 1);
+        double baseCost = plannedDays * pricingStrategy.dailyRate(reservation.getVehicle().getCategory());
+        long lateDays = ChronoUnit.DAYS.between(reservation.getEndDate(), returnTime.toLocalDate());
+        double lateFee = lateDays > 0 ? lateDays * LATE_FEE_PER_DAY : 0.0;
+        double damageFee = damageReported ? FLAT_DAMAGE_FEE : 0.0;
+        double oneWayFee = pricingStrategy.oneWayFee(reservation.getPickupBranchId(), actualReturnBranchId);
 
-## Common Interview Questions
+        this.finalBill = new Bill(agreementId, baseCost, lateFee, damageFee, oneWayFee);
+        return this.finalBill;
+    }
 
-- Q: Why is the reservation list stored per-`Vehicle` instead of a single global reservation table scanned on every search? A: Locality — checking availability for one vehicle only touches that vehicle's reservations, keeping the check O(reservations for that vehicle) rather than O(all reservations system-wide), and lets the lock scope match the conflict scope exactly.
-- Q: What's the date-range overlap formula and why? A: `existing.start < requestedEnd AND existing.end > requestedStart`. Two ranges fail to overlap only when one ends at or before the other starts; this formula is the direct negation of that and correctly covers full/partial containment in either direction.
-- Q: Why model a walk-up rental as a reservation starting "now" instead of a separate code path? A: One code path for availability checking avoids duplicating the overlap logic and locking discipline; the only difference is `startDate = today`.
-- Q: Why keep `RentalAgreement` separate from `Reservation`? A: `Reservation` is a booking intent (dates, customer, vehicle) that can be cancelled before pickup. `RentalAgreement` is created only at pickup and carries operational data (odometer, damage) irrelevant to a reservation that never gets picked up.
-- Q: How do you stop a vehicle from being rented out from under a customer who already reserved it? A: The vehicle's status alone is not the source of truth — a vehicle can be `AVAILABLE` today but have a future `CONFIRMED` reservation. Availability is always derived from the overlap check against reservations, never from `status` in isolation.
-- Q: How would you test for double-booking under concurrency? A: Spin up N threads calling `createReservation` for the same category/dates against a branch with one matching vehicle. Assert exactly one succeeds and the rest raise `NoSuchElementException`, and that the vehicle's reservation list has exactly one non-cancelled entry for that window.
-- Q: How is a late fee different from a cancellation no-show fee? A: Late fee is computed at `completeReturn` from the gap between the reservation's `endDate` and the actual return date. A no-show is a reservation that's still `CONFIRMED` past its start date with no pickup — that's a separate lifecycle rule (auto-expire or auto-cancel), not part of billing.
+    public String getAgreementId() { return agreementId; }
+    public Reservation getReservation() { return reservation; }
+}
 
----
+class CarRentalSystem {
+    private final Map<String, Branch> branches = new HashMap<>();
+    private final Map<String, Reservation> reservations = new ConcurrentHashMap<>();
+    private final Map<String, RentalAgreement> agreements = new ConcurrentHashMap<>();
+    private final PricingStrategy pricingStrategy;
 
-## Concurrency Test Harness
+    public CarRentalSystem(PricingStrategy pricingStrategy) {
+        this.pricingStrategy = pricingStrategy;
+    }
 
-Runnable tests that verify thread-safety invariants. No external deps beyond the JDK standard library.
+    public void addBranch(Branch branch) { branches.put(branch.getBranchId(), branch); }
 
-```java
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.locks.ReentrantLock;
+    public List<Vehicle> searchAvailableVehicles(String branchId, VehicleCategory category,
+                                                  LocalDate start, LocalDate end) {
+        if (!start.isBefore(end)) throw new IllegalArgumentException("start must be before end");
+        Branch branch = branches.get(branchId);
+        if (branch == null) throw new NoSuchElementException("Branch " + branchId + " not found");
+        return branch.searchAvailable(category, start, end);
+    }
 
-class CarRentalConcurrencyTest {
+    public Reservation createReservation(Customer customer, String branchId, VehicleCategory category,
+                                         LocalDate start, LocalDate end) {
+        return createReservation(customer, branchId, branchId, category, start, end);
+    }
 
+    public Reservation createReservation(Customer customer, String pickupBranchId, String returnBranchId,
+                                         VehicleCategory category, LocalDate start, LocalDate end) {
+        if (!start.isBefore(end)) throw new IllegalArgumentException("start must be before end");
+        Branch branch = branches.get(pickupBranchId);
+        if (branch == null) throw new NoSuchElementException("Branch " + pickupBranchId + " not found");
+
+        List<Vehicle> snapshot;
+        synchronized (branch.getVehicles()) {
+            snapshot = new ArrayList<>(branch.getVehicles());
+        }
+        for (Vehicle vehicle : snapshot) {
+            if (vehicle.getStatus() == VehicleStatus.MAINTENANCE) continue;
+            if (category != null && vehicle.getCategory() != category) continue;
+            vehicle.getLock().lock();
+            try {
+                if (!vehicle.hasConflict(start, end)) {
+                    Reservation res = new Reservation(
+                        UUID.randomUUID().toString(), customer, vehicle, start, end, pickupBranchId, returnBranchId);
+                    vehicle.addReservation(res);
+                    reservations.put(res.getReservationId(), res);
+                    return res;
+                }
+            } finally {
+                vehicle.getLock().unlock();
+            }
+        }
+        throw new NoSuchElementException("No vehicle available for requested category/dates");
+    }
+
+    public RentalAgreement pickupVehicle(String reservationId, int odometerStart) {
+        Reservation res = getReservation(reservationId);
+        if (res.getStatus() != ReservationStatus.CONFIRMED) {
+            throw new IllegalStateException("Cannot pick up from status " + res.getStatus());
+        }
+        res.setStatus(ReservationStatus.ACTIVE);
+        res.getVehicle().setStatus(VehicleStatus.RENTED);
+        RentalAgreement agreement = new RentalAgreement(
+            UUID.randomUUID().toString(), res, LocalDateTime.now(), odometerStart);
+        agreements.put(agreement.getAgreementId(), agreement);
+        return agreement;
+    }
+
+    public Bill completeReturn(String agreementId, LocalDateTime returnTime, int odometerEnd,
+                               boolean damageReported, String damageNotes) {
+        RentalAgreement agreement = agreements.get(agreementId);
+        if (agreement == null) throw new NoSuchElementException("Agreement " + agreementId + " not found");
+        Reservation res = agreement.getReservation();
+        return completeReturn(agreementId, res.getReturnBranchId(), returnTime, odometerEnd, damageReported, damageNotes);
+    }
+
+    public Bill completeReturn(String agreementId, String actualReturnBranchId, LocalDateTime returnTime,
+                               int odometerEnd, boolean damageReported, String damageNotes) {
+        RentalAgreement agreement = agreements.get(agreementId);
+        if (agreement == null) throw new NoSuchElementException("Agreement " + agreementId + " not found");
+        Reservation res = agreement.getReservation();
+        Vehicle vehicle = res.getVehicle();
+
+        Bill bill = agreement.close(pricingStrategy, actualReturnBranchId, returnTime, odometerEnd, damageReported, damageNotes);
+        res.setStatus(ReservationStatus.COMPLETED);
+        if (!actualReturnBranchId.equals(vehicle.getHomeBranchId())) {
+            Branch oldBranch = branches.get(vehicle.getHomeBranchId());
+            Branch newBranch = branches.get(actualReturnBranchId);
+            if (oldBranch != null && newBranch != null) {
+                oldBranch.removeVehicle(vehicle);
+                newBranch.addVehicle(vehicle);
+                vehicle.setHomeBranchId(actualReturnBranchId);
+            }
+        }
+        vehicle.setStatus(VehicleStatus.AVAILABLE);
+        return bill;
+    }
+
+    public void cancelReservation(String reservationId) {
+        getReservation(reservationId).cancel();
+    }
+
+    private Reservation getReservation(String reservationId) {
+        Reservation r = reservations.get(reservationId);
+        if (r == null) throw new NoSuchElementException("Reservation " + reservationId + " not found");
+        return r;
+    }
+}
+
+public class CarRentalDemo {
     static CarRentalSystem makeSystem(int suvCount) {
         CarRentalSystem system = new CarRentalSystem(new StandardPricing());
         Branch branch = new Branch("SFO", "San Francisco");
@@ -742,169 +483,135 @@ class CarRentalConcurrencyTest {
         return system;
     }
 
-    // ─────────────────────────────────────────────────────────────
-    // TEST 1: Overlapping-date race on a single vehicle.
-    // One SUV in the fleet. 20 threads race to reserve the SAME
-    // overlapping date range. Exactly one must succeed.
-    // ─────────────────────────────────────────────────────────────
+    static void testWorkedScenario() {
+        CarRentalSystem sys = makeSystem(1);
+        Customer bob = new Customer("c1", "Bob", "DL-1");
+        LocalDate start = LocalDate.of(2024, 7, 1);
+        LocalDate end = LocalDate.of(2024, 7, 4);
+        if (sys.searchAvailableVehicles("SFO", VehicleCategory.SUV, start, end).size() != 1) {
+            throw new AssertionError("Expected 1 SUV available");
+        }
+        Reservation r1 = sys.createReservation(bob, "SFO", VehicleCategory.SUV, start, end);
+        if (!sys.searchAvailableVehicles("SFO", VehicleCategory.SUV, LocalDate.of(2024, 7, 2), LocalDate.of(2024, 7, 3)).isEmpty()) {
+            throw new AssertionError("Overlapping search should be empty");
+        }
+        RentalAgreement a1 = sys.pickupVehicle(r1.getReservationId(), 12000);
+        Bill bill = sys.completeReturn(a1.getAgreementId(), LocalDateTime.of(2024, 7, 6, 10, 0), 12450, false, null);
+        if (Math.abs(bill.getTotal() - 330.0) > 0.001) {
+            throw new AssertionError("Expected $330 total, got " + bill.getTotal());
+        }
+    }
+
     static void testOverlappingDatesExactlyOneWins() throws InterruptedException {
         CarRentalSystem system = makeSystem(1);
         LocalDate start = LocalDate.of(2024, 7, 1);
         LocalDate end = LocalDate.of(2024, 7, 4);
-
         List<Reservation> succeeded = Collections.synchronizedList(new ArrayList<>());
         List<Integer> failed = Collections.synchronizedList(new ArrayList<>());
-
         List<Thread> threads = new ArrayList<>();
         for (int i = 0; i < 20; i++) {
             final int idx = i;
-            Thread t = new Thread(() -> {
-                Customer c = new Customer("cust-" + idx, "Customer " + idx, "DL-" + idx);
+            threads.add(new Thread(() -> {
                 try {
-                    Reservation r = system.createReservation(c, "SFO", VehicleCategory.SUV, start, end);
-                    succeeded.add(r);
+                    succeeded.add(system.createReservation(
+                        new Customer("c-" + idx, "Cust", "DL-" + idx), "SFO", VehicleCategory.SUV, start, end));
                 } catch (NoSuchElementException e) {
                     failed.add(idx);
                 }
-            });
-            threads.add(t);
+            }));
         }
         for (Thread t : threads) t.start();
         for (Thread t : threads) t.join();
-
-        if (succeeded.size() != 1) {
-            throw new AssertionError("Expected exactly 1 success, got " + succeeded.size());
+        if (succeeded.size() != 1 || failed.size() != 19) {
+            throw new AssertionError("Expected 1 win and 19 failures");
         }
-        if (failed.size() != 19) {
-            throw new AssertionError("Expected 19 failures, got " + failed.size());
-        }
-        System.out.println("PASS: testOverlappingDatesExactlyOneWins");
     }
 
-    // ─────────────────────────────────────────────────────────────
-    // TEST 2: Non-overlapping dates on the same vehicle both succeed.
-    // One SUV. Two threads reserve disjoint date ranges concurrently.
-    // Both must succeed since the ranges don't overlap.
-    // ─────────────────────────────────────────────────────────────
     static void testNonOverlappingDatesBothSucceed() throws InterruptedException {
         CarRentalSystem system = makeSystem(1);
-        LocalDate rangeAStart = LocalDate.of(2024, 7, 1);
-        LocalDate rangeAEnd = LocalDate.of(2024, 7, 4);
-        LocalDate rangeBStart = LocalDate.of(2024, 7, 10);
-        LocalDate rangeBEnd = LocalDate.of(2024, 7, 14);
-
         List<Reservation> succeeded = Collections.synchronizedList(new ArrayList<>());
-        List<Exception> failures = Collections.synchronizedList(new ArrayList<>());
-
-        Runnable bookA = () -> {
-            try {
-                Customer c = new Customer("alice", "Alice", "DL-A");
-                succeeded.add(system.createReservation(c, "SFO", VehicleCategory.SUV, rangeAStart, rangeAEnd));
-            } catch (Exception e) {
-                failures.add(e);
-            }
-        };
-        Runnable bookB = () -> {
-            try {
-                Customer c = new Customer("bob", "Bob", "DL-B");
-                succeeded.add(system.createReservation(c, "SFO", VehicleCategory.SUV, rangeBStart, rangeBEnd));
-            } catch (Exception e) {
-                failures.add(e);
-            }
-        };
-
-        Thread t1 = new Thread(bookA);
-        Thread t2 = new Thread(bookB);
+        Thread t1 = new Thread(() -> succeeded.add(system.createReservation(
+            new Customer("a", "Alice", "DL-A"), "SFO", VehicleCategory.SUV,
+            LocalDate.of(2024, 7, 1), LocalDate.of(2024, 7, 4))));
+        Thread t2 = new Thread(() -> succeeded.add(system.createReservation(
+            new Customer("b", "Bob", "DL-B"), "SFO", VehicleCategory.SUV,
+            LocalDate.of(2024, 7, 10), LocalDate.of(2024, 7, 14))));
         t1.start(); t2.start();
         t1.join(); t2.join();
-
-        if (succeeded.size() != 2) {
-            throw new AssertionError("Expected 2 successes, got " + succeeded.size() + ", failures=" + failures);
-        }
-        System.out.println("PASS: testNonOverlappingDatesBothSucceed");
+        if (succeeded.size() != 2) throw new AssertionError("Expected 2 non-overlapping reservations");
     }
 
-    // ─────────────────────────────────────────────────────────────
-    // TEST 3: Fleet-level race — 5 SUVs, 50 threads reserve the same
-    // overlapping dates. Exactly 5 must succeed (one per vehicle),
-    // and no vehicle may end up with two non-cancelled overlapping
-    // reservations.
-    // ─────────────────────────────────────────────────────────────
     static void testFleetLevelNoDoubleBooking() throws InterruptedException {
         CarRentalSystem system = makeSystem(5);
         LocalDate start = LocalDate.of(2024, 8, 1);
         LocalDate end = LocalDate.of(2024, 8, 5);
-
         List<Reservation> succeeded = Collections.synchronizedList(new ArrayList<>());
         List<Integer> failed = Collections.synchronizedList(new ArrayList<>());
-
         List<Thread> threads = new ArrayList<>();
         for (int i = 0; i < 50; i++) {
             final int idx = i;
-            Thread t = new Thread(() -> {
-                Customer c = new Customer("cust-" + idx, "Customer " + idx, "DL-" + idx);
+            threads.add(new Thread(() -> {
                 try {
-                    Reservation r = system.createReservation(c, "SFO", VehicleCategory.SUV, start, end);
-                    succeeded.add(r);
+                    succeeded.add(system.createReservation(
+                        new Customer("c-" + idx, "Cust", "DL-" + idx), "SFO", VehicleCategory.SUV, start, end));
                 } catch (NoSuchElementException e) {
                     failed.add(idx);
                 }
-            });
-            threads.add(t);
+            }));
         }
         for (Thread t : threads) t.start();
         for (Thread t : threads) t.join();
-
-        if (succeeded.size() != 5) {
-            throw new AssertionError("Expected 5 successes, got " + succeeded.size());
+        Set<String> used = new HashSet<>();
+        for (Reservation r : succeeded) used.add(r.getVehicle().getVehicleId());
+        if (succeeded.size() != 5 || failed.size() != 45 || used.size() != 5) {
+            throw new AssertionError("Fleet-level double booking detected");
         }
-        if (failed.size() != 45) {
-            throw new AssertionError("Expected 45 failures, got " + failed.size());
-        }
-
-        Set<String> vehiclesUsed = new HashSet<>();
-        for (Reservation r : succeeded) {
-            String vid = r.getVehicle().getVehicleId();
-            if (vehiclesUsed.contains(vid)) {
-                throw new AssertionError("Double-booking on vehicle " + vid);
-            }
-            vehiclesUsed.add(vid);
-        }
-        System.out.println("PASS: testFleetLevelNoDoubleBooking");
     }
 
     public static void main(String[] args) throws InterruptedException {
+        testWorkedScenario();
         testOverlappingDatesExactlyOneWins();
         testNonOverlappingDatesBothSucceed();
         testFleetLevelNoDoubleBooking();
-        System.out.println("All concurrency tests passed.");
+        System.out.println("CarRentalDemo: all scenario & concurrency tests passed.");
     }
 }
 ```
 
-**What each test verifies:**
-- `testOverlappingDatesExactlyOneWins`: The per-vehicle `ReentrantLock` around `hasConflict` + `addReservation` in `createReservation` makes check-and-hold atomic. Without the lock, two threads could both observe no conflict before either inserts, resulting in two overlapping reservations on the same car.
-- `testNonOverlappingDatesBothSucceed`: The lock only serializes access to a vehicle's reservation list — it does not reject valid concurrent bookings for disjoint date ranges, confirming the lock isn't over-restrictive.
-- `testFleetLevelNoDoubleBooking`: With multiple vehicles of the same category, the system correctly spreads concurrent demand across the fleet (one reservation per vehicle) and rejects only the requests that exceed fleet capacity for that window.
+## 5. Failure Modes, Tradeoffs & Production Reality
 
----
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Using `Vehicle.status` for search | Future reservations invisible; car double-booked | Checking instant physical state instead of date-range overlaps | Derive availability strictly from `hasConflict(start, end)` against non-cancelled reservations |
+| Closed `[start, end]` intervals | Customer returning July 4 blocks pickup on July 4 | Using `<=` / `>=` in overlap formula | Use half-open `[start, end)` (`existing.start < reqEnd && existing.end > reqStart`) plus turnaround buffer if cleaning needed |
+| Unsynchronized check-then-reserve | Two customers reserve the same SUV concurrently | Race between `hasConflict()` and `addReservation()` | Acquire per-`Vehicle` `ReentrantLock` in-memory; in distributed DB use `SELECT ... FOR UPDATE` or Postgres `EXCLUDE USING gist (vehicle_id WITH =, daterange(start_date, end_date) WITH &&)` |
+| Global system lock | SFO bookings block NYC searches | Single lock across all branches/vehicles | Scope locks per `Vehicle` for parallelism proportional to fleet size |
+| One-way fleet imbalance | All cars drift to airport/coastal drop-off hubs | One-way returns shift branch inventory asymmetrically | Charge `oneWayFee` via `PricingStrategy` and run fleet-rebalancing signals/transfers |
+| Floating-point billing drift | `\$199.9999` on surge multipliers | `double` arithmetic for currency | Migrate production `Bill` totals to integer cents or `BigDecimal` |
 
-## Related
+**What breaks first in practice:** Multi-node reservation races and one-way fleet drift. In-memory `ReentrantLock` protects a single JVM, but behind a load balancer you must push the half-open interval invariant into the database (via Postgres `daterange` GiST exclusion constraints or `SERIALIZABLE` / row locks on the `vehicle_id`) and attach an `Idempotency-Key` on reservation requests so mobile retries never book two cars.
 
-**Patterns applied here**
+## 6. Interview Angles
 
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
-- [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md)
+**[Easy] Why separate `Reservation` from `RentalAgreement`, and why model walk-ups as reservations?**
+`Reservation` represents future booking intent (dates, vehicle, cancellable before pickup), whereas `RentalAgreement` exists only once keys are handed over and captures operational settlement data (odometer, damage notes, late/damage bill). Treating a walk-up as a reservation with `startDate = today` keeps one unified overlap-checking and locking code path.
+**Cross-questions to expect:** Why store `reservations` per `Vehicle` instead of one global list? (Locality: $O(\text{reservations per vehicle})$ checks and per-vehicle lock scoping.)
+**Trap:** Checking `vehicle.getStatus() == AVAILABLE` instead of interval overlap—a parked car can still be reserved for tomorrow.
 
-**SOLID focus**: [Open/Closed](../../02-solid-principles/02-open-closed.md)
+**[Medium] Explain the `[start, end)` overlap formula, per-vehicle locking, and adding dynamic pricing.**
+Two non-cancelled ranges `[s1, e1)` and `[s2, e2)` overlap iff `s1 < e2 && e1 > s2` (the direct negation of disjointness `e1 <= s2 || s2 >= e1`), allowing same-day return and next pickup on boundary dates. Wrapping `hasConflict()` + `addReservation()` inside `vehicle.getLock()` serializes only competing requests on that single vehicle. Dynamic pricing (`SeasonalPricing`, `DemandBasedPricing`) wraps `PricingStrategy` as a decorator without touching `RentalAgreement`.
+**Cross-questions to expect:** How do you support one-way rentals (`pickupBranchId != returnBranchId`)? What happens to a `CONFIRMED` reservation if the customer never shows up? (Separate no-show auto-expiry job.)
+**Trap:** Using a single global lock across `CarRentalSystem`, turning concurrent bookings in different cities into a sequential bottleneck.
 
-**Concurrency**: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md)
+**[Hard] In a distributed deployment across multiple app servers, how do you prevent double-booking, handle overbooking/upgrades, and rebalance one-way fleets?**
+Enforce atomicity at the database layer using a PostgreSQL `EXCLUDE USING gist (vehicle_id WITH =, daterange(start_date, end_date) WITH &&) WHERE (status IN ('CONFIRMED', 'ACTIVE'))` constraint (or `SELECT ... FOR UPDATE` on the `vehicles` row) paired with request `Idempotency-Key`s. For utilization vs. walk-cost trade-offs, allow bounded category overbooking driven by historical no-show curves: fulfill overflows via free upgrades to higher categories when available, pricing upgrades against the cost of walking a customer (competitor voucher + churn penalty). For one-way drift, monitor branch inventory-to-forecast ratios and feed surge/discount incentives into `PricingStrategy` (dynamic drop-off fee discounts toward deficit branches) before dispatching truck relocations.
+**Cross-questions to expect:** How do you add a 2-hour cleaning turnaround buffer between bookings? (Compare `[start, end + buffer)`.)
+**Trap:** Trying to solve distributed double-booking with Redis locks alone without a database constraint or fencing token.
 
-**Practice next**
+## 7. Takeaways & Connections
 
-- [Design Hotel Management](../02-frequent-problems/11-design-hotel-management.md)
-- [Design a Parking Lot](../01-core-problems/01-design-parking-lot.md)
-
-Both share the interval-overlap availability check and the reservation-then-agreement lifecycle shape used here.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+- **Core abstraction:** Car rental is **half-open `[startDate, endDate)` interval scheduling** (`s1 < e2 && e1 > s2`) scoped per `Vehicle`.
+- **Lifecycle separation:** `Reservation` (booking intent) $\rightarrow$ `RentalAgreement` (pickup/return settlement) $\rightarrow$ `Bill` (base + late + damage + one-way).
+- **Concurrency & extensibility:** Guard check-and-hold with per-vehicle locks (or Postgres `daterange` GiST exclusion constraints in distributed systems) and isolate pricing variations behind `PricingStrategy` decorators.
+- Patterns & concurrency: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
+- Companion lessons & problems: [Database Schema Design](../../05-architecture-and-data/03-database-schema-design.md), [Design Hotel Management](../02-frequent-problems/11-design-hotel-management.md), [Design a Parking Lot](../01-core-problems/01-design-parking-lot.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

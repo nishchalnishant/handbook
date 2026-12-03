@@ -1,31 +1,16 @@
 ---
 module: "System Design / Low-Level Design"
 topic: "Low-Level Design (LLD) Interview Problems"
-tags: ["system-design", "06-lld"]
+subtopic: "8-step OOP derivation, SOLID, 23 GoF patterns, concurrency primitives & 44 interview problems"
+prerequisites: ["../01-foundations/README.md"]
+difficulty: "beginner"
+tags: ["system-design", "06-lld", "oop", "solid", "design-patterns", "concurrency"]
 status: "unread"
 ---
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Complete Low-Level Design (LLD) interview preparation — OOP fundamentals, SOLID principles, 16 design patterns, concurrency, and 44 LLD problems with full class diagrams and code.
->
-> **Learning path (follow this order):**
-> - Step 0 — Methodology (start here if you know the reference material but can't originate a design): the process for turning a fresh prompt into classes, UML, and pattern choices
-> - Step 1 — OOP Fundamentals (2–3 days): four-pillars.md, principles.md, introduction.md; choose Java or Python for code examples
-> - Step 2 — SOLID Principles (1 week): SRP → OCP → LSP → ISP → DIP in order; each builds on the previous
-> - Step 3 — Design Patterns (pair with problems): 16 patterns across Creational, Structural, Behavioral; read pattern when problem needs it
-> - Step 4 — Concurrency Patterns: thread-safe singleton, producer-consumer, futures; needed for concurrent LLD problems
-> - Step 5 — Architecture & Data: clean architecture, API design, database schema design for LLD
-> - Step 6 — LLD Problems (44 problems): Parking Lot → Rate Limiter → Tic-Tac-Toe → Vending Machine → Splitwise → BookMyShow etc.
->
-> **Key takeaway:** Don't read all patterns upfront — pair each pattern with the problem that needs it; the README maps patterns to problems; the LLD interview is about translating requirements into clean class hierarchies.
+# Low-Level Design (LLD) Guide & 44 Problems
 
----
-
-# Low-Level Design (LLD) Interview Problems
-
-23 LLD problems ranked by interview frequency. But before you jump to problems, the learning path below matters — design patterns only click when you understand what problem they solve.
+44 LLD problems ranked by interview frequency—alongside OOP fundamentals, SOLID principles, 23 GoF patterns, concurrency primitives, and clean-architecture bridges. Pair each pattern directly with the problem that demands it rather than memorizing pattern catalogs in isolation. See also [Cheatsheet](../CHEATSHEET.md), [Flashcards](../FLASHCARDS.md), and [Glossary](../GLOSSARY.md).
 
 ## Learning Path (follow this order)
 
@@ -42,7 +27,7 @@ status: "unread"
 
 SRP tells you when a class is doing too much. OCP tells you how to extend it without breaking it. LSP tells you how inheritance must behave. ISP tells you how to split interfaces. DIP tells you how to wire them together. Each one solves a failure mode the previous one doesn't address.
 
-**Step 3 — Design Patterns** (don't read all 16 at once — pair with problems)
+**Step 3 — Design Patterns** (don't read all 23 at once — pair with problems; full catalog in [03-design-patterns](03-design-patterns/README.md))
 
 | Pattern | Read Before | Problem |
 |---------|-------------|---------|

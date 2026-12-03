@@ -1,488 +1,14 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Design Patterns"
-subtopic: "Behavioral"
-tags: ["06-lld", "system-design", "design-patterns"]
+topic: "Command Pattern"
+subtopic: "Encapsulating requests as objects for undo/redo, queuing, logging, and macro composition"
+prerequisites: ["../../02-solid-principles/01-single-responsibility.md", "../../02-solid-principles/02-open-closed.md"]
+difficulty: "beginner"
+tags: ["lld", "design-patterns", "behavioral", "command", "undo-redo", "java"]
 status: "unread"
 ---
 
 # Command Pattern
-
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Command Pattern — encapsulates a request as an object, allowing you to parameterize clients with different requests, queue or log requests, and support undoable operations.
->
-> **Key concepts:**
-> - The problem: tightly coupling a UI button to the business logic it triggers. Or, needing to implement "Undo/Redo" functionality.
-> - The fix: create a `Command` interface with an `execute()` method.
-> - Concrete Commands: `TurnOnLightCommand`, `TransferMoneyCommand`. These hold the parameters needed to execute the action and a reference to the receiver.
-> - Invoker: the object calling the command (e.g., a Button). It just calls `command.execute()`.
-> - Undo: add an `undo()` method to the interface. Maintain a `Stack<Command>` of executed commands. To undo, pop the stack and call `undo()`.
-> - Async/Queuing: because the request is now an object, it can be serialized, saved to a database, or put on a queue (e.g., Kafka) to be executed later.
->
-> **Key takeaway:** Command is the definitive answer to any LLD interview question involving "Undo/Redo" functionality (like a Text Editor) or job queuing.
-
-
-> 🔵 **Java idiom:** A `Command` interface with `execute()` (and often `undo()`), each concrete command capturing its receiver + args. Java 8 collapses trivial commands into lambdas/method references — `Runnable` *is* a command, which is why `ExecutorService.submit(Runnable)` and `Callable` are Command in the JDK. **Interview gotcha:** the payoff features are what to name — **undo/redo** (keep executed commands on a stack, call `undo()` to reverse), **queueing/logging** (commands are serializable requests you can persist or replay), and **decoupling** the invoker (button) from the receiver (business object). Contrast with Strategy: both wrap behavior, but Command represents *a request to do something later* (with a receiver and lifecycle), Strategy is *how to do one thing now*.
-
-## Question
-
-You are building a `RemoteControl` that can operate a `Light` (on/off) and a `Fan` (on/off). Write the `pressButton(String device, String action)` method. Now add undo. Now support macros (press one button to run a sequence of actions).
-
-Try it before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Command Pattern]
-├── Core Concept
-│   ├── What → Encapsulate a request as an object with execute() and undo()
-│   └── Why → Enables undo/redo, macro commands, request queuing, and logging
-├── Key Components
-│   ├── Command interface → execute(); undo()
-│   ├── Concrete Commands → LightOnCommand, FanOffCommand (hold receiver + state)
-│   ├── Receiver → Light, Fan — actual business logic lives here
-│   ├── Invoker → RemoteControl — stores command, calls execute()
-│   └── Command history stack → for undo/redo
-├── When to Use
-│   ├── ✓ Need undo/redo functionality (text editor, drawing app)
-│   ├── ✓ Queue or schedule operations (job queue, task scheduler)
-│   └── ✓ Macro commands: one button triggers a sequence of actions
-├── When NOT to Use
-│   ├── ✗ Simple one-time invocations with no need for undo or queuing
-│   └── ✗ Only one type of command — direct method call is simpler
-├── Trade-offs
-│   ├── Pro: Decouples invoker from receiver; commands are first-class objects
-│   └── Con: Class proliferation — one Command class per operation
-├── Real-World Examples
-│   ├── GUI toolbars → each button is a Command; undo stack holds history
-│   └── Database transactions → each SQL operation wrapped as a Command with rollback
-└── Interview Angles
-    ├── Undo → store commands on a stack; call undo() in reverse order
-    ├── Macro → MacroCommand holds List<Command>; execute() calls all in order
-    └── Code challenge: implement text editor insert/delete with undo history
-```
-
----
-
-## Problem Without the Pattern
-
-```java
-class RemoteControl {
-    private final Light light;
-    private final Fan fan;
-    private String lastAction = "";  // for undo
-
-    public RemoteControl(Light light, Fan fan) {
-        this.light = light;
-        this.fan = fan;
-    }
-
-    public void pressButton(String device, String action) {
-        if (device.equals("LIGHT") && action.equals("ON")) {
-            light.turnOn();
-            lastAction = "LIGHT_ON";
-        } else if (device.equals("LIGHT") && action.equals("OFF")) {
-            light.turnOff();
-            lastAction = "LIGHT_OFF";
-        } else if (device.equals("FAN") && action.equals("ON")) {
-            fan.start();
-            lastAction = "FAN_ON";
-        }
-        // adding AC requires editing this method
-    }
-
-    public void undo() {
-        if (lastAction.equals("LIGHT_ON")) {
-            light.turnOff();
-        } else if (lastAction.equals("LIGHT_OFF")) {
-            light.turnOn();
-        } else if (lastAction.equals("FAN_ON")) {
-            fan.stop();
-        }
-        // undo logic must mirror every branch above
-    }
-}
-```
-
-**What breaks**:
-1. **OCP violation**: Adding a new device (`AirConditioner`) requires editing both `press_button` and `undo`.
-2. **Undo is a parallel copy**: The undo logic is a mirror of the execute logic — every addition doubles the maintenance cost.
-3. **No macro support**: Executing a sequence requires a new list-of-strings parameter and yet more branches.
-4. **Tight coupling**: `RemoteControl` must import `Light`, `Fan`, and every future device.
-
----
-
-## Derive the Minimal Fix
-
-The constraint: **encapsulate each action as an object so it can be stored, undone, and composed into sequences**.
-
-Step 1 — extract an interface with `execute()` and `undo()`:
-```java
-interface Command {
-    void execute();
-    void undo();
-}
-```
-
-Step 2 — each action is its own class:
-```java
-class LightOnCommand implements Command {
-    private final Light light;
-
-    public LightOnCommand(Light light) {
-        this.light = light;
-    }
-
-    @Override
-    public void execute() {
-        light.turnOn();
-    }
-
-    @Override
-    public void undo() {
-        light.turnOff();
-    }
-}
-```
-
-Step 3 — `RemoteControl` holds a `Command` (and a stack for undo), never a concrete device:
-```java
-class RemoteControl {
-    private final Deque<Command> history = new ArrayDeque<>();
-
-    public void pressButton(Command cmd) {
-        cmd.execute();
-        history.push(cmd);
-    }
-
-    public void undo() {
-        if (!history.isEmpty()) {
-            history.pop().undo();
-        }
-    }
-}
-```
-
-Macro is now trivial: create a `MacroCommand(List<Command>)` that calls `execute()` on each. Adding `AirConditioner` is one new `Command` class — `RemoteControl` is untouched.
-
----
-
-## Real-Life Analogy
-
-**A restaurant order ticket.**
-
-When a waiter takes your order, they write it on a ticket (a Command object) and pass it to the kitchen. The waiter doesn't cook the food. The kitchen doesn't need to know who ordered it. The ticket encapsulates: *what* was ordered, *who* is the receiver (kitchen), and *when* it was placed.
-
-The key properties that map to the pattern:
-- **Encapsulate the request**: The ticket contains all information needed to execute the action.
-- **Decouple sender from receiver**: The waiter (Invoker) doesn't know how to cook. The kitchen (Receiver) doesn't know who to serve.
-- **Support undo/cancel**: Before the kitchen starts cooking, the manager can cancel (undo) the ticket.
-- **Queue**: If the kitchen is busy, tickets queue up and are executed in order.
-
-Another analogy: A **TV remote's record button**. Pressing record encapsulates: action=record, receiver=TV, parameters=channel. Pressing it again (or a stop button) undoes recording.
-
----
-
-## Formal Definition
-
-The Command Pattern encapsulates a request as an object, allowing:
-- Parameterization of clients with different requests.
-- Queuing or logging of requests.
-- Support for undoable operations.
-
-It turns the request into a standalone object that contains all the context needed for execution.
-
-## Four Key Components
-
-| Component | Role | Example |
-|---|---|---|
-| **Command** | Interface with `execute()` and `undo()`. | `Command` interface |
-| **Concrete Command** | Implements Command; knows the receiver and calls its methods. | `LightOnCommand` |
-| **Receiver** | The object that actually does the work. | `Light`, `AC` |
-| **Invoker** | Holds and triggers commands. Doesn't know what they do. | `RemoteControl` |
-
----
-
-## Understanding the Problem
-
-A naive remote control implementation:
-
-```java
-// Receiver classes - Light and AC with basic on/off methods
-class Light {
-    public void on() {
-        System.out.println("Light turned ON");
-    }
-
-    public void off() {
-        System.out.println("Light turned OFF");
-    }
-}
-
-
-class AC {
-    public void on() {
-        System.out.println("AC turned ON");
-    }
-
-    public void off() {
-        System.out.println("AC turned OFF");
-    }
-}
-
-
-// Invoker - NaiveRemoteControl class to control devices
-class NaiveRemoteControl {
-    private final Light light;
-    private final AC ac;
-    private String lastAction = "";
-
-    public NaiveRemoteControl(Light light, AC ac) {
-        this.light = light;
-        this.ac = ac;
-    }
-
-    public void pressLightOn() {
-        light.on();
-        lastAction = "LIGHT_ON";
-    }
-
-    public void pressLightOff() {
-        light.off();
-        lastAction = "LIGHT_OFF";
-    }
-
-    public void pressAcOn() {
-        ac.on();
-        lastAction = "AC_ON";
-    }
-
-    public void pressAcOff() {
-        ac.off();
-        lastAction = "AC_OFF";
-    }
-
-    // Undo last action — tightly coupled, grows with every new device
-    public void pressUndo() {
-        if (lastAction.equals("LIGHT_ON")) {
-            light.off();
-            lastAction = "LIGHT_OFF";
-        } else if (lastAction.equals("LIGHT_OFF")) {
-            light.on();
-            lastAction = "LIGHT_ON";
-        } else if (lastAction.equals("AC_ON")) {
-            ac.off();
-            lastAction = "AC_OFF";
-        } else if (lastAction.equals("AC_OFF")) {
-            ac.on();
-            lastAction = "AC_ON";
-        } else {
-            System.out.println("No action to undo.");
-        }
-    }
-
-    // Client Code
-    public static void main(String[] args) {
-        Light light = new Light();
-        AC ac = new AC();
-        NaiveRemoteControl remote = new NaiveRemoteControl(light, ac);
-
-        remote.pressLightOn();
-        remote.pressAcOn();
-        remote.pressLightOff();
-        remote.pressUndo();  // Should undo LIGHT_OFF -> Light ON
-        remote.pressUndo();  // Should undo AC_ON -> AC OFF
-    }
-}
-```
-
-**Issues with this code:**
-
-| Issue | Description |
-|---|---|
-| **Tight Coupling** | `NaiveRemoteControl` directly calls `Light.on()`, `AC.on()`. Adding a new device requires modifying the remote class. |
-| **Undo logic is fragile** | `press_undo()` uses string comparisons and only tracks the last action. Multi-level undo is impossible. |
-| **Hardcoded commands** | Each button is a method. Adding a new button = new method. Adding a new device = new if-else in undo. |
-| **No history** | Only the last action is tracked. No way to replay or queue commands. |
-| **Violates OCP** | Every change requires modifying the invoker class. |
-
----
-
-## Solution: Command Pattern
-
-```java
-import java.util.*;
-
-
-// ========= Receiver classes ===========
-class Light {
-    public void on() {
-        System.out.println("Light turned ON");
-    }
-
-    public void off() {
-        System.out.println("Light turned OFF");
-    }
-}
-
-
-class AC {
-    public void on() {
-        System.out.println("AC turned ON");
-    }
-
-    public void off() {
-        System.out.println("AC turned OFF");
-    }
-}
-
-
-// ========= Command interface ===========
-interface Command {
-    void execute();
-    void undo();
-}
-
-
-// Concrete commands — each knows its receiver and encapsulates one action
-class LightOnCommand implements Command {
-    private final Light light;
-
-    public LightOnCommand(Light light) {
-        this.light = light;
-    }
-
-    @Override
-    public void execute() {
-        light.on();
-    }
-
-    @Override
-    public void undo() {
-        light.off();
-    }
-}
-
-
-class LightOffCommand implements Command {
-    private final Light light;
-
-    public LightOffCommand(Light light) {
-        this.light = light;
-    }
-
-    @Override
-    public void execute() {
-        light.off();
-    }
-
-    @Override
-    public void undo() {
-        light.on();
-    }
-}
-
-
-class AConCommand implements Command {
-    private final AC ac;
-
-    public AConCommand(AC ac) {
-        this.ac = ac;
-    }
-
-    @Override
-    public void execute() {
-        ac.on();
-    }
-
-    @Override
-    public void undo() {
-        ac.off();
-    }
-}
-
-
-class ACOffCommand implements Command {
-    private final AC ac;
-
-    public ACOffCommand(AC ac) {
-        this.ac = ac;
-    }
-
-    @Override
-    public void execute() {
-        ac.off();
-    }
-
-    @Override
-    public void undo() {
-        ac.on();
-    }
-}
-
-
-// ========== Remote control class (Invoker) ==========
-// Knows nothing about Light or AC — only knows the Command interface
-class RemoteControl {
-    private final Command[] buttons = new Command[4];
-    private final Deque<Command> commandHistory = new ArrayDeque<>();
-
-    public void setCommand(int slot, Command command) {
-        buttons[slot] = command;
-    }
-
-    public void pressButton(int slot) {
-        if (buttons[slot] != null) {
-            buttons[slot].execute();
-            commandHistory.push(buttons[slot]);
-        } else {
-            System.out.println("No command assigned to slot " + slot);
-        }
-    }
-
-    // Full history-based undo — works for any command, any device
-    public void pressUndo() {
-        if (!commandHistory.isEmpty()) {
-            Command lastCommand = commandHistory.pop();
-            lastCommand.undo();
-        } else {
-            System.out.println("No commands to undo.");
-        }
-    }
-}
-
-
-// ========= Client code ===========
-public class Main {
-    public static void main(String[] args) {
-        Light light = new Light();
-        AC ac = new AC();
-
-        Command lightOn = new LightOnCommand(light);
-        Command lightOff = new LightOffCommand(light);
-        Command acOn = new AConCommand(ac);
-        Command acOff = new ACOffCommand(ac);
-
-        RemoteControl remote = new RemoteControl();
-        remote.setCommand(0, lightOn);
-        remote.setCommand(1, lightOff);
-        remote.setCommand(2, acOn);
-        remote.setCommand(3, acOff);
-
-        remote.pressButton(0);  // Light ON
-        remote.pressButton(2);  // AC ON
-        remote.pressButton(1);  // Light OFF
-        remote.pressUndo();     // Undo Light OFF -> Light ON
-        remote.pressUndo();     // Undo AC ON -> AC OFF
-    }
-}
-```
-
-### Class Diagram
 
 ```mermaid
 classDiagram
@@ -491,120 +17,357 @@ classDiagram
         +execute()
         +undo()
     }
-
+    class RemoteControl {
+        -Command[] slots
+        -Deque~Command~ undoStack
+        -Deque~Command~ redoStack
+        +pressButton(int slot)
+        +undo()
+        +redo()
+    }
     class Light {
         +on()
         +off()
     }
-
     class AC {
         +on()
         +off()
     }
-
     class LightOnCommand {
         -Light light
         +execute()
         +undo()
     }
-
-    class LightOffCommand {
-        -Light light
-        +execute()
-        +undo()
-    }
-
-    class AConCommand {
+    class ACOnCommand {
         -AC ac
         +execute()
         +undo()
     }
-
-    class ACOffCommand {
-        -AC ac
+    class MacroCommand {
+        -List~Command~ commands
         +execute()
         +undo()
     }
-
-    class RemoteControl {
-        -Command[] buttons
-        -List~Command~ commandHistory
-        +setCommand(int slot, Command command)
-        +pressButton(int slot)
-        +pressUndo()
-    }
-
-    class Main {
-        +main(String[] args)
-    }
-
     Command <|.. LightOnCommand
-    Command <|.. LightOffCommand
-    Command <|.. AConCommand
-    Command <|.. ACOffCommand
-
-    LightOnCommand o-- Light
-    LightOffCommand o-- Light
-    AConCommand o-- AC
-    ACOffCommand o-- AC
-
-    RemoteControl o-- Command
-    Main ..> RemoteControl : uses
-    Main ..> Light : uses
-    Main ..> AC : uses
+    Command <|.. ACOnCommand
+    Command <|.. MacroCommand
+    RemoteControl o-- Command : "invokes & tracks"
+    MacroCommand o-- Command : "composes"
+    LightOnCommand --> Light : "receives"
+    ACOnCommand --> AC : "receives"
 ```
 
----
+## 1. The Problem & Intuition
 
-## How Command Pattern Resolves the Issues
+You are building a `RemoteControl` for smart home devices (`Light`, `AC`). Product wants one-button control, multi-level undo, and a "Night Mode" macro button that triggers several devices at once. The direct approach wires the remote straight to each device and tracks a `lastAction` string:
 
-| Issue | How Command Pattern Resolves It |
-|---|---|
-| **Tight Coupling** | `RemoteControl` only holds `Command[]`. It never imports or mentions `Light` or `AC`. Adding a new device requires creating one new Command class — no changes to the remote. |
-| **Undo Functionality** | Each `Command` knows its own undo. The remote's `command_history` stack supports unlimited multi-level undo. |
-| **Hardcoded Commands** | Commands are assigned to slots dynamically at runtime. Swap commands without recompiling the invoker. |
-| **No Command History** | `command_history` list tracks all executed commands. Supports replay, undo, logging, and auditing. |
-| **Violates OCP** | New device → new Command class. RemoteControl, Light, AC never change. |
+```java
+class NaiveRemoteControl {
+    private final Light light;
+    private final AC ac;
+    private String lastAction = "";
 
----
+    public void pressButton(String device, String action) {
+        if (device.equals("LIGHT") && action.equals("ON")) {
+            light.on();
+            lastAction = "LIGHT_ON";
+        } else if (device.equals("AC") && action.equals("ON")) {
+            ac.on();
+            lastAction = "AC_ON";
+        }
+        // adding Fan edits both pressButton() and undo()
+    }
 
-## When to Use the Command Pattern
+    public void undo() {
+        if (lastAction.equals("LIGHT_ON")) light.off();
+        else if (lastAction.equals("AC_ON")) ac.off();
+    }
+}
+```
 
-- **Undo/Redo support**: Text editors, drawing apps, transaction rollback.
-- **Request queuing**: Job queues, task schedulers, message brokers.
-- **Macro/batch operations**: "Night mode" that turns off lights, lowers thermostat, locks doors — one composite command.
-- **Decouple UI from business logic**: Button click → Command → Service. The button doesn't know what the service does.
-- **Transactional systems**: Database operations wrapped in commands that can be committed or rolled back.
-- **Plug-in architectures**: New operations added as new command classes without modifying the host.
+Four things break immediately. Every new device (`Fan`, `Blinds`) forces edits to both `pressButton` and `undo` (OCP violation). The `undo` method is a fragile mirror of `pressButton`, doubling maintenance per action. Tracking one `lastAction` string makes multi-level undo/redo and macros impossible. And `RemoteControl` is tightly coupled to every concrete device API (`light.on()`, `ac.on()`, `fan.setSpeed()`).
 
----
+The constraint is that **an action must become a first-class object that carries its own receiver, parameters, execution logic, and inverse**. The **Command** pattern encapsulates a request as an object implementing `execute()` (and optionally `undo()`). Mental model: a restaurant order ticket. The waiter (Invoker) writes the order onto a ticket (Command) and drops it in the kitchen queue; the waiter does not cook, the kitchen (Receiver) does not care who took the order, tickets can be queued, logged, or cancelled before cooking starts.
 
-## Pros and Cons
+## 2. First-Principles Mechanics
 
-**Pros**
-- Decouples the Invoker from the Receiver completely.
-- Supports undo/redo via command history stack.
-- Commands are first-class objects — they can be queued, logged, serialized, or sent over the network.
-- Easy to add new commands without breaking existing code (OCP).
+Four participants form the pattern:
 
-**Cons**
-- Increases the number of classes — every action becomes a class.
-- Simple operations like "turn on the light" get wrapped in a class, which may feel over-engineered for small systems.
-- Undo/redo logic requires careful thought for commands with side effects (e.g., network calls).
+| Participant | Role | Example |
+|---|---|---|
+| **Command** | Declares `execute()` and optional `undo()` | `Command` |
+| **Concrete Command** | Binds a receiver + arguments; implements forward and inverse work | `LightOnCommand`, `InsertTextCommand` |
+| **Receiver** | Domain object that performs the actual work | `Light`, `AC`, `TextDocument` |
+| **Invoker** | Triggers `command.execute()` and manages history/queues; knows zero receivers | `RemoteControl` |
 
----
+In Java, `Runnable` and `Callable` passed to `ExecutorService.submit()` are Commands without undo—since Java 8, simple one-off commands collapse cleanly to lambdas or method references. Once a request is an object, four capabilities unlock for free:
 
-## Applied In
+- **Multi-level undo/redo:** Push executed commands onto `undoStack`; `undo()` pops, calls `cmd.undo()`, and pushes onto `redoStack`. Any fresh `execute()` clears `redoStack` to prevent orphaned future branches.
+- **Macros:** A `MacroCommand` holds `List<Command>` (Composite + Command): `execute()` runs forward `0..k-1`, and `undo()` reverses `k-1..0`.
+- **Queuing & async workers:** Push serialized commands onto Kafka, Redis, or an `ExecutorService` queue for deferred execution and retry.
+- **Audit & crash recovery:** Persist commands as a write-ahead log (WAL) and replay them to reconstruct state.
 
-This concept is used by **7 problems** in this repo:
+### Command versus its neighbours
 
-**Low-Level Design**
+| Pattern | Core representation | Undo mechanism | Memory per step | Best when |
+|---|---|---|---|---|
+| **Command** | Action + receiver + args (`execute`/`undo`) | Inverse operation | $O(1)$ delta (tiny) | Actions are cleanly reversible (`insert` <-> `delete`), queued, or batched |
+| **[Memento](memento-pattern.md)** | Opaque snapshot of internal state | Load prior snapshot | $O(\text{state size})$ (heavy unless diffed) | Operations are irreversible or complex to invert (pixel brush, physics step) |
+| **[Strategy](strategy-pattern.md)** | Pure interchangeable algorithm | Not applicable | $O(1)$ | Deciding *how* to compute one thing right now |
+| **[Chain of Responsibility](chain-of-responsibility.md)** | Pipeline of candidate handlers | Not applicable | $O(1)$ | Sender does not know *who* will handle the request |
 
-- [Design a Vending Machine](../../06-problems/01-core-problems/04-design-vending-machine.md)
-- [Design an Order Management System](../../06-problems/03-domain-specific/21-design-order-management.md)
-- [Design a Pub-Sub Messaging System](../../06-problems/03-domain-specific/23-design-pub-sub.md)
-- [Design Tetris](../../06-problems/04-advanced-niche/28-design-tetris.md)
-- [Design Version Control System](../../06-problems/04-advanced-niche/29-design-version-control.md)
-- [Design Text Editor](../../06-problems/04-advanced-niche/31-design-text-editor.md)
-- [Design Download Manager](../../06-problems/04-advanced-niche/32-design-download-manager.md)
+Real text editors combine Command and Memento: store lightweight Command objects for every keystroke, and save periodic Memento checkpoints every $N$ edits so long replays never stall.
 
+## 3. Worked Numerical / Trace Example
+
+Trace of `RemoteControl` starting with `Light = OFF`, `AC = OFF`, empty `undoStack` and `redoStack`:
+
+| Step | Action | `Light` | `AC` | `undoStack` (top first) | `redoStack` (top first) |
+|---|---|---|---|---|---|
+| 1 | `pressButton(LightOn)` | ON | OFF | `[LightOn]` | `[]` |
+| 2 | `pressButton(ACOn)` | ON | ON | `[ACOn, LightOn]` | `[]` |
+| 3 | `pressButton(LightOff)` | OFF | ON | `[LightOff, ACOn, LightOn]` | `[]` |
+| 4 | `undo()` | ON | ON | `[ACOn, LightOn]` | `[LightOff]` |
+| 5 | `undo()` | ON | OFF | `[LightOn]` | `[ACOn, LightOff]` |
+| 6 | `redo()` | ON | ON | `[ACOn, LightOn]` | `[LightOff]` |
+| 7 | `pressButton(NightMacro)` | OFF | OFF | `[NightMacro, ACOn, LightOn]` | `[]` (cleared!) |
+
+Notice step 7: executing a new command clears `[LightOff]` from `redoStack`, because the user started a new timeline branch.
+
+**Memory comparison (undo history):** On a 1 MB document with 1,000 single-character inserts, a `Command` storing `(position, insertedText)` takes roughly `48 bytes * 1,000 = 48 KB`. Storing full `1 MB` state snapshots per keystroke would consume `1,000 MB` (about `1 GB`) for the exact same 1,000 edits—a ~20,000x memory difference.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Java smart remote with undo, redo, macro rollback, and stateful undo (`prevSpeed` capture before mutating the receiver):
+
+```java
+import java.util.*;
+
+class Light {
+    public void on()  { System.out.println("Light ON"); }
+    public void off() { System.out.println("Light OFF"); }
+}
+
+class Fan {
+    private int speed = 0; // 0=OFF, 1=LOW, 2=HIGH
+    public void setSpeed(int speed) {
+        this.speed = speed;
+        System.out.println("Fan speed -> " + speed);
+    }
+    public int getSpeed() { return speed; }
+}
+
+interface Command {
+    void execute();
+    void undo();
+}
+
+class LightOnCommand implements Command {
+    private final Light light;
+    LightOnCommand(Light light) { this.light = light; }
+    public void execute() { light.on(); }
+    public void undo()    { light.off(); }
+}
+
+class LightOffCommand implements Command {
+    private final Light light;
+    LightOffCommand(Light light) { this.light = light; }
+    public void execute() { light.off(); }
+    public void undo()    { light.on(); }
+}
+
+class FanHighCommand implements Command {
+    private final Fan fan;
+    private int prevSpeed; // captured at execute() time for accurate undo
+
+    FanHighCommand(Fan fan) { this.fan = fan; }
+
+    public void execute() {
+        prevSpeed = fan.getSpeed();
+        fan.setSpeed(2);
+    }
+
+    public void undo() {
+        fan.setSpeed(prevSpeed);
+    }
+}
+
+class MacroCommand implements Command {
+    private final List<Command> commands;
+    MacroCommand(List<Command> commands) { this.commands = List.copyOf(commands); }
+
+    public void execute() {
+        for (Command c : commands) c.execute();
+    }
+
+    public void undo() {
+        for (int i = commands.size() - 1; i >= 0; i--) {
+            commands.get(i).undo(); // reverse order
+        }
+    }
+}
+
+class RemoteControl {
+    private final Deque<Command> undoStack = new ArrayDeque<>();
+    private final Deque<Command> redoStack = new ArrayDeque<>();
+
+    public void submit(Command cmd) {
+        cmd.execute();
+        undoStack.push(cmd);
+        redoStack.clear();
+    }
+
+    public void undo() {
+        if (!undoStack.isEmpty()) {
+            Command cmd = undoStack.pop();
+            cmd.undo();
+            redoStack.push(cmd);
+        }
+    }
+
+    public void redo() {
+        if (!redoStack.isEmpty()) {
+            Command cmd = redoStack.pop();
+            cmd.execute();
+            undoStack.push(cmd);
+        }
+    }
+}
+
+public class Main {
+    public static void main(String[] args) {
+        Light light = new Light();
+        Fan fan = new Fan();
+        fan.setSpeed(1); // LOW
+
+        RemoteControl remote = new RemoteControl();
+        remote.submit(new LightOnCommand(light));
+        remote.submit(new FanHighCommand(fan)); // remembers prevSpeed = 1
+        remote.undo();                          // restores Fan to 1 (not 0)
+        remote.redo();                          // back to 2
+        remote.submit(new MacroCommand(List.of(new LightOffCommand(light))));
+    }
+}
+```
+
+Python equivalent for a text editor with `InsertCommand` and `DeleteCommand` supporting multi-level undo/redo:
+
+```python
+from collections import deque
+from typing import Protocol
+
+
+class Command(Protocol):
+    def execute(self) -> None: ...
+    def undo(self) -> None: ...
+
+
+class TextDocument:
+    def __init__(self) -> None:
+        self.text = ""
+
+    def insert(self, pos: int, s: str) -> None:
+        self.text = self.text[:pos] + s + self.text[pos:]
+
+    def delete(self, pos: int, length: int) -> str:
+        removed = self.text[pos : pos + length]
+        self.text = self.text[:pos] + self.text[pos + length :]
+        return removed
+
+
+class InsertCommand:
+    def __init__(self, doc: TextDocument, pos: int, s: str) -> None:
+        self._doc, self._pos, self._s = doc, pos, s
+
+    def execute(self) -> None:
+        self._doc.insert(self._pos, self._s)
+
+    def undo(self) -> None:
+        self._doc.delete(self._pos, len(self._s))
+
+
+class DeleteCommand:
+    def __init__(self, doc: TextDocument, pos: int, length: int) -> None:
+        self._doc, self._pos, self._length = doc, pos, length
+        self._deleted = ""
+
+    def execute(self) -> None:
+        self._deleted = self._doc.delete(self._pos, self._length)
+
+    def undo(self) -> None:
+        self._doc.insert(self._pos, self._deleted)
+
+
+class EditorHistory:
+    def __init__(self, max_history: int = 100) -> None:
+        self._undo: deque[Command] = deque(maxlen=max_history)
+        self._redo: list[Command] = []
+
+    def run(self, cmd: Command) -> None:
+        cmd.execute()
+        self._undo.append(cmd)
+        self._redo.clear()
+
+    def undo(self) -> None:
+        if self._undo:
+            cmd = self._undo.pop()
+            cmd.undo()
+            self._redo.append(cmd)
+
+    def redo(self) -> None:
+        if self._redo:
+            cmd = self._redo.pop()
+            cmd.execute()
+            self._undo.append(cmd)
+
+
+doc = TextDocument()
+history = EditorHistory()
+history.run(InsertCommand(doc, 0, "Hello "))
+history.run(InsertCommand(doc, 6, "World"))
+history.run(DeleteCommand(doc, 5, 6))
+print(doc.text)  # "Hello"
+history.undo()
+print(doc.text)  # "Hello World"
+history.redo()
+print(doc.text)  # "Hello"
+```
+
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Missing pre-state capture** | `FanHighCommand.undo()` turns fan OFF instead of back to LOW | Command assumed binary state instead of reading `prevSpeed` inside `execute()` | Snapshot the exact delta (`prevSpeed`, `deletedText`) during `execute()` |
+| **Stale redo branch** | Redo replays edits from an abandoned timeline | `redoStack` not cleared when a new command executes after `undo()` | Always `redoStack.clear()` inside `submit()` |
+| **Unbounded history memory leak** | Long-lived editor hits OOM | `undoStack` grows forever with every action | Use a bounded `deque(maxlen=N)` or compact older commands into a snapshot |
+| **Macro partial failure** | First 2 steps ran, 3rd threw, state left half-applied | No rollback on exception inside `MacroCommand.execute()` | Wrap loop in `try/catch` and `undo()` completed prefix `[i-1..0]` |
+| **Non-reversible side effects** | `undo()` called on "Send Email" or "Charge Card" | External I/O cannot be un-executed in memory | Model explicit compensating commands (Saga) or mark `isUndoable() == false` |
+| **Class proliferation** | Dozens of tiny 10-line command classes | One class per trivial action without undo/queue | Use lambdas/`Runnable` when undo/serialization are not needed |
+
+**What breaks first in practice:** commands that forget to capture prior state inside `execute()` (producing subtle corruption on undo, especially when the same command instance is clicked twice) and forgetting to clear `redoStack` on a new edit.
+
+## 6. Interview Angles
+
+**[Easy] What is the Command pattern and what problem does it solve?**
+It turns a request (receiver + method + arguments) into a standalone object with `execute()` (and often `undo()`). This decouples the invoker (button, scheduler, queue) from the receiver and enables multi-level undo/redo, macros, queuing, and audit logging.
+**Cross-questions:** What is the JDK's built-in Command? How do you implement `MacroCommand`?
+**Trap:** Only mentioning UI buttons and missing the three big payoffs: undo/redo stacks, deferred queuing/scheduling, and transaction/WAL replay.
+
+**[Medium] Command vs Strategy vs Memento?**
+Strategy encapsulates *how* to compute something right now; Command encapsulates *a request to perform (and possibly undo or queue) an operation* on a receiver. For undo, Command reverses the operation via an inverse (`$O(1)$` delta memory), whereas Memento restores an opaque snapshot (`$O(\text{state})$` memory) when no inverse exists.
+**Cross-questions:** Why do real editors use both Command and Memento? What happens to the redo stack when a user types after undoing?
+**Trap:** Claiming Command is always lighter than Memento without noting that irreversible operations (like blurring an image) cannot be undone cleanly via Command alone.
+
+**[Hard] Design a distributed task queue / transactional workflow engine using Commands (with retries, idempotency, and rollback).**
+Serialize each command as an immutable payload (`commandId`, `type`, `args`, `idempotencyKey`) rather than raw Java object serialization so schema evolution does not break queued jobs. Workers execute idempotently (deduplicating on `commandId`) and emit dead-letter events after bounded exponential backoff. Multi-step workflows use a Saga: each step pairs a forward command with a compensating command (`ReserveInventory` / `ReleaseInventory`) executed in reverse order on failure.
+**Cross-questions:** How do you avoid non-deterministic replay if a command reads `System.currentTimeMillis()`? How do you handle poison-pill commands?
+**Trap:** Attempting `Serializable` Java closures over live socket/DB handles—queued commands must carry serializable data, with dependencies resolved by the worker at execution time.
+
+## 7. Takeaways & Connections
+
+- Command turns actions into data: objects you can store on a stack, compose into macros, enqueue across threads/networks, and replay from logs.
+- Capture pre-execution deltas inside `execute()`, clear `redoStack` on any fresh action, and bound history length.
+- Pair with [Composite](../02-structural/composite-pattern.md) for `MacroCommand`; combine with [Memento](memento-pattern.md) for periodic undo checkpoints.
+- Sibling behavioral patterns: [Strategy](strategy-pattern.md), [Chain of Responsibility](chain-of-responsibility.md), [State](state-pattern.md), [Observer](observer-pattern.md), [Mediator](mediator-pattern.md), [Iterator](iterator-pattern.md), [Template Method](template-method-pattern.md), [Visitor](visitor-pattern.md), [Interpreter](interpreter-pattern.md).
+- Principles: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Applied in: [Design a Vending Machine](../../06-problems/01-core-problems/04-design-vending-machine.md), [Design an Order Management System](../../06-problems/03-domain-specific/21-design-order-management.md), [Design a Pub-Sub Messaging System](../../06-problems/03-domain-specific/23-design-pub-sub.md), [Design Tetris](../../06-problems/04-advanced-niche/28-design-tetris.md), [Design Version Control System](../../06-problems/04-advanced-niche/29-design-version-control.md), [Design Text Editor](../../06-problems/04-advanced-niche/31-design-text-editor.md), [Design Download Manager](../../06-problems/04-advanced-niche/32-design-download-manager.md).

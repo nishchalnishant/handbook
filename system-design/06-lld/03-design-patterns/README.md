@@ -1,32 +1,16 @@
 ---
 module: "System Design / Low-Level Design"
 topic: "Design Patterns"
-tags: ["system-design", "06-lld"]
+subtopic: "All 23 Gang of Four (GoF) Creational, Structural, and Behavioral patterns mapped to LLD problems"
+prerequisites: ["../02-solid-principles/README.md"]
+difficulty: "intermediate"
+tags: ["system-design", "06-lld", "design-patterns", "gof"]
 status: "unread"
 ---
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design Patterns — 23 standard solutions to common software design problems, organized into Creational, Structural, and Behavioral categories.
->
-> **Categories:**
-> - Creational (5): How objects are created (Singleton, Factory Method, Abstract Factory, Builder, Prototype). They abstract the instantiation process.
-> - Structural (7): How classes and objects are composed to form larger structures (Adapter, Bridge, Composite, Decorator, Facade, Flyweight, Proxy).
-> - Behavioral (11): How objects communicate and assign responsibilities (Strategy, Observer, Command, State, Chain of Responsibility, etc.).
->
-> **Most critical for LLD interviews:**
-> - Creational: Factory Method, Builder (for complex objects), Singleton (for shared state, though it's an anti-pattern in large systems).
-> - Structural: Decorator (add behavior without inheritance), Adapter (connect incompatible interfaces), Composite (tree structures like file systems).
-> - Behavioral: Strategy (swap algorithms), Observer (event systems like Pub/Sub), State (state machines like Vending Machines).
->
-> **Key takeaway:** Do not memorize all 23 patterns. Focus on the core 8–10 that appear constantly in LLD interviews. Apply a pattern only when the specific problem it solves arises (e.g., use Strategy when you see multiple algorithms for the same task).
+# Design Patterns (23 GoF Catalog)
 
----
-
-# Design Patterns
-
-Design patterns are typical solutions to common problems in software design. Each pattern is like a blueprint that you can customize to solve a particular design problem in your code.
+Design patterns are reusable blueprints for recurring OOP design problems (`5` Creational, `7` Structural, `11` Behavioral = `23` patterns). Rather than memorizing all 23 cold, master the core 8–10 interview workhorses (`Singleton`, `Factory`, `Builder`, `Strategy`, `State`, `Observer`, `Decorator`, `Adapter`, `Composite`, `Command`, `Chain of Responsibility`) and always justify *why* a pattern earns its indirection against simpler functions or conditionals.
 
 ***
 
@@ -34,23 +18,23 @@ Design patterns are typical solutions to common problems in software design. Eac
 
 Design patterns are categorised into three main types based on their purpose:
 
-###  [Creational Patterns](01-creational/)
+### [Creational Patterns](01-creational/README.md)
 
 Deal with object creation mechanisms, trying to create objects in a manner suitable to the situation.
 
 **Patterns:** Abstract Factory, Builder, Factory Method, Prototype, Singleton
 
-###  [Structural Patterns](02-structural/)
+### [Structural Patterns](02-structural/README.md)
 
 Explain how to assemble objects and classes into larger structures while keeping these structures flexible and efficient.
 
 **Patterns:** Adapter, Bridge, Composite, Decorator, Facade, Flyweight, Proxy
 
-###  [Behavioral Patterns](03-behavioral/)
+### [Behavioral Patterns](03-behavioral/README.md)
 
 Concerned with algorithms and the assignment of responsibilities between objects.
 
-**Patterns:** Chain of Responsibility, Command, Iterator, Mediator, Observer, State, Strategy, Template Method, Visitor
+**Patterns:** Chain of Responsibility, Command, Interpreter, Iterator, Mediator, Memento, Observer, State, Strategy, Template Method, Visitor
 
 ***
 

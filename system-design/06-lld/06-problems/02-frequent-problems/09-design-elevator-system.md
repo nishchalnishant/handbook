@@ -1,420 +1,305 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "elevator", "state-machine", "strategy", "observer"]
+topic: "Design Elevator System"
+subtopic: "Directional SCAN/LOOK sweeping, Strategy-based elevator dispatch scoring, starvation aging, and per-elevator locks"
+prerequisites: ["../../03-design-patterns/03-behavioral/state-pattern.md", "../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../04-concurrency/concurrency-patterns.md"]
+difficulty: "hard"
+tags: ["lld", "elevator", "state-machine", "strategy", "scan-algorithm", "concurrency"]
 status: "unread"
 ---
 
 # Design Elevator System
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design Elevator System — a classic problem testing State machines, scheduling algorithms, and concurrent request handling.
->
-> **Key concepts:**
-> - Core Entities: `ElevatorSystem` (orchestrator), `ElevatorCar`, `Button` (Internal/External), `Display`.
-> - State Pattern: `ElevatorState` (MovingUp, MovingDown, Idle, DoorOpen).
-> - The Algorithm: SCAN (or LOOK) algorithm. The elevator maintains two min/max heaps or sorted sets: one for upward requests, one for downward requests. It sweeps fully up, then fully down.
-> - Strategy Pattern: the `ElevatorDispatchStrategy` decides *which* car gets a request (e.g., shortest wait time, nearest car moving in the same direction).
-> - Concurrency: Requests arrive asynchronously from different floors. The request queues must be thread-safe (e.g., `PriorityBlockingQueue`, `ReentrantLock` per elevator).
->
-> **Key takeaway:** Do not use a basic FIFO queue for elevator requests, or the elevator will bounce erratically. You must mention the SCAN/LOOK directional sweep algorithm and use sorted data structures.
-
-
-> **Difficulty**: Hard
-> **Asked at**: Amazon, Microsoft, Uber
-> **Key Patterns**: State (elevator state), Strategy (scheduling), Observer (floor requests)
-
----
-
-## Understanding the Problem
-
-Design an elevator control system for a building with multiple elevators, handling internal (cabin) and external (floor) button requests, and scheduling elevators efficiently.
-
----
-
-## Clarifying Questions
-
-**You**: "How many elevators and floors are we targeting?"
-**Interviewer**: "Configurable — let's say up to 10 elevators and 20 floors."
-
-**You**: "Are there two types of requests — pressing a button inside the elevator, and pressing up/down on a floor?"
-**Interviewer**: "Yes, both."
-
-**You**: "Should we implement a specific scheduling algorithm?"
-**Interviewer**: "Implement SCAN (elevator sweeps up then down). Discuss alternatives."
-
-**You**: "Does the system need to be real-time or step-based?"
-**Interviewer**: "Step-based — each call to moveStep() advances all elevators by one floor."
-
-**You**: "Do we need emergency mode or maintenance?"
-**Interviewer**: "Discuss as a follow-up."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Multiple elevators, each with an independent state (IDLE, MOVING_UP, MOVING_DOWN)
-2. External requests: floor + direction (UP/DOWN)
-3. Internal requests: destination floor from inside elevator
-4. SCAN scheduling: elevator serves floors in current direction, then reverses
-5. Step-based simulation: `moveStep()` advances each elevator one floor
-
-**Out of scope:**
-- Real-time async movement
-- Emergency/VIP floors (follow-up)
-- Maintenance mode (follow-up)
-- Weight sensors
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| `ElevatorController` | Accepts requests, assigns to best elevator, drives simulation |
-| `Elevator` | Tracks floor, state, and destination queue; moves one step at a time |
-| `ElevatorState` | Enum: IDLE, MOVING_UP, MOVING_DOWN |
-| `FloorRequest` | External request: (floor, direction) |
-| `SchedulingStrategy` | Abstract: assigns a request to the best elevator |
-| `SCANStrategy` | Concrete: nearest elevator moving in same direction or idle |
-| `Direction` | Enum: UP, DOWN |
-
-`ElevatorController` holds all elevators and the scheduling strategy. On a floor button press, it calls `strategy.assign(request, elevators)` to pick the best elevator and adds the destination to that elevator's queue.
-
----
-
-## Class Design
-
-### Elevator
-
-| Requirement | What Elevator must track |
-|-------------|-------------------------|
-| "Independent state per elevator" | currentFloor, state: ElevatorState |
-| "SCAN — serve in direction then reverse" | destinations: sorted list; direction |
-| "Internal button press" | destinations (same set — just a floor number) |
-
+```mermaid
+classDiagram
+    class ElevatorController {
+        -List~Elevator~ elevators
+        -SchedulingStrategy strategy
+        +requestFloor(int floor, Direction dir) Elevator
+        +selectFloor(int elevatorId, int floor)
+        +moveStep()
+    }
+    class Elevator {
+        -int elevatorId
+        -int currentFloor
+        -ElevatorState state
+        -Set~int~ destinations
+        -RLock lock
+        +addDestination(int floor)
+        +moveStep()
+        +getNextDestination() int
+    }
+    class SchedulingStrategy {
+        <<interface>>
+        +assign(FloorRequest req, List~Elevator~ elevators) Elevator
+    }
+    class SCANStrategy {
+        +assign(FloorRequest req, List~Elevator~ elevators) Elevator
+        -score(Elevator e, FloorRequest req) int
+    }
+    class LOOKStrategy {
+        +assign(FloorRequest req, List~Elevator~ elevators) Elevator
+    }
+    ElevatorController *-- Elevator : "manages N cars"
+    ElevatorController --> SchedulingStrategy : "delegates dispatch"
+    SchedulingStrategy <|.. SCANStrategy
+    SchedulingStrategy <|.. LOOKStrategy
 ```
+
+## 1. The Problem & Intuition
+
+**Prompt:** Design a multi-elevator control system for a building handling both external hall calls (`floor, UP/DOWN`) and internal cabin selections (`destination floor`), with efficient directional scheduling and step-based simulation.
+
+**Clarifying dialogue:**
+
+- *Scale?* Configurable, e.g. up to 10 elevators and 20–60 floors.
+- *Request types?* External hall buttons `(floor, direction)` and internal cabin buttons `(elevator_id, floor)`.
+- *Scheduling algorithm?* Implement directional SCAN/LOOK sweep and compare alternatives (FCFS, C-SCAN, aging).
+- *Execution model?* Step-based simulation (`move_step()` advances every car one floor per tick); emergency & maintenance modes as follow-ups.
+
+**Scope:** **In scope:** multiple elevators with independent state (`IDLE`, `MOVING_UP`, `MOVING_DOWN`, plus `EMERGENCY`/`MAINTENANCE` extension), external & internal requests, SCAN/LOOK sweep, Strategy dispatch scoring, and per-elevator thread safety. **Out of scope:** real-time motor physics, weight load-cells.
+
+**Why the naive design breaks.** Using a plain FIFO queue makes an elevator bounce erratically between floor 2 -> floor 18 -> floor 3 -> floor 15, multiplying wait times and energy wear. Using one global lock across the whole controller blocks internal cabin button presses on Elevator 1 while Elevator 4 steps floors.
+
+## 2. First-Principles Mechanics
+
+### Core entities and ownership
+
+| Entity | Responsibility & Ownership |
+|---|---|
+| `ElevatorController` | Public API (`request_floor`, `select_floor`, `move_step`); delegates dispatch to `SchedulingStrategy` |
+| `Elevator` | Owns `current_floor`, `state` (`IDLE`, `MOVING_UP`, `MOVING_DOWN`, `EMERGENCY`, `MAINTENANCE`), sorted `destinations`, and per-car `RLock` |
+| `FloorRequest` | External hall request `(floor, direction, created_at_tick)` |
+| `SchedulingStrategy` | Strategy interface (`assign(request, elevators)`) decoupling dispatch math from `ElevatorController` |
+| `SCANStrategy` / `LOOKStrategy` | Concrete dispatchers scoring cars by direction alignment + distance (+ starvation aging) |
+
+### SCAN vs LOOK and dispatch scoring
+
+- **SCAN (elevator algorithm):** sweeps upward serving all destinations above `current_floor` all the way to the top extreme, then reverses down.
+- **LOOK (optimized SCAN):** sweeps upward only to the *highest pending request*, then reverses immediately—avoiding empty trips to unused top/bottom floors.
+
+When an external `FloorRequest(floor, dir)` arrives, `SCANStrategy` scores each eligible (non-maintenance, non-emergency) elevator:
+
+1. **Same direction & ahead (`MOVING_UP` and `current <= req.floor`, or `MOVING_DOWN` and `current >= req.floor`):** `score = distance` (cheapest—car passes right by).
+2. **`IDLE`:** `score = distance + 1` (slight preference to keep an already-moving aligned car serving in-flight).
+3. **Opposite direction / already passed:** `score = distance + 100` (last resort).
+4. **Anti-starvation aging:** subtract `max(0, age_ticks - threshold) * boost` so a long-waiting floor request eventually wins highest priority.
+
+### Patterns applied and rejected
+
+- **Strategy (`SchedulingStrategy`):** Swaps SCAN, LOOK, or A/B-tested scoring formulas at runtime without modifying `ElevatorController`.
+- **State enum + guarded transitions:** Tracks `IDLE`, `MOVING_UP`, `MOVING_DOWN`, `MAINTENANCE`, `EMERGENCY`; rejected heavy per-state classes because movement is unified step logic.
+- **Per-elevator `RLock` (vs global lock):** `add_destination` and `move_step` synchronize only on the target `Elevator`, eliminating global lock contention across cars.
+
+## 3. Worked Numerical / Trace Example
+
+Building: 10 floors, 2 elevators (`E1` at floor `1` IDLE, `E2` at floor `5` IDLE -> moves UP).
+
+| Tick / Event | Action | `E1` Floor / State / Queue | `E2` Floor / State / Queue | Dispatch Decision |
+|---|---|---|---|---|
+| Init | — | `1 / IDLE / []` | `5 / IDLE / []` | — |
+| External `(3, UP)` | `request_floor(3, UP)` | Score `abs(1-3)+1 = 3` | Score `abs(5-3)+1 = 3` (tie -> `E1`) | Assigned to `E1`: `[3]` |
+| Internal `(E1, 7)` | `select_floor(1, 7)` | `1 / IDLE / [3, 7]` | `5 / IDLE / []` | Added to `E1` |
+| Tick 1 (`move_step`) | Step 1 | `2 / MOVING_UP / [3, 7]` | `5 / IDLE / []` | `E1` moves `1 -> 2` |
+| Tick 2 (`move_step`) | Step 2 | `3 / MOVING_UP / [7]` | `5 / IDLE / []` | `E1` serves `3`, continues UP |
+| Ticks 3–6 | 4 steps | `7 / IDLE / []` | `5 / IDLE / []` | `E1` arrives `7`, queue empty -> `IDLE` |
+| External `(9, DOWN)` | `request_floor(9, DOWN)` | Score `abs(7-9)+1 = 3` | Score `abs(5-9)+1 = 5` | Assigned to `E1` (closer) |
+
+## 4. Minimal Code / Schema / Execution Pattern
+
+```python
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Dict, List, Optional, Protocol, Set
+
+
+class Direction(Enum):
+    UP = "UP"
+    DOWN = "DOWN"
+
+
+class ElevatorState(Enum):
+    IDLE = "IDLE"
+    MOVING_UP = "MOVING_UP"
+    MOVING_DOWN = "MOVING_DOWN"
+    MAINTENANCE = "MAINTENANCE"
+    EMERGENCY = "EMERGENCY"
+
+
+@dataclass(frozen=True)
+class FloorRequest:
+    floor: int
+    direction: Direction
+    created_tick: int = 0
+
+
 class Elevator:
-- id: int
-- current_floor: int
-- state: ElevatorState
-- destinations: SortedList[int]
+    def __init__(self, elevator_id: int, current_floor: int = 1, max_floor: int = 20) -> None:
+        self.elevator_id = elevator_id
+        self.current_floor = current_floor
+        self.max_floor = max_floor
+        self.state = ElevatorState.IDLE
+        self.destinations: Set[int] = set()
+        self.maintenance_pending = False
+        self.lock = threading.RLock()
 
-+ add_destination(floor: int)
-+ move_step()
-+ get_next_destination() -> Optional[int]
-+ is_idle() -> bool
-+ get_current_floor() -> int
-+ get_state() -> ElevatorState
-```
+    def snapshot(self) -> tuple[int, ElevatorState, bool]:
+        with self.lock:
+            return self.current_floor, self.state, self.maintenance_pending
 
-### ElevatorController
+    def add_destination(self, floor: int) -> None:
+        if not (0 <= floor <= self.max_floor):
+            raise ValueError(f"Floor {floor} out of bounds")
+        with self.lock:
+            if self.state in (ElevatorState.EMERGENCY, ElevatorState.MAINTENANCE):
+                return
+            self.destinations.add(floor)
+            if self.state == ElevatorState.IDLE:
+                if floor > self.current_floor:
+                    self.state = ElevatorState.MOVING_UP
+                elif floor < self.current_floor:
+                    self.state = ElevatorState.MOVING_DOWN
 
-```
+    def get_next_destination(self) -> Optional[int]:
+        if not self.destinations:
+            return None
+        if self.state in (ElevatorState.MOVING_UP, ElevatorState.IDLE):
+            above = [d for d in self.destinations if d >= self.current_floor]
+            return min(above) if above else max(self.destinations)
+        below = [d for d in self.destinations if d <= self.current_floor]
+        return max(below) if below else min(self.destinations)
+
+    def move_step(self) -> None:
+        with self.lock:
+            if self.state == ElevatorState.MAINTENANCE:
+                return
+            if not self.destinations:
+                self.state = ElevatorState.IDLE if self.state != ElevatorState.EMERGENCY else ElevatorState.EMERGENCY
+                return
+
+            next_dest = self.get_next_destination()
+            assert next_dest is not None
+            if self.current_floor < next_dest:
+                self.current_floor += 1
+                if self.state != ElevatorState.EMERGENCY:
+                    self.state = ElevatorState.MOVING_UP
+            elif self.current_floor > next_dest:
+                self.current_floor -= 1
+                if self.state != ElevatorState.EMERGENCY:
+                    self.state = ElevatorState.MOVING_DOWN
+
+            if self.current_floor == next_dest:
+                self.destinations.discard(next_dest)
+                if self.state == ElevatorState.EMERGENCY:
+                    return
+                if not self.destinations:
+                    self.state = ElevatorState.MAINTENANCE if self.maintenance_pending else ElevatorState.IDLE
+                elif min(self.destinations) > self.current_floor:
+                    self.state = ElevatorState.MOVING_UP
+                elif max(self.destinations) < self.current_floor:
+                    self.state = ElevatorState.MOVING_DOWN
+
+    def trigger_emergency(self, safe_floor: int = 0) -> None:
+        with self.lock:
+            self.state = ElevatorState.EMERGENCY
+            self.destinations = {safe_floor}
+
+
+class SchedulingStrategy(Protocol):
+    def assign(self, req: FloorRequest, elevators: List[Elevator], current_tick: int = 0) -> Elevator: ...
+
+
+class LOOKStrategy:
+    """Directional sweep with starvation aging; reverses immediately when ahead queue empties."""
+
+    def __init__(self, starvation_threshold: int = 20) -> None:
+        self.starvation_threshold = starvation_threshold
+
+    def _score(self, elevator: Elevator, req: FloorRequest, current_tick: int) -> float:
+        floor, state, maint = elevator.snapshot()
+        if maint or state in (ElevatorState.MAINTENANCE, ElevatorState.EMERGENCY):
+            return float("inf")
+        dist = abs(floor - req.floor)
+        if state == ElevatorState.MOVING_UP and req.direction == Direction.UP and floor <= req.floor:
+            base = dist
+        elif state == ElevatorState.MOVING_DOWN and req.direction == Direction.DOWN and floor >= req.floor:
+            base = dist
+        elif state == ElevatorState.IDLE:
+            base = dist + 1
+        else:
+            base = dist + 100
+        age = max(0, current_tick - req.created_tick)
+        urgency = max(0, age - self.starvation_threshold) * 10
+        return base - urgency
+
+    def assign(self, req: FloorRequest, elevators: List[Elevator], current_tick: int = 0) -> Elevator:
+        eligible = [e for e in elevators if self._score(e, req, current_tick) < float("inf")]
+        if not eligible:
+            raise RuntimeError("No available elevators")
+        return min(eligible, key=lambda e: self._score(e, req, current_tick))
+
+
 class ElevatorController:
-- elevators: list[Elevator]
-- strategy: SchedulingStrategy
+    def __init__(self, num_elevators: int, max_floor: int = 20, strategy: Optional[SchedulingStrategy] = None) -> None:
+        self.elevators = [Elevator(i, current_floor=1, max_floor=max_floor) for i in range(num_elevators)]
+        self.strategy: SchedulingStrategy = strategy or LOOKStrategy()
+        self.tick = 0
 
-+ request_floor(floor: int, direction: Direction)   # external button
-+ select_floor(elevator_id: int, floor: int)        # internal button
-+ move_step()                                        # advance all elevators one floor
-+ get_status() -> list[ElevatorStatus]
+    def request_floor(self, floor: int, direction: Direction) -> Elevator:
+        req = FloorRequest(floor=floor, direction=direction, created_tick=self.tick)
+        chosen = self.strategy.assign(req, self.elevators, self.tick)
+        chosen.add_destination(floor)
+        return chosen
+
+    def select_floor(self, elevator_id: int, floor: int) -> None:
+        self.elevators[elevator_id].add_destination(floor)
+
+    def move_step(self) -> None:
+        self.tick += 1
+        for e in self.elevators:
+            e.move_step()
+
+    def status(self) -> Dict[int, tuple[int, str]]:
+        return {e.elevator_id: (e.current_floor, e.state.value) for e in self.elevators}
 ```
 
-### SchedulingStrategy
-
-```
-class SchedulingStrategy (abstract):
-+ assign(request: FloorRequest, elevators: list[Elevator]) -> Elevator
-
-class SCANStrategy(SchedulingStrategy):
-+ assign(request, elevators) -> Elevator
-```
-
----
-
-## Implementation
-
-### Core Method: `Elevator.moveStep`
-
-**Core logic:**
-1. If no destinations → stay IDLE
-2. Get next destination based on current direction
-3. Move one floor toward it
-4. If arrived → remove destination, update state based on remaining queue
-
-**Edge cases:**
-- Empty destination queue → set IDLE
-- Arrive at destination → remove it, check remaining direction
-
-```java
-public void moveStep() {
-    if (destinations.isEmpty()) {
-        state = ElevatorState.IDLE;
-        return;
-    }
-
-    int nextDest = getNextDestination();
-
-    if (currentFloor < nextDest) {
-        currentFloor++;
-        state = ElevatorState.MOVING_UP;
-    } else if (currentFloor > nextDest) {
-        currentFloor--;
-        state = ElevatorState.MOVING_DOWN;
-    }
-
-    if (currentFloor == nextDest) {
-        destinations.remove(nextDest);
-        if (destinations.isEmpty()) {
-            state = ElevatorState.IDLE;
-        } else if (Collections.min(destinations) > currentFloor) {
-            state = ElevatorState.MOVING_UP;
-        } else {
-            state = ElevatorState.MOVING_DOWN;
-        }
-    }
-}
-
-public Integer getNextDestination() {
-    if (state == ElevatorState.MOVING_UP || state == ElevatorState.IDLE) {
-        List<Integer> above = destinations.stream()
-                .filter(d -> d >= currentFloor)
-                .collect(Collectors.toList());
-        return above.isEmpty() ? Collections.max(destinations) : Collections.min(above);
-    } else {
-        List<Integer> below = destinations.stream()
-                .filter(d -> d <= currentFloor)
-                .collect(Collectors.toList());
-        return below.isEmpty() ? Collections.min(destinations) : Collections.max(below);
-    }
-}
-```
-
-### Core Method: `SCANStrategy.assign`
-
-```java
-@Override
-public Elevator assign(FloorRequest request, List<Elevator> elevators) {
-    Elevator best = null;
-    int bestScore = Integer.MAX_VALUE;
-    for (Elevator elevator : elevators) {
-        int score = score(elevator, request);
-        if (score < bestScore) {
-            bestScore = score;
-            best = elevator;
-        }
-    }
-    return best;
-}
-
-private int score(Elevator elevator, FloorRequest request) {
-    int distance = Math.abs(elevator.getCurrentFloor() - request.getFloor());
-    // Same direction, elevator will pass through request floor
-    if (elevator.getState() == ElevatorState.MOVING_UP
-            && request.getDirection() == Direction.UP
-            && elevator.getCurrentFloor() <= request.getFloor()) {
-        return distance;
-    }
-    if (elevator.getState() == ElevatorState.MOVING_DOWN
-            && request.getDirection() == Direction.DOWN
-            && elevator.getCurrentFloor() >= request.getFloor()) {
-        return distance;
-    }
-    if (elevator.getState() == ElevatorState.IDLE) {
-        return distance + 1;
-    }
-    return distance + 100; // wrong direction — last resort
-}
-```
-
----
-
-## Verification
-
-```
-Building: 2 elevators (E1 at floor 1, E2 at floor 5), 10 floors
-
-Request 1: Floor 3, UP (external)
-  SCANStrategy: E1 IDLE distance=2 score=3, E2 distance=2 wrong direction score=102
-  → E1 assigned. E1.destinations = [3]
-
-Request 2: Inside E1, press floor 7
-  E1.destinations = [3, 7]
-
-move_step() ×2:
-  E1: floor 1→2→3 (arrives at 3, remove)
-  E1.destinations = [7], state = MOVING_UP
-
-move_step() ×4:
-  E1: 3→4→5→6→7 (arrives at 7)
-  E1.destinations = [], state = IDLE
-
-Request 3: Floor 9, DOWN
-  E2 IDLE at 5, distance=4, score=5
-  E1 IDLE at 7, distance=2, score=3
-  → E1 assigned (lower score)
-```
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "SCAN vs LOOK — what's the difference?"
-
-**SCAN**: Goes all the way to the top/bottom floor before reversing, even if no requests there.
-**LOOK**: Reverses as soon as there are no more requests in the current direction.
-
-LOOK is more efficient — no wasted travel to extreme floors.
-
-```java
-// LOOK: reverse when no more destinations in current direction
-public Integer getNextDestinationLook() {
-    if (state == ElevatorState.MOVING_UP) {
-        List<Integer> above = destinations.stream()
-                .filter(d -> d > currentFloor)
-                .collect(Collectors.toList());
-        return above.isEmpty() ? Collections.max(destinations) : Collections.min(above); // reverse
-    } else {
-        List<Integer> below = destinations.stream()
-                .filter(d -> d < currentFloor)
-                .collect(Collectors.toList());
-        return below.isEmpty() ? Collections.min(destinations) : Collections.max(below); // reverse
-    }
-}
-```
-
-Since `SchedulingStrategy` is injectable, swapping from SCAN to LOOK requires zero changes to `ElevatorController` or `Elevator`.
-
-### 2. "How would you add emergency mode?"
-
-Add `EMERGENCY` to `ElevatorState`. In `ElevatorController`:
-
-```java
-public void triggerEmergency() {
-    for (Elevator elevator : elevators) {
-        elevator.setState(ElevatorState.EMERGENCY);
-        elevator.getDestinations().clear();
-        elevator.addDestination(0); // ground floor
-    }
-}
-```
-
-In `moveStep`, when state is EMERGENCY, always move toward floor 0. External requests are rejected during emergency.
-
-### 3. "How would you handle maintenance mode?"
-
-Add `MAINTENANCE` flag. `assign()` skips maintenance elevators. After the current destination queue drains, the elevator parks and awaits service.
-
-```java
-public void setMaintenance(int elevatorId) {
-    Elevator elevator = getElevator(elevatorId);
-    elevator.setMaintenancePending(true);
-    // assign() checks: if elevator.isMaintenancePending() → skip
-    // After destinations drain, moveStep() sets state = MAINTENANCE
-}
-```
-
-### 4. "What about starvation?"
-
-SCAN can starve a floor if traffic is continuously heavy in one direction. Solutions:
-
-- **Age-based priority boost**: requests older than threshold T get score = 0 (always served next)
-- **C-SCAN**: elevator always moves one direction only, jumps to bottom on reversal — uniform wait times
-
-```java
-private int score(Elevator elevator, FloorRequest request) {
-    int baseScore = baseScore(elevator, request);
-    long age = System.currentTimeMillis() - request.getTimestamp();
-    long urgencyBonus = Math.max(0, age - STARVATION_THRESHOLD) * 10;
-    return (int) (baseScore - urgencyBonus);
-}
-```
-
-### 5. "How do you make this thread-safe?"
-
-One lock per elevator — no global lock needed:
-
-```java
-public class Elevator {
-    private final ReentrantLock lock = new ReentrantLock();
-
-    public void addDestination(int floor) {
-        lock.lock();
-        try {
-            if (!destinations.contains(floor)) {
-                destinations.add(floor);
-            }
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    public void moveStep() {
-        lock.lock();
-        try {
-            // ... existing logic ...
-        } finally {
-            lock.unlock();
-        }
-    }
-}
-```
-
-`ElevatorController.assign()` reads elevator snapshots (floor + state) under each elevator's lock. Avoids a single global bottleneck.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: Single elevator with destination list. Move step by step. Handle internal button presses. May hardcode direction logic.
-
-**Mid-level**: Multiple elevators. `SchedulingStrategy` abstraction. SCAN logic correct (serves in direction, then reverses). External vs internal requests distinguished.
-
-**Senior**: SCAN vs LOOK trade-off stated. `_score()` formula justified. Starvation discussed with concrete fix. Thread-safety per-elevator lock explained. Emergency mode extension requires only state addition.
-
-**Staff (SDE-3)**: A building manager wants to A/B test scheduling algorithms on live traffic in a 60-floor tower. Design the mechanism that lets you swap `_score()` implementations per-building at runtime, measure wait-time impact, and roll back in under a minute if the new algorithm starves the top floors. What's the metric you'd gate the rollout on, and what's your kill switch?
-
----
-
-## Common Interview Questions
-
-- **Q**: What is the SCAN algorithm?
-  **A**: The elevator sweeps bottom to top serving all requests, then reverses and sweeps top to bottom. Similar to a disk arm. Prevents indefinite waits but can cause uneven wait times near reversal points.
-
-- **Q**: How do you assign a request to the best elevator?
-  **A**: Score each elevator: same-direction passing through request floor → score = distance. Idle → distance + 1. Wrong direction → distance + 100. Pick lowest score.
-
-- **Q**: What is starvation and how do you prevent it?
-  **A**: A floor button press never served because elevators continuously get new requests in the other direction before completing a sweep. Fix: age-based priority boost after threshold T.
-
-- **Q**: Why step-based simulation rather than real-time threads?
-  **A**: Simpler, deterministic, testable. Real systems use timers; for an interview, step-based is the right scope.
-
-- **Q**: How do you prevent duplicate assignment of the same request?
-  **A**: `assign()` picks exactly one elevator and adds the destination only to that one. The request is marked assigned before returning.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md)
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
-
-**SOLID focus**: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md) · [Open/Closed](../../02-solid-principles/02-open-closed.md)
-
-**Concurrency**: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md) · [Producer-Consumer](../../04-concurrency/producer-consumer.md)
-
-**Practice next**
-
-- [Design Locker Service](15-design-locker-service.md)
-- [Design Download Manager](../04-advanced-niche/32-design-download-manager.md)
-
-Request scheduling under contention is the shared theme.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Erratic elevator bouncing | Car reverses mid-shaft after every new hall press | Using a naive FIFO queue instead of directional sorted destinations | Maintain directional LOOK/SCAN sweep over a sorted destination set |
+| Floor starvation | Top-floor caller waits minutes during heavy mid-floor traffic | Continuous opposite-direction or closer requests win every dispatch | Apply age-based urgency boost past `starvation_threshold` (or C-SCAN) |
+| Duplicate dispatch | Two elevators arrive for the exact same hall press | Calling `assign` concurrently without marking request assigned | Dispatch through `assign` once and track pending external requests |
+| Global lock bottleneck | All 10 elevators stall while 1 updates | Synchronizing on `ElevatorController` instead of per-car locks | Lock each `Elevator` individually; read lightweight snapshots in `assign` |
+| Emergency deadlock | Cars keep accepting new hall requests during fire alarm | Missing `EMERGENCY` guard in `add_destination` & `assign` | Reject normal requests in `EMERGENCY` and clear queue to ground floor `0` |
+
+**What breaks first in practice:** **directional starvation** during morning/evening rush peaks (e.g., lobby-to-top traffic starving intermediate floors) and **inconsistent state snapshots** if `assign()` reads an elevator's `current_floor` and `state` unsynchronized mid-step.
+
+## 6. Interview Angles
+
+**[Easy] Why SCAN/LOOK instead of a FIFO queue, and how do internal vs external requests differ?**
+FIFO causes erratic up-and-down thrashing across the shaft. SCAN/LOOK groups stops along the current sweep direction before reversing, cutting average travel distance sharply. External requests come from a hall `(floor, UP/DOWN)` and go through `SchedulingStrategy` to pick the best car; internal requests come from inside a specific car (`elevator_id, floor`) and enter that car's destination set directly.
+**Cross-questions to expect:** How does LOOK improve on SCAN? Why use step-based `move_step()` in an interview?
+**Trap:** Storing internal and external destinations in two uncoordinated queues without directional sweep ordering.
+
+**[Medium] Walk through the dispatch scoring formula, thread safety, and emergency/maintenance modes.**
+`LOOKStrategy` scores each elevator: aligned & ahead = `distance`, `IDLE` = `distance + 1`, wrong direction = `distance + 100`, subtracting an age bonus to prevent starvation. Thread safety uses a dedicated `RLock` per `Elevator` (`snapshot()`, `add_destination()`, `move_step()`) rather than a global controller lock. Maintenance sets a pending flag so the car drains current passengers before parking (`MAINTENANCE`); emergency clears queues, switches to `EMERGENCY`, rejects external calls, and routes all cars to floor `0`.
+**Cross-questions to expect:** What happens when an elevator arrives at a floor and has pending destinations both above and below?
+**Trap:** Reversing direction when there is still a pending stop ahead in the current travel direction.
+
+**[Hard] A 60-floor tower wants to A/B test scheduling algorithms live, measure wait-time impact, and roll back in < 1 minute if top floors starve.**
+Inject `SchedulingStrategy` via an atomic reference (`AtomicReference` / thread-safe swap) behind a config flag so `ElevatorController` switches dispatchers mid-flight without restarting cars (existing `Elevator.destinations` stay intact because state lives in `Elevator`, not the strategy). Gate the rollout on **P99 hall wait time** and **max single-request age** (specifically segmented by upper/lower floor bands, since mean wait time can look great while top floors starve!). Pair an automated circuit-breaker kill switch: if upper-zone P99 wait exceeds SLA (e.g., > 45 s for 2 consecutive 30 s windows), revert the strategy pointer immediately to the baseline `LOOKStrategy` in sub-second latency.
+**Cross-questions to expect:** How do you partition elevators cleanly in a 60-floor tower (sky-lobby / express zoning)? How do you avoid thrashing passengers mid-ride on rollback?
+**Trap:** Evaluating A/B experiments only on *average* wait time, completely missing P99 starvation on floors 50–60.
+
+## 7. Takeaways & Connections
+
+- Sweep directionally (**LOOK/SCAN**) over sorted destinations rather than bouncing on FIFO.
+- Isolate dispatch heuristics behind **`SchedulingStrategy`** so SCAN, LOOK, aging, and A/B-tested algorithms swap without touching `Elevator`.
+- Lock **per elevator** (`snapshot()` + `add_destination()` + `move_step()`) rather than locking the entire building controller.
+- Related patterns: [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Producer-Consumer](../../04-concurrency/producer-consumer.md).
+- SOLID & method: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Practice next: [Design Locker Service](15-design-locker-service.md), [Design Download Manager](../04-advanced-niche/32-design-download-manager.md).

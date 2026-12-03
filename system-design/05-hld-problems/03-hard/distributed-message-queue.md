@@ -1,302 +1,187 @@
 ---
 module: "System Design / HLD Problems"
-topic: "Hard"
-tags: ["05-hld-problems", "system-design", "hard", "message-queue", "kafka", "durability", "partitioning", "consumer-groups"]
+topic: "Distributed Message Queue (Kafka)"
+subtopic: "Append-only partitioned logs, OS page cache + zero-copy, ISR replication, consumer group rebalancing, and EOS boundaries"
+prerequisites: ["../../04-advanced-topics/03-internals/03-kafka-internals.md", "../../02-building-blocks/03-data-partitioning/02-replication.md"]
+difficulty: "hard"
+tags: ["hld", "message-queue", "kafka", "durability", "partitioning", "consumer-groups", "exactly-once"]
 status: "unread"
 ---
 
 # Design a Distributed Message Queue (Kafka)
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a distributed message queue (Kafka) — durable, ordered, partitioned message storage with consumer groups and exactly-once delivery semantics.
->
-> **Key design decisions:**
-> - Partitioning: topic split into P partitions; each partition is an ordered append-only log; partition key determines which partition; enables parallelism
-> - Durability: messages written to disk + replicated to ISR (in-sync replicas); acks=all ensures no data loss; configurable retention (time or size)
-> - Consumer groups: each group gets independent offset cursor per partition; add consumers = parallel consumption up to partition count
-> - Offset management: offsets stored in __consumer_offsets topic; auto-commit vs manual commit; commit after processing for at-least-once
-> - Backpressure: consumers pull at their own rate; producers never overwhelm consumers; natural backpressure via pull model
-> - Exactly-once: idempotent producer (epoch + sequence) eliminates duplicates; transactional API for atomic multi-partition writes + offset commit
-> - Compaction: log compaction retains only latest value per key; enables Kafka as a changelog / state store (source of truth)
->
-> **Key takeaway:** Kafka's partition-based parallelism + pull model + ISR replication = high throughput + durability; consumer groups make it trivially scalable to add downstream consumers.
-
-
-> **Difficulty**: Hard | **Asked at**: LinkedIn, Uber, Confluent, Amazon
-
----
-
-## Problem Statement
-
-Design a distributed message queue like Apache Kafka. Producers publish messages to topics; consumers read messages in order. The system must provide durable storage, horizontal scalability, at-least-once delivery, and support millions of messages per second.
-
----
-
-## Functional Requirements
-
-1. **Publish**: Producers send messages to named topics
-2. **Subscribe**: Consumer groups read messages from topics, maintaining per-group offset
-3. **Ordering**: Messages within a partition are delivered in order
-4. **Persistence**: Messages stored durably (configurable retention: 7 days default)
-5. **Replay**: Consumers can re-read messages by resetting offset
-6. **Partitioning**: Topics divided into partitions for parallelism
-
----
-
-## Non-Functional Requirements
-
-- **Throughput**: 1M messages/sec write; 10M messages/sec read (fan-out to many consumers)
-- **Latency**: End-to-end < 10ms for P99 (produce to consume)
-- **Durability**: No message loss (replicated to 3 nodes; persist to disk before ACK)
-- **Availability**: 99.99% — survive single broker failures
-- **Scale**: Petabytes of storage; thousands of topics; millions of partitions
-
----
-
-## Core Entities
-
-| Entity | Key Fields |
-|--------|-----------|
-| `Topic` | topic_name, partition_count, replication_factor, retention_ms |
-| `Partition` | topic_name, partition_id, leader_broker_id, replica_broker_ids[], log_end_offset |
-| `Message` | partition_id, offset, key (bytes), value (bytes), headers, timestamp |
-| `ConsumerGroup` | group_id, topic_name, partition_offsets (partition_id → committed_offset) |
-| `Broker` | broker_id, host, port, is_controller |
-
----
-
-## API Design
-
-**Producer API**:
-```python
-producer = KafkaProducer(bootstrap_servers=["broker1:9092", "broker2:9092"])
-
-producer.send(
-    topic="order-events",
-    key=b"order-123",            # determines partition assignment
-    value=json.dumps(order).encode(),
-    headers=[("source", b"order-service")]
-)
-producer.flush()  # wait for broker ACK (acks=all for durability)
+```mermaid
+flowchart LR
+    P["Producers (hash(key) % P)"] -->|"acks=all"| L["Partition Leader Broker"]
+    L -->|"sequential append"| PC["OS Page Cache + .log/.index Segments"]
+    L -->|"pull replicate"| F1["Follower Broker 1 (ISR)"]
+    L -->|"pull replicate"| F2["Follower Broker 2 (ISR)"]
+    L -->|"sendfile() zero-copy"| CG["Consumer Group (<= P active consumers)"]
+    CG -->|"commit offsets"| OFF["__consumer_offsets Topic"]
+    KRAFT["KRaft / ZooKeeper (Metadata & Controller)"] -.->|"leader election & ISR"| L
 ```
 
-**Consumer API**:
-```python
-consumer = KafkaConsumer(
-    "order-events",
-    group_id="fulfillment-service",
-    bootstrap_servers=["broker1:9092"],
-    auto_offset_reset="earliest"
-)
-for message in consumer:
-    process(message.value)
-    consumer.commit()  # commit offset after successful processing
+## 1. The Problem & Intuition
+
+Asked at LinkedIn, Uber, Confluent, and Amazon. Event-driven architectures need a durable, replayable, high-throughput pub-sub backbone where producers emit millions of events per second and multiple independent consumer groups read them in order at their own pace.
+
+**Clarifying scope and functional requirements:** producers publish keyed messages to named topics; consumer groups subscribe and maintain independent committed offsets; strict FIFO ordering holds per partition; messages persist durably for configurable retention (7 days default) or log compaction; consumers can replay from past offsets; topics scale horizontally via partitions.
+
+**Non-functional requirements:**
+
+- Throughput: 1M messages/s ingest (1 GB/s); 10M messages/s fan-out read (10 GB/s).
+- Latency: under 10 ms P99 end-to-end (produce to consume).
+- Durability: zero acknowledged message loss across single-broker failure (`replication_factor=3`).
+- Availability: 99.99% uptime across broker restarts and rolling upgrades.
+- Scale: petabytes of retention, thousands of topics, and tens of thousands of partitions.
+
+**Why the naive design breaks.** Storing queued events in a general-purpose B-tree database turns 1 GB/s ingest into ~250K random write IOPS, saturating disk seeks immediately. Push-based queues overwhelm slow consumers and force brokers to track per-consumer delivery state for every message. An unpartitioned single-leader queue caps both throughput and ordering at one server's NIC and CPU.
+
+## 2. First-Principles Mechanics
+
+### Append-only partitioned logs, page cache, and zero-copy
+
+Each topic splits into `P` independent append-only logs (partitions) divided into immutable disk segments (`00000000000000000000.log` plus sparse `.index` offset-to-byte maps). Because writes only append sequentially, Kafka bypasses random disk seeks and relies on the **Linux OS page cache** rather than managing an internal JVM heap cache:
+
+1. **Write path:** Producer batches hit the leader's OS page cache at memory speed while the kernel flushes dirty pages sequentially in the background.
+2. **Read path:** Healthy consumers trailing by seconds read directly from RAM in the page cache; Kafka uses `sendfile()` zero-copy to stream bytes from page cache to network NIC socket without copying through userspace.
+3. **Random offset seek:** Binary-search the sparse `.index` file to locate the nearest file offset, then read forward sequentially in O(1) amortized disk I/O.
+
+### Replication protocol (ISR) and the unclean-election fork
+
+Because durability relies on replication rather than per-message `fsync()` stalls, each partition has one leader and `N-1` followers that *pull* batches from the leader. Followers keeping up within the lag threshold form the **In-Sync Replicas (ISR)** list.
+
+| Setting | Behavior | Tradeoff |
+|---|---|---|
+| `acks=0` | Producer fires and forgets | Lowest latency; loses data on network/broker drop |
+| `acks=1` | Leader writes to local page cache and acks | ~4 ms P99; loses tail if leader dies before followers pull |
+| `acks=all` + `min.insync.replicas=2` | Leader waits for all ISR followers (`RF=3`) | Survives any 1 broker crash; adds ~2–4 ms replication RTT |
+
+The critical staff-level fork is **unclean leader election**: if every ISR broker goes offline simultaneously while an out-of-sync replica remains alive, you must choose between availability (`unclean.leader.election.enable=true`, promoting the lagging replica and losing un-replicated writes) or consistency (`false`, blocking writes until an original ISR broker returns).
+
+### Consumer groups, parallelism coupling, and rebalancing
+
+The partition is both the **unit of parallelism** and the **unit of ordering**, and they are the same knob:
+
+- Within a consumer group, each partition is assigned to at most one consumer. With 16 partitions, 16 consumers run in parallel, and a 17th consumer sits idle.
+- Partition count must be over-provisioned thoughtfully up front because increasing `P` later changes `hash(key) % P`, breaking historical key-to-partition ordering.
+
+When a consumer misses heartbeats beyond `session.timeout.ms`, the **Group Coordinator** triggers a rebalance (`JoinGroup` -> Group Leader computes assignment -> `SyncGroup`). Classic eager rebalancing is **stop-the-world**, pausing all partitions in the group and spiking consumer lag on every deploy. **Cooperative sticky assignment** minimizes disruption by keeping unchanged partitions attached to their existing owners and moving only the delta.
+
+Monitor **consumer lag** (`log_end_offset - committed_offset`) as the primary health metric: once lag grows larger than available OS page cache (~100 GB), lagging consumers fall back to physical disk reads, degrading I/O for every other partition sharing that broker.
+
+### Log compaction and the Exactly-Once (EOS) boundary
+
+Log compaction periodically retains only the latest record per key, turning a topic into a durable changelog or state-store source of truth. For processing pipelines, Kafka EOS combines two primitives:
+
+1. **Idempotent producer (`enable.idempotence=true`):** Tags batches with `(producer_id, epoch, sequence_number)` so broker retries discard duplicates in memory.
+2. **Transactions (`send_offsets_to_transaction` + `read_committed`):** Atomically commits consumed input offsets and produced output messages across partitions.
+
+Crucially, Kafka's "exactly-once" guarantee holds **only inside the closed Kafka-to-Kafka loop**. The moment a consumer triggers an external side effect (a bank transfer API or PostgreSQL `INSERT`), Kafka cannot coordinate that external commit—you still need downstream idempotency keyed on `message_id` (`ON CONFLICT DO NOTHING`).
+
+## 3. Worked Numerical / Trace Example
+
+```text
+Ingest rate:       1M msg/s x 1 KB avg          = 1 GB/s network write
+Replication (RF=3):1 GB/s x 3                   = 3 GB/s cluster disk write
+Across 10 brokers: 300 MB/s per broker          (fits NVMe ~2 GB/s sequential write)
+Fan-out read (10x):10M msg/s x 1 KB             = 10 GB/s cluster read (served from RAM page cache)
+Partition floor:   ~100 MB/s single-leader cap  -> 10 GB/s / 100 MB/s = 100 partitions min
+Cluster layout:    200 partitions / 10 brokers  = 20 partitions/broker (2 GB/s ceiling/broker)
+7-day retention:   1 GB/s x 604,800 s           = ~605 TB raw -> ~1.8 PB RF=3
+With LZ4 (~3x):    ~600 TB physical             = ~60 TB per broker
+<10 ms P99 budget: 1 ms linger + 1 ms net + 4 ms page-cache/repl + 2 ms ISR ack + 2 ms poll = ~10 ms
 ```
 
-**Admin API**:
+**End-to-end trace (`order-123` payment event):**
+
+1. Producer hashes `b"order-123" % 200 -> partition 42`, attaches `(producer_id=7, seq=19)`, and sends a batched frame (`linger.ms=1`) to Broker 3 (leader for partition 42).
+2. Broker 3 verifies `seq == expected_seq` (deduping any retry), appends to `/data/order-events-42/00000000000001000001.log` in OS page cache, and updates `log_end_offset`.
+3. ISR Followers on Broker 5 and Broker 8 pull the new bytes; once `min.insync.replicas=2` have persisted to their page cache, Broker 3 returns ACK to the producer (`acks=all`).
+4. A consumer in `fulfillment-service` polls partition 42 via `sendfile()`, executes `INSERT INTO payments ... ON CONFLICT (message_id) DO NOTHING`, and commits offset `1,000,501` to `__consumer_offsets`.
+
+## 4. Minimal Code / Schema / Execution Pattern
+
 ```http
 POST /api/v1/topics
-Body: { "name": "order-events", "partitions": 16, "replication_factor": 3 }
+Body: { "name": "order-events", "partitions": 200, "replication_factor": 3, "min_insync_replicas": 2 }
 
 GET /api/v1/topics/{topic}/offsets?group_id=fulfillment-service
-Response: { "partitions": [{ "partition": 0, "committed": 54321, "end": 54400, "lag": 79 }] }
+Response 200: { "partitions": [{ "partition": 0, "committed": 54321, "end": 54400, "lag": 79 }] }
 ```
 
----
-
-## High-Level Design
-
-```
-Producers
-  │ hash(key) % partition_count → partition assignment
-  │ send to leader broker for that partition
-  ▼
-Broker Cluster (N brokers)
-  │ Each partition has one leader broker + N-1 replica brokers
-  │ Leader handles reads and writes
-  │ Replicas follow: copy from leader's log
-  │
-  ├── Partition Log (append-only file on disk, indexed by offset)
-  │     Write: append to log → fsync → ack producer
-  │     Read: seek to offset → read sequential pages (O(1))
-  │
-  └── ZooKeeper / KRaft (metadata: partition assignments, consumer group offsets)
-
-Consumers
-  ├── Consumer Group: partitions divided among consumers in group (1 partition → 1 consumer)
-  ├── Consumer reads from partition leader
-  ├── Commit offset to Kafka internal topic `__consumer_offsets`
-  └── On consumer join/leave: rebalance partition assignments
-```
-
----
-
-## Deep Dive 1: Partition Log and Durability
-
-**Problem**: Kafka must store 1M messages/sec durably without losing data even during broker failures. How does the append-only log achieve this?
-
-**Append-only segment files**: Each partition's log is stored as a series of segment files on disk:
-```
-/data/order-events-0/
-  00000000000000000000.log  # offsets 0 → 1,000,000
-  00000000000001000001.log  # offsets 1,000,001 → 2,000,000 (active)
-  00000000000000000000.index  # sparse offset → file_position index
-```
-Writes are sequential appends — optimal for HDD and SSD (no seek overhead). Reading any offset: binary search the `.index` file → seek to file position → read forward.
-
-**Replication protocol (ISR — In-Sync Replicas)**:
-1. Producer sends to partition leader
-2. Leader appends to its local log
-3. Follower brokers pull from leader (not pushed)
-4. Leader tracks ISR (list of followers within N messages of leader's log end)
-5. With `acks=all`: leader waits until all ISR followers have written the message → returns ACK to producer
-6. A follower that falls behind is removed from ISR; rejoins after catching up
-
-**Durability guarantee**: A message ACKed by the leader is guaranteed to survive any single broker failure (because all ISR members have it). With `min.insync.replicas=2` and `replication_factor=3`, even if one replica fails, the write still completes.
-
-**Page cache optimization**: Kafka relies on the OS page cache. Writes go to page cache (not directly to disk) — the OS flushes asynchronously. This makes writes appear fast. Reads also hit the page cache for recent messages. A consumer reading messages produced seconds ago never hits disk.
-
-> 🎯 **Staff signal:** The performance unlock is that Kafka's log is **append-only and sequential**, which turns "durable 1M msg/sec" from a random-write problem (seek-bound, the thing that kills databases) into sequential I/O the OS page cache absorbs — writes hit page cache, recent reads are served from it, and zero-copy `sendfile` ships bytes disk→socket without a userspace copy. Naming *sequential-append + page-cache + zero-copy* as the reason a queue outruns a DB for this workload is the tell. The durability half is understanding **ISR (in-sync replicas) as a tunable, not a boolean**: `acks=all` + `min.insync.replicas=2` means an ACK guarantees the write survives any single broker loss, but the E6 subtlety is the *unclean-leader-election* fork — if all ISR members die, you choose between availability (promote an out-of-sync replica, lose data) and consistency (block until an ISR member returns). State that `acks`/`min.insync` is a per-topic durability-vs-latency dial and that page-cache reliance means an OS crash before flush can lose un-replicated writes — which is *why* replication, not fsync, is the durability story. E5 says "append-only log with replication"; E6 explains the I/O path and treats ISR as a dial with a named failure fork.
-
----
-
-## Deep Dive 2: Consumer Groups and Rebalancing
-
-**Problem**: A consumer group of 4 consumers reads from a topic with 16 partitions. One consumer crashes. How does the system rebalance?
-
-**Partition assignment**: 16 partitions / 4 consumers = 4 partitions each. Assignment is managed by a designated consumer acting as the **Group Coordinator** on a specific broker.
-
-**Rebalance trigger**: Consumer sends heartbeats every 3 seconds. If a heartbeat is missed for `session.timeout.ms` (default 10s), the Group Coordinator triggers rebalance.
-
-**Rebalance protocol**:
-1. Coordinator sends `JoinGroup` to all consumers
-2. Each consumer responds with its topic subscriptions
-3. Coordinator elects a Group Leader (one of the consumers)
-4. Group Leader runs the partition assignment algorithm and sends back to Coordinator
-5. Coordinator distributes assignments via `SyncGroup` response
-6. During rebalance: all consumers stop consuming (stop-the-world) until reassignment completes
-
-**Sticky partition assignment**: New assignment tries to keep partitions with the same consumer they had before. Minimizes state reload (consumers often maintain local state per partition).
-
-**Consumer lag monitoring**: `consumer_lag = partition_end_offset - consumer_committed_offset`. Kafka exposes lag via JMX metrics. Alert when lag > 10,000 messages (consumer is falling behind).
-
-> 🎯 **Staff signal:** The core insight is that **the partition is the unit of parallelism *and* the unit of ordering, and they're the same knob** — so partition count sets your max consumer parallelism forever (16 partitions ⇒ at most 16 useful consumers; a 17th sits idle), and it must be chosen up front because increasing it later breaks key→partition affinity and reshuffles ordering. That coupling is the tell. On rebalancing, the E6 detail is that classic rebalance is **stop-the-world**: a single consumer's missed heartbeat pauses the *whole group* while partitions are reassigned, so consumer lag spikes during every deploy or crash — which is why *sticky/cooperative* assignment matters (keep partitions on their existing owner to avoid reloading per-partition local state) and why `session.timeout` is a latency-vs-false-positive dial. And name consumer lag as *the* health signal: it's the derivative that tells you throughput can't keep up before the queue overflows. E5 says "consumer groups scale out"; E6 states that partitions cap parallelism, ordering is per-partition, and rebalance is a stop-the-world event to design deploys around.
-
----
-
-## Deep Dive 3: Message Routing and Exactly-Once
-
-**Problem**: A payment service produces a message that causes a bank transfer. If the message is processed twice, $100 is transferred twice. How do you guarantee exactly-once processing?
-
-**Idempotent producer** (`enable.idempotence=true`):
-- Producer assigns a `producer_id` and per-partition `sequence_number` to each message
-- Broker deduplicates: if it receives a message with the same `(producer_id, sequence_number)`, it discards the duplicate
-- Handles network retries: producer retries on timeout → broker deduplicates
-
-**Transactions** (producer + consumer exactly-once):
 ```python
-producer = KafkaProducer(transactional_id="payment-processor-1")
-producer.init_transactions()
+from dataclasses import dataclass, field
 
-producer.begin_transaction()
-try:
-    result = process_payment(message)  # idempotent payment operation
-    producer.send("payment-results", result)
-    producer.send_offsets_to_transaction(consumer_offsets, "payment-group")
-    producer.commit_transaction()
-except Exception:
-    producer.abort_transaction()
+
+@dataclass
+class IdempotentPartitionLog:
+    """Models an append-only Kafka partition with producer sequence deduplication."""
+
+    records: list[tuple[int, bytes, bytes]] = field(default_factory=list)
+    last_seq_by_producer: dict[int, int] = field(default_factory=dict)
+
+    def append(self, producer_id: int, seq: int, key: bytes, value: bytes) -> int:
+        prev_seq = self.last_seq_by_producer.get(producer_id, -1)
+        if seq <= prev_seq:
+            # Duplicate retry from network timeout: return existing head offset safely
+            return len(self.records) - 1
+        if seq != prev_seq + 1:
+            raise ValueError(f"Out-of-order sequence {seq} for producer {producer_id} (expected {prev_seq + 1})")
+        offset = len(self.records)
+        self.records.append((offset, key, value))
+        self.last_seq_by_producer[producer_id] = seq
+        return offset
+
+    def read_from(self, offset: int, max_records: int = 100) -> list[tuple[int, bytes, bytes]]:
+        return self.records[offset : offset + max_records]
+
+
+def transactional_step(partition_log: IdempotentPartitionLog, producer_id: int, seq: int, msg_id: str, processed_ids: set[str]) -> bool:
+    """Shows Kafka append + downstream idempotency key working together."""
+    partition_log.append(producer_id, seq, msg_id.encode("utf-8"), b"payment-event")
+    if msg_id in processed_ids:
+        return False  # Downstream ON CONFLICT DO NOTHING equivalent
+    processed_ids.add(msg_id)
+    return True
 ```
-`send_offsets_to_transaction` atomically commits the consumer offset AND the produced output message. Either both happen or neither does. Consumer reading with `isolation.level=read_committed` only sees committed messages.
 
-**Downstream idempotency**: Even with Kafka exactly-once, the downstream system (database, API) must be idempotent. Include `message_id` in the payload; DB uses `ON CONFLICT DO NOTHING` on the message_id.
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-> 🎯 **Staff signal:** The senior clarification is that **Kafka "exactly-once" only holds *inside Kafka***: idempotent-producer (dedup on `producer_id`+`sequence`) plus transactions (atomically commit the produced output *and* the consumer offset via `send_offsets_to_transaction`, read with `read_committed`) give you exactly-once for the read→process→write loop *when every hop is a Kafka topic*. The moment the side effect leaves that boundary — a bank transfer, an external API, a row in another DB — Kafka's guarantee evaporates, because Kafka can't make a third party's `POST /transfer` idempotent. So the real answer is layered: Kafka EOS for the internal pipeline, **plus** downstream idempotency keyed on `message_id` (`ON CONFLICT DO NOTHING`) for the external effect. Stating that boundary explicitly — "exactly-once is a property of the closed Kafka loop; cross-boundary you still need an idempotency key" — is exactly the trap this problem sets, and naming it is the E5→E6 line. E5 says "enable exactly-once"; E6 says where it stops and what pays for the last mile.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Page-cache eviction cliff | All consumers on a broker slow down abruptly | One lagging consumer forces disk reads instead of RAM hits | Alert on consumer lag; throttle catch-up reads or isolate backfill groups |
+| Rebalance storm | Consumer lag spikes on every rolling deploy | Stop-the-world classic rebalance + tight `session.timeout.ms` | Use cooperative sticky assignor + static group membership (`group.instance.id`) |
+| ISR collapse (`NotEnoughReplicas`) | Producers fail with write errors under `acks=all` | Two of three brokers offline with `min.insync.replicas=2` | Spread replicas across AZ racks; pick unclean election policy deliberately |
+| Hot partition skew | One broker hits 100% CPU/NIC while others sit at 15% | Skewed partition key (e.g., `merchant_id` of giant tenant) | Salt hot keys (`key:hash(rand)`) or decouple ordering with sub-partitions |
+| Duplicate DB/API writes | External payment executes twice despite Kafka EOS | Mistaking Kafka EOS for end-to-end distributed transactions | Add `message_id` idempotency key (`ON CONFLICT DO NOTHING`) downstream |
+| Idle consumers | Adding 20 pods does not drain rising lag | Group has 20 consumers on a 10-partition topic | Provision partitions >= peak expected consumer count from day one |
+| Metadata overload | Slow controller failovers across clusters | Millions of tiny partitions in legacy ZooKeeper | Migrate to KRaft quorum and cap partitions per broker (< ~4,000) |
 
----
+**What breaks first in practice:** lagging consumers falling out of the OS page cache (triggering random disk reads that degrade latency for *healthy* real-time consumers on the same broker) and rebalance storms during deploys—not sequential disk write bandwidth.
 
-## Interviewer Questions by Level
+## 6. Interview Angles
 
-**Junior**:
-- What is a Kafka topic and partition? Why do we partition topics?
-- What is a consumer group? How do multiple consumers in a group share work?
-- What does "commit an offset" mean? Why is it important?
+**[Easy] What are topics, partitions, and consumer groups, and what does committing an offset mean?**
+A topic splits into ordered, append-only partitions for parallelism. Within a consumer group, each partition maps to one consumer so consumers share work without duplicates; separate groups maintain independent offsets to consume the same stream. Committing an offset records the last processed position in `__consumer_offsets`—commit *after* processing for at-least-once delivery.
+**Cross-questions to expect:** Why pull instead of push? What happens if a consumer crashes before committing its offset?
+**Trap:** Committing offsets automatically on poll (`enable.auto.commit=true`) before processing completes, silently dropping failed messages.
 
-**Mid-level**:
-- What is the ISR (In-Sync Replicas) and how does it ensure durability?
-- When does a consumer group rebalance? What happens during the rebalance?
-- How does Kafka achieve high throughput? Why is sequential disk I/O important?
+**[Medium] How do ISR and `acks=all` ensure durability, why is sequential I/O fast, and how do rebalances work?**
+`acks=all` with `min.insync.replicas=2` ensures the leader acknowledges a write only after ISR followers copy it, surviving single-broker crashes without synchronous `fsync()` per message. Sequential appends plus Linux OS page cache and `sendfile()` zero-copy eliminate random seeks and userspace buffer copies. Missed heartbeats trigger a Group Coordinator rebalance across partitions; cooperative sticky assignment avoids stop-the-world pauses.
+**Cross-questions to expect:** What happens when 100 consumers join a 10-partition topic? Why can't you freely resize partitions for keyed topics?
+**Trap:** Assuming Kafka caches messages inside the JVM heap instead of the OS page cache.
 
-**Senior**:
-- Design the end-to-end exactly-once guarantee for a payment processing pipeline.
-- How does Kafka handle a broker failure during a write that has `acks=all`?
-- A consumer group has 100 consumers and a topic has 10 partitions. What's the problem and how do you fix it?
-- Design a multi-region Kafka deployment for a global payment system — how do you handle cross-region replication and failover?
+**[Hard] Design end-to-end exactly-once payments, handle `acks=all` broker failure mid-write, and architect multi-region Kafka.**
+Enable `enable.idempotence=true` and Kafka transactions (`send_offsets_to_transaction` + `read_committed`) for closed-loop Kafka pipelines, **plus** a downstream idempotency table (`ON CONFLICT DO NOTHING` on `message_id`) because Kafka EOS stops at external boundaries. If a follower dies during an `acks=all` write, the leader shrinks ISR and continues as long as `ISR >= min.insync.replicas`; if the leader dies, KRaft elects an ISR survivor (`unclean.leader.election=false` preserves consistency). Across regions, avoid stretching synchronous Raft/ISR over high-RTT WAN links (which ruins tail latency); run independent regional clusters with async MirrorMaker 2 / Cluster Linking replication for DR, or active-active regional topics partitioned by user home region.
+**Cross-questions to expect:** When would you intentionally enable `unclean.leader.election`? How do you handle schema evolution safely?
+**Trap:** Claiming Kafka transactions make an external REST call or database charge "exactly-once" without a downstream idempotency key.
 
----
+## 7. Takeaways & Connections
 
-## Back-of-Envelope Estimation
+- Sequential append-only logs + OS page cache + `sendfile()` zero-copy convert random-write bottlenecks into memory-speed streaming.
+- Partition count simultaneously caps ordering scope and maximum consumer parallelism; size it carefully up front.
+- ISR + `acks=all` + `min.insync.replicas` form a tunable durability-vs-availability dial with an explicit unclean-leader-election fork.
+- Kafka EOS applies strictly inside the Kafka boundary; external side effects always require downstream idempotency keys.
 
-**Scale inputs (given in NFRs):**
-- 1M messages/sec write; 10M messages/sec read (fan-out); < 10ms P99 end-to-end
-
-**Ingest throughput:**
-- 1M messages/sec × 1 KB average message size = **~1 GB/sec** write throughput
-- With replication factor 3: 3 GB/sec actual disk write across the cluster
-- NVMe SSD sequential write: ~2 GB/sec per disk → need at least 2 disks per broker for replication writes
-- At 10 brokers: 100 MB/sec per broker (ingest) + 200 MB/sec replication = 300 MB/sec per broker — within NVMe capacity
-
-**Fan-out read throughput:**
-- 10M messages/sec read = 10× write rate → typical for pub-sub (1 topic, 10 consumer groups)
-- 10M × 1 KB = **~10 GB/sec** read throughput from the cluster
-- Page cache is the key: NVMe read ~3 GB/sec; Linux page cache hits are memory speed (~50 GB/sec)
-- If messages are consumed within seconds of production (hot data), they're in page cache — 10 GB/sec served from RAM, not disk
-
-**Partition sizing:**
-- Each partition: one leader broker handles all reads and writes for that partition
-- Leader throughput limit: ~100 MB/sec per partition (single-threaded in Kafka)
-- 1 GB/sec ingest ÷ 100 MB/sec per partition = **10 partitions minimum** for write path
-- For fan-out: 10 GB/sec ÷ 100 MB/sec = **100 partitions minimum** across the cluster
-- Production recommendation: 200 partitions with 10 brokers = 20 partitions/broker = 2 GB/sec per broker read capacity
-
-**Storage sizing:**
-- 1 GB/sec ingest × 7-day retention × 86,400 sec/day = **~605 TB** raw
-- With RF=3: **~1.8 PB** total cluster storage
-- With compression (LZ4 on typical JSON payloads, ~3× ratio): **~600 TB** physical
-- At 10 brokers: **60 TB per broker** (NVMe-backed storage arrays in production)
-
-**Latency breakdown (< 10ms P99 budget):**
-- Producer batch delay: 1ms (linger.ms=1)
-- Network to broker leader: 1ms (same DC)
-- Broker write to page cache + replicate to 2 followers: 4ms
-- Follower ack: 2ms (acks=all)
-- Consumer poll + network: 2ms
-- Total: **~10ms** — exactly at SLA with no slack; use acks=1 (leader-only) to drop to ~4ms P99 if latency > durability
-
-**Architecture decisions driven by these numbers:**
-- **Sequential disk I/O as the design principle**: Kafka's 1 GB/sec write rate is only achievable via sequential appends to a log file (OS batches writes, page cache absorbs bursts). Random I/O at 1 GB/sec would require ~250K IOPS — beyond any single disk. The immutable append-only log is not just a design choice; it's what makes the throughput target achievable.
-- **Page cache as the read tier**: 10 GB/sec read from disk is impossible (NVMe max ~3 GB/sec). But if consumers lag by less than the page cache size (~100 GB on a modern server), reads hit RAM at memory bandwidth (~50 GB/sec). This is why Kafka discourages consumer lag — a lagging consumer falls out of page cache and causes disk reads that degrade performance for all partitions on that broker.
-- **200 partitions across 10 brokers**: Fewer, larger partitions simplify routing but create hot spots (one slow consumer blocks a large partition). More partitions distribute load but add coordination overhead (ZooKeeper/KRaft metadata per partition). 200 partitions at 10 brokers gives 20 per broker — the sweet spot for this throughput.
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [Kafka Internals](../../04-advanced-topics/03-internals/03-kafka-internals.md)
-- [Replication](../../02-building-blocks/03-data-partitioning/02-replication.md)
-- [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md)
-- [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md)
-- [Raft & Paxos](../../04-advanced-topics/03-internals/11-raft-paxos-conceptual.md)
-
-**Practice next**
-
-- [Distributed Job Scheduler](../03-hard/distributed-job-scheduler.md)
-- [Chat System](../03-hard/chat-system.md)
-
-The scheduler is a consumer of exactly the guarantees built here.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [Kafka Internals](../../04-advanced-topics/03-internals/03-kafka-internals.md), [Replication](../../02-building-blocks/03-data-partitioning/02-replication.md), [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md), [Distributed Job Scheduler](distributed-job-scheduler.md), [Chat System](chat-system.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

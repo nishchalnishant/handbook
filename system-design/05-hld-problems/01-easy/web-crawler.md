@@ -1,234 +1,209 @@
 ---
 module: "System Design / HLD Problems"
-topic: "Easy"
-tags: ["05-hld-problems", "system-design", "easy", "web-crawler", "bfs", "politeness", "deduplication"]
+topic: "Distributed Web Crawler"
+subtopic: "Two-level politeness frontier, Bloom filter + Redis URL deduplication, SimHash content dedup, and change-rate recrawling"
+prerequisites: ["../../02-building-blocks/02-performance/04-bloom-filter.md", "../../02-building-blocks/04-coordination/01-message-brokers.md"]
+difficulty: "easy"
+tags: ["hld", "web-crawler", "bfs", "politeness", "bloom-filter", "simhash", "kafka"]
 status: "unread"
 ---
 
 # Design a Web Crawler
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a web crawler — a distributed system that systematically fetches and indexes the web, starting from seed URLs and discovering new ones through link extraction.
->
-> **Key design decisions:**
-> - URL frontier: priority queue of URLs to crawl; BFS traversal; distributed as message queue (Kafka/SQS) for horizontal scaling
-> - Deduplication: Bloom filter for URL seen-check (1B URLs × 10 bits ≈ 1.2 GB); secondary DB for exact dedup if Bloom allows a false positive
-> - Politeness: per-domain crawl rate (robots.txt crawl-delay); separate queue per domain; rate limit fetcher per domain
-> - Content deduplication: SimHash or MD5 of page content to detect near-duplicates (mirror sites); avoid storing/indexing duplicates
-> - Distributed fetcher pool: stateless workers pull from Kafka URL queue; store HTML in object storage (S3); parse and extract links; enqueue new URLs
-> - robots.txt compliance: fetch robots.txt for each domain on first visit; cache with TTL; skip disallowed paths
-> - Recrawl scheduling: time-based (revisit popular pages every hour, rare pages monthly) + change-detection heuristics
->
-> **Key takeaway:** The URL frontier (priority queue), Bloom filter dedup, and per-domain politeness rate limits are the three critical components — get these right and the system scales horizontally.
+```mermaid
+flowchart LR
+    SEEDS["Seed URLs"] --> FRONT["Front Queues (Priority by authority & change rate)"]
+    FRONT -->|"route by hash(domain)"| BACK["Back Queues (1 queue per domain)"]
+    BACK -->|"1 req/s/domain"| FETCH["Fetcher Pool (1,000 Async Workers)"]
+    FETCH <-->|"check & cache 24h"| ROB["Redis (robots.txt + last_crawled_at)"]
+    FETCH -->|"store gzip HTML"| S3[("Object Storage (S3)")]
+    FETCH -->|"emit page event"| K["Kafka (crawled-pages)"]
+    K --> LE["Link Extractor + URL Normalizer"]
+    LE -->|"1. Bloom Filter -> 2. Redis SET"| DEDUP["URL & SimHash Dedup"]
+    DEDUP -->|"unseen URLs"| FRONT
+    K --> IDX["Content Indexer (Search Engine)"]
+```
 
+## 1. The Problem & Intuition
 
-> **Difficulty**: Easy | **Asked at**: Amazon, Google, Microsoft
+Asked at Amazon, Google, and Microsoft. A distributed web crawler starts from seed URLs, systematically fetches pages, extracts outlinks (breadth-first search), and feeds fresh content into a search index without overwhelming target websites or crawling the same content endlessly.
 
----
+**Clarifying scope and functional requirements:** fetch pages from seed URLs, extract and normalize outlinks, obey `robots.txt` and `Crawl-delay`, avoid fetching duplicate URLs or indexing duplicate content, schedule periodic recrawls, and enforce domain/type scope filters.
 
-## Problem Statement
+**Non-functional requirements:**
 
-Design a web crawler that systematically browses the internet, fetches web pages, and indexes their content for a search engine. The crawler starts from a set of seed URLs and discovers new URLs by parsing links from fetched pages.
+- Corpus scale: 1 billion pages (within a ~5B indexed web).
+- Throughput: 1,000 pages/s (~86.4M pages/day).
+- Storage: ~500 TB raw HTML (~100 TB gzip-compressed in object storage).
+- Politeness: at most 1 request/s per domain (unless `robots.txt` specifies slower).
+- Freshness: high-change pages recrawled within 24 hours; static long-tail pages every 30 days.
 
----
+**Why the naive design breaks.** Pushing all discovered URLs into one shared priority queue lets a single large site with millions of queued links monopolize all 1,000 fetchers—hammering that domain with 1,000 req/s and getting your crawler IP banned. Using DFS falls straight into infinite calendar or pagination traps. Checking an external SQL database for every extracted link (tens of thousands of links/s) saturates disk lookups before pages are even fetched.
 
-## Functional Requirements
+## 2. First-Principles Mechanics
 
-1. **Crawl URLs**: Fetch web page content starting from seed URLs
-2. **Link extraction**: Parse HTML and extract all linked URLs
-3. **Politeness**: Respect `robots.txt` and crawl-delay directives
-4. **Deduplication**: Never fetch the same URL twice
-5. **Recrawl**: Periodically re-crawl pages to detect content changes
-6. **Scope filtering**: Crawl only specified domains or content types
+### Two-level URL frontier: priority vs politeness
 
----
+Politeness is a per-domain invariant that fights global throughput. A Mercator-style **two-level frontier** decouples them:
 
-## Non-Functional Requirements
+1. **Front queues (priority):** Multiple FIFO/priority queues scored by domain authority (PageRank), inlink count, user search demand, and historical change frequency.
+2. **Router + Back queues (politeness):** A consistent-hashing router maps each URL's hostname to one dedicated per-domain queue, and maps each queue to a specific fetcher thread/worker pool. Only one request per domain can be in flight or within `crawl_delay` (`now - last_crawled_at >= crawl_delay`).
 
-- **Scale**: Crawl 1 billion pages; internet has ~5 billion indexed pages
-- **Throughput**: 1,000 pages/second = 86M pages/day
-- **Storage**: 500 KB avg page × 1B pages = 500 TB (compressed with gzip: ~100 TB)
-- **Politeness**: No more than 1 request/second per domain
-- **Freshness**: High-priority pages re-crawled every 24h; others every 30 days
+On startup or first visit to a domain, the fetcher retrieves `https://domain.com/robots.txt`, parses `Disallow` and `Crawl-delay` rules, and caches them in Redis for 24 hours. On `429 Too Many Requests`, `503`, or rising response latency, the domain queue applies exponential backoff proactively.
 
----
+### Two-stage deduplication and normalization
 
-## Core Entities
+Because an average page contains 40–100 links, URL discovery far exceeds fetch throughput. Normalize every URL before checking seen state: lowercase scheme and host, strip default ports (`:80`, `:443`), remove `#fragment` anchors, and sort query parameters (`?b=2&a=1` -> `?a=1&b=2`).
 
-| Entity | Key Fields |
-|--------|-----------|
-| `URL Frontier` | url, priority, scheduled_at, domain |
-| `Crawled Page` | url, content_hash, fetched_at, http_status, content_location (S3) |
-| `Domain Record` | domain, last_crawled, crawl_delay, robots_txt_rules |
-| `URL Fingerprint` | url_hash (for deduplication bloom filter) |
+| Stage | Structure | Error Direction | Cost at 1B URLs | Role |
+|---|---|---|---|---|
+| 1. Pre-filter | Bloom filter | ~1% false positive, **0% false negative** | ~1.25–5 GB RAM | O(1) discard of already-seen URLs |
+| 2. Exact URL check | Sharded Redis `SET` / RocksDB | Exact | ~100 GB (8-byte URL hashes) | Verifies candidates that pass Bloom |
+| 3. Content dedup | SHA-256 + 64-bit SimHash | Near-duplicate tolerance | 8 bytes/page | Skips mirror sites & boilerplate clones |
 
----
+Choosing a Bloom filter plays to its asymmetric error mode: **zero false negatives** guarantees you never waste bandwidth re-crawling an already-seen URL, while a 1% false positive merely skips a tiny fraction of newly discovered links (acceptable at web scale). Separating **URL dedup** from **content dedup** (SimHash Hamming distance <= 3) prevents indexing identical pages served under different URLs or tracking parameters.
 
-## API Design
+### Recrawl scheduling within a fixed crawl budget
 
-The crawler is a backend pipeline, not a user-facing API. Internal control endpoints:
+At 1,000 pages/s, crawling 1 billion pages once takes ~11.6 days. You cannot crawl everything daily; you allocate crawl budget where content changes:
+
+```text
+next_crawl_at = last_crawl_at + (1 / change_rate) * freshness_target
+```
+
+Track how often a page's content hash mutates (`change_rate = changes / days`). News homepages converge to hourly/daily recrawls; unchanged documentation drifts to 30-day intervals. Storing scheduled URLs in a Redis `ZSET` scored by `next_crawl_at` lets workers claim ready tasks in `O(log N)` via `ZPOPMIN`.
+
+### Crawl traps and JavaScript-rendered pages
+
+Infinite URL spaces (calendars with `/calendar/2099/12`, session IDs in query strings, faceted e-commerce filters) can trap a crawler forever. Defend with max URL depth/length caps, query-parameter cardinality limits per domain, and regex pattern detectors. For single-page apps (SPAs) returning empty HTML shells, route only detected JS-dependent domains to a small headless Chromium worker pool—browser rendering consumes 10–50x the CPU/RAM of async HTTP (`asyncio` / Go goroutines), so it must never be the default fetcher.
+
+## 3. Worked Numerical / Trace Example
+
+```text
+Throughput:         1,000 pages/s * 86,400 s = 86.4M pages/day -> 1B pages in ~11.6 days
+Raw HTML storage:   1B pages * 500 KB avg    = 500 TB raw -> ~100 TB gzipped in S3
+Network egress/in:  1,000 pages/s * 500 KB   = 500 MB/s (~4 Gbps sustained download)
+Bloom filter (1B):  10 bits/URL (1% FP)      = 1.25 GB RAM (40 bits/URL for ultra-low FP = 5 GB)
+Exact hash index:   1B * 8-byte URL hash     = ~100 GB in sharded Redis / RocksDB with metadata
+Domain metadata:    10M domains * 2 KB       = ~20 GB in Redis (robots.txt + last_crawled_at)
+```
+
+**Step-by-step crawl trace:**
+
+1. Link Extractor parses a fetched page and extracts `https://Example.COM:443/news?b=2&a=1#comments`.
+2. Normalizer canonicalizes it to `https://example.com/news?a=1&b=2`.
+3. Bloom filter returns `0` (definitely unseen); exact hash lookup confirms unseen and adds the 8-byte hash.
+4. Front queue scores the URL using `example.com` authority and routes it to the back queue owned by fetcher shard `hash("example.com")`.
+5. Shard checks Redis `robots:example.com` (cached 24h TTL): `/news` is allowed and `Crawl-delay: 1`. Because `now - last_crawled_at >= 1.0 s`, an async worker executes `HTTP GET`.
+6. Response `200 OK` arrives (280 KB HTML). Worker computes 64-bit SimHash (`0x9a3f...`), confirms it is not a near-duplicate, writes gzipped bytes to S3, publishes metadata to Kafka `crawled-pages`, and schedules `next_crawl_at` into the frontier `ZSET`.
+
+## 4. Minimal Code / Schema / Execution Pattern
 
 ```http
 POST /admin/seeds
 Body: { "urls": ["https://example.com", "https://news.ycombinator.com"] }
 
 GET /admin/stats
-Response: { "pages_crawled": 1234567, "queue_depth": 50000, "pages_per_sec": 980 }
+Response 200: { "pages_crawled": 1234567, "queue_depth": 50000, "pages_per_sec": 980 }
 
 PUT /admin/config
 Body: { "max_depth": 5, "allowed_domains": ["*.com", "*.org"], "concurrency": 1000 }
 ```
 
----
+```python
+import hashlib
+import time
+from typing import Optional
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-## High-Level Design
 
+def normalize_url(raw_url: str) -> str:
+    parsed = urlparse(raw_url.strip())
+    scheme = (parsed.scheme or "http").lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port
+    if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        port = None
+    netloc = f"{host}:{port}" if port else host
+    path = parsed.path or "/"
+    sorted_query = urlencode(sorted(parse_qsl(parsed.query, keep_blank_values=True)))
+    return urlunparse((scheme, netloc, path, "", sorted_query, ""))
+
+
+class SimpleBloomFilter:
+    """Fixed-size bitarray pre-filter with zero false negatives."""
+
+    def __init__(self, bit_count: int = 1 << 20, num_hashes: int = 7) -> None:
+        self.bit_count = bit_count
+        self.num_hashes = num_hashes
+        self.bits = bytearray((bit_count + 7) // 8)
+
+    def _positions(self, item: str) -> list[int]:
+        digest = hashlib.sha256(item.encode("utf-8")).digest()
+        h1 = int.from_bytes(digest[:8], "big")
+        h2 = int.from_bytes(digest[8:16], "big")
+        return [(h1 + i * h2) % self.bit_count for i in range(self.num_hashes)]
+
+    def might_contain(self, item: str) -> bool:
+        return all((self.bits[pos >> 3] >> (pos & 7)) & 1 for pos in self._positions(item))
+
+    def add(self, item: str) -> None:
+        for pos in self._positions(item):
+            self.bits[pos >> 3] |= 1 << (pos & 7)
+
+
+class DomainPolitenessGate:
+    """Tracks per-domain crawl-delay to prevent target server DoS."""
+
+    def __init__(self, default_delay_s: float = 1.0) -> None:
+        self.default_delay_s = default_delay_s
+        self.last_crawled: dict[str, float] = {}
+
+    def next_allowed_time(self, domain: str, delay_s: Optional[float] = None) -> float:
+        gap = delay_s if delay_s is not None else self.default_delay_s
+        prev = self.last_crawled.get(domain, 0.0)
+        return max(time.time(), prev + gap)
+
+    def mark_crawled(self, domain: str, ts: Optional[float] = None) -> None:
+        self.last_crawled[domain] = ts if ts is not None else time.time()
 ```
-Seed URLs
-  │
-  ▼
-URL Frontier (Redis Sorted Set, priority by crawl_urgency)
-  │
-  ├── Fetcher Pool (1000 workers)
-  │     │
-  │     ├── Check robots.txt cache → skip if disallowed
-  │     ├── Rate limiter (1 req/sec per domain)
-  │     ├── HTTP GET page content
-  │     │
-  │     ├── Deduplication filter (bloom filter + Redis SET for content hash)
-  │     │
-  │     ├── Store raw HTML → S3
-  │     │
-  │     └── Emit to Kafka
-  │
-  ▼
-Kafka (crawled-pages topic)
-  │
-  ├── Link Extractor: parse HTML → extract URLs → filter → add to URL Frontier
-  │
-  └── Content Indexer: parse text → send to search engine index
-```
 
-**URL Frontier**: A Redis sorted set where the score is the next-crawl timestamp. Workers call `ZPOPMIN` to get the highest-priority URL to crawl. Priority factors: domain authority, incoming link count, recency of last change.
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-**Fetcher Pool**: 1,000 concurrent workers, each handling one HTTP request at a time. Async I/O (Python asyncio, Go goroutines) makes this efficient — most time is spent waiting on network I/O.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Domain DoS / IP ban | Spike in `429`/`403` and connection resets | Single global priority queue bursts one host | Two-level frontier with 1 back queue/domain + exponential backoff |
+| Infinite crawl trap | Queue depth explodes on one site without new value | Dynamic calendars, session IDs, faceted filter URLs | Depth caps, per-domain URL limits, query-param/regex filters |
+| DNS lookup bottleneck | Fetcher workers stall at 10% CPU | Blocking OS `getaddrinfo()` on every fetch | Dedicated async DNS resolver + local/Redis DNS cache |
+| Bloom filter saturation | False positive rate jumps above 10%, dropping new links | Inserting beyond designed `n` capacity | Size bits for target capacity (`~10 bits/item` per 1% FP) or scalable/rotating filters |
+| Mirror content bloat | Index filled with duplicate pages under different URLs | Only deduplicating exact URL strings | Normalize URLs + SHA-256 & 64-bit SimHash content dedup |
+| Fetcher state loss | Crash drops thousands of queued domain URLs | Back queues held purely in process RAM | Persist frontier back queues on disk (RocksDB) or Kafka partitions |
+| Blank SPA captures | Indexed pages contain only `<div id="root"></div>` | HTTP GET skips client-side JS execution | Route JS-heavy domains selectively to headless browser pool |
 
-**Kafka decoupling**: Fetched pages are published to Kafka. Link extraction and content indexing are separate consumers. This allows independent scaling — indexing is slower than fetching.
+**What breaks first in practice:** synchronous DNS resolution stalls and infinite calendar/parameter crawl traps—followed closely by politeness violations when multiple workers independently resolve the same domain. Raw S3 write bandwidth and Kafka throughput rarely saturate first.
 
----
+## 6. Interview Angles
 
-## Deep Dive 1: Politeness and robots.txt
+**[Easy] Why BFS instead of DFS, how do you respect `robots.txt`, and why normalize URLs?**
+BFS discovers high-level important pages across many domains early and avoids diving endlessly down deep link chains (DFS). Fetch and cache `robots.txt` per domain (24h TTL) to honor `Disallow` paths and `Crawl-delay`. Normalize URLs (lowercase host, sort query params, strip `#fragments` and default ports) so cosmetic URL variants do not trigger redundant fetches.
+**Cross-questions to expect:** Where do you store downloaded HTML (S3 vs database)? Why decouple fetching and indexing via Kafka?
+**Trap:** Storing raw 500 KB HTML payloads inside a relational table or indexing synchronously inside the fetcher thread.
 
-**Problem**: Crawling too aggressively can overload target servers (causing DoS), get the crawler IP banned, or violate website terms.
+**[Medium] How do you enforce 1 req/s per domain across 1,000 parallel workers, and how does the Bloom filter tradeoff work?**
+Use a two-level frontier where front queues rank priority and consistent hashing routes each domain into its own back queue owned by one worker/scheduler enforcing `crawl_delay`. A Bloom filter offers O(1) lookup with zero false negatives (never re-fetches a known URL) in ~1.25–5 GB of RAM; its ~1% false positive rate only skips a tiny fraction of unseen URLs, which is acceptable at web scale and backed by an exact Redis/RocksDB check for candidates.
+**Cross-questions to expect:** How do you detect and stop crawl traps? What happens when a site returns `429` or slows down?
+**Trap:** Putting a global distributed lock around every domain on every worker pop instead of sharding domains to back queues.
 
-**robots.txt**: Every domain publishes `https://domain.com/robots.txt`. Example:
-```
-User-agent: *
-Disallow: /private/
-Crawl-delay: 1
-```
-The crawler must fetch and parse robots.txt before crawling any URL on a domain. Cache the robots.txt rules per domain (TTL: 24h) in Redis to avoid fetching it on every request.
+**[Hard] Scale the frontier to 10B URLs, design adaptive recrawling, handle SPAs, and distribute multi-DC crawling.**
+At 10B URLs, pure in-RAM Redis (`~1 TB` for exact hashes + queues) is too expensive: partition the frontier across disk-backed RocksDB/SSD queues (keeping only the active head window in memory) and shard Bloom/exact-seen sets by `hash(url)`. Score recrawls by `change_rate` and search demand so news pages refresh hourly while static pages decay to 30 days. Detect empty-shell SPAs and dispatch only those to a rate-capped headless Chromium pool. Partition multi-datacenter crawlers by consistent-hashing the **domain** (not the full URL) to a home DC so each domain's `robots.txt`, DNS cache, and politeness clock stay local with zero cross-DC duplicate fetches.
+**Cross-questions to expect:** How do you handle `example.com` resolving to different regional CDN IPs? How does SimHash detect near-duplicates in O(1) hamming checks?
+**Trap:** Sharding multi-DC crawlers by URL instead of domain—two datacenters end up crawling the same host independently and doubling its request rate.
 
-**Crawl-delay enforcement**: Maintain a `last_crawled_at` timestamp per domain. Before fetching the next URL from a domain, verify `now - last_crawled_at > crawl_delay`. If not, push the URL back to the frontier with a future scheduled_at.
+## 7. Takeaways & Connections
 
-**Per-domain queues**: Organize the URL frontier as a two-level structure:
-1. Domain queue: one queue per domain, ordered by priority
-2. Fetcher queue: a single queue that fetcher workers pull from, populated by rotating across domain queues with rate limiting
+- Separate **what is important** (front priority queues) from **who can be hit right now** (per-domain back queues).
+- Use a two-stage dedup pipeline: Bloom filter (zero false negatives) before exact hash lookup, plus SimHash for near-duplicate content.
+- Normalize URLs and cap depth/parameters early so crawl traps cannot exhaust your 1,000 pages/s budget.
+- Allocate recrawl frequency dynamically via `change_rate` so fixed throughput tracks moving content.
 
-This ensures no domain gets more than its fair share of requests regardless of how many pending URLs it has.
-
-**Politeness beyond robots.txt**: Use exponential backoff on 429 (Too Many Requests) and 503 responses. Detect soft rate limits (responses arriving slower than usual) and back off proactively.
-
-> 🎯 **Staff signal:** The insight is that politeness is a *per-domain* invariant that must survive a frontier sharded for *throughput* — and those two goals fight. The senior structure is the two-level frontier: per-domain queues enforce crawl-delay locally, feeding one fetcher queue that round-robins across domains, so a domain with a million pending URLs still gets exactly its rate-limited share. Name the failure of the naive single priority queue: it would let one large site monopolize your fetchers and get you IP-banned. Recognizing that fairness/politeness is a scheduling constraint you design the frontier *around*, not a check you bolt on, is the E5→E6 framing.
-
----
-
-## Deep Dive 2: Deduplication at Scale
-
-**Problem**: With 1 billion pages and millions of links discovered per day, checking every URL against a database before fetching is too slow.
-
-**URL deduplication (exact URLs)**:
-- **Bloom filter**: A probabilistic data structure — O(1) lookup, 1% false positive rate. Store all seen URLs in a bloom filter (40 bits per URL × 1B URLs = 5 GB). A false positive means occasionally skipping a new URL (acceptable). Zero false negatives — no duplicate fetches.
-- **Secondary check**: For URLs passing the bloom filter, verify in a Redis SET (exact check). Redis can hold 1B keys in ~100 GB with a hashing trick (`hash(url)` → 8-byte key).
-
-**Content deduplication (same content, different URLs)**:
-- Compute SHA256 of page content after fetching. Check hash against a Redis SET.
-- If hash already seen: skip indexing (duplicate content). Store just the URL → canonical_url mapping.
-- SimHash: For near-duplicate detection (pages that differ by one sentence), use SimHash — a locality-sensitive hash where similar content produces similar hashes.
-
-**URL normalization**: Before deduplication, normalize URLs:
-- Remove default ports: `http://example.com:80/` → `http://example.com/`
-- Sort query params: `?b=2&a=1` → `?a=1&b=2`
-- Remove fragments: `#section` removed (same page)
-- Lowercase scheme and host
-
-> 🎯 **Staff signal:** The move is a *two-stage* dedup that plays each structure to its strength: a bloom filter as an O(1), 5 GB in-memory pre-filter that answers "definitely new / maybe seen" with zero false negatives — so it *never* lets a duplicate through — backed by an exact Redis SET check only for the maybes. Name why the false-positive direction is the safe one: a bloom false positive occasionally skips a genuinely new URL (a cheap miss), whereas a false negative would re-fetch and is the failure you can't tolerate at 1B pages. The deeper senior point is separating *URL* dedup from *content* dedup (SimHash for near-duplicates), because the same page is reachable by many URLs. Choosing the probabilistic structure *because its error mode is the acceptable one* is the E5→E6 line.
-
----
-
-## Deep Dive 3: Prioritization and Recrawling
-
-**Problem**: With 1 billion pages and a crawl rate of 1,000 pages/second, it takes 11 days to crawl everything once. How do you prioritize?
-
-**Factors for priority scoring**:
-1. **Domain authority**: PageRank-like score based on incoming links. High-authority domains (Wikipedia, NYT) crawled more frequently.
-2. **Change frequency**: Track how often a page's content hash changes over time. High-change pages (news homepages) get higher priority. Compute `change_rate = changes / days`.
-3. **Incoming links**: Pages with more inlinks are more important. Track inlink count during crawl.
-4. **User demand**: If many users search for terms only found on a specific page, boost its crawl priority.
-
-**Recrawl scheduling**:
-```
-next_crawl_at = last_crawl_at + (1 / change_rate) × freshness_target
-```
-A page that changes daily: next crawl in 1 day. A page unchanged for 6 months: next crawl in 30 days.
-
-**URL frontier implementation**: Redis sorted set (`ZSET`):
-- Key: `frontier`
-- Score: `next_crawl_at` (Unix timestamp)
-- Member: URL
-
-Workers call `ZPOPMIN` to get the URL with the earliest scheduled crawl time. URLs not yet due sit in the frontier until their scheduled time.
-
-> 🎯 **Staff signal:** The senior reframe is that a full crawl takes ~11 days, so "crawl everything" is never the goal — *freshness allocation* is. The insight is making recrawl interval a function of measured `change_rate` (`next_crawl = last_crawl + freshness_target / change_rate`), so a news homepage that changes hourly is revisited constantly while a static docs page drifts to monthly — you spend your fixed 1,000 pages/sec budget where content actually moves. Implementing that as a Redis ZSET scored by `next_crawl_at` with `ZPOPMIN` turns "what should I crawl next" into a single O(log N) pop. Converting a fixed crawl budget into a demand-and-change-weighted schedule, rather than a flat round, is the E5→E6 framing.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**:
-- What is BFS vs DFS for crawling? Which do you use and why?
-- How do you avoid crawling the same page twice?
-- What is robots.txt and why must you respect it?
-
-**Mid-level**:
-- How do you enforce the politeness constraint (1 request/second per domain) across 1,000 parallel workers?
-- How does a bloom filter work? What's the false positive rate tradeoff?
-- How do you detect and handle crawl traps (infinite URL spaces like calendars with next/prev links)?
-
-**Senior**:
-- How do you scale the URL frontier to handle 10 billion URLs? What are the storage requirements?
-- Design the recrawl scheduler — how do you decide when to re-crawl a page?
-- How do you handle JavaScript-rendered pages (SPAs) that require a headless browser?
-- How would you distribute the crawler across multiple datacenters without duplicate work?
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md)
-- [Bloom Filter](../../02-building-blocks/02-performance/04-bloom-filter.md)
-- [Rate Limiting](../../02-building-blocks/02-performance/02-rate-limiting.md)
-- [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md)
-
-**Practice next**
-
-- [Typeahead Search](../02-medium/typeahead-search.md)
-- [GitHub Code Repo](../03-hard/github-code-repo.md)
-
-A crawler feeds the search index built in typeahead.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [Bloom Filter](../../02-building-blocks/02-performance/04-bloom-filter.md), [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [Rate Limiting](../../02-building-blocks/02-performance/02-rate-limiting.md), [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Typeahead Search](../02-medium/typeahead-search.md), [GitHub Code Repo](../03-hard/github-code-repo.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

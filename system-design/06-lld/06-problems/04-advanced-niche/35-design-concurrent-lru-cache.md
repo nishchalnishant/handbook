@@ -1,165 +1,132 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "concurrent-lru-cache", "striped-locking", "doubly-linked-list", "thread-safety"]
+topic: "Design Concurrent LRU Cache"
+subtopic: "HashMap + Doubly Linked List with Striped Locking, get-as-write contention, TTL, and W-TinyLFU"
+prerequisites: ["../02-frequent-problems/13-design-lru-cache.md", "../../04-concurrency/concurrency-patterns.md"]
+difficulty: "hard"
+tags: ["06-lld", "lld", "concurrent-lru-cache", "striped-locking", "doubly-linked-list", "thread-safety", "java"]
 status: "unread"
 ---
 
 # Design Concurrent LRU Cache
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Concurrent LRU Cache — takes the standard LRU cache and asks "how do we make this thread-safe without locking the whole structure and killing performance?"
->
-> **Key concepts:**
-> - The Problem: Wrapping the whole LRU (HashMap + DoublyLinkedList) in a `synchronized` block makes it thread-safe, but limits throughput to 1 thread at a time.
-> - Striped Locking (The Solution): Divide the cache into $N$ separate "segments" (e.g., 16 segments). 
-> - Hashing to Segments: Use `hash(key) % N` to determine which segment a key belongs to.
-> - Segment Isolation: Each segment has its own independent `HashMap`, `DoublyLinkedList`, and `ReentrantLock`.
-> - Concurrency: Thread A accessing Segment 2 and Thread B accessing Segment 5 can proceed entirely in parallel without blocking each other.
->
-> **Key takeaway:** This is the exact design of Java's pre-8 `ConcurrentHashMap`. Explain that an LRU requires *both* a map and a linked list to be updated atomically, which is why you can't just use a `ConcurrentHashMap` out of the box (you still need to lock the segment to update the linked list pointers).
-
-
-> **Difficulty**: Hard
-> **Asked at**: Amazon, Google, Uber
-> **Key Patterns**: LRU eviction (DoublyLinkedList + HashMap), Striped locking (segment-level), Thread safety
-
----
-
-## Understanding the Problem
-
-Design a thread-safe LRU cache with O(1) get/put. Support concurrent access from multiple threads without a single global lock (which would serialize all requests).
-
----
-
-## Clarifying Questions
-
-**You**: "What are the performance goals — can we use a single global lock?"
-**Interviewer**: "Single lock is acceptable for a first pass. Discuss striped locking as an optimization."
-
-**You**: "What should happen on cache miss?"
-**Interviewer**: "Return None (or -1 for integer-key caches). Caller handles the miss."
-
-**You**: "Should eviction be LRU strictly?"
-**Interviewer**: "Yes — evict the least recently used item when capacity is full."
-
-**You**: "Can keys and values be any type?"
-**Interviewer**: "Yes — generic K/V."
-
-**You**: "Thread model — read-heavy, write-heavy, or balanced?"
-**Interviewer**: "Read-heavy. Optimize for concurrent reads."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. `get(key)` → value or None; moves key to MRU position
-2. `put(key, value)` → insert/update; evict LRU if at capacity
-3. Thread-safe under concurrent access
-4. O(1) get and put
-
-**Out of scope:**
-- TTL / expiry
-- Distributed cache
-- Persistence
-- Cache-aside pattern (loading strategy)
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| `DLinkedNode` | Doubly linked list node: key, value, prev, next |
-| `LRUCache` | HashMap + DLL; single-lock version |
-| `StripedLRUCache` | Segments each with own LRUCache + lock; key → segment by hash |
-| `CacheSegment` | One LRUCache shard + its own RLock |
-
-The DLL tracks recency: MRU at head, LRU at tail (between sentinel dummy nodes). HashMap gives O(1) access to any node. Moving a node to head is O(1) with prev/next pointers.
-
----
-
-## Class Design
-
-### DLinkedNode
-
-```
-class DLinkedNode<K, V>:
-- key: K
-- value: V
-- prev: DLinkedNode<K, V> or null
-- next: DLinkedNode<K, V> or null
+```mermaid
+classDiagram
+    class StripedLRUCache {
+        -List~LRUCache~ segments
+        -int numSegments
+        +get(K key) V
+        +put(K key, V value)
+        -segment(K key) LRUCache
+    }
+    class LRUCache {
+        -int capacity
+        -Map~K, DLinkedNode~ cache
+        -DLinkedNode head
+        -DLinkedNode tail
+        -ReentrantLock lock
+        +get(K key) V
+        +put(K key, V value)
+    }
+    class DLinkedNode {
+        +K key
+        +V value
+        +Instant expiresAt
+        +DLinkedNode prev
+        +DLinkedNode next
+    }
+    StripedLRUCache "1" *-- "N" LRUCache : "partitions keys by hash"
+    LRUCache "1" *-- "0..*" DLinkedNode : "HashMap + sentinel DLL"
 ```
 
-### LRUCache (single-lock)
+## 1. The Problem & Intuition
 
-```
-class LRUCache<K, V>:
-- capacity: int
-- cache: Map<K, DLinkedNode<K, V>>    # key -> node
-- head: DLinkedNode<K, V>             # dummy head (MRU side)
-- tail: DLinkedNode<K, V>             # dummy tail (LRU side)
-- lock: ReentrantLock
+A standard LRU cache combines a `HashMap<K, DLinkedNode<K, V>>` (for $O(1)$ lookup) with a Doubly Linked List (for $O(1)$ promotion to MRU head and eviction from LRU tail). Wrapping that whole cache in a single `synchronized` block or `ReentrantLock` makes it thread-safe, **but serializes every `get()` and `put()` to 1 core at a time**—even on a 64-core server! Worse, you cannot drop in a `ConcurrentHashMap` alone because map lookup and doubly-linked-list pointer rewiring (`prev`/`next` + eviction) must execute **atomically together**.
 
-+ get(key: K): V or null
-+ put(key: K, value: V): void
-+ moveToHead(node: DLinkedNode<K, V>): void
-+ removeNode(node: DLinkedNode<K, V>): void
-+ addToHead(node: DLinkedNode<K, V>): void
-+ popTail(): DLinkedNode<K, V>
-```
+The classic concurrency upgrade is **Lock Striping** (the pre-Java 8 `ConcurrentHashMap` design): partition the key space across $N$ independent LRU segments (`idx = Math.floorMod(key.hashCode(), numSegments)`), each owning its own `HashMap`, sentinel DLL, and `ReentrantLock`. Threads hitting different segments run in full parallel, scaling throughput up to $N\times$ at the cost of trading strict global LRU order for per-segment LRU order.
 
-### StripedLRUCache
+### Clarifying Scope
 
-```
-class StripedLRUCache<K, V>:
-- segments: List<LRUCache<K, V>>
-- numSegments: int
+- **API:** `get(key)` -> `value` or `null` (moves key to MRU); `put(key, value)` -> insert/update, evict LRU if at capacity; generic `K, V`.
+- **Complexity:** $O(1)$ `get` and `put` under thread safety without a single global bottleneck.
+- **Workload:** Read-heavy—explicitly address why `get()` still mutates LRU ordering and how production caches resolve that bottleneck.
+- **Out of scope:** Distributed caching (TTL expiry and LFU/W-TinyLFU comparison covered as extensions).
 
-+ get(key: K): V or null
-+ put(key: K, value: V): void
-+ segment(key: K): LRUCache<K, V>
-```
+## 2. First-Principles Mechanics
 
----
+Four core building blocks drive the concurrent cache:
 
-## Implementation
+| Component | Role |
+|---|---|
+| `DLinkedNode<K, V>` | Holds `key`, `value`, `prev`, `next`, and optional `expiresAt` |
+| `LRUCache<K, V>` | Single-shard `HashMap` + dummy `head`/`tail` sentinel DLL guarded by one `ReentrantLock` |
+| `StripedLRUCache<K, V>` | Shards capacity across `numSegments` independent `LRUCache` instances via key hash |
+| `ReadWriteLocked` / Async Buffer | Contrast showing why naive `ReadWriteLock` fails on strict LRU `get()` |
 
-### Single-Lock LRU Cache
+### Why `get()` Cannot Simply Take a Read Lock
+
+In strict LRU, `get(key)` is a **structural write**: on a cache hit, it unlinks the node from the middle of the DLL and splices it right after `head` (modifying four `prev`/`next` pointers!). Running `get()` concurrently under a shared `ReentrantReadWriteLock.readLock()` would corrupt the doubly linked list via data races. To achieve true concurrent reads, you have two options:
+
+1. **Striped Locking (`StripedLRUCache`):** Each segment keeps its own `ReentrantLock`, cutting contention by $1/N$ while keeping strict per-segment LRU.
+2. **Approximate / Buffered LRU (Caffeine style):** Readers read from a `ConcurrentHashMap` without locks and record hits into a per-thread/striped **lock-free ring buffer**; a background or try-lock drain thread replays recency updates onto the eviction queue asynchronously!
+
+### Striping Trade-offs
+
+| Approach | Contention | Eviction Accuracy | Skew Sensitivity | Best when |
+|---|---|---|---|---|
+| **Single Lock `LRUCache`** | High (1 thread at a time) | Exact global LRU | Immune | Low QPS or strict global eviction required |
+| **Striped Locking (`N` shards)** | $N\times$ lower | Per-segment LRU only | Skewed hashes overload one shard | High write+read concurrency with uniform keys |
+| **ConcurrentHashMap + Ring Buffer (Caffeine)** | Near zero on reads | Approximate / W-TinyLFU | Handles Zipfian hot keys gracefully | Production JVM caching |
+
+## 3. Worked Numerical / Trace Example
+
+Trace on one segment `LRUCache(capacity = 3)` starting with sentinel `head <-> tail`:
+
+| Step | Call | DLL state (`head <-> ... <-> tail`) | `cache` keys | Action / Eviction |
+|---|---|---|---|---|
+| 1 | `put(1, "A")` | `head <-> N1(1,A) <-> tail` | `{1}` | Insert at head |
+| 2 | `put(2, "B")` | `head <-> N2(2,B) <-> N1(1,A) <-> tail` | `{1, 2}` | Insert at head |
+| 3 | `put(3, "C")` | `head <-> N3(3,C) <-> N2(2,B) <-> N1(1,A) <-> tail` | `{1, 2, 3}` | Full (`size == 3`) |
+| 4 | `get(1)` | `head <-> N1(1,A) <-> N3(3,C) <-> N2(2,B) <-> tail` | `{1, 2, 3}` | Hit -> `moveToHead(N1)` (mutates 4 pointers!) |
+| 5 | `put(4, "D")` | `head <-> N4(4,D) <-> N1(1,A) <-> N3(3,C) <-> tail` | `{1, 3, 4}` | Size 4 > 3 -> evict `tail.prev` (`N2`, key `2`) |
+| 6 | `get(2)` | unchanged | `{1, 3, 4}` | Returns `null` |
+
+**Striped sizing & Zipfian skew math:** Suppose `totalCapacity = 16,000` across `numSegments = 16` (`1,000` entries per segment). With uniform keys, 16 threads run in parallel with ~16x less lock waiting. Under a **Zipfian distribution** (where top 1% of keys take 50% of traffic, or bad `hashCode()` clusters keys), one hot segment can hit `1,000` entries and start evicting warm items while another cold segment sits at `300/1,000` utilization—wasting `700` slots and lowering overall hit rate unless segments borrow capacity or use a shared global eviction policy.
+
+## 4. Minimal Code / Schema / Execution Pattern
+
+Compilable Java implementation of `LRUCache<K, V>` (with sentinel DLL, `ReentrantLock`, and optional TTL expiry), `StripedLRUCache<K, V>`, and a runnable concurrent `Main` harness:
 
 ```java
-import java.util.HashMap;
-import java.util.Map;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.*;
 import java.util.concurrent.locks.ReentrantLock;
 
-public class LRUCache<K, V> {
+class LRUCache<K, V> {
 
-    private static class DLinkedNode<K, V> {
-        K key;
+    private static final class DLinkedNode<K, V> {
+        final K key;
         V value;
+        Instant expiresAt;
         DLinkedNode<K, V> prev;
         DLinkedNode<K, V> next;
 
-        DLinkedNode() {}
-
-        DLinkedNode(K key, V value) {
+        DLinkedNode(K key, V value, Instant expiresAt) {
             this.key = key;
             this.value = value;
+            this.expiresAt = expiresAt;
         }
     }
 
     private final int capacity;
     private final Map<K, DLinkedNode<K, V>> cache = new HashMap<>();
     private final ReentrantLock lock = new ReentrantLock();
-
-    // Sentinel nodes simplify edge cases
-    private final DLinkedNode<K, V> head = new DLinkedNode<>();   // MRU sentinel
-    private final DLinkedNode<K, V> tail = new DLinkedNode<>();   // LRU sentinel
+    private final DLinkedNode<K, V> head = new DLinkedNode<>(null, null, null);
+    private final DLinkedNode<K, V> tail = new DLinkedNode<>(null, null, null);
 
     public LRUCache(int capacity) {
+        if (capacity <= 0) throw new IllegalArgumentException("capacity must be > 0");
         this.capacity = capacity;
         head.next = tail;
         tail.prev = head;
@@ -172,6 +139,11 @@ public class LRUCache<K, V> {
             if (node == null) {
                 return null;
             }
+            if (node.expiresAt != null && Instant.now().isAfter(node.expiresAt)) {
+                removeNode(node);
+                cache.remove(key);
+                return null;
+            }
             moveToHead(node);
             return node.value;
         } finally {
@@ -180,21 +152,47 @@ public class LRUCache<K, V> {
     }
 
     public void put(K key, V value) {
+        put(key, value, null);
+    }
+
+    public void put(K key, V value, Instant expiresAt) {
         lock.lock();
         try {
-            DLinkedNode<K, V> node = cache.get(key);
-            if (node != null) {
-                node.value = value;
-                moveToHead(node);
-            } else {
-                DLinkedNode<K, V> newNode = new DLinkedNode<>(key, value);
-                cache.put(key, newNode);
-                addToHead(newNode);
-                if (cache.size() > capacity) {
-                    DLinkedNode<K, V> evicted = popTail();
-                    cache.remove(evicted.key);
-                }
+            DLinkedNode<K, V> existing = cache.get(key);
+            if (existing != null) {
+                existing.value = value;
+                existing.expiresAt = expiresAt;
+                moveToHead(existing);
+                return;
             }
+            DLinkedNode<K, V> fresh = new DLinkedNode<>(key, value, expiresAt);
+            cache.put(key, fresh);
+            addToHead(fresh);
+            if (cache.size() > capacity) {
+                DLinkedNode<K, V> evicted = popTail();
+                cache.remove(evicted.key);
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public int purgeExpired(int maxScan) {
+        lock.lock();
+        try {
+            int purged = 0;
+            Instant now = Instant.now();
+            DLinkedNode<K, V> cur = tail.prev;
+            while (cur != head && maxScan-- > 0) {
+                DLinkedNode<K, V> prev = cur.prev;
+                if (cur.expiresAt != null && now.isAfter(cur.expiresAt)) {
+                    removeNode(cur);
+                    cache.remove(cur.key);
+                    purged++;
+                }
+                cur = prev;
+            }
+            return purged;
         } finally {
             lock.unlock();
         }
@@ -218,262 +216,104 @@ public class LRUCache<K, V> {
     }
 
     private DLinkedNode<K, V> popTail() {
-        DLinkedNode<K, V> lru = tail.prev;   // the real last node
+        DLinkedNode<K, V> lru = tail.prev;
         removeNode(lru);
         return lru;
     }
 }
-```
-
-### Striped LRU Cache
-
-Each segment has its own `LRUCache` (with its own lock and its own capacity = totalCapacity / numSegments). Key → segment mapping by hash. Only the relevant segment is locked per operation.
-
-```java
-import java.util.ArrayList;
-import java.util.List;
 
 public class StripedLRUCache<K, V> {
-
     private final List<LRUCache<K, V>> segments;
     private final int numSegments;
 
     public StripedLRUCache(int totalCapacity, int numSegments) {
+        if (numSegments <= 0) throw new IllegalArgumentException("numSegments must be > 0");
         this.numSegments = numSegments;
-        int segmentCapacity = Math.max(1, totalCapacity / numSegments);
+        int perSegment = Math.max(1, (totalCapacity + numSegments - 1) / numSegments);
         this.segments = new ArrayList<>(numSegments);
         for (int i = 0; i < numSegments; i++) {
-            segments.add(new LRUCache<>(segmentCapacity));
+            segments.add(new LRUCache<>(perSegment));
         }
     }
 
     private LRUCache<K, V> segment(K key) {
-        int idx = Math.floorMod(key.hashCode(), numSegments);
+        // Spread high bits like HashMap & handle Integer.MIN_VALUE safely with floorMod
+        int h = key.hashCode();
+        h ^= (h >>> 16);
+        int idx = Math.floorMod(h, numSegments);
         return segments.get(idx);
     }
 
     public V get(K key) {
+        Objects.requireNonNull(key, "key must not be null");
         return segment(key).get(key);
     }
 
     public void put(K key, V value) {
+        Objects.requireNonNull(key, "key must not be null");
         segment(key).put(key, value);
     }
-}
-```
 
-**Trade-off**: Striped locking reduces lock contention by 1/numSegments. Trade-off: the total effective capacity is `numSegments × segmentCapacity`, but items are not redistributed across segments — one segment may be full while another is empty (uneven distribution for skewed key spaces).
-
-### Read-Write Lock variant for read-heavy workloads
-
-For read-heavy caches, use a read-write lock: multiple readers can hold simultaneously, writer holds exclusively. Java ships this directly as `java.util.concurrent.locks.ReentrantReadWriteLock` — no hand-rolled reader-count bookkeeping needed:
-
-```java
-import java.util.concurrent.locks.ReentrantReadWriteLock;
-
-public class ReadWriteLockedCache {
-    private final ReentrantReadWriteLock rwLock = new ReentrantReadWriteLock();
-
-    public void acquireRead() {
-        rwLock.readLock().lock();
+    public void put(K key, V value, long ttlMillis) {
+        Objects.requireNonNull(key, "key must not be null");
+        segment(key).put(key, value, Instant.now().plusMillis(ttlMillis));
     }
 
-    public void releaseRead() {
-        rwLock.readLock().unlock();
-    }
-
-    public void acquireWrite() {
-        rwLock.writeLock().lock();
-    }
-
-    public void releaseWrite() {
-        rwLock.writeLock().unlock();
-    }
-}
-```
-
-For educational purposes, here is what `ReentrantReadWriteLock` does internally (a hand-rolled version using an intrinsic monitor + reader count, matching the naive reader-count approach some languages use before reaching for a library primitive):
-
-```java
-public class NaiveReadWriteLock {
-    private final Object monitor = new Object();
-    private int readers = 0;
-    private boolean writerActive = false;
-
-    public void acquireRead() {
-        synchronized (monitor) {
-            while (writerActive) {
-                try {
-                    monitor.wait();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+    public static void main(String[] args) throws Exception {
+        StripedLRUCache<Integer, String> cache = new StripedLRUCache<>(64, 8);
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        List<Future<?>> jobs = new ArrayList<>();
+        for (int t = 0; t < 8; t++) {
+            int base = t * 100;
+            jobs.add(pool.submit(() -> {
+                for (int i = 0; i < 50; i++) {
+                    cache.put(base + i, "v" + (base + i));
+                    cache.get(base + i);
                 }
-            }
-            readers++;
+            }));
         }
-    }
-
-    public void releaseRead() {
-        synchronized (monitor) {
-            readers--;
-            if (readers == 0) {
-                monitor.notifyAll();
-            }
-        }
-    }
-
-    public void acquireWrite() {
-        synchronized (monitor) {
-            while (writerActive || readers > 0) {
-                try {
-                    monitor.wait();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            }
-            writerActive = true;
-        }
-    }
-
-    public void releaseWrite() {
-        synchronized (monitor) {
-            writerActive = false;
-            monitor.notifyAll();
-        }
+        for (Future<?> f : jobs) f.get();
+        pool.shutdown();
+        System.out.println("Sample hit: " + cache.get(105));
     }
 }
 ```
 
-Note: `get` in LRU also writes (moves node to head), so it can't use a pure read lock unless we separate the "lookup" and "recency update" operations.
+## 5. Failure Modes, Tradeoffs & Production Reality
 
----
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Corrupted DLL on `get()`** | Infinite loop or `NullPointerException` in `removeNode` | Used `ReentrantReadWriteLock.readLock()` for `get()` while mutating DLL | Hold exclusive segment `ReentrantLock` on `get()`, or use async read ring buffers |
+| **Modulo sign bug (`Integer.MIN_VALUE`)** | `ArrayIndexOutOfBoundsException` in `segment(key)` | `Math.abs(Integer.MIN_VALUE)` stays negative | Use `Math.floorMod(h, numSegments)` or bitmask `(n - 1)` when power-of-2 |
+| **Hot-stripe thrashing** | Cache hit rate drops sharply on skewed keys | Poor `hashCode()` or Zipfian hot keys collide on 1 of $N$ stripes | Mix hash bits (`h ^ (h >>> 16)`) or avoid hard capacity slicing via global eviction |
+| **Dead expired-key memory bloat** | Unread expired keys still consume capacity slots | Lazy expiry in `get()` never runs on cold keys | Add background janitor calling `purgeExpired()` periodically from the LRU tail |
+| **Non-atomic `ConcurrentHashMap` + DLL** | Evicted key remains in map or orphaned node stays in DLL | Map and DLL updated under separate locks | Guard both map and DLL under the same segment lock |
+| **Zero-capacity NPE** | `popTail()` tries to remove `head` sentinel | `capacity == 0` allowed by constructor | Validate `capacity > 0` in `LRUCache` constructor |
 
-## Verification
+**What breaks first in practice:** assuming `get()` is read-only and guarding it with a shared read lock (instantly corrupting the DLL under concurrent reads), and under-sizing capacity per stripe when keys are Zipfian-skewed.
 
-```
-LRUCache(capacity=3)
-Initial: head ↔ tail
+## 6. Interview Angles
 
-put(1, 'A'):
-  new node N1(1,'A')
-  add to head: head ↔ N1 ↔ tail
-  cache = {1: N1}
+**[Easy] Why does an LRU cache combine a `HashMap` and a Doubly Linked List with sentinel nodes?**
+`HashMap` locates any key's node in $O(1)$, and a Doubly Linked List removes and re-inserts a node at the MRU head in $O(1)$ without searching for its predecessor (which a singly linked list cannot do in $O(1)$). Dummy `head` and `tail` sentinels eliminate null checks for empty and single-element boundary cases.
+**Cross-questions to expect:** Why can't `ConcurrentHashMap` alone replace the lock? Why does Java's `LinkedHashMap(cap, 0.75f, true)` still need external synchronization?
+**Trap:** Claiming `LinkedHashMap` in access-order mode is thread-safe if wrapped in `ConcurrentHashMap`—they are separate structures.
 
-put(2, 'B'):
-  new node N2(2,'B')
-  head ↔ N2 ↔ N1 ↔ tail
-  cache = {1:N1, 2:N2}
+**[Medium] How does striped locking boost throughput, and why can't `get()` use a `ReadWriteLock` read lock?**
+Splitting into $N$ independent segments (`HashMap` + DLL + `ReentrantLock`) lets threads targeting different segments proceed in parallel, reducing lock contention roughly $N\times$. A plain `ReadWriteLock.readLock()` breaks `get()` because `get()` calls `moveToHead()`, mutating shared DLL pointers—making `get()` a write operation. To parallelize reads safely, separate lookup (`ConcurrentHashMap`) from asynchronous recency updates via a striped ring buffer.
+**Cross-questions to expect:** How do you add TTL expiry without scanning the entire cache on every `get()`? How does LRU differ from LFU?
+**Trap:** Saying "use `ReentrantReadWriteLock` for `get()`" without realizing LRU `get()` mutates the linked list!
 
-put(3, 'C'):
-  new node N3(3,'C')
-  head ↔ N3 ↔ N2 ↔ N1 ↔ tail
-  cache = {1:N1, 2:N2, 3:N3}  [full]
+**[Hard] Quantify the hit-rate cost of striped LRU on a Zipfian workload, and explain when to adopt Caffeine (W-TinyLFU) instead of hand-rolling.**
+Striping fragments total capacity $C$ into $N$ rigid $C/N$ buckets. On a skewed Zipfian workload (where 1% of hot keys draw 50%+ of traffic, or a burst scan floods one stripe), a stripe with unlucky hash collisions evicts warm items early while cold stripes hold stale items—often costing **3–10% hit rate** compared to a unified policy at tight cache budgets, and pure LRU also suffers **scan pollution** (one sequential scan of $C$ cold keys flushes every hot item!). Adopt **Caffeine** in production JVM services: it pairs lock-free `ConcurrentHashMap` reads with **striped ring buffers** (batching read recency updates asynchronously under `tryLock`, eliminating read contention *and* preserving global eviction), and uses **W-TinyLFU** (a tiny LRU admission window + 4-bit Count-Min Sketch frequency filter + Segmented LRU main space), resisting scan pollution and delivering both higher hit ratios and orders-of-magnitude higher multi-core throughput than striped `ReentrantLock` LRU.
+**Cross-questions to expect:** How does a 4-bit Count-Min Sketch avoid stale historical frequencies (reset/halving)? When would you still build a custom cache?
+**Trap:** Treating striped `LRUCache` as production-ready for high-throughput JVM services instead of citing Caffeine's W-TinyLFU + async ring-buffer architecture.
 
-get(1):    # access key 1 → move to head
-  head ↔ N1 ↔ N3 ↔ N2 ↔ tail
-  return 'A'
+## 7. Takeaways & Connections
 
-put(4, 'D'):  # capacity=3, evict LRU
-  LRU = tail.prev = N2 (key=2)
-  pop N2 from tail, del cache[2]
-  add N4(4,'D') to head
-  head ↔ N4 ↔ N1 ↔ N3 ↔ tail
-  cache = {1:N1, 3:N3, 4:N4}
-
-get(2) → None  (evicted)
-```
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "Why doesn't a read-only `get` use a read lock?"
-
-In LRU, `get` mutates state — it moves the accessed node to the MRU position (head). So `get` is a write operation. If we want true reader parallelism, we can separate the lookup (read) from the recency update (write). One approach: only update recency asynchronously (background thread), accepting approximate LRU.
-
-### 2. "How does striped locking improve throughput?"
-
-With 1 lock: all threads serialize. With 16 segments: 16 threads can operate in parallel (assuming uniform key distribution). Contention is reduced 16×. The trade-off: capacity is split across segments — global LRU ordering is not maintained.
-
-### 3. "How would you add TTL (expiry) to the cache?"
-
-Add `expiresAt: Instant` to `DLinkedNode`. On `get`, check if `expiresAt` is before `now` → treat as cache miss, remove node. Run a background "janitor" thread that periodically scans the LRU end (where old items accumulate) and removes expired entries.
-
-```java
-public V get(K key) {
-    lock.lock();
-    try {
-        DLinkedNode<K, V> node = cache.get(key);
-        if (node == null) {
-            return null;
-        }
-        if (node.expiresAt != null && Instant.now().isAfter(node.expiresAt)) {
-            removeNode(node);
-            cache.remove(key);
-            return null;
-        }
-        moveToHead(node);
-        return node.value;
-    } finally {
-        lock.unlock();
-    }
-}
-```
-
-### 4. "What's the difference between LRU and LFU eviction?"
-
-**LRU** (Least Recently Used): evicts the item not accessed for the longest time. Tracks recency — good for temporal locality.
-
-**LFU** (Least Frequently Used): evicts the item accessed the fewest times. Tracks frequency — better for stable hot items. Implementation: frequency → doubly linked list of nodes at that frequency. More complex (need min-frequency pointer). Used by Redis with approximation.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: LRU cache with `LinkedHashMap` (access-order mode). get/put in O(1). Capacity enforcement with eviction (override `removeEldestEntry`).
-
-**Mid-level**: Doubly linked list + HashMap implementation. Sentinel dummy nodes. Thread-safe with a single RLock. O(1) move-to-head via prev/next pointers.
-
-**Senior**: Striped locking (16 segments) for concurrency. Trade-off: global LRU ordering lost. Read-write lock for read-heavy workloads. TTL support with background janitor. LRU vs LFU comparison.
-
-**Staff (SDE-3)**: Striping cost you global LRU ordering. Quantify that: what's the hit-rate delta on a realistic Zipfian workload, and is it worth it? Then explain when you'd stop hand-rolling and adopt Caffeine — and what specifically Caffeine's W-TinyLFU does better than your design. Naming the build-vs-adopt boundary IS the staff signal here.
-
----
-
-## Common Interview Questions
-
-- **Q**: Why use a doubly linked list + HashMap instead of a simpler structure?
-  **A**: HashMap gives O(1) key lookup. DLL gives O(1) node removal and insertion (given a pointer to the node — no search needed). Combined: O(1) get and put. A singly linked list would require O(n) to find the previous node for removal.
-
-- **Q**: What are the sentinel dummy nodes for?
-  **A**: Sentinel head and tail eliminate null checks. Add to head always inserts after head.next. Pop from tail always removes tail.prev. No special cases for empty list or single-element list.
-
-- **Q**: Why is a single global lock a problem?
-  **A**: All threads serialize — throughput is capped at 1 operation at a time regardless of the number of CPUs. Under high concurrency, threads spend most of their time waiting, not working.
-
-- **Q**: How does striped locking work?
-  **A**: Split the cache into N segments (e.g., 16). Each segment has its own lock and its own sub-cache. A key maps to a segment via `hash(key) % N`. Threads accessing different segments never contend. Throughput scales linearly with segments (up to N).
-
-- **Q**: Does `get` need a write lock in LRU?
-  **A**: Yes. `get` moves the node to the MRU position, which modifies the DLL (two pointer updates + two pointer updates on neighboring nodes) and conceptually the ordering. This is a write to shared state — needs a write lock, not a read lock.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
-
-**SOLID focus**: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md) · [Interface Segregation](../../02-solid-principles/04-interface-segregation.md)
-
-**Concurrency**: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md) · [Thread-Safe Singleton](../../04-concurrency/thread-safe-singleton.md)
-
-**Practice next**
-
-- [Design an LRU Cache](../02-frequent-problems/13-design-lru-cache.md)
-- [Design a Lock-Free Queue](34-design-lock-free-queue.md)
-
-Do the single-threaded LRU first, then add locking.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+- Strict concurrent LRU requires locking **both** `HashMap` and Doubly Linked List together; because `get()` calls `moveToHead()`, it is a write lock.
+- **Striped Locking** partitions keys across $N$ independent segment locks to cut contention $N\times$, trading global LRU accuracy and balanced capacity.
+- For production JVM workloads, adopt **Caffeine (W-TinyLFU + striped read ring buffers)** over hand-rolled locks.
+- Patterns & SOLID: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Interface Segregation](../../02-solid-principles/04-interface-segregation.md).
+- Concurrency & Practice: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Thread-Safe Singleton](../../04-concurrency/thread-safe-singleton.md), [Design an LRU Cache](../02-frequent-problems/13-design-lru-cache.md), [Design a Lock-Free Queue](34-design-lock-free-queue.md).
+- Frameworks: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md), [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md), [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md).

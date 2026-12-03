@@ -1,549 +1,274 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "comment-system", "tree", "composite", "strategy"]
+topic: "Design a Nested Comment System"
+subtopic: "Composite comment trees, per-level Strategy sorting, soft-delete tombstones, and SQL adjacency list vs materialized path"
+prerequisites: ["../../03-design-patterns/02-structural/composite-pattern.md", "../../03-design-patterns/03-behavioral/strategy-pattern.md"]
+difficulty: "intermediate"
+tags: ["lld", "comment-system", "composite", "strategy", "tree", "materialized-path"]
 status: "unread"
 ---
 
 # Design a Nested Comment System
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Nested Comment System (like Reddit or HackerNews) — tests tree data structures, Composite pattern, and recursive rendering.
->
-> **Key concepts:**
-> - Core Entities: `User`, `Post`, `Comment`.
-> - Tree Structure (Composite Pattern): A `Comment` contains a list of `Comment`s (its children/replies).
-> - Database Storage: Storing trees in SQL is hard. 
->   - Adjacency List (storing `parentId`) is simple but requires recursive queries to fetch deep threads.
->   - Materialized Path (storing `path="1/4/7"`) allows fetching an entire thread in one query (`LIKE '1/4/%'`).
-> - Sorting (Strategy Pattern): Implement strategies for "Top" (upvotes - downvotes), "New", and "Controversial".
-> - Pagination: Fetching the whole tree is too heavy. You must support lazy-loading (e.g., "Load more comments...").
->
-> **Key takeaway:** The interviewer will heavily probe how you store and retrieve the nested structure from a database. Be prepared to explain the Materialized Path approach for O(1) thread retrieval.
-
-
-> **Difficulty**: Medium  
-> **Asked at**: Amazon, Meta, Twitter  
-> **Key Patterns**: Composite (tree of comments), Strategy (sort), Observer (notifications)
-
----
-
-## Understanding the Problem
-
-Design a nested comment system like Reddit or YouTube where users can post comments on content, reply to existing comments forming a thread tree, like comments, and retrieve comments sorted by time or popularity.
-
----
-
-## Clarifying Questions
-
-**You**: "When a user replies to a comment, how deep can nesting go — is there a limit?"  
-**Interviewer**: "No hard limit. Assume typical usage won't exceed 10 levels deep."
-
-**You**: "What sort orders should we support — time and likes? Any others?"  
-**Interviewer**: "Time ascending, time descending, and likes descending. That covers it."
-
-**You**: "When a comment is deleted, what happens to its replies?"  
-**Interviewer**: "Replies should remain. Show the parent as '[deleted]' rather than removing the whole subtree."
-
-**You**: "Should likes be unique per user, and can a user unlike?"  
-**Interviewer**: "Yes, unique per user. Liking again should toggle it off."
-
-**You**: "Are we designing the storage layer or the in-memory object model?"  
-**Interviewer**: "Focus on class design and core methods. Mention how you'd persist it but don't implement SQL."
-
-**You**: "Should we support pagination for top-level comments?"  
-**Interviewer**: "Assume full thread for now. Mention how you'd add it."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Add a top-level comment to a post
-2. Reply to an existing comment (nested, unlimited depth)
-3. Like / unlike a comment (unique per user, toggleable)
-4. Delete a comment (soft delete — content replaced, replies preserved)
-5. Retrieve all comments for a post sorted by time or likes
-6. Preserve nested structure in retrieval
-
-**Out of scope:**
-- Persistent storage implementation
-- Authentication / authorization
-- Spam detection
-- Real-time push notifications
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| Comment | Holds text, author, timestamps, like set, parent reference, child list |
-| CommentTree | Owns root-level comments for a post; builds and traverses the tree |
-| CommentService | Orchestrates CRUD; enforces business rules |
-| SortStrategy | Interface — ByTime and ByLikes implementations |
-| User | Identity for authorship and like uniqueness |
-
-A `CommentService` receives requests and delegates tree mutations to `CommentTree`. Each `Comment` is a node that holds a list of child `Comment` objects (Composite pattern). Sort strategies operate on lists of comments returned from the tree.
-
----
-
-## Class Design
-
-### Comment
-
-| Requirement | What Comment must track |
-|-------------|------------------------|
-| Identity | commentId, postId |
-| Content | text, isDeleted flag |
-| Authorship | userId, createdAt |
-| Hierarchy | parentId, children: List[Comment] |
-| Engagement | likedBy: Set[str] |
-
+```mermaid
+classDiagram
+    class CommentService {
+        -Dict~str, CommentTree~ trees
+        +addComment(postId, userId, text, parentId) Comment
+        +getSortedTree(postId, SortStrategy) List~Comment~
+        +likeComment(postId, commentId, userId)
+        +deleteComment(postId, commentId)
+    }
+    class CommentTree {
+        -String postId
+        -Map~String, Comment~ commentMap
+        -List~Comment~ roots
+        +insert(Comment c)
+        +find(String commentId) Comment
+    }
+    class Comment {
+        -String commentId
+        -String parentId
+        -String text
+        -Set~String~ likedBy
+        -List~Comment~ children
+        -boolean isDeleted
+        +toggleLike(String userId)
+        +softDelete()
+    }
+    class SortStrategy {
+        <<interface>>
+        +sort(List~Comment~ comments) List~Comment~
+    }
+    CommentService *-- CommentTree : "per post"
+    CommentTree *-- Comment : "indexes O(1)"
+    Comment o-- Comment : "children (Composite)"
+    CommentService ..> SortStrategy : "applies per sibling level"
 ```
+
+## 1. The Problem & Intuition
+
+**Prompt:** Design a nested comment system (Reddit / YouTube / Hacker News) where users add top-level comments, reply to arbitrary depth, toggle unique likes, soft-delete comments without wiping reply threads, and fetch threads sorted by time or popularity.
+
+**Clarifying dialogue:**
+
+- *Max nesting depth?* No hard limit (typically <= 10 levels in practice).
+- *Supported sort orders?* Time ascending, time descending, and likes descending.
+- *Deleting a parent comment?* Soft delete: keep replies intact and render the parent as `"[deleted]"`.
+- *Likes?* Unique per user; calling like again toggles it off.
+- *Persistence & pagination?* Model the clean in-memory OOP design and discuss relational tree storage + cursor pagination in deep dives.
+
+**Scope:** **In scope:** add/reply comments, unique toggleable likes, soft deletion, sibling-level Strategy sorting, and tree reconstruction. **Out of scope:** authentication, ML spam filtering, push notifications.
+
+**Why the naive design breaks.** Storing comments in a flat list and scanning for `c.parent_id == target` on every reply degrades to `O(N)` per insert and makes nested rendering clumsy. Hard-deleting a parent comment (`DELETE CASCADE`) wipes out entire active reply subtrees underneath it. And sorting a flattened BFS list globally breaks parent-child visual grouping—sorting must happen recursively *among siblings at each depth*.
+
+## 2. First-Principles Mechanics
+
+### Core entities and ownership
+
+| Entity | Responsibility & Ownership |
+|---|---|
+| `Comment` | Composite node holding `comment_id`, `post_id`, `user_id`, `parent_id`, `text`, `liked_by: set[str]`, `children: list[Comment]`, `is_deleted` |
+| `CommentTree` | Per-post index (`comment_map: dict[str, Comment]` for `O(1)` lookup + `roots: list[Comment]`) |
+| `CommentService` | Application entry point managing `trees` per `post_id`, input validation, and Strategy sorting |
+| `SortStrategy` | Swappable ordering (`ByTimeAscending`, `ByTimeDescending`, `ByLikes`) applied per sibling level |
+
+Notice why `Comment` keeps **both** `parent_id` and `children`: `children` drives fast in-memory recursive tree traversal, while `parent_id` is what persists cleanly to a database row so the tree can be reconstructed on reload.
+
+### Patterns applied and rejected
+
+- **Composite (`Comment`):** Every comment holds child `Comment` replies, allowing recursive sibling sorting, serialization, and flagging uniformly at any depth.
+- **Strategy (`SortStrategy`):** Decouples `ByTimeAscending`, `ByTimeDescending`, and `ByLikes` (and future Reddit "Controversial/Wilson score") from `CommentTree`.
+- **Observer (borderline, skipped):** Add only when replies trigger async push notifications, mention emails, or moderation queues.
+
+### Relational tree storage comparison
+
+| Approach | Representation | Read Full Thread | Re-parenting / Writes | Best Fit |
+|---|---|---|---|---|
+| **Adjacency List** | `parent_id` FK | `WITH RECURSIVE` CTE | `O(1)` simple `INSERT` | Standard comments (rarely moved) |
+| **Materialized Path** | `path = "c1/c4/c9"` | Single `WHERE path LIKE 'c1/%'` | Must update all descendant paths | Fast subtree reads, rare moves |
+| **Nested Sets** | `(lft, rgt)` integers | Single `BETWEEN lft AND rgt` | Updates ~50% of table on insert | Read-only static taxonomies (bad for comments) |
+
+## 3. Worked Numerical / Trace Example
+
+Trace on `post1`: Alice comments `c1`, Bob replies `c2`, Carol likes then unlikes `c2`, Alice soft-deletes `c1`:
+
+| Step | Call | Tree / State Change | Result |
+|---|---|---|---|
+| 1 | `add_comment("post1", "alice", "Great post!")` | `roots = [c1]`, `comment_map["c1"]` | `c1` created |
+| 2 | `add_comment("post1", "bob", "Agreed!", parent_id="c1")` | `c1.children = [c2]`, `comment_map["c2"]` | `c2` nested under `c1` |
+| 3 | `like_comment("post1", "c2", "carol")` | `c2.liked_by = {"carol"}` | `like_count == 1` |
+| 4 | `like_comment("post1", "c2", "carol")` | `c2.liked_by = set()` | Toggled off (`0`) |
+| 5 | `delete_comment("post1", "c1")` | `c1.is_deleted = True`, `c1.text = "[deleted]"` | `c2` remains visible under `[deleted]` |
+
+Recursive sibling sorting across `N` comments in a thread costs `O(N log N)` total (`sum(k_i log k_i) <= N log N` where `k_i` is each parent's child count).
+
+## 4. Minimal Code / Schema / Execution Pattern
+
+```python
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Dict, List, Optional, Protocol, Set
+
+
+@dataclass
 class Comment:
-- comment_id: str
-- post_id: str
-- user_id: str
-- text: str
-- parent_id: Optional[str]
-- children: List[Comment]
-- liked_by: Set[str]
-- created_at: datetime
-- is_deleted: bool
-+ toggle_like(user_id: str) -> None
-+ soft_delete() -> None
-+ like_count() -> int
-+ add_child(comment: Comment) -> None
-```
+    comment_id: str
+    post_id: str
+    user_id: str
+    text: str
+    parent_id: Optional[str] = None
+    created_at: datetime = field(default_factory=datetime.utcnow)
+    children: List[Comment] = field(default_factory=list)
+    liked_by: Set[str] = field(default_factory=set)
+    flags: Dict[str, str] = field(default_factory=dict)
+    is_deleted: bool = False
+    auto_hidden: bool = False
 
-### CommentTree
+    def toggle_like(self, user_id: str) -> None:
+        if user_id in self.liked_by:
+            self.liked_by.remove(user_id)
+        else:
+            self.liked_by.add(user_id)
 
-| Requirement | What CommentTree must track |
-|-------------|----------------------------|
-| Fast lookup | commentMap: Dict[str, Comment] |
-| Root access | roots: List[Comment] |
+    def like_count(self) -> int:
+        return len(self.liked_by)
 
-```
+    def soft_delete(self) -> None:
+        self.is_deleted = True
+        self.text = "[deleted]"
+
+
+class SortStrategy(Protocol):
+    def sort(self, comments: List[Comment]) -> List[Comment]: ...
+
+
+class ByTimeAscending:
+    def sort(self, comments: List[Comment]) -> List[Comment]:
+        return sorted(comments, key=lambda c: c.created_at)
+
+
+class ByTimeDescending:
+    def sort(self, comments: List[Comment]) -> List[Comment]:
+        return sorted(comments, key=lambda c: c.created_at, reverse=True)
+
+
+class ByLikes:
+    def sort(self, comments: List[Comment]) -> List[Comment]:
+        return sorted(comments, key=lambda c: c.like_count(), reverse=True)
+
+
 class CommentTree:
-- comment_map: Dict[str, Comment]
-- roots: List[Comment]
-+ insert(comment: Comment) -> None
-+ find(comment_id: str) -> Comment
-+ get_flat() -> List[Comment]
-```
+    def __init__(self, post_id: str) -> None:
+        self.post_id = post_id
+        self.comment_map: Dict[str, Comment] = {}
+        self.roots: List[Comment] = []
 
-### CommentService
+    def insert(self, comment: Comment) -> None:
+        self.comment_map[comment.comment_id] = comment
+        if comment.parent_id is None:
+            self.roots.append(comment)
+        else:
+            parent = self.find(comment.parent_id)
+            parent.children.append(comment)
 
-| Requirement | What CommentService must track |
-|-------------|-------------------------------|
-| Per-post trees | trees: Dict[str, CommentTree] |
+    def find(self, comment_id: str) -> Comment:
+        if comment_id not in self.comment_map:
+            raise KeyError(f"Comment {comment_id} not found")
+        return self.comment_map[comment_id]
 
-```
+
 class CommentService:
-- trees: Dict[str, CommentTree]
-+ add_comment(post_id, user_id, text, parent_id=None) -> Comment
-+ get_comments(post_id, sort_strategy) -> List[Comment]
-+ like_comment(post_id, comment_id, user_id) -> None
-+ delete_comment(post_id, comment_id) -> None
+    FLAG_THRESHOLD = 5
+
+    def __init__(self) -> None:
+        self._trees: Dict[str, CommentTree] = {}
+
+    def _get_tree(self, post_id: str) -> CommentTree:
+        if post_id not in self._trees:
+            self._trees[post_id] = CommentTree(post_id)
+        return self._trees[post_id]
+
+    def add_comment(self, post_id: str, user_id: str, text: str, parent_id: Optional[str] = None) -> Comment:
+        if not text or not text.strip():
+            raise ValueError("Comment text cannot be empty")
+        tree = self._get_tree(post_id)
+        if parent_id is not None and parent_id not in tree.comment_map:
+            raise KeyError(f"Parent comment {parent_id} not found")
+        comment = Comment(
+            comment_id=str(uuid.uuid4()),
+            post_id=post_id,
+            user_id=user_id,
+            text=text.strip(),
+            parent_id=parent_id,
+        )
+        tree.insert(comment)
+        return comment
+
+    def like_comment(self, post_id: str, comment_id: str, user_id: str) -> None:
+        self._get_tree(post_id).find(comment_id).toggle_like(user_id)
+
+    def delete_comment(self, post_id: str, comment_id: str) -> None:
+        self._get_tree(post_id).find(comment_id).soft_delete()
+
+    def flag_comment(self, post_id: str, comment_id: str, reporter_id: str, reason: str) -> None:
+        comment = self._get_tree(post_id).find(comment_id)
+        if reporter_id == comment.user_id:
+            raise ValueError("Cannot flag your own comment")
+        comment.flags[reporter_id] = reason
+        if len(comment.flags) >= self.FLAG_THRESHOLD:
+            comment.auto_hidden = True
+
+    def _sort_recursive(self, nodes: List[Comment], strategy: SortStrategy) -> List[Comment]:
+        ordered = strategy.sort(nodes)
+        for node in ordered:
+            node.children = self._sort_recursive(node.children, strategy)
+        return ordered
+
+    def get_sorted_tree(self, post_id: str, strategy: SortStrategy, page: int = 0, size: int = 50) -> List[Comment]:
+        tree = self._get_tree(post_id)
+        sorted_roots = self._sort_recursive(tree.roots, strategy)
+        start = page * size
+        return sorted_roots[start : start + size]
 ```
 
-### SortStrategy
-
-```
-class SortStrategy (abstract):
-+ sort(comments: List[Comment]) -> List[Comment]
-
-class ByTimeAscending(SortStrategy):
-+ sort(comments) -> List[Comment]
-
-class ByTimeDescending(SortStrategy):
-+ sort(comments) -> List[Comment]
-
-class ByLikes(SortStrategy):
-+ sort(comments) -> List[Comment]
-```
-
----
-
-## Implementation
-
-### Core Method: addComment
-
-**Core logic:**
-1. Get or create `CommentTree` for the post
-2. Validate text is non-empty
-3. If `parentId` is provided, verify it exists in `commentMap`
-4. Build a new `Comment` with generated UUID
-5. If `parentId` is None, append to tree roots; otherwise call `parent.addChild(comment)`
-6. Register in `commentMap`
-
-**Edge cases:**
-- `parentId` not found → raise `KeyError`
-- Parent is soft-deleted → still allow replies (replies are independent content)
-- Empty or whitespace-only text → raise `ValueError`
-
-```java
-import java.util.*;
-import java.time.Instant;
-
-class Comment {
-    private final String commentId;
-    private final String postId;
-    private final String userId;
-    private String text;
-    private final String parentId; // nullable
-    private final List<Comment> children = new ArrayList<>();
-    private final Set<String> likedBy = new HashSet<>();
-    private final Instant createdAt;
-    private boolean isDeleted;
-
-    public Comment(String commentId, String postId, String userId,
-                    String text, String parentId) {
-        this.commentId = commentId;
-        this.postId = postId;
-        this.userId = userId;
-        this.text = text;
-        this.parentId = parentId;
-        this.createdAt = Instant.now();
-        this.isDeleted = false;
-    }
-
-    public void toggleLike(String userId) {
-        if (likedBy.contains(userId)) {
-            likedBy.remove(userId);
-        } else {
-            likedBy.add(userId);
-        }
-    }
-
-    public void softDelete() {
-        this.isDeleted = true;
-        this.text = "[deleted]";
-    }
-
-    public int likeCount() {
-        return likedBy.size();
-    }
-
-    public void addChild(Comment comment) {
-        children.add(comment);
-    }
-
-    public String getCommentId() { return commentId; }
-    public String getPostId() { return postId; }
-    public String getUserId() { return userId; }
-    public String getText() { return text; }
-    public String getParentId() { return parentId; }
-    public List<Comment> getChildren() { return children; }
-    public void setChildren(List<Comment> children) {
-        this.children.clear();
-        this.children.addAll(children);
-    }
-    public Set<String> getLikedBy() { return likedBy; }
-    public Instant getCreatedAt() { return createdAt; }
-    public boolean isDeleted() { return isDeleted; }
-}
-
-
-class CommentTree {
-    private final String postId;
-    private final Map<String, Comment> commentMap = new HashMap<>();
-    private final List<Comment> roots = new ArrayList<>();
-
-    public CommentTree(String postId) {
-        this.postId = postId;
-    }
-
-    public void insert(Comment comment) {
-        commentMap.put(comment.getCommentId(), comment);
-        if (comment.getParentId() == null) {
-            roots.add(comment);
-        } else {
-            Comment parent = find(comment.getParentId());
-            parent.addChild(comment);
-        }
-    }
-
-    public Comment find(String commentId) {
-        if (!commentMap.containsKey(commentId)) {
-            throw new NoSuchElementException("Comment " + commentId + " not found");
-        }
-        return commentMap.get(commentId);
-    }
-
-    // BFS traversal — level-order, preserves nesting context.
-    public List<Comment> getFlat() {
-        List<Comment> result = new ArrayList<>();
-        Deque<Comment> queue = new ArrayDeque<>(roots);
-        while (!queue.isEmpty()) {
-            Comment node = queue.poll();
-            result.add(node);
-            queue.addAll(node.getChildren());
-        }
-        return result;
-    }
-
-    public Map<String, Comment> getCommentMap() { return commentMap; }
-    public List<Comment> getRoots() { return roots; }
-    public String getPostId() { return postId; }
-}
-
-
-interface SortStrategy {
-    List<Comment> sort(List<Comment> comments);
-}
-
-
-class ByTimeAscending implements SortStrategy {
-    @Override
-    public List<Comment> sort(List<Comment> comments) {
-        List<Comment> sorted = new ArrayList<>(comments);
-        sorted.sort(Comparator.comparing(Comment::getCreatedAt));
-        return sorted;
-    }
-}
-
-
-class ByTimeDescending implements SortStrategy {
-    @Override
-    public List<Comment> sort(List<Comment> comments) {
-        List<Comment> sorted = new ArrayList<>(comments);
-        sorted.sort(Comparator.comparing(Comment::getCreatedAt).reversed());
-        return sorted;
-    }
-}
-
-
-class ByLikes implements SortStrategy {
-    @Override
-    public List<Comment> sort(List<Comment> comments) {
-        List<Comment> sorted = new ArrayList<>(comments);
-        sorted.sort(Comparator.comparingInt(Comment::likeCount).reversed());
-        return sorted;
-    }
-}
-
-
-class CommentService {
-    private final Map<String, CommentTree> trees = new HashMap<>();
-
-    private CommentTree getTree(String postId) {
-        return trees.computeIfAbsent(postId, CommentTree::new);
-    }
-
-    public Comment addComment(String postId, String userId, String text,
-                               String parentId) {
-        if (text == null || text.trim().isEmpty()) {
-            throw new IllegalArgumentException("Comment text cannot be empty");
-        }
-        CommentTree tree = getTree(postId);
-        if (parentId != null && !tree.getCommentMap().containsKey(parentId)) {
-            throw new NoSuchElementException("Parent comment " + parentId + " not found");
-        }
-        Comment comment = new Comment(
-            UUID.randomUUID().toString(),
-            postId,
-            userId,
-            text.trim(),
-            parentId
-        );
-        tree.insert(comment);
-        return comment;
-    }
-
-    public List<Comment> getComments(String postId, SortStrategy sortStrategy) {
-        CommentTree tree = getTree(postId);
-        List<Comment> comments = tree.getFlat();
-        if (sortStrategy != null) {
-            comments = sortStrategy.sort(comments);
-        }
-        return comments;
-    }
-
-    public void likeComment(String postId, String commentId, String userId) {
-        CommentTree tree = getTree(postId);
-        Comment comment = tree.find(commentId);
-        comment.toggleLike(userId);
-    }
-
-    public void deleteComment(String postId, String commentId) {
-        CommentTree tree = getTree(postId);
-        Comment comment = tree.find(commentId);
-        comment.softDelete();
-    }
-}
-```
-
----
-
-## Verification
-
-Trace: User A comments on post1, User B replies, User C likes B's reply, then unlikes it.
-
-1. `addComment("post1", "userA", "Great post!")` → Comment(id="c1") in roots
-2. `addComment("post1", "userB", "I agree!", parentId="c1")` → Comment(id="c2") in c1.children
-3. `likeComment("post1", "c2", "userC")` → c2.likedBy = {"userC"}, likeCount=1
-4. `likeComment("post1", "c2", "userC")` → toggle removes it, c2.likedBy = {}, likeCount=0
-5. `getComments("post1", ByLikes())` → BFS yields [c1, c2], sorted by likes (both 0, stable order preserved)
-6. `deleteComment("post1", "c1")` → c1.text="[deleted]", c1.isDeleted=True; c2 unaffected
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "How would you store nested comments in a relational database?"
-
-Three main approaches:
-
-**Adjacency List**: Each row stores `parentId`. Simple writes; fetching an entire thread needs a recursive CTE.
-
-```sql
-WITH RECURSIVE thread AS (
-  SELECT * FROM comments WHERE parent_id IS NULL AND post_id = ?
-  UNION ALL
-  SELECT c.* FROM comments c JOIN thread t ON c.parent_id = t.comment_id
-)
-SELECT * FROM thread ORDER BY created_at;
-```
-
-**Materialized Path**: Store full path as string `"c1/c2/c5"`. Subtree fetch is a single `LIKE 'c1/%'` query. Re-parenting requires rewriting all descendant paths.
-
-**Nested Sets**: Each node stores `lft` and `rgt` integers. Subtree is a single range query. Inserts require updating half the table — poor write performance.
-
-Recommendation: Adjacency list for most systems (simple, works with recursive CTE). Materialized path if fast subtree reads and rare re-parenting are the priority.
-
-### 2. "How do you sort nested comments — should it affect the whole tree or just siblings?"
-
-Sorting applies within siblings at each level, not across levels. Apply the strategy recursively on each node's `children` list before serialization.
-
-```java
-void sortTree(Comment node, SortStrategy strategy) {
-    node.setChildren(strategy.sort(node.getChildren()));
-    for (Comment child : node.getChildren()) {
-        sortTree(child, strategy);
-    }
-}
-
-// Apply to roots first, then recurse
-List<Comment> getSortedTree(String postId, SortStrategy strategy) {
-    CommentTree tree = getTree(postId);
-    List<Comment> sortedRoots = strategy.sort(tree.getRoots());
-    for (Comment root : sortedRoots) {
-        sortTree(root, strategy);
-    }
-    return sortedRoots;
-}
-```
-
-This is O(n log n) total across all levels.
-
-### 3. "Soft delete vs hard delete — trade-offs?"
-
-**Soft delete** (chosen): Set `isDeleted=True`, replace text with `[deleted]`. Children survive intact. Enables audit trail, undo, moderation review. Display layer filters, not the data layer.
-
-**Cascade hard delete**: Remove comment and all descendants. Loses context — a viral reply thread under a deleted comment disappears entirely. Almost never correct for public platforms.
-
-**Tombstone row**: Delete content, keep the row as a placeholder. Children still have a valid `parentId`. Cleaner DB than orphaned rows but same logical result as soft delete.
-
-### 4. "How do you paginate deeply nested threads?"
-
-**Top-level pagination**: Page over root comments only. Fetch children eagerly per root, or lazily on expand. Works when threads are shallow.
-
-```java
-List<Comment> getTopLevelComments(String postId, int page, int size,
-                                   SortStrategy strategy) {
-    CommentTree tree = getTree(postId);
-    List<Comment> sortedRoots = strategy.sort(tree.getRoots());
-    int start = page * size;
-    int end = Math.min(start + size, sortedRoots.size());
-    if (start >= sortedRoots.size()) {
-        return new ArrayList<>();
-    }
-    return sortedRoots.subList(start, end);
-}
-```
-
-**Cursor-based**: Encode cursor as `(parentId, offset)`. The client calls `GET /comments?postId=X&parentId=c1&cursor=Y` to load more children. This is Reddit's "load more comments" pattern.
-
-### 5. "How would you add comment moderation / flagging?"
-
-Add `flags: Map<String, String>` to `Comment` (userId → reason). Auto-hide when flag count exceeds threshold. A `ModerationService` processes the queue.
-
-```java
-static final int FLAG_THRESHOLD = 5;
-
-void flagComment(String postId, String commentId,
-                  String reporterId, String reason) {
-    Comment comment = getTree(postId).find(commentId);
-    if (reporterId.equals(comment.getUserId())) {
-        throw new IllegalArgumentException("Cannot flag your own comment");
-    }
-    comment.getFlags().put(reporterId, reason);
-    if (comment.getFlags().size() >= FLAG_THRESHOLD) {
-        comment.setAutoHidden(true);
-    }
-}
-```
-
-Moderators see a priority queue of flagged comments sorted by flag count descending.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: How does the children list in Comment relate to the parentId field? Why do you need both?
-
-**Mid-level**: Your `getComments` returns a flat list. How does the client reconstruct the tree for rendering? What would you add to each Comment's serialized form?
-
-**Senior**: The recursive CTE works at 1,000 comments. At 10M comments across all posts, what breaks and how do you fix it? Walk through a sharding and caching strategy.
-
-**Staff (SDE-3)**: You've decided to shard. Now a moderator needs to delete a subtree that spans shards, and the product wants comment counts to stay accurate. Design the cross-shard delete and defend your consistency choice on the count (exact-but-slow vs. approximate-and-fast). Then explain the migration: how do you move from the single-table recursive CTE to the sharded model with zero downtime and no lost comments?
-
----
-
-## Common Interview Questions
-
-- **Q: Why keep parentId on Comment when you already have the children list?**  
-  A: The children list is an in-memory construct. parentId is what persists to the DB. Without it you cannot reconstruct the tree on load.
-
-- **Q: Can a user like their own comment?**  
-  A: Business decision — add `if userId == comment.userId: throw new IllegalArgumentException` in toggleLike to block it.
-
-- **Q: How do you get the full thread in one DB query?**  
-  A: Recursive CTE (WITH RECURSIVE) on the adjacency list. Supported in PostgreSQL, MySQL 8+, SQLite 3.35+.
-
-- **Q: Adjacency list vs materialized path for comments?**  
-  A: Adjacency list: simple writes, recursive reads. Materialized path: fast subtree reads via LIKE prefix, expensive re-parenting. For comments (rarely re-parented), adjacency list is simpler.
-
-- **Q: If you soft-delete a parent, should you hide its children too?**  
-  A: No — children are independent user content. Show parent as "[deleted]" but render children normally (Reddit's approach).
-
-- **Q: How would you pin the top comment regardless of sort?**  
-  A: Maintain a sorted set in Redis keyed by postId, scored by like count. Pull the top commentId, look it up, render it pinned above the sorted list.
-
-- **Q: Your toggleLike is not thread-safe in a distributed system — what do you do?**  
-  A: Use atomic DB operations: `INSERT INTO likes(commentId, userId) ON CONFLICT DO NOTHING` for like, `DELETE FROM likes WHERE commentId=? AND userId=?` for unlike. Or Redis SADD/SREM which are atomic.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Composite Pattern](../../03-design-patterns/02-structural/composite-pattern.md)
-- [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md)
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
-
-**SOLID focus**: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md) · [Open/Closed](../../02-solid-principles/02-open-closed.md)
-
-**Practice next**
-
-- [Design Pub/Sub](../03-domain-specific/23-design-pub-sub.md)
-- [Design Inventory Management](../03-domain-specific/24-design-inventory-management.md)
-
-Pub-sub generalises the notification fan-out used here.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Orphaned reply subtrees | Active replies disappear when parent deleted | Hard `DELETE CASCADE` on parent comment | Soft delete (`is_deleted=True`, text `"[deleted]"`) or tombstone row |
+| Broken tree sort | Replies appear disconnected from parents | Sorting a flat BFS list globally instead of per sibling list | Sort recursively on `roots` and each `node.children` (`O(N log N)`) |
+| Duplicate / racing likes | `like_count` drifts or double-counts on retries | Non-atomic check-then-add in memory across nodes | SQL `INSERT INTO likes ... ON CONFLICT DO NOTHING` or Redis `SADD`/`SREM` |
+| Deep thread `RecursionError` | Server crashes serializing 2,000-deep comment chain | Recursive DFS on unbounded user-generated depth | Enforce UI/API max depth or render iteratively with explicit stack + "Continue thread" |
+| Full-thread OOM fetch | Popular post with 100K comments stalls DB/API | Loading entire tree instead of cursor-paginating roots & children | Paginate roots + lazy-load deep children via `(parent_id, cursor)` |
+
+**What breaks first in practice:** **unbounded thread retrieval** on viral posts (loading 50,000 comments synchronously into RAM) and **recursive CTE latency** once a single `comments` table passes tens of millions of rows without partitioning by `post_id`.
+
+## 6. Interview Angles
+
+**[Easy] Why keep both `parent_id` and `children` on `Comment`, and why soft-delete instead of hard-delete?**
+`children` makes in-memory recursive tree traversal and sibling sorting `O(1)` per hop, while `parent_id` is the foreign key persisted to storage so trees can be rebuilt after a restart. Soft deletion replaces the text with `"[deleted]"` while keeping the node and its `children` intact so useful reply discussions are not destroyed.
+**Cross-questions to expect:** How do you enforce one like per user in a distributed DB? Can a user reply to a soft-deleted comment?
+**Trap:** Returning a flat BFS list without sorting per sibling level or omitting `parent_id`/`depth` metadata for client tree reconstruction.
+
+**[Medium] Compare Adjacency List, Materialized Path, and Nested Sets in SQL, and explain cursor pagination.**
+Adjacency list (`parent_id`) has `O(1)` inserts and fetches subtrees via `WITH RECURSIVE` CTEs—best when comments are rarely reparented. Materialized path (`path = "c1/c4/c9"`) fetches an entire subtree in one `LIKE 'c1/%'` query without recursion, at the cost of rewriting descendant paths if a node ever moves. Nested Sets (`lft/rgt`) hurt write throughput badly because every insert rewrites half the table. Paginate using `(parent_id, cursor)` to fetch top-level roots first and lazy-load `"Load more replies"` per branch.
+**Cross-questions to expect:** How do you pin a moderator comment at the top regardless of sort strategy?
+**Trap:** Picking Nested Sets for a write-heavy comment system.
+
+**[Hard] At 10M+ comments across posts, a recursive CTE slows down. Design sharding, cross-shard moderation subtree delete, and zero-downtime migration.**
+Shard `comments` by **`post_id`** (not `comment_id`!) so every thread lives co-located on a single shard—keeping `WITH RECURSIVE` or materialized-path queries strictly single-shard and avoiding cross-shard joins altogether. Cache hot posts' top-200 comment trees in Redis. If a moderator still deletes a subtree (or bans a user across posts), mark the parent tombstoned synchronously on its shard and fan out async moderation tombstones via Kafka (`comment-moderation`) to clean child notifications/counts; track per-post `comment_count` via an approximate buffered counter (eventual consistency is invisible on `"12.4K comments"`). Migrate from a single DB table with zero downtime via **dual-write + backfill + shadow-read verification** on `post_id`-sharded storage before flipping read traffic.
+**Cross-questions to expect:** When does sharding by `post_id` still create a hot shard (a viral celebrity post)? How do you mitigate it (read-replica + Redis tree cache + buffered count updates)?
+**Trap:** Sharding comments by `comment_id`, forcing scatter-gather across every shard just to load one post's thread.
+
+## 7. Takeaways & Connections
+
+- Model threads with **Composite** (`Comment` owning `children`) backed by a per-post `comment_map` for `O(1)` lookups.
+- Always **sort per sibling level** (`Strategy`) and **soft-delete** parents so reply context survives.
+- Shard distributed comment stores by **`post_id`** (co-locating each thread) and paginate roots + `"load more"` cursors.
+- Related patterns: [Composite Pattern](../../03-design-patterns/02-structural/composite-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md).
+- SOLID & method: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Practice next: [Design Pub/Sub](../03-domain-specific/23-design-pub-sub.md), [Design Inventory Management](../03-domain-specific/24-design-inventory-management.md).

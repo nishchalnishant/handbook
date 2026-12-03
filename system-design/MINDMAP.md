@@ -220,13 +220,12 @@ SystemDesign/
 │   ├── concurrency-patterns.md    [RWLock, Semaphore, Latch, Barrier, ThreadPool, Atomic, volatile]
 │   └── futures-async-patterns.md  [Future, CompletableFuture chains, allOf/anyOf, timeout, promise bridge]
 │
-└── 05-problems/                 [23 LLD problems — Tier 1 to Tier 3]
-    ├── Tier 1 (classic):        parking-lot, rate-limiter, tic-tac-toe, vending-machine,
-    │                            splitwise, snake-and-ladder, elevator-system, comment-system
-    ├── Tier 2 (complex):        hotel-management, lru-cache, locker-service, coupon-system,
-    │                            mentorship-platform, logger-library, minesweeper, s3-object-storage
-    └── Tier 3 (hard):           search-engine, tetris, version-control, tunneling-service,
-                                 text-editor, download-manager, unlock-pattern
+└── 06-problems/                 [44 LLD problems — Tiers 1 to 5]
+    ├── Tier 1 (Core):           parking-lot, rate-limiter, tic-tac-toe, vending-machine, splitwise
+    ├── Tier 2 (Frequent):       bookmyshow, chess, snake-and-ladder, elevator, comment, hotel, atm, lru-cache, food-delivery, locker, notification, coupon
+    ├── Tier 3 (Domain):         mentorship, logger, library, order-mgmt, ride-sharing, pub-sub, inventory
+    ├── Tier 4 (Advanced):       minesweeper, s3, search-engine, tetris, vcs, tunneling, text-editor, download-mgr, unlock, lock-free-queue, concurrent-lru, counter
+    └── Tier 5 (Additional):     stack-overflow, social-network, stock-brokerage, digital-wallet, car-rental, restaurant, airline, task-mgmt
 ```
 
 ---
@@ -236,16 +235,19 @@ SystemDesign/
 ```
 Root/
 │
-├── SYSTEM_DESIGN_INTERVIEW_FRAMEWORK.md  [7-phase execution guide for live interviews]
+├── 07-interview-templates/01-frameworks/01-hld-template.md [7-phase execution guide]
 │                                          clarify → estimate → HLD → bottlenecks → trade-offs → deep dive → scaling
+├── CHEATSHEET.md                            [Capacity math, latency ladder, trade-off forks & GoF triggers]
+├── FLASHCARDS.md                            [90 active-recall Q&A cards across HLD & LLD]
+├── GLOSSARY.md                              [90 A–Z architecture & LLD definitions linked cleanly]
 ├── MINDMAP.md                             [this file — repo navigation anchor]
 ├── FLOWCHARTS.md                          [per-topic recall flowcharts for every section]
 └── SUMMARY.md                             [GitBook table of contents]
 ```
 
 **When to use:**
-- `SYSTEM_DESIGN_INTERVIEW_FRAMEWORK.md` — read once in Phase 1, re-read before every mock
-- `FLOWCHARTS.md` — glance before studying a topic; redraw from memory after
+- [HLD Interview Framework](07-interview-templates/01-frameworks/01-hld-template.md) — read once in Phase 1, re-read before every mock
+- [FLOWCHARTS.md](FLOWCHARTS.md) — glance before studying a topic; redraw from memory after
 
 ---
 

@@ -1,357 +1,190 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "search-engine", "inverted-index", "tfidf", "tokenization"]
+topic: "Design Search Engine (Inverted Index)"
+subtopic: "Positional inverted index, Strategy tokenization & stemming, length-normalized TF-IDF, shortest-first AND intersection, and ReadWriteLock"
+prerequisites: ["../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../03-design-patterns/03-behavioral/iterator-pattern.md", "../../04-concurrency/producer-consumer.md"]
+difficulty: "advanced"
+tags: ["06-lld", "lld", "search-engine", "inverted-index", "tf-idf", "java", "tokenization"]
 status: "unread"
 ---
 
 # Design Search Engine (Inverted Index)
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Search Engine (Inverted Index) — tests text processing, efficient data structures (`Map<String, List<Posting>>`), and ranking algorithms.
->
-> **Key concepts:**
-> - Core Entities: `Document`, `SearchEngine`, `InvertedIndex`, `Tokenizer`, `Ranker`.
-> - The Inverted Index: A `Map<String, List<DocResult>>`. For every word (token), it stores a list of documents that contain the word, along with the term frequency.
-> - Tokenization (Strategy Pattern): Before indexing, text must be processed: lowercase, remove punctuation, remove stop words ("the", "is"), and stem ("running" -> "run").
-> - Ranking (Strategy Pattern): When querying, you retrieve the lists for each word. How do you sort them? Usually via TF-IDF (Term Frequency - Inverse Document Frequency) or PageRank.
-> - Set Intersection: If a user searches "fast car", you must fetch the list for "fast" and the list for "car", and efficiently find the intersection of the two lists.
->
-> **Key takeaway:** The heart of this problem is the Inverted Index data structure and the Set Intersection algorithm for multi-word queries.
-
-
-> **Difficulty**: Hard
-> **Asked at**: Amazon, Google, LinkedIn
-> **Key Patterns**: Inverted Index, TF-IDF ranking, Strategy (tokenizer), Iterator (result pagination)
-
----
-
-## Understanding the Problem
-
-Design a simple search engine that indexes text documents, processes queries, and returns ranked results using TF-IDF scoring.
-
----
-
-## Clarifying Questions
-
-**You**: "What's the primary data structure — inverted index?"
-**Interviewer**: "Yes, inverted index mapping term → list of (documentId, positions)."
-
-**You**: "What ranking algorithm — BM25, TF-IDF, or simple term frequency?"
-**Interviewer**: "TF-IDF is fine for this exercise."
-
-**You**: "Do we support boolean queries (AND/OR/NOT) or just keyword search?"
-**Interviewer**: "Keyword search with relevance ranking."
-
-**You**: "What about phrase matching or stemming?"
-**Interviewer**: "Mention them as extensions — basic tokenization (lowercase, strip punctuation) is enough."
-
-**You**: "Do we need to support document updates?"
-**Interviewer**: "Yes — re-index on update."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Add / update / delete documents
-2. Index documents using inverted index (term → postings list)
-3. Search by keyword(s); return ranked results by TF-IDF score
-4. Basic tokenization: lowercase, remove punctuation, split on whitespace
-
-**Out of scope:**
-- Stemming / lemmatization (follow-up)
-- Boolean query parser
-- Persistent index (in-memory only)
-- Distributed indexing
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| `Document` | docId, title, content, wordCount |
-| `InvertedIndex` | term → PostingsList (docId, positions, tf) |
-| `Posting` | docId, termFrequency, positions in document |
-| `SearchEngine` | Orchestrates index, search, ranking |
-| `Tokenizer` | Splits and normalizes text into terms |
-| `TFIDFRanker` | Scores documents per query term using TF-IDF |
-| `SearchResult` | docId, title, score, snippet |
-
-`SearchEngine` owns the `InvertedIndex`. On query, it fetches postings for each term, computes TF-IDF per (term, doc) pair, aggregates score per doc, returns sorted results.
-
----
-
-## Class Design
-
-### Document
-
-```
-class Document:
-- doc_id: str
-- title: str
-- content: str
-- word_count: int  # computed on index
+```mermaid
+classDiagram
+    class SearchEngine {
+        -index: InvertedIndex
+        -documents: Map~String, Document~
+        -tokenizer: Tokenizer
+        -rwLock: ReentrantReadWriteLock
+        +indexDocument(doc) void
+        +deleteDocument(docId) void
+        +search(query, topK) List
+        +searchAnd(query, topK) List
+    }
+    class InvertedIndex {
+        -postings: Map~String, List~
+        -docCount: int
+        +addPosting(term, posting) void
+        +getPostings(term) List
+        +removeDoc(docId) void
+    }
+    class Posting {
+        -docId: String
+        -termFrequency: int
+        -positions: List~Integer~
+    }
+    class Document {
+        -docId: String
+        -title: String
+        -content: String
+        -wordCount: int
+    }
+    class Tokenizer {
+        -stemmer: Stemmer
+        +tokenize(text) List
+    }
+    class Stemmer {
+        <<interface>>
+        +stem(word) String
+    }
+    SearchEngine *-- InvertedIndex
+    SearchEngine o-- Document
+    SearchEngine --> Tokenizer
+    InvertedIndex *-- Posting
+    Tokenizer --> Stemmer
+    Stemmer <|.. NullStemmer
+    Stemmer <|.. SimpleSuffixStemmer
 ```
 
-### Posting
+## 1. The Problem & Intuition
 
-```
-class Posting:
-- doc_id: str
-- term_frequency: int       # count of term in this document
-- positions: list[int]      # word offsets for phrase matching
-```
+Asked at Amazon, Google, and LinkedIn. Design an in-memory full-text search engine that indexes documents into a positional inverted index, supports document updates and deletions, handles keyword and boolean `AND` queries, generates contextual snippets, and ranks top-K results using length-normalized TF-IDF.
 
-### InvertedIndex
+**Clarifying Q&A and scope:**
 
-```
-class InvertedIndex:
-- index: dict[str, list[Posting]]   # term → postings
-- doc_count: int
-- doc_lengths: dict[str, int]       # doc_id → total word count
+- *Core structure?* Positional inverted index mapping `term -> List<Posting(docId, tf, positions)>`.
+- *Ranking?* Length-normalized TF-IDF (with BM25 mentioned as the production upgrade).
+- *Query modes & updates?* Ranked multi-keyword OR scoring plus shortest-first boolean `AND` intersection; support document updates/deletes cleanly.
+- *Text processing?* Lowercase, strip punctuation, remove stopwords, and pluggable `Stemmer` strategy.
 
-+ add_posting(term, posting: Posting)
-+ get_postings(term) -> list[Posting]
-+ remove_doc(doc_id)
-+ document_frequency(term) -> int
-```
+**Why naive designs break.** Scanning every document's text per query costs `O(num_docs x avg_len)` and collapses under latency targets. Using raw term counts without dividing by document length lets long keyword-stuffed documents dominate short, focused matches. Applying one stemmer at index time and a different (or missing) stemmer at query time causes `"running"` to miss `"run"`. And updating a document without purging its stale postings leaves ghost hits pointing to deleted or modified text.
 
-### SearchEngine
+## 2. First-Principles Mechanics
 
-```
-class SearchEngine:
-- index: InvertedIndex
-- documents: dict[str, Document]
-- tokenizer: Tokenizer
+### Core entities and TF-IDF scoring
 
-+ index_document(doc: Document)
-+ update_document(doc_id, title, content)
-+ delete_document(doc_id)
-+ search(query: str, top_k=10) -> list[SearchResult]
-```
+| Entity | Classification | Responsibility |
+|---|---|---|
+| `SearchEngine` | Facade / Orchestrator | Coordinates indexing, updates, deletion, TF-IDF ranking, snippets, and `ReentrantReadWriteLock` |
+| `InvertedIndex` | Index Store | Maps normalized `term` to postings list + tracks document frequency (`df`) |
+| `Posting` | Value Record | Stores `(docId, termFrequency, positions[])` for ranking and phrase proximity |
+| `Document` | Entity | Holds `docId`, `title`, `content`, and tokenized `wordCount` |
+| `Tokenizer` & `Stemmer` | Strategy Pipeline | Lowercases, strips punctuation, filters stopwords, and applies pluggable `Stemmer` |
+| `SearchResult` | DTO | Returns `(docId, title, roundedScore, snippet)` |
 
----
+**Normalized TF-IDF math:**
+- `TF(t, d) = termFrequency(t, d) / doc.wordCount` (normalizes for document length).
+- `IDF(t) = ln((N + 1) / (df(t) + 1)) + 1` (smoothed so `df = N` stays positive and unseen terms never divide by zero).
+- `score(d, q) = sum_{t in q} TF(t, d) * IDF(t)`.
 
-## Implementation
+### Patterns applied and indexing tradeoffs
 
-### Core Method: `indexDocument`
+- **Strategy (`Stemmer` inside `Tokenizer`, and `Ranker`):** Allows swapping `NullStemmer`, `SimpleSuffixStemmer`, or `PorterStemmer`, and upgrading TF-IDF to BM25 without changing `SearchEngine`.
+- **Boolean `AND` optimization:** Collect posting `Set<String>` per query term, **sort sets ascending by size**, and call `retainAll()` from shortest to longest so rare terms prune candidates immediately.
+- **Updates at scale (tombstones vs eager removal):** Eagerly scanning all vocabulary terms on `removeDoc(docId)` is `O(vocab_size)`—fine in-memory for moderate corpora (or `O(doc_terms)` with a forward `docId -> terms` map). In large-scale Lucene-style engines, mark old `docId`s in a **tombstone bitset** (`O(1)` delete) and drop them lazily during background segment compaction.
+- **Concurrency:** `ReentrantReadWriteLock` lets parallel `search()` threads read concurrently while `indexDocument()` / `deleteDocument()` acquire the exclusive write lock.
 
-**Core logic:**
-1. Tokenize document content
-2. For each token, track position and count (term frequency)
-3. Update inverted index: add/update posting for this docId
-4. Store document in doc registry
+## 3. Worked Numerical / Trace Example
 
-**Edge cases:**
-- Re-indexing existing doc: remove old postings first
-- Empty content → index with no terms (still stored)
+Index three documents (`N = 3`, stopwords `"is"`, `"for"`, `"with"` removed):
+
+- `D1`: `"Python is great for data science"` -> `[python, great, data, science]` (`wordCount = 4`)
+- `D2`: `"Data science with Python"` -> `[data, science, python]` (`wordCount = 3`)
+- `D3`: `"Java is great for backend"` -> `[java, great, backend]` (`wordCount = 3`)
+
+Query: `"python data science"` -> terms `[python, data, science]`:
+
+| Term | `df` | `IDF = ln((3+1)/(df+1)) + 1` | `D1` Contribution (`tf=1/4`) | `D2` Contribution (`tf=1/3`) | `D3` Contribution |
+|---|---|---|---|---|---|
+| `python` | `2` | `ln(4/3) + 1 ≈ 1.2877` | `0.25 x 1.2877 = 0.3219` | `0.3333 x 1.2877 = 0.4292` | `0` |
+| `data` | `2` | `1.2877` | `0.3219` | `0.4292` | `0` |
+| `science` | `2` | `1.2877` | `0.3219` | `0.4292` | `0` |
+| **Total** | — | — | **`0.9658`** | **`1.2877`** | **`0.0`** |
+
+Result ranking: **`D2 (1.2877) > D1 (0.9658)`** (`D3` excluded because score is `0`). `D2` wins because it is denser (`3` words vs `4`).
+
+## 4. Minimal Code / Schema / Execution Pattern
 
 ```java
-public void indexDocument(Document doc) {
-    if (documents.containsKey(doc.getDocId())) {
-        index.removeDoc(doc.getDocId());
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.PriorityQueue;
+import java.util.Set;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+
+class Document {
+    private final String docId;
+    private final String title;
+    private final String content;
+    private int wordCount;
+
+    public Document(String docId, String title, String content) {
+        this.docId = docId;
+        this.title = title;
+        this.content = content;
     }
 
-    List<String> tokens = tokenizer.tokenize(doc.getContent());
-    doc.setWordCount(tokens.size());
-
-    Map<String, List<Integer>> termPositions = new HashMap<>();
-    for (int pos = 0; pos < tokens.size(); pos++) {
-        termPositions.computeIfAbsent(tokens.get(pos), k -> new ArrayList<>()).add(pos);
-    }
-
-    for (Map.Entry<String, List<Integer>> entry : termPositions.entrySet()) {
-        String term = entry.getKey();
-        List<Integer> positions = entry.getValue();
-        Posting posting = new Posting(doc.getDocId(), positions.size(), positions);
-        index.addPosting(term, posting);
-    }
-
-    documents.put(doc.getDocId(), doc);
-    index.setDocCount(documents.size());
+    public String getDocId() { return docId; }
+    public String getTitle() { return title; }
+    public String getContent() { return content; }
+    public int getWordCount() { return wordCount; }
+    public void setWordCount(int wordCount) { this.wordCount = wordCount; }
 }
-```
 
-### Tokenizer
+class Posting {
+    private final String docId;
+    private final int termFrequency;
+    private final List<Integer> positions;
 
-```java
-public class Tokenizer {
-    private static final Set<String> STOP_WORDS = Set.of(
-        "the", "is", "a", "an", "in", "of", "and", "or", "to", "for"
-    );
-
-    public List<String> tokenize(String text) {
-        String lower = text.toLowerCase();
-        String stripped = lower.replaceAll("[^\\w\\s]", "");
-        String[] tokens = stripped.trim().split("\\s+");
-
-        List<String> result = new ArrayList<>();
-        for (String t : tokens) {
-            if (!t.isEmpty() && !STOP_WORDS.contains(t)) {
-                result.add(t);
-            }
-        }
-        return result;
+    public Posting(String docId, int termFrequency, List<Integer> positions) {
+        this.docId = docId;
+        this.termFrequency = termFrequency;
+        this.positions = Collections.unmodifiableList(positions);
     }
+
+    public String getDocId() { return docId; }
+    public int getTermFrequency() { return termFrequency; }
+    public List<Integer> getPositions() { return positions; }
 }
-```
 
-### Core Method: `search` with TF-IDF
-
-**Core logic:**
-1. Tokenize query
-2. For each query term, get postings list
-3. For each document in postings, compute TF-IDF contribution
-4. Aggregate scores per document
-5. Return top-K sorted by score
-
-**TF-IDF formula:**
-- `TF(t, d)` = termFrequency / docWordCount  (normalized)
-- `IDF(t)` = log((N + 1) / (df + 1)) + 1  (smoothed)
-- `score(d, q)` = sum of TF × IDF for each query term in d
-
-```java
-public List<SearchResult> search(String query, int topK) {
-    List<String> queryTerms = tokenizer.tokenize(query);
-    if (queryTerms.isEmpty()) {
-        return Collections.emptyList();
-    }
-
-    Map<String, Double> scores = new HashMap<>();
-    int N = documents.size();
-
-    for (String term : queryTerms) {
-        List<Posting> postings = index.getPostings(term);
-        if (postings.isEmpty()) {
-            continue;
-        }
-        int df = postings.size();
-        double idf = Math.log((double) (N + 1) / (df + 1)) + 1;
-
-        for (Posting posting : postings) {
-            Document doc = documents.get(posting.getDocId());
-            double tf = (double) posting.getTermFrequency() / doc.getWordCount();
-            scores.merge(posting.getDocId(), tf * idf, Double::sum);
-        }
-    }
-
-    List<Map.Entry<String, Double>> ranked = new ArrayList<>(scores.entrySet());
-    ranked.sort((a, b) -> Double.compare(b.getValue(), a.getValue()));
-
-    List<SearchResult> results = new ArrayList<>();
-    for (Map.Entry<String, Double> entry : ranked.subList(0, Math.min(topK, ranked.size()))) {
-        String docId = entry.getKey();
-        double score = entry.getValue();
-        Document doc = documents.get(docId);
-        double rounded = Math.round(score * 10000.0) / 10000.0;
-        results.add(new SearchResult(
-            docId,
-            doc.getTitle(),
-            rounded,
-            generateSnippet(doc, queryTerms)
-        ));
-    }
-    return results;
-}
-```
-
-### InvertedIndex internals
-
-```java
-public class InvertedIndex {
-    private final Map<String, List<Posting>> index = new HashMap<>();
-    private int docCount = 0;
-
-    public void addPosting(String term, Posting posting) {
-        index.computeIfAbsent(term, k -> new ArrayList<>()).add(posting);
-    }
-
-    public List<Posting> getPostings(String term) {
-        return index.getOrDefault(term, Collections.emptyList());
-    }
-
-    public void removeDoc(String docId) {
-        Iterator<Map.Entry<String, List<Posting>>> it = index.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<String, List<Posting>> entry = it.next();
-            entry.getValue().removeIf(p -> p.getDocId().equals(docId));
-            if (entry.getValue().isEmpty()) {
-                it.remove();
-            }
-        }
-    }
-
-    public int documentFrequency(String term) {
-        return index.getOrDefault(term, Collections.emptyList()).size();
-    }
-
-    public int getDocCount() {
-        return docCount;
-    }
-
-    public void setDocCount(int docCount) {
-        this.docCount = docCount;
-    }
-}
-```
-
----
-
-## Verification
-
-```
-Documents:
-  D1: "Python is great for data science"  → tokens: [python, great, data, science]
-  D2: "Data science with Python"          → tokens: [data, science, python]
-  D3: "Java is great for backend"         → tokens: [java, great, backend]
-
-Inverted index:
-  "python"  → [Posting(D1, tf=1), Posting(D2, tf=1)]
-  "great"   → [Posting(D1, tf=1), Posting(D3, tf=1)]
-  "data"    → [Posting(D1, tf=1), Posting(D2, tf=1)]
-  "science" → [Posting(D1, tf=1), Posting(D2, tf=1)]
-
-Query: "python data science" → terms: [python, data, science]
-N=3
-
-  term="python": df=2, idf=log(4/3)+1≈1.29
-    D1: tf=1/4=0.25, score+=0.32
-    D2: tf=1/3=0.33, score+=0.43
-
-  term="data": df=2, idf≈1.29
-    D1: score→0.64, D2: score→0.86
-
-  term="science": df=2, idf≈1.29
-    D1: score→0.96, D2: score→1.29
-
-Ranking: D2(1.29) > D1(0.96) > D3(0)
-```
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "How would you add stemming?"
-
-Add a `Stemmer` stage to the Tokenizer pipeline (Strategy):
-
-```java
-public interface Stemmer {
+interface Stemmer {
     String stem(String word);
 }
 
-public class NullStemmer implements Stemmer {
+class NullStemmer implements Stemmer {
+    @Override public String stem(String word) { return word; }
+}
+
+class SimpleSuffixStemmer implements Stemmer {
     @Override
     public String stem(String word) {
+        if (word.length() > 4 && word.endsWith("ing")) return word.substring(0, word.length() - 3);
+        if (word.length() > 3 && word.endsWith("s")) return word.substring(0, word.length() - 1);
         return word;
     }
 }
 
-public class Tokenizer {
+class Tokenizer {
+    private static final Set<String> STOP_WORDS = Set.of(
+        "the", "is", "a", "an", "in", "of", "and", "or", "to", "for", "with"
+    );
     private final Stemmer stemmer;
 
     public Tokenizer(Stemmer stemmer) {
@@ -359,144 +192,244 @@ public class Tokenizer {
     }
 
     public List<String> tokenize(String text) {
-        List<String> tokens = basicTokenize(text);
-        List<String> stemmed = new ArrayList<>();
-        for (String t : tokens) {
-            stemmed.add(stemmer.stem(t));
+        if (text == null || text.isBlank()) return Collections.emptyList();
+        String cleaned = text.toLowerCase().replaceAll("[^\\w\\s]", " ").trim();
+        if (cleaned.isEmpty()) return Collections.emptyList();
+        List<String> out = new ArrayList<>();
+        for (String tok : cleaned.split("\\s+")) {
+            if (!tok.isEmpty() && !STOP_WORDS.contains(tok)) {
+                out.add(stemmer.stem(tok));
+            }
         }
-        return stemmed;
-    }
-
-    private List<String> basicTokenize(String text) {
-        // lowercase, strip punctuation, split on whitespace
-        return Arrays.asList(text.toLowerCase().replaceAll("[^\\w\\s]", "").trim().split("\\s+"));
+        return out;
     }
 }
 
-public class PorterStemmer implements Stemmer {
-    @Override
-    public String stem(String word) {
-        // Porter algorithm strips suffixes: "running" -> "run"
-        return stemmedWord;
+class InvertedIndex {
+    private final Map<String, List<Posting>> index = new HashMap<>();
+    private final Map<String, Set<String>> forwardTerms = new HashMap<>(); // O(doc_terms) deletion
+
+    public void addPosting(String term, Posting posting) {
+        index.computeIfAbsent(term, k -> new ArrayList<>()).add(posting);
+        forwardTerms.computeIfAbsent(posting.getDocId(), k -> new HashSet<>()).add(term);
+    }
+
+    public List<Posting> getPostings(String term) {
+        return index.getOrDefault(term, Collections.emptyList());
+    }
+
+    public void removeDoc(String docId) {
+        Set<String> terms = forwardTerms.remove(docId);
+        if (terms == null) return;
+        for (String term : terms) {
+            List<Posting> list = index.get(term);
+            if (list != null) {
+                list.removeIf(p -> p.getDocId().equals(docId));
+                if (list.isEmpty()) index.remove(term);
+            }
+        }
+    }
+}
+
+class SearchResult {
+    private final String docId;
+    private final String title;
+    private final double score;
+    private final String snippet;
+
+    public SearchResult(String docId, String title, double score, String snippet) {
+        this.docId = docId;
+        this.title = title;
+        this.score = score;
+        this.snippet = snippet;
+    }
+
+    public String getDocId() { return docId; }
+    public String getTitle() { return title; }
+    public double getScore() { return score; }
+    public String getSnippet() { return snippet; }
+}
+
+class SearchEngine {
+    private final InvertedIndex index = new InvertedIndex();
+    private final Map<String, Document> documents = new HashMap<>();
+    private final Tokenizer tokenizer;
+    private final ReentrantReadWriteLock rwLock = new ReentrantReadWriteLock();
+
+    public SearchEngine(Tokenizer tokenizer) {
+        this.tokenizer = tokenizer;
+    }
+
+    public void indexDocument(Document doc) {
+        rwLock.writeLock().lock();
+        try {
+            if (documents.containsKey(doc.getDocId())) {
+                index.removeDoc(doc.getDocId());
+            }
+            List<String> tokens = tokenizer.tokenize(doc.getContent());
+            doc.setWordCount(tokens.size());
+            Map<String, List<Integer>> termPositions = new LinkedHashMap<>();
+            for (int pos = 0; pos < tokens.size(); pos++) {
+                termPositions.computeIfAbsent(tokens.get(pos), k -> new ArrayList<>()).add(pos);
+            }
+            for (Map.Entry<String, List<Integer>> e : termPositions.entrySet()) {
+                index.addPosting(e.getKey(), new Posting(doc.getDocId(), e.getValue().size(), e.getValue()));
+            }
+            documents.put(doc.getDocId(), doc);
+        } finally {
+            rwLock.writeLock().unlock();
+        }
+    }
+
+    public void deleteDocument(String docId) {
+        rwLock.writeLock().lock();
+        try {
+            if (documents.remove(docId) != null) index.removeDoc(docId);
+        } finally {
+            rwLock.writeLock().unlock();
+        }
+    }
+
+    public List<SearchResult> search(String query, int topK) {
+        return scoreQuery(query, topK, false);
+    }
+
+    public List<SearchResult> searchAnd(String query, int topK) {
+        return scoreQuery(query, topK, true);
+    }
+
+    private List<SearchResult> scoreQuery(String query, int topK, boolean requireAllTerms) {
+        List<String> queryTerms = tokenizer.tokenize(query);
+        if (queryTerms.isEmpty() || topK <= 0) return Collections.emptyList();
+
+        rwLock.readLock().lock();
+        try {
+            int n = documents.size();
+            if (n == 0) return Collections.emptyList();
+
+            Set<String> allowedDocs = null;
+            if (requireAllTerms) {
+                List<Set<String>> sets = new ArrayList<>();
+                for (String term : queryTerms) {
+                    Set<String> ids = new HashSet<>();
+                    for (Posting p : index.getPostings(term)) ids.add(p.getDocId());
+                    if (ids.isEmpty()) return Collections.emptyList();
+                    sets.add(ids);
+                }
+                sets.sort(Comparator.comparingInt(Set::size)); // shortest-first intersection
+                allowedDocs = new HashSet<>(sets.get(0));
+                for (int i = 1; i < sets.size(); i++) allowedDocs.retainAll(sets.get(i));
+                if (allowedDocs.isEmpty()) return Collections.emptyList();
+            }
+
+            Map<String, Double> scores = new HashMap<>();
+            for (String term : queryTerms) {
+                List<Posting> postings = index.getPostings(term);
+                if (postings.isEmpty()) continue;
+                double idf = Math.log((double) (n + 1) / (postings.size() + 1)) + 1.0;
+                for (Posting p : postings) {
+                    if (allowedDocs != null && !allowedDocs.contains(p.getDocId())) continue;
+                    Document doc = documents.get(p.getDocId());
+                    if (doc == null || doc.getWordCount() == 0) continue;
+                    double tf = (double) p.getTermFrequency() / doc.getWordCount();
+                    scores.merge(p.getDocId(), tf * idf, Double::sum);
+                }
+            }
+
+            // Min-heap of size topK -> O(M log K)
+            PriorityQueue<Map.Entry<String, Double>> minHeap = new PriorityQueue<>(
+                Comparator.comparingDouble(Map.Entry::getValue)
+            );
+            for (Map.Entry<String, Double> e : scores.entrySet()) {
+                minHeap.offer(e);
+                if (minHeap.size() > topK) minHeap.poll();
+            }
+            List<Map.Entry<String, Double>> top = new ArrayList<>(minHeap);
+            top.sort((a, b) -> Double.compare(b.getValue(), a.getValue()));
+
+            List<SearchResult> results = new ArrayList<>();
+            for (Map.Entry<String, Double> e : top) {
+                Document d = documents.get(e.getKey());
+                double rounded = Math.round(e.getValue() * 10000.0) / 10000.0;
+                results.add(new SearchResult(d.getDocId(), d.getTitle(), rounded, snippet(d, queryTerms)));
+            }
+            return results;
+        } finally {
+            rwLock.readLock().unlock();
+        }
+    }
+
+    private String snippet(Document doc, List<String> terms) {
+        String lower = doc.getContent().toLowerCase();
+        for (String term : terms) {
+            int idx = lower.indexOf(term);
+            if (idx != -1) {
+                int start = Math.max(0, idx - 20);
+                int end = Math.min(doc.getContent().length(), idx + term.length() + 20);
+                return "..." + doc.getContent().substring(start, end) + "...";
+            }
+        }
+        return doc.getContent().substring(0, Math.min(40, doc.getContent().length()));
+    }
+}
+
+public class SearchEngineDemo {
+    public static void main(String[] args) {
+        SearchEngine engine = new SearchEngine(new Tokenizer(new NullStemmer()));
+        engine.indexDocument(new Document("D1", "Doc 1", "Python is great for data science"));
+        engine.indexDocument(new Document("D2", "Doc 2", "Data science with Python"));
+        engine.indexDocument(new Document("D3", "Doc 3", "Java is great for backend"));
+
+        List<SearchResult> res = engine.search("python data science", 5);
+        assert res.size() == 2;
+        assert res.get(0).getDocId().equals("D2") && res.get(0).getScore() > res.get(1).getScore();
+
+        // Boolean AND narrows to docs containing BOTH java and backend
+        assert engine.searchAnd("java backend", 5).size() == 1;
+        assert engine.searchAnd("python backend", 5).isEmpty();
+
+        // Update D3 to contain Python and verify re-indexing works
+        engine.indexDocument(new Document("D3", "Doc 3", "Python backend"));
+        assert engine.searchAnd("java", 5).isEmpty();
+        assert engine.searchAnd("python backend", 5).size() == 1;
+        System.out.println("SearchEngineDemo passed.");
     }
 }
 ```
 
-Index and query use the same stemmer — "running" and "run" map to the same posting.
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-### 2. "How would you support boolean AND queries?"
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Long-document spam bias | 5,000-word pages always outrank 100-word answers | Unnormalized raw term frequency | Divide TF by `doc.wordCount` (or apply BM25 saturation `k1, b`) |
+| Ghost hits after update | Deleted/edited document still matches old terms | Appended new postings without purging old `docId` | Track `forwardTerms` (`O(doc_terms)`) or tombstone bitsets |
+| Tokenizer/stemmer skew | Query misses indexed stemmed words | Different normalization at index vs query time | Share the exact same `Tokenizer` pipeline on both paths |
+| Stopword scan explosion | Common terms slow `AND` intersection | Intersecting longest posting list first | Filter stopwords + sort `AND` candidate sets smallest-first |
+| Concurrent index-vs-search race | `ConcurrentModificationException` during updates | Unsynchronized `HashMap` / `ArrayList` mutations | Guard `SearchEngine` with `ReentrantReadWriteLock` |
 
-Parse query into terms, then intersect postings lists:
+**What breaks first in practice:** **O(vocab) document deletion scans** when indexing updates heavily (solved via forward-index term tracking or Lucene-style tombstones + segment compaction) and **unpruned high-frequency term intersections**.
 
-```java
-public List<SearchResult> searchAnd(String query) {
-    List<String> terms = tokenizer.tokenize(query);
-    if (terms.isEmpty()) {
-        return Collections.emptyList();
-    }
+## 6. Interview Angles
 
-    List<Set<String>> postingSets = new ArrayList<>();
-    for (String t : terms) {
-        Set<String> docIds = new HashSet<>();
-        for (Posting p : index.getPostings(t)) {
-            docIds.add(p.getDocId());
-        }
-        postingSets.add(docIds);
-    }
-    postingSets.sort(Comparator.comparingInt(Set::size)); // intersect smallest first
+**[Easy] Explain what an inverted index stores, why TF is normalized, and why stopwords are filtered.**
+An inverted index maps each normalized term to a list of `Posting(docId, tf, positions)` so lookup avoids scanning documents linearly. Normalizing TF (`tf / wordCount`) prevents verbose documents from dominating concise ones, and removing stopwords (`the`, `is`, `a`) trims index bloat because their IDF approaches zero.
+**Cross-questions to expect:** Why store term positions inside `Posting`? What happens if a document is empty?
+**Trap:** Using raw `tf` without length normalization or smoothing `IDF` without `+1` (causing `log(N/0)` or `0` edge cases).
 
-    Set<String> resultDocs = new HashSet<>(postingSets.get(0));
-    for (Set<String> s : postingSets.subList(1, postingSets.size())) {
-        resultDocs.retainAll(s);
-    }
-    return rankAndReturn(resultDocs, terms);
-}
-```
+**[Medium] Walk through boolean `AND` optimization, pluggable stemming, and efficient updates/deletes.**
+Collect posting doc-ID sets per term, sort them ascending by size, and intersect shortest-first so rare terms immediately prune the candidate space. Inject a `Stemmer` strategy into `Tokenizer` so both indexing and querying normalize `"running"` -> `"run"` identically. Avoid `O(vocab)` full-index scans on deletes by maintaining a reverse `docId -> terms` map (`O(doc_terms)`) or tombstone markers compacted asynchronously.
+**Cross-questions to expect:** Why use a min-heap of size `K` instead of sorting all matched documents? How do you handle phrase queries like `"distributed systems"`?
+**Trap:** Indexing with stemming enabled while forgetting to pass queries through the exact same stemmer.
 
-Intersecting from the shortest list minimizes the work.
+**[Hard] Design offline/online relevance evaluation (NDCG) and < 2-second index freshness when full rebuilds take 4 hours.**
+Evaluate ranking changes offline against curated `(query, doc, graded_relevance)` golden sets using **NDCG@10** before shipping, then validate online via interleaved or A/B experiments tracking de-biased CTR and abandonment rate. For 2-second freshness without halting queries, adopt a **tiered segment architecture** (Lucene style): new writes append immediately to a small in-memory delta segment (with WAL) searchable alongside immutable disk segments, while background compaction merges delta segments and drops tombstoned IDs asynchronously.
+**Cross-questions to expect:** How do you keep IDF accurate across the main and delta segments? How do you isolate write compaction I/O from query P99 latency?
+**Trap:** Rebuilding the entire sorted inverted index synchronously on every document update.
 
-### 3. "How would you generate snippets?"
+## 7. Takeaways & Connections
 
-Find the text window around the first query term occurrence:
+- **Positional inverted index + `forwardTerms`** gives `O(1)` term lookup, phrase-ready offsets, and `O(doc_terms)` updates/deletes.
+- **Length-normalized TF-IDF + min-heap top-K** bounds ranking complexity to `O(M log K)` without bias toward long documents.
+- **Shortest-first `AND` intersection** and **shared `Tokenizer`/`Stemmer` pipelines** keep multi-term queries fast and consistent.
 
-```java
-private String generateSnippet(Document doc, List<String> queryTerms) {
-    return generateSnippet(doc, queryTerms, 50);
-}
-
-private String generateSnippet(Document doc, List<String> queryTerms, int window) {
-    String content = doc.getContent().toLowerCase();
-    for (String term : queryTerms) {
-        int idx = content.indexOf(term);
-        if (idx != -1) {
-            int start = Math.max(0, idx - window);
-            int end = Math.min(doc.getContent().length(), idx + term.length() + window);
-            return "..." + doc.getContent().substring(start, end) + "...";
-        }
-    }
-    int end = Math.min(100, doc.getContent().length());
-    return doc.getContent().substring(0, end) + "...";
-}
-```
-
-### 4. "How would you handle document updates efficiently?"
-
-Current approach: remove all old postings for docId, then re-index (O(terms in index)). For large indices, use tombstone markers — mark old postings as deleted, compact periodically (like Lucene segment merges). This allows O(1) "delete" and deferred cleanup.
-
-### 5. "How would you scale to millions of documents?"
-
-Shard the inverted index by term across multiple nodes (hash(term) % numShards). Each query fans out to all shards in parallel, results are merged and re-ranked. Use compressed postings lists (delta-encoded doc IDs) to reduce memory. Cache hot query results in Redis.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: Build inverted index from list of documents. Return list of docIds containing a given word.
-
-**Mid-level**: TF-IDF scoring. Multi-term query aggregation. Basic tokenization (lowercase, punctuation removal, stop words). Document update/delete.
-
-**Senior**: Stemming as pluggable Strategy. Boolean AND via postings intersection (shortest-first). Snippet generation. Tombstone-based incremental updates. Distributed sharding by term.
-
-**Staff (SDE-3)**: Relevance is now the product. Design the offline evaluation harness (judgment sets, NDCG) and the online experimentation loop to change ranking safely. Then handle the index-freshness trade-off: a document updated 2 seconds ago must be searchable, but full reindexing takes 4 hours. Design the tiered index and defend the added query-time complexity.
-
----
-
-## Common Interview Questions
-
-- **Q**: What is an inverted index?
-  **A**: A map from each term to the list of documents (postings) containing it. Core data structure of every search engine — enables O(1) lookup of which documents contain a term, instead of scanning all document content linearly.
-
-- **Q**: What does TF-IDF measure?
-  **A**: TF (Term Frequency) = how often a term appears in this document (normalized by length). IDF (Inverse Document Frequency) = how rare the term is across all documents. Their product rewards documents with frequent, rare terms — unique terms signal strong relevance.
-
-- **Q**: Why normalize TF by document length?
-  **A**: Without normalization, longer documents get artificially higher scores just by having more words. Dividing term count by total word count levels the playing field.
-
-- **Q**: How do you handle stop words?
-  **A**: Remove them during tokenization. Words like "the", "is", "a" have IDF ≈ 0 (appear in nearly all documents), contributing nothing to ranking — filtering saves space and speeds up lookup.
-
-- **Q**: What's the time complexity of search?
-  **A**: O(Q × D) where Q = query terms and D = average postings list length per term. For top-K, use a min-heap of size K → O(Q × D × log K). In practice, postings lists are sorted by score so top-K emerges early.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Iterator Pattern](../../03-design-patterns/03-behavioral/iterator-pattern.md)
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
-- [Interpreter Pattern](../../03-design-patterns/03-behavioral/interpreter-pattern.md) — parse boolean query grammar (`term AND (a OR b)`) into an evaluable tree
-
-**SOLID focus**: [Interface Segregation](../../02-solid-principles/04-interface-segregation.md) · [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md)
-
-**Concurrency**: [Producer-Consumer](../../04-concurrency/producer-consumer.md)
-
-**Practice next**
-
-- [Design S3 Object Storage](26-design-s3-object-storage.md)
-- [Design Text Editor](31-design-text-editor.md)
-
-Tokenisation and indexing appear in both.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+Related: [Iterator Pattern](../../03-design-patterns/03-behavioral/iterator-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Interpreter Pattern](../../03-design-patterns/03-behavioral/interpreter-pattern.md), [Interface Segregation](../../02-solid-principles/04-interface-segregation.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md), [Producer-Consumer](../../04-concurrency/producer-consumer.md), [Design S3 Object Storage](26-design-s3-object-storage.md), [Design Text Editor](31-design-text-editor.md), [HLD Web Search Engine](../../../05-hld-problems/03-hard/search-system.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

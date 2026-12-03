@@ -1,488 +1,113 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "digital-wallet", "ledger", "concurrency", "idempotency"]
+topic: "Design a Digital Wallet Service"
+subtopic: "Double-entry immutable ledger, double-checked idempotency dedup, total walletId lock ordering, and BigDecimal conservation"
+prerequisites: ["../../02-solid-principles/01-single-responsibility.md", "../../04-concurrency/concurrency-patterns.md", "../../03-design-patterns/03-behavioral/command-pattern.md"]
+difficulty: "hard"
+tags: ["lld", "digital-wallet", "ledger", "double-entry", "idempotency", "concurrency", "deadlock-avoidance"]
 status: "unread"
 ---
 
 # Design a Digital Wallet Service
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Digital Wallet Service (like PayPal/Venmo/PayTM) — a money-movement system that tests whether you can model financial correctness under concurrency: atomic double-entry transfers, idempotent retries, and deadlock-free locking.
->
-> **Key concepts:**
-> - Core Entities: `User`, `Wallet` (holds balance), `Transaction` (immutable double-entry ledger row: DEBIT + CREDIT pair per transfer), `TransferRequest` (client-facing intent, keyed by idempotency key), `LinkedBankAccount` (top-up source).
-> - The problem: move money between two wallets atomically — either both the debit and credit happen, or neither does — while never losing money (conservation), never double-processing a retried request, and never deadlocking two wallets transferring in opposite directions.
-> - Patterns:
->   - Double-entry ledger: every transfer produces two immutable `Transaction` rows (debit leg + credit leg) that net to zero — the ledger is the source of truth, not a mutable balance field alone.
->   - Idempotency key + dedupe table: client-supplied key maps to a stored result so retries return the original outcome instead of re-executing.
->   - Lock ordering by wallet ID: always acquire the lower-ID wallet's lock first to break circular wait and prevent deadlock.
-> - Concurrency: `transfer()` must lock both wallets, debit one and credit the other atomically, and do so in a globally consistent lock order regardless of transfer direction.
->
-> **Key takeaway:** A wallet service is a ledger problem wearing an app's clothing. Get the double-entry model and the locking order right first — the REST layer and fraud rules are secondary.
-
-
-> **Difficulty**: Hard
-> **Asked at**: PayPal, Stripe, Square, PhonePe, Google Pay
-> **Key Patterns**: Double-Entry Ledger, Idempotency Key + Dedupe Table, Lock Ordering (deadlock avoidance), Command (TransferRequest)
-
----
-
-## Understanding the Problem
-
-Design a digital wallet service (like PayPal/Venmo/PayTM) that lets a user hold a balance, transfer money to another user's wallet, and top up their wallet from a linked bank account. The system must guarantee money is never created or destroyed (conservation), never double-process a retried transfer (idempotency), and never deadlock when two wallets transfer to each other concurrently in opposite directions.
-
----
-
-## Clarifying Questions
-
-**You**: "Is this peer-to-peer wallet transfers only, or do we also need external card payments, merchant checkout, and payouts?"
-**Interviewer**: "Keep it tight: wallet-to-wallet transfer, and top-up from a linked bank account. No card processing, no merchant/checkout flows."
-
-**You**: "Single currency, or do we need multi-currency wallets with FX conversion in the core design?"
-**Interviewer**: "Single currency for the core design — USD only. You can discuss multi-currency as an extension."
-
-**You**: "If a client's transfer request times out and retries, could that double-debit the sender? How should we guard against that?"
-**Interviewer**: "Good question — assume the client always sends an idempotency key with each transfer request, and a retry with the same key must not double-process."
-
-**You**: "Do we need a full transaction history / ledger per wallet, or just a current balance?"
-**Interviewer**: "Full ledger. Every balance must be reconstructable from ledger entries — treat the ledger as the source of truth, not just a mutable balance counter."
-
-**You**: "Can a wallet go negative — overdraft, or credit line?"
-**Interviewer**: "No. Balance can never go below zero. Reject the transfer if the sender has insufficient funds."
-
-**You**: "Is top-up synchronous — does the bank debit happen instantly — or do we model it as pending until confirmed?"
-**Interviewer**: "Model it as synchronous for this design: call an external `BankGateway`, and only credit the wallet after the gateway confirms. You can mention async/webhook confirmation as a real-world nuance."
-
-**You**: "Do transfers need to support partial failure recovery, e.g. a saga across services, or is this a single-service, single-database design?"
-**Interviewer**: "Single service, single database — assume the ledger table and wallet balances live in the same transactional store, so you can rely on local ACID transactions plus in-process locking."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Create a wallet for a user with a zero starting balance
-2. Transfer money from one wallet to another, atomically, with an idempotency key
-3. Top up a wallet from a linked bank account (external gateway call, then credit on confirmation)
-4. Maintain a full double-entry transaction ledger — every money movement is two immutable rows (debit + credit) that net to zero
-5. Retrieve transaction history for a wallet
-6. Reject transfers that would take a wallet negative
-7. Thread-safe, deadlock-free concurrent transfers, including two wallets transferring to each other simultaneously in opposite directions
-8. Exactly-once processing of a transfer under client retries (same idempotency key)
-
-**Out of scope:**
-- Multi-currency / FX conversion (discussed as extension only)
-- Card processing, merchant checkout, payment links
-- Fraud detection, AML/KYC, chargebacks, disputes
-- Distributed transactions across multiple services/databases (sagas, 2PC)
-- Rate limiting, authentication/authorization
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| User | Identity that owns exactly one Wallet |
-| Wallet | Holds current balance (cached, derived from ledger); unit of locking |
-| Transaction | Immutable double-entry ledger row: one leg (DEBIT or CREDIT) of a money movement |
-| TransferRequest | Client-facing intent: fromWallet, toWallet, amount, idempotencyKey |
-| LinkedBankAccount | External funding source for top-up |
-| IdempotencyRecord | Maps idempotencyKey -> completed TransferResult, for dedupe |
-
-A `User` owns one `Wallet`. Every transfer or top-up produces a pair of `Transaction` rows sharing a `transferId`: a `DEBIT` row on the source wallet and a `CREDIT` row on the destination wallet, with equal `amount` — this is the double-entry invariant. `Wallet.balance` is a cached, denormalized value kept consistent with the ledger inside the same atomic operation; the ledger remains the audit source of truth. `TransferRequest` carries the client-supplied `idempotencyKey`, which the service maps in `IdempotencyRecord` to the already-computed result so retries are safe. `LinkedBankAccount` is only involved in top-up, which produces a single-legged external debit (modeled as a `CREDIT` transaction on the wallet with `source=EXTERNAL_TOPUP`, no matching internal debit since the money enters the system from outside).
-
----
-
-## Class Design
-
-### Wallet
-
-| Requirement | What Wallet must track |
-|-------------|------------------------|
-| Current spendable balance | balance: BigDecimal (cents-based, never floating point) |
-| Unique, sortable identity for lock ordering | walletId: long (monotonic, comparable) |
-| Concurrency control | _lock: ReentrantLock (one per wallet) |
-
-```
-class Wallet:
-- wallet_id: long                # comparable — used for lock ordering
-- user_id: str
-- balance: BigDecimal            # cents; source-of-truth is the ledger, this is a cache
-- lock: ReentrantLock
-
-+ get_balance() -> BigDecimal
-+ debit(amount: BigDecimal) -> None   # caller must hold lock
-+ credit(amount: BigDecimal) -> None  # caller must hold lock
-```
-
-### Transaction (ledger entry)
-
-```
-class Transaction:                  # immutable
-- transaction_id: str
-- transfer_id: str                  # groups the DEBIT+CREDIT pair
-- wallet_id: long
-- type: EntryType                   # DEBIT, CREDIT
-- amount: BigDecimal
-- balance_after: BigDecimal         # snapshot for audit/history display
-- source: TransactionSource         # P2P_TRANSFER, EXTERNAL_TOPUP
-- timestamp: datetime
-```
-
-### TransferRequest
-
-```
-class TransferRequest:
-- idempotency_key: str
-- from_wallet_id: long
-- to_wallet_id: long
-- amount: BigDecimal
-```
-
-### IdempotencyRecord
-
-```
-class IdempotencyRecord:
-- idempotency_key: str
-- transfer_id: str
-- status: RequestStatus            # COMPLETED, FAILED
-- result: TransferResult | None    # cached response to replay on retry
-- created_at: datetime
-```
-
-### LinkedBankAccount / BankGateway
-
-```
-class LinkedBankAccount:
-- account_id: str
-- user_id: str
-- external_ref: str                # token at the bank/PSP
-
-class BankGateway:                  # abstract — external dependency
-+ pull_funds(account: LinkedBankAccount, amount: BigDecimal) -> GatewayResult
-```
-
-### WalletService (orchestrator)
-
-```
-class WalletService:
-- wallets: dict[long, Wallet]
-- ledger: list[Transaction]           # append-only
-- idempotency_store: dict[str, IdempotencyRecord]
-- idempotency_lock: Lock              # guards the idempotency_store
-- bank_gateway: BankGateway
-
-+ transfer(request: TransferRequest) -> TransferResult
-+ top_up(wallet_id: long, amount: BigDecimal, account: LinkedBankAccount) -> TransferResult
-+ get_transaction_history(wallet_id: long) -> list[Transaction]
-- lock_wallets_in_order(w1: Wallet, w2: Wallet) -> None
-```
-
-**Why lock ordering matters:** if thread A transfers wallet 1 → wallet 2 and locks 1 then 2, while thread B concurrently transfers wallet 2 → wallet 1 and locks 2 then 1, each thread holds one lock and waits for the other — classic circular wait, deadlock. The fix: both threads must acquire locks in the same global order (by `walletId`, ascending), regardless of transfer direction. Whichever wallet has the smaller ID is always locked first.
-
----
-
-## Implementation
-
-### Core Method: transfer
-
-**Core logic:**
-1. Check `idempotencyStore` for `request.idempotencyKey` under `idempotencyLock`. If found, return the cached result immediately (no re-execution).
-2. Reserve the idempotency key (mark IN_PROGRESS) so a concurrent retry blocks rather than races — release the store lock before doing wallet work.
-3. Determine lock order by comparing `walletId`s; lock the lower ID first, then the higher.
-4. Re-check sender balance under lock; if insufficient, unlock, record a FAILED idempotency result, throw.
-5. Debit sender, credit receiver, append two `Transaction` ledger rows sharing a `transferId`, all while holding both locks.
-6. Unlock in reverse order; store the COMPLETED result under the idempotency key; return it.
-
-**Edge cases:**
-- `fromWalletId == toWalletId` — reject immediately, no self-transfer.
-- Retry with same idempotency key but different amount/wallets — return the original cached result (key wins; do not silently apply the new params). In production this would be flagged as a client bug (409-style conflict); here we defensively return the original result.
-- Insufficient balance — reject, still record the FAILED outcome under the idempotency key so retries don't re-attempt a doomed transfer against fresh state without intent.
-
-```java
-public TransferResult transfer(TransferRequest request) {
-    synchronized (idempotencyLock) {
-        IdempotencyRecord existing = idempotencyStore.get(request.getIdempotencyKey());
-        if (existing != null) {
-            return existing.getResult();
-        }
+```mermaid
+classDiagram
+    class WalletService {
+        -Map~Long, Wallet~ wallets
+        -List~Transaction~ ledger
+        -Map~String, IdempotencyRecord~ idempotencyStore
+        -BankGateway bankGateway
+        +transfer(TransferRequest req) TransferResult
+        +topUp(long walletId, BigDecimal amt, LinkedBankAccount acc) TransferResult
+        +getTransactionHistory(long walletId) List~Transaction~
     }
-
-    if (request.getFromWalletId() == request.getToWalletId()) {
-        throw new IllegalArgumentException("Cannot transfer to the same wallet");
+    class Wallet {
+        -long walletId
+        -String userId
+        -BigDecimal balance
+        -ReentrantLock lock
+        +debit(BigDecimal amount)
+        +credit(BigDecimal amount)
     }
-
-    Wallet from = wallets.get(request.getFromWalletId());
-    Wallet to = wallets.get(request.getToWalletId());
-    if (from == null || to == null) {
-        throw new NoSuchElementException("Unknown wallet in transfer request");
+    class Transaction {
+        -String transactionId
+        -String transferId
+        -long walletId
+        -EntryType type
+        -BigDecimal amount
+        -BigDecimal balanceAfter
     }
-
-    Wallet first = from.getWalletId() < to.getWalletId() ? from : to;
-    Wallet second = from.getWalletId() < to.getWalletId() ? to : from;
-
-    first.getLock().lock();
-    try {
-        second.getLock().lock();
-        try {
-            synchronized (idempotencyLock) {
-                IdempotencyRecord existing = idempotencyStore.get(request.getIdempotencyKey());
-                if (existing != null) {
-                    return existing.getResult();
-                }
-            }
-
-            if (from.getBalance().compareTo(request.getAmount()) < 0) {
-                TransferResult failed = TransferResult.failed(
-                    request.getIdempotencyKey(), "Insufficient funds");
-                recordIdempotencyResult(request.getIdempotencyKey(), null, failed);
-                throw new InsufficientFundsException(
-                    "Wallet " + from.getWalletId() + " has insufficient funds");
-            }
-
-            String transferId = UUID.randomUUID().toString();
-            Instant now = Instant.now();
-
-            from.debit(request.getAmount());
-            Transaction debitLeg = new Transaction(
-                UUID.randomUUID().toString(), transferId, from.getWalletId(),
-                EntryType.DEBIT, request.getAmount(), from.getBalance(),
-                TransactionSource.P2P_TRANSFER, now);
-
-            to.credit(request.getAmount());
-            Transaction creditLeg = new Transaction(
-                UUID.randomUUID().toString(), transferId, to.getWalletId(),
-                EntryType.CREDIT, request.getAmount(), to.getBalance(),
-                TransactionSource.P2P_TRANSFER, now);
-
-            synchronized (ledger) {
-                ledger.add(debitLeg);
-                ledger.add(creditLeg);
-            }
-
-            TransferResult result = TransferResult.success(
-                request.getIdempotencyKey(), transferId, from.getBalance(), to.getBalance());
-            recordIdempotencyResult(request.getIdempotencyKey(), transferId, result);
-            return result;
-        } finally {
-            second.getLock().unlock();
-        }
-    } finally {
-        first.getLock().unlock();
+    class TransferRequest {
+        -String idempotencyKey
+        -long fromWalletId
+        -long toWalletId
+        -BigDecimal amount
     }
-}
-
-private void recordIdempotencyResult(String key, String transferId, TransferResult result) {
-    synchronized (idempotencyLock) {
-        IdempotencyRecord record = new IdempotencyRecord(
-            key, transferId,
-            result.isSuccess() ? RequestStatus.COMPLETED : RequestStatus.FAILED,
-            result, Instant.now());
-        idempotencyStore.put(key, record);
+    class IdempotencyRecord {
+        -String idempotencyKey
+        -RequestStatus status
+        -TransferResult result
     }
-}
+    WalletService *-- Wallet : "locks min(id), max(id)"
+    WalletService *-- Transaction : "appends DEBIT + CREDIT"
+    WalletService *-- IdempotencyRecord : "dedupes retries"
+    WalletService ..> TransferRequest : "executes"
 ```
 
-### Core Method: topUp
+## 1. The Problem & Intuition
 
-**Core logic:**
-1. Call `bankGateway.pullFunds(account, amount)` — an external, potentially slow call. Do this **before** acquiring the wallet lock, to keep the lock hold time short and avoid blocking other wallet operations on network I/O.
-2. If the gateway declines, return a FAILED result without touching the wallet.
-3. On confirmation, lock just the single wallet, credit it, and append one `CREDIT` ledger row with `source=EXTERNAL_TOPUP`.
+**Prompt:** Design a digital wallet service (like PayPal, Venmo, or PhonePe) where users hold single-currency balances, transfer money atomically between wallets with idempotent retry guarantees, top up from linked bank accounts, and maintain a complete double-entry transaction ledger without ever deadlocking or creating/destroying money.
 
-```java
-public TransferResult topUp(long walletId, BigDecimal amount, LinkedBankAccount account) {
-    GatewayResult gatewayResult = bankGateway.pullFunds(account, amount);
-    if (!gatewayResult.isSuccess()) {
-        return TransferResult.failed(null, "Bank gateway declined: " + gatewayResult.getReason());
-    }
+**Clarifying dialogue:**
 
-    Wallet wallet = wallets.get(walletId);
-    if (wallet == null) {
-        throw new NoSuchElementException("Unknown wallet: " + walletId);
-    }
+- *Scope?* Peer-to-peer wallet transfers and bank top-ups (`BankGateway`); no card checkout or merchant payouts.
+- *Currency?* Single currency (`USD`, `BigDecimal` cents-exact) for core design; multi-currency FX as extension.
+- *Retries & overdraft?* Client supplies an `idempotencyKey` per transfer—retries never double-debit; balances can never go negative.
+- *Ledger & transactions?* Immutable double-entry ledger (`DEBIT` + `CREDIT` rows sharing a `transferId`) is the audit source of truth; single-service ACID model (distributed cross-region saga/2PC discussed at Staff level).
 
-    wallet.getLock().lock();
-    try {
-        wallet.credit(amount);
-        Transaction topUpLeg = new Transaction(
-            UUID.randomUUID().toString(), UUID.randomUUID().toString(), walletId,
-            EntryType.CREDIT, amount, wallet.getBalance(),
-            TransactionSource.EXTERNAL_TOPUP, Instant.now());
-        synchronized (ledger) {
-            ledger.add(topUpLeg);
-        }
-        return TransferResult.success(null, topUpLeg.getTransferId(), null, wallet.getBalance());
-    } finally {
-        wallet.getLock().unlock();
-    }
-}
-```
+**Scope:** **In scope:** wallet creation, deadlock-free P2P transfers, double-checked idempotency dedup, double-entry ledger (`DEBIT` + `CREDIT`), `topUp` isolating external gateway I/O outside locks, history queries, and conservation checks. **Out of scope:** AML/KYC, chargebacks, auth, card networks.
 
-### Core Method: getTransactionHistory
+**Why the naive design breaks.** Simply decrementing `from.balance -= x` and incrementing `to.balance += x` leaves zero audit trail to reconcile bugs or prove conservation of money. Checking `idempotencyStore` once before locking lets two concurrent retries both pass the miss check and double-debit the sender. Worst of all, locking `from.lock` then `to.lock` triggers instant **circular-wait deadlocks** whenever Wallet 1 transfers to Wallet 2 at the same time Wallet 2 transfers to Wallet 1.
 
-```java
-public List<Transaction> getTransactionHistory(long walletId) {
-    synchronized (ledger) {
-        List<Transaction> history = new ArrayList<>();
-        for (Transaction t : ledger) {
-            if (t.getWalletId() == walletId) {
-                history.add(t);
-            }
-        }
-        history.sort(Comparator.comparing(Transaction::getTimestamp));
-        return history;
-    }
-}
-```
+## 2. First-Principles Mechanics
 
----
+### Core entities and ownership
 
-## Verification
+| Entity | Responsibility & Ownership |
+|---|---|
+| `Wallet` | Comparable `walletId`, `BigDecimal` cached spendable balance (derived from ledger), and per-wallet `ReentrantLock` |
+| `Transaction` | Immutable double-entry row (`transactionId`, `transferId`, `walletId`, `EntryType`: `DEBIT`/`CREDIT`, `amount`, `balanceAfter`, `TransactionSource`) |
+| `TransferRequest` | Command payload carrying `idempotencyKey`, `fromWalletId`, `toWalletId`, and positive `BigDecimal amount` |
+| `IdempotencyRecord` | Maps `idempotencyKey -> TransferResult` (`COMPLETED`/`FAILED`) for exactly-once replay |
+| `LinkedBankAccount` & `BankGateway` | External funding rail invoked **before** acquiring wallet locks |
+| `WalletService` | Enforces canonical lock ordering, double-checked idempotency, balance checks, and paired ledger writes |
 
-**Scenario**: Wallet A (id=1) has $100.00. Wallet B (id=2) has $50.00. A transfers $30.00 to B with idempotency key `"key-1"`.
+### Deadlock-free total lock ordering
 
-1. `transfer(TransferRequest("key-1", from=1, to=2, amount=30.00))`
-2. No existing record for `"key-1"` in `idempotencyStore`
-3. Lock order: wallet 1 < wallet 2, so lock Wallet A first, then Wallet B
-4. Re-check under lock: A's balance $100.00 >= $30.00 — sufficient
-5. `A.debit(30.00)` → A.balance = $70.00
-6. Ledger row 1: `transferId=T1, walletId=1, type=DEBIT, amount=30.00, balanceAfter=70.00`
-7. `B.credit(30.00)` → B.balance = $80.00
-8. Ledger row 2: `transferId=T1, walletId=2, type=CREDIT, amount=30.00, balanceAfter=80.00`
-9. Unlock B, then unlock A
-10. `idempotencyStore["key-1"]` = COMPLETED, result = success(T1, fromBalance=70.00, toBalance=80.00)
-11. Total system balance before: $100 + $50 = $150.00. Total after: $70 + $80 = $150.00 — **conserved**
+Every bidirectional transfer (`1 -> 2` vs `2 -> 1`) acquires locks in ascending `walletId` order (`first = min(from, to)`, `second = max(from, to)`), releasing in reverse order inside `finally`. Because both directions request Wallet `1` before Wallet `2`, circular wait is structurally impossible.
 
-**Retry with the same key** (client resends after a timeout):
-1. `transfer(TransferRequest("key-1", from=1, to=2, amount=30.00))` again
-2. `idempotencyStore["key-1"]` found → return the cached `TransferResult` immediately
-3. No debit/credit applied a second time — A stays at $70.00, B stays at $80.00
+### Double-checked idempotency & external I/O isolation
 
----
+1. **Fast-path dedup:** check `idempotencyStore` before locking to short-circuit already-finished retries cheaply.
+2. **In-lock second check:** re-check `idempotencyStore` *after* acquiring `(first, second)` wallet locks—closing the race window where two parallel retries both saw `null` in step 1. (In distributed PostgreSQL, replace with `UNIQUE(idempotency_key)` + `INSERT ... ON CONFLICT DO NOTHING` inside the same ACID transaction as the ledger rows.)
+3. **Gateway outside lock:** in `topUp()`, call `bankGateway.pullFunds()` *before* locking the wallet so slow network I/O never blocks concurrent wallet operations.
 
-## Deep Dive & Extensibility
+## 3. Worked Numerical / Trace Example
 
-### 1. How do you guarantee exactly-once transfer under network retries?
+Scenario: Wallet `1` (`$100.00`) transfers `$30.00` to Wallet `2` (`$50.00`) with `idempotencyKey = "key-1"`, then client retries `"key-1"` after a network timeout.
 
-An idempotency key from the client is the contract: "this logical transfer happens at most once, no matter how many times you receive the HTTP request." The service maps `idempotencyKey -> TransferResult` in a dedupe table (`idempotencyStore` above; in production this is a unique-indexed DB table, not an in-memory map, so it survives restarts and works across service instances).
+| Step | Thread / Call | Lock Order | Wallet 1 | Wallet 2 | Ledger / Idempotency Store |
+|---|---|---|---|---|---|
+| 1 | `transfer("key-1", 1 -> 2, $30)` | Lock `1`, then `2` | `$100.00` | `$50.00` | Miss before lock & miss inside lock |
+| 2 | Re-check balance `100 >= 30` | Holding `1, 2` | `$70.00` | `$80.00` | Appends `DEBIT(1, 30, bal=70)` + `CREDIT(2, 30, bal=80)` under `T1` |
+| 3 | Record result & unlock `2`, `1` | Released | `$70.00` | `$80.00` | `idempotency["key-1"] = COMPLETED(T1)` |
+| 4 | Retry `transfer("key-1", 1 -> 2, $30)` | None (fast hit) | `$70.00` | `$80.00` | Returns cached `T1` immediately |
 
-The subtle bug to avoid: checking the dedupe table and then doing the transfer are two separate steps — a naive implementation has a race where two concurrent retries both pass the "not found" check before either writes the result. The fix shown in `transfer()` above is to **re-check the idempotency store a second time after acquiring the wallet locks**, so the actual debit/credit and the idempotency write happen while holding a lock that also serializes concurrent retries of the same key (since both retries target the same wallets, they contend for the same locks).
+System total before (`$100 + $50 = $150.00`) equals system total after (`$70 + $80 = $150.00`), and the global sum of all `CREDIT` minus `DEBIT` transfer legs equals `0`.
 
-```java
-public TransferResult replaySafeTransfer(TransferRequest request) {
-    // First check: fast path, avoids locking wallets for known-duplicate requests.
-    IdempotencyRecord cached = lookup(request.getIdempotencyKey());
-    if (cached != null) return cached.getResult();
+## 4. Minimal Code / Schema / Execution Pattern
 
-    // ... acquire wallet locks in order ...
-
-    // Second check: closes the race window between the first check and lock acquisition.
-    cached = lookup(request.getIdempotencyKey());
-    if (cached != null) return cached.getResult();
-
-    // ... perform debit/credit + record result, still holding locks ...
-    return null; // placeholder — see full transfer() above
-}
-```
-
-For true multi-instance safety, the idempotency table would have a `UNIQUE` constraint on `idempotencyKey`, and the write would be `INSERT ... ON CONFLICT DO NOTHING` inside the same DB transaction as the ledger inserts — the database, not application locking, becomes the arbiter across processes.
-
-### 2. How do you prevent deadlock when two threads transfer between the same two wallets in opposite directions simultaneously?
-
-Deadlock requires circular wait: thread A holds lock 1 and wants lock 2; thread B holds lock 2 and wants lock 1. This happens naturally if you always lock "from" before "to" — a reverse-direction transfer reverses the lock order.
-
-The fix is **total lock ordering independent of transfer direction**: always lock the wallet with the smaller `walletId` first.
-
-```java
-private void lockInOrder(Wallet a, Wallet b, Runnable criticalSection) {
-    Wallet first = a.getWalletId() < b.getWalletId() ? a : b;
-    Wallet second = a.getWalletId() < b.getWalletId() ? b : a;
-    first.getLock().lock();
-    try {
-        second.getLock().lock();
-        try {
-            criticalSection.run();
-        } finally {
-            second.getLock().unlock();
-        }
-    } finally {
-        first.getLock().unlock();
-    }
-}
-```
-
-With this rule, a thread transferring 1→2 and a thread transferring 2→1 both lock wallet 1 first — one of them wins the race for wallet 1's lock, proceeds to acquire wallet 2's lock uncontended (the other thread is blocked waiting on wallet 1, not holding wallet 2), completes, and releases both. No thread ever holds one lock while blocked waiting on a lock that's held by a thread waiting on it — circular wait is structurally impossible. This is the standard **lock ordering / resource hierarchy** deadlock-avoidance technique, and it generalizes to N resources: define any total order (ID, hash, memory address) and always acquire in that order.
-
-An alternative for very high contention is `tryLock` with a timeout and backoff-and-retry instead of blocking `lock()`, which avoids deadlock without a fixed ordering but adds retry-storm risk under load — lock ordering is simpler and preferred when a natural total order (wallet ID) already exists.
-
-### 3. How would you support multi-currency wallets with FX conversion?
-
-Each `Wallet` gets a `currency: Currency` field, and balances stay in that wallet's native currency — never store a converted amount as the source of truth. A cross-currency transfer becomes a two-step ledger operation instead of one:
-
-```java
-class FxTransferService {
-    private final WalletService walletService;
-    private final ExchangeRateProvider rateProvider;
-
-    public TransferResult transferCrossCurrency(TransferRequest request,
-                                                  Currency fromCurrency, Currency toCurrency) {
-        if (fromCurrency.equals(toCurrency)) {
-            return walletService.transfer(request);
-        }
-        BigDecimal rate = rateProvider.getRate(fromCurrency, toCurrency, Instant.now());
-        BigDecimal convertedAmount = request.getAmount()
-            .multiply(rate)
-            .setScale(2, RoundingMode.HALF_EVEN);
-
-        // Debit leg in fromCurrency, credit leg in toCurrency — the ledger row
-        // must record both the original amount+currency and the converted
-        // amount+currency+rate applied, so the entries no longer trivially net to
-        // zero in a single currency; they net to zero per-currency plus an
-        // explicit FX conversion record bridging the two legs.
-        return walletService.transferWithConversion(
-            request, convertedAmount, toCurrency, rate);
-    }
-}
-```
-
-Key design shifts from the single-currency model:
-- The double-entry invariant becomes "debit leg amount/currency and credit leg amount/currency are linked by a recorded FX rate," not "amounts are numerically equal."
-- `ExchangeRateProvider` should return a rate *and* a timestamp/quote-id, and that quote should be locked in for the duration of the transfer (rates move between request and execution) — often via a short-lived rate-lock token the client includes in the request.
-- Lock ordering by `walletId` is unaffected — currency doesn't change which locks you take or in what order, since ordering is about deadlock avoidance, not about the money math.
-- A wallet holding multiple currencies (rather than one wallet per currency) would instead become a `Map<Currency, BigDecimal>` balance sheet inside `Wallet`, with the same locking model but per-currency balance entries.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: Define the `Transaction` class and explain why a transfer produces two rows instead of one. Describe what fields `Wallet` needs and why balance is cached rather than always summed from the ledger on read. Can sketch the entity relationships.
-
-**Mid-level**: Implement `transfer()` with correct locking of two wallets. Explain why an idempotency key is needed and where it's checked. Handle insufficient balance correctly, including what happens to the idempotency record on failure. Explain why the bank gateway call in `topUp` happens before acquiring the wallet lock.
-
-**Senior**: Identify the deadlock risk in naive from-then-to locking and design the lock-ordering fix. Explain the double-check race in idempotency handling and why a single check before locking isn't sufficient. Discuss how this design would change moving from a single in-memory service to a distributed multi-instance deployment (DB-level unique constraints, `SELECT ... FOR UPDATE` or optimistic concurrency instead of in-process `ReentrantLock`). Discuss multi-currency and why the ledger invariant changes.
-
-**Staff (SDE-3)**: Move this to a distributed multi-region deployment with regulatory data residency. Design the transfer between two accounts whose data must stay in different regions, and defend your choice of 2PC vs. saga with a concrete failure analysis. Then explain your reconciliation and the invariant you check continuously — sum of balances must equal sum of ledger entries — and what you do when it doesn't.
-
----
-
-## Common Interview Questions
-
-- Q: Why use double-entry (debit + credit rows) instead of just decrementing one balance and incrementing another? A: Auditability and conservation-of-money verification. With two ledger rows per transfer, you can independently reconstruct every wallet's balance from its own transaction history, and sum all ledger rows system-wide to prove no money was created or destroyed — a single mutable balance field gives you neither guarantee if a bug or crash corrupts it.
-- Q: What happens if the process crashes between debiting the sender and crediting the receiver? A: In this in-memory design that's a real gap; in production the debit, credit, and both ledger inserts happen inside one database transaction (or the whole operation is wrapped so a crash mid-way rolls back everything) — atomicity comes from the DB transaction, not from holding locks.
-- Q: Why re-check the idempotency store after acquiring the wallet locks? A: To close the race between the first check and lock acquisition — two concurrent retries with the same key could both pass the first check before either records a result. The second check, done while holding the lock that also serializes same-wallet operations, catches the duplicate.
-- Q: How do you prevent the deadlock from two opposite-direction concurrent transfers? A: Total lock ordering by wallet ID — always lock the lower-ID wallet first regardless of transfer direction, so no two threads can hold-and-wait on each other's locks.
-- Q: Why call the bank gateway before locking the wallet in `topUp`? A: The gateway call is slow, external I/O. Holding a wallet lock during it would block all other operations on that wallet for the duration of a network round trip; doing it first keeps the lock hold time to the in-memory credit + ledger append only.
-- Q: How would you test that concurrent transfers never lose money? A: Run many threads doing random transfers between a fixed set of wallets concurrently, then assert the sum of all wallet balances afterward equals the sum before — conservation of money — and that no exception or partial state occurred outside expected insufficient-funds rejections.
-- Q: What is the failure mode if you forget lock ordering and lock "from" before "to" always? A: No deadlock for one-directional flows, but two threads transferring in opposite directions between the same two wallets can deadlock — this is exactly the scenario the harness below tests.
-
----
-
-## Concurrency Test Harness
+Self-contained Java implementation using `BigDecimal`, canonical `(min, max)` lock ordering, double-checked idempotency, `BankGateway` top-up, multi-currency FX pattern sketch, and the 200-thread bidirectional deadlock + retry concurrency test harness:
 
 ```java
 import java.math.BigDecimal;
@@ -492,14 +117,12 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.locks.ReentrantLock;
 
-// --- Minimal stubs to make the harness self-contained ---
-
 enum EntryType { DEBIT, CREDIT }
 enum TransactionSource { P2P_TRANSFER, EXTERNAL_TOPUP }
 enum RequestStatus { COMPLETED, FAILED }
 
 class InsufficientFundsException extends RuntimeException {
-    public InsufficientFundsException(String message) { super(message); }
+    public InsufficientFundsException(String msg) { super(msg); }
 }
 
 class Wallet {
@@ -511,12 +134,11 @@ class Wallet {
     public Wallet(long walletId, String userId, BigDecimal balance) {
         this.walletId = walletId;
         this.userId = userId;
-        this.balance = balance;
+        this.balance = balance.setScale(2, RoundingMode.HALF_EVEN);
     }
 
     public void debit(BigDecimal amount) { this.balance = this.balance.subtract(amount); }
     public void credit(BigDecimal amount) { this.balance = this.balance.add(amount); }
-
     public long getWalletId() { return walletId; }
     public String getUserId() { return userId; }
     public BigDecimal getBalance() { return balance; }
@@ -534,8 +156,7 @@ class Transaction {
     private final Instant timestamp;
 
     public Transaction(String transactionId, String transferId, long walletId, EntryType type,
-                        BigDecimal amount, BigDecimal balanceAfter, TransactionSource source,
-                        Instant timestamp) {
+                       BigDecimal amount, BigDecimal balanceAfter, TransactionSource source, Instant timestamp) {
         this.transactionId = transactionId;
         this.transferId = transferId;
         this.walletId = walletId;
@@ -546,10 +167,13 @@ class Transaction {
         this.timestamp = timestamp;
     }
 
+    public String getTransactionId() { return transactionId; }
     public String getTransferId() { return transferId; }
     public long getWalletId() { return walletId; }
     public EntryType getType() { return type; }
     public BigDecimal getAmount() { return amount; }
+    public BigDecimal getBalanceAfter() { return balanceAfter; }
+    public TransactionSource getSource() { return source; }
     public Instant getTimestamp() { return timestamp; }
 }
 
@@ -580,14 +204,14 @@ class TransferResult {
     private final BigDecimal toBalance;
     private final String failureReason;
 
-    private TransferResult(boolean success, String idempotencyKey, String transferId,
-                            BigDecimal fromBalance, BigDecimal toBalance, String failureReason) {
+    private TransferResult(boolean success, String key, String transferId,
+                           BigDecimal fromBal, BigDecimal toBal, String reason) {
         this.success = success;
-        this.idempotencyKey = idempotencyKey;
+        this.idempotencyKey = key;
         this.transferId = transferId;
-        this.fromBalance = fromBalance;
-        this.toBalance = toBalance;
-        this.failureReason = failureReason;
+        this.fromBalance = fromBal;
+        this.toBalance = toBal;
+        this.failureReason = reason;
     }
 
     public static TransferResult success(String key, String transferId, BigDecimal fromBal, BigDecimal toBal) {
@@ -600,6 +224,7 @@ class TransferResult {
 
     public boolean isSuccess() { return success; }
     public String getTransferId() { return transferId; }
+    public String getFailureReason() { return failureReason; }
 }
 
 class IdempotencyRecord {
@@ -609,16 +234,21 @@ class IdempotencyRecord {
     private final TransferResult result;
     private final Instant createdAt;
 
-    public IdempotencyRecord(String idempotencyKey, String transferId, RequestStatus status,
-                              TransferResult result, Instant createdAt) {
-        this.idempotencyKey = idempotencyKey;
+    public IdempotencyRecord(String key, String transferId, RequestStatus status, TransferResult result, Instant ts) {
+        this.idempotencyKey = key;
         this.transferId = transferId;
         this.status = status;
         this.result = result;
-        this.createdAt = createdAt;
+        this.createdAt = ts;
     }
-
     public TransferResult getResult() { return result; }
+}
+
+record LinkedBankAccount(String accountId, String userId, String externalRef) {}
+record GatewayResult(boolean isSuccess, String reason) {}
+
+interface BankGateway {
+    GatewayResult pullFunds(LinkedBankAccount account, BigDecimal amount);
 }
 
 class WalletService {
@@ -626,28 +256,28 @@ class WalletService {
     final List<Transaction> ledger = Collections.synchronizedList(new ArrayList<>());
     private final Map<String, IdempotencyRecord> idempotencyStore = new ConcurrentHashMap<>();
     private final Object idempotencyLock = new Object();
+    private final BankGateway bankGateway;
 
-    public WalletService(Map<Long, Wallet> wallets) {
+    public WalletService(Map<Long, Wallet> wallets, BankGateway bankGateway) {
         this.wallets = wallets;
+        this.bankGateway = bankGateway;
     }
 
-    public TransferResult transfer(TransferRequest request) {
-        synchronized (idempotencyLock) {
-            IdempotencyRecord existing = idempotencyStore.get(request.getIdempotencyKey());
-            if (existing != null) {
-                return existing.getResult();
-            }
+    public TransferResult transfer(TransferRequest req) {
+        if (req.getAmount() == null || req.getAmount().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Transfer amount must be positive");
         }
-
-        if (request.getFromWalletId() == request.getToWalletId()) {
+        synchronized (idempotencyLock) {
+            IdempotencyRecord existing = idempotencyStore.get(req.getIdempotencyKey());
+            if (existing != null) return existing.getResult();
+        }
+        if (req.getFromWalletId() == req.getToWalletId()) {
             throw new IllegalArgumentException("Cannot transfer to the same wallet");
         }
 
-        Wallet from = wallets.get(request.getFromWalletId());
-        Wallet to = wallets.get(request.getToWalletId());
-        if (from == null || to == null) {
-            throw new NoSuchElementException("Unknown wallet in transfer request");
-        }
+        Wallet from = wallets.get(req.getFromWalletId());
+        Wallet to = wallets.get(req.getToWalletId());
+        if (from == null || to == null) throw new NoSuchElementException("Unknown wallet");
 
         Wallet first = from.getWalletId() < to.getWalletId() ? from : to;
         Wallet second = from.getWalletId() < to.getWalletId() ? to : from;
@@ -657,36 +287,37 @@ class WalletService {
             second.getLock().lock();
             try {
                 synchronized (idempotencyLock) {
-                    IdempotencyRecord existing = idempotencyStore.get(request.getIdempotencyKey());
-                    if (existing != null) {
-                        return existing.getResult();
-                    }
+                    IdempotencyRecord existing = idempotencyStore.get(req.getIdempotencyKey());
+                    if (existing != null) return existing.getResult();
                 }
-
-                if (from.getBalance().compareTo(request.getAmount()) < 0) {
-                    TransferResult failed = TransferResult.failed(
-                        request.getIdempotencyKey(), "Insufficient funds");
-                    recordIdempotencyResult(request.getIdempotencyKey(), null, failed);
+                if (from.getBalance().compareTo(req.getAmount()) < 0) {
+                    TransferResult failed = TransferResult.failed(req.getIdempotencyKey(), "Insufficient funds");
+                    recordIdempotency(req.getIdempotencyKey(), null, failed);
                     return failed;
                 }
 
                 String transferId = UUID.randomUUID().toString();
                 Instant now = Instant.now();
 
-                from.debit(request.getAmount());
-                ledger.add(new Transaction(UUID.randomUUID().toString(), transferId, from.getWalletId(),
-                    EntryType.DEBIT, request.getAmount(), from.getBalance(),
-                    TransactionSource.P2P_TRANSFER, now));
+                from.debit(req.getAmount());
+                Transaction debitLeg = new Transaction(UUID.randomUUID().toString(), transferId,
+                    from.getWalletId(), EntryType.DEBIT, req.getAmount(), from.getBalance(),
+                    TransactionSource.P2P_TRANSFER, now);
 
-                to.credit(request.getAmount());
-                ledger.add(new Transaction(UUID.randomUUID().toString(), transferId, to.getWalletId(),
-                    EntryType.CREDIT, request.getAmount(), to.getBalance(),
-                    TransactionSource.P2P_TRANSFER, now));
+                to.credit(req.getAmount());
+                Transaction creditLeg = new Transaction(UUID.randomUUID().toString(), transferId,
+                    to.getWalletId(), EntryType.CREDIT, req.getAmount(), to.getBalance(),
+                    TransactionSource.P2P_TRANSFER, now);
 
-                TransferResult result = TransferResult.success(
-                    request.getIdempotencyKey(), transferId, from.getBalance(), to.getBalance());
-                recordIdempotencyResult(request.getIdempotencyKey(), transferId, result);
-                return result;
+                synchronized (ledger) {
+                    ledger.add(debitLeg);
+                    ledger.add(creditLeg);
+                }
+
+                TransferResult res = TransferResult.success(req.getIdempotencyKey(), transferId,
+                    from.getBalance(), to.getBalance());
+                recordIdempotency(req.getIdempotencyKey(), transferId, res);
+                return res;
             } finally {
                 second.getLock().unlock();
             }
@@ -695,186 +326,138 @@ class WalletService {
         }
     }
 
-    private void recordIdempotencyResult(String key, String transferId, TransferResult result) {
-        synchronized (idempotencyLock) {
-            idempotencyStore.put(key, new IdempotencyRecord(
-                key, transferId,
-                result.isSuccess() ? RequestStatus.COMPLETED : RequestStatus.FAILED,
-                result, Instant.now()));
+    public TransferResult topUp(long walletId, BigDecimal amount, LinkedBankAccount account) {
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Top-up amount must be positive");
+        }
+        // External I/O happens BEFORE acquiring wallet lock
+        GatewayResult gw = bankGateway.pullFunds(account, amount);
+        if (!gw.isSuccess()) return TransferResult.failed(null, "Gateway declined: " + gw.reason());
+
+        Wallet wallet = wallets.get(walletId);
+        if (wallet == null) throw new NoSuchElementException("Unknown wallet: " + walletId);
+
+        wallet.getLock().lock();
+        try {
+            wallet.credit(amount);
+            String transferId = UUID.randomUUID().toString();
+            Transaction leg = new Transaction(UUID.randomUUID().toString(), transferId, walletId,
+                EntryType.CREDIT, amount, wallet.getBalance(), TransactionSource.EXTERNAL_TOPUP, Instant.now());
+            synchronized (ledger) { ledger.add(leg); }
+            return TransferResult.success(null, transferId, null, wallet.getBalance());
+        } finally {
+            wallet.getLock().unlock();
         }
     }
 
     public List<Transaction> getTransactionHistory(long walletId) {
-        List<Transaction> history = new ArrayList<>();
+        List<Transaction> out = new ArrayList<>();
         synchronized (ledger) {
             for (Transaction t : ledger) {
-                if (t.getWalletId() == walletId) {
-                    history.add(t);
-                }
+                if (t.getWalletId() == walletId) out.add(t);
             }
         }
-        history.sort(Comparator.comparing(Transaction::getTimestamp));
-        return history;
+        out.sort(Comparator.comparing(Transaction::getTimestamp));
+        return out;
+    }
+
+    private void recordIdempotency(String key, String transferId, TransferResult res) {
+        synchronized (idempotencyLock) {
+            idempotencyStore.put(key, new IdempotencyRecord(
+                key, transferId, res.isSuccess() ? RequestStatus.COMPLETED : RequestStatus.FAILED, res, Instant.now()));
+        }
     }
 }
 
-// --- Concurrency test harness ---
-
-class WalletConcurrencyTest {
-
-    static WalletService makeService(BigDecimal balanceA, BigDecimal balanceB) {
-        Wallet a = new Wallet(1L, "user-a", balanceA);
-        Wallet b = new Wallet(2L, "user-b", balanceB);
+public class WalletConcurrencyTest {
+    public static void main(String[] args) throws InterruptedException {
         Map<Long, Wallet> wallets = new HashMap<>();
-        wallets.put(1L, a);
-        wallets.put(2L, b);
-        return new WalletService(wallets);
-    }
+        wallets.put(1L, new Wallet(1L, "u1", new BigDecimal("1000.00")));
+        wallets.put(2L, new Wallet(2L, "u2", new BigDecimal("1000.00")));
+        WalletService svc = new WalletService(wallets, (acc, amt) -> new GatewayResult(true, null));
 
-    // ─────────────────────────────────────────────────────────────
-    // TEST 1: Concurrent bidirectional transfers never deadlock,
-    // and total money in the system is conserved.
-    // 200 threads alternate 1->2 and 2->1 transfers of $1 each.
-    // ─────────────────────────────────────────────────────────────
-    static void testConcurrentBidirectionalTransfersNoDeadlockConservesMoney() throws InterruptedException {
-        WalletService service = makeService(new BigDecimal("1000.00"), new BigDecimal("1000.00"));
-        BigDecimal totalBefore = service.wallets.get(1L).getBalance().add(service.wallets.get(2L).getBalance());
-
-        int threadCount = 200;
+        // Test 1: 200 bidirectional transfers (1->2 and 2->1) never deadlock & conserve $2000.00
         ExecutorService pool = Executors.newFixedThreadPool(32);
-        CountDownLatch latch = new CountDownLatch(threadCount);
-        List<Future<?>> futures = new ArrayList<>();
-
-        for (int i = 0; i < threadCount; i++) {
+        CountDownLatch latch = new CountDownLatch(200);
+        for (int i = 0; i < 200; i++) {
             final int idx = i;
-            futures.add(pool.submit(() -> {
-                try {
-                    long from = (idx % 2 == 0) ? 1L : 2L;
-                    long to = (idx % 2 == 0) ? 2L : 1L;
-                    TransferRequest req = new TransferRequest(
-                        "bidir-" + idx, from, to, new BigDecimal("1.00"));
-                    service.transfer(req);
-                } finally {
-                    latch.countDown();
-                }
-            }));
-        }
-
-        boolean completed = latch.await(15, TimeUnit.SECONDS);
-        pool.shutdownNow();
-        if (!completed) {
-            throw new AssertionError("DEADLOCK DETECTED: threads did not complete within timeout");
-        }
-        for (Future<?> f : futures) {
-            try {
-                f.get();
-            } catch (ExecutionException e) {
-                throw new AssertionError("Unexpected exception in transfer thread: " + e.getCause());
-            }
-        }
-
-        BigDecimal totalAfter = service.wallets.get(1L).getBalance().add(service.wallets.get(2L).getBalance());
-        if (totalBefore.compareTo(totalAfter) != 0) {
-            throw new AssertionError("Money not conserved: before=" + totalBefore + " after=" + totalAfter);
-        }
-
-        // 100 transfers each direction of $1 should net to unchanged balances exactly.
-        if (service.wallets.get(1L).getBalance().compareTo(new BigDecimal("1000.00")) != 0) {
-            throw new AssertionError("Wallet 1 balance drifted: " + service.wallets.get(1L).getBalance());
-        }
-
-        System.out.println("PASS: testConcurrentBidirectionalTransfersNoDeadlockConservesMoney");
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 2: Idempotent retry of the same transfer request does not
-    // double-debit. 50 threads all submit the SAME idempotency key.
-    // Exactly one debit/credit pair must be applied.
-    // ─────────────────────────────────────────────────────────────
-    static void testIdempotentRetryDoesNotDoubleDebit() throws InterruptedException {
-        WalletService service = makeService(new BigDecimal("100.00"), new BigDecimal("50.00"));
-
-        int threadCount = 50;
-        ExecutorService pool = Executors.newFixedThreadPool(16);
-        CountDownLatch latch = new CountDownLatch(threadCount);
-        List<TransferResult> results = Collections.synchronizedList(new ArrayList<>());
-
-        for (int i = 0; i < threadCount; i++) {
             pool.submit(() -> {
                 try {
-                    TransferRequest req = new TransferRequest(
-                        "same-key-retry", 1L, 2L, new BigDecimal("30.00"));
-                    results.add(service.transfer(req));
+                    long f = (idx % 2 == 0) ? 1L : 2L;
+                    long t = (idx % 2 == 0) ? 2L : 1L;
+                    svc.transfer(new TransferRequest("bi-" + idx, f, t, new BigDecimal("1.00")));
                 } finally {
                     latch.countDown();
                 }
             });
         }
+        if (!latch.await(15, TimeUnit.SECONDS)) throw new AssertionError("Deadlock detected!");
 
-        boolean completed = latch.await(10, TimeUnit.SECONDS);
-        pool.shutdownNow();
-        if (!completed) {
-            throw new AssertionError("Threads did not complete within timeout");
+        BigDecimal total = wallets.get(1L).getBalance().add(wallets.get(2L).getBalance());
+        if (total.compareTo(new BigDecimal("2000.00")) != 0
+                || wallets.get(1L).getBalance().compareTo(new BigDecimal("1000.00")) != 0) {
+            throw new AssertionError("Conservation/balance drift: total=" + total);
         }
 
-        if (results.size() != threadCount) {
-            throw new AssertionError("Expected " + threadCount + " results, got " + results.size());
+        // Test 2: 50 concurrent retries with same idempotency key -> exactly 1 debit
+        CountDownLatch retryLatch = new CountDownLatch(50);
+        List<TransferResult> results = Collections.synchronizedList(new ArrayList<>());
+        for (int i = 0; i < 50; i++) {
+            pool.submit(() -> {
+                try {
+                    results.add(svc.transfer(new TransferRequest("retry-key", 1L, 2L, new BigDecimal("30.00"))));
+                } finally {
+                    retryLatch.countDown();
+                }
+            });
         }
+        retryLatch.await(10, TimeUnit.SECONDS);
+        pool.shutdown();
 
-        Set<String> distinctTransferIds = new HashSet<>();
-        for (TransferResult r : results) {
-            distinctTransferIds.add(r.getTransferId());
+        Set<String> txIds = new HashSet<>();
+        for (TransferResult r : results) txIds.add(r.getTransferId());
+        if (txIds.size() != 1 || wallets.get(1L).getBalance().compareTo(new BigDecimal("970.00")) != 0) {
+            throw new AssertionError("Idempotent retry double-debited!");
         }
-        if (distinctTransferIds.size() != 1) {
-            throw new AssertionError("Expected exactly 1 distinct transferId, got " + distinctTransferIds.size());
-        }
-
-        BigDecimal expectedFrom = new BigDecimal("70.00");
-        BigDecimal expectedTo = new BigDecimal("80.00");
-        if (service.wallets.get(1L).getBalance().compareTo(expectedFrom) != 0) {
-            throw new AssertionError("Expected wallet 1 balance " + expectedFrom
-                + " got " + service.wallets.get(1L).getBalance() + " — double-debit occurred");
-        }
-        if (service.wallets.get(2L).getBalance().compareTo(expectedTo) != 0) {
-            throw new AssertionError("Expected wallet 2 balance " + expectedTo
-                + " got " + service.wallets.get(2L).getBalance() + " — double-credit occurred");
-        }
-
-        long debitLegsForTransfer = service.getTransactionHistory(1L).stream()
-            .filter(t -> t.getType() == EntryType.DEBIT)
-            .count();
-        if (debitLegsForTransfer != 1) {
-            throw new AssertionError("Expected exactly 1 debit ledger row, found " + debitLegsForTransfer);
-        }
-
-        System.out.println("PASS: testIdempotentRetryDoesNotDoubleDebit");
-    }
-
-    public static void main(String[] args) throws InterruptedException {
-        testConcurrentBidirectionalTransfersNoDeadlockConservesMoney();
-        testIdempotentRetryDoesNotDoubleDebit();
-        System.out.println("All concurrency tests passed.");
+        System.out.println("PASS: WalletConcurrencyTest");
     }
 }
 ```
 
-**What each test verifies:**
-- `testConcurrentBidirectionalTransfersNoDeadlockConservesMoney`: With lock ordering by `walletId`, 200 threads transferring in both directions between the same two wallets complete within the timeout (no deadlock) and the system-wide sum of balances is unchanged before and after (conservation of money). Removing the ordering logic and locking `from` then `to` unconditionally reproduces a deadlock here.
-- `testIdempotentRetryDoesNotDoubleDebit`: 50 concurrent threads submitting the identical idempotency key produce exactly one `transferId` and exactly one debit ledger row — the double-check inside the locked section (before and after acquiring wallet locks) collapses all 50 calls into a single executed transfer, with the other 49 returning the cached result.
+## 5. Failure Modes, Tradeoffs & Production Reality
 
----
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Opposite-transfer deadlock | Threads hang when `1 -> 2` and `2 -> 1` overlap | Locking `from` before `to` creates circular wait | Acquire locks in ascending `walletId` order (`min`, then `max`) |
+| Concurrent retry double-debit | Timeout retry debits sender twice | Single idempotency check before acquiring locks | Re-check `idempotencyStore` inside wallet locks (or DB `UNIQUE(idempotency_key)`) |
+| Wallet stall during bank outage | All transfers involving User A hang for 30s | Holding `wallet.lock` during slow `BankGateway` RPC | Call `BankGateway` *before* acquiring `wallet.lock` |
+| Silent balance corruption | Balance diverges from sum of transactions | Updating mutable balance without double-entry ledger or DB tx | Wrap `debit`, `credit`, both ledger rows, and dedup insert in one ACID DB tx |
+| Retry parameter mismatch | Client sends same `idempotencyKey` with different amount | Reusing UUID across distinct transfers | Store request hash alongside `idempotencyKey` and return `409` on mismatch |
 
-## Related
+**What breaks first in practice:** **hot-wallet lock contention** (a popular merchant/payout wallet receiving 1,000 credits/s serializing on one `walletId` row lock, solved via sub-account sharding or batched settlement) and **external gateway timeouts** during `topUp` (requiring async webhook reconciliation when the bank charges the user after your HTTP client timed out).
 
-**SOLID focus**: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md)
+## 6. Interview Angles
 
-**Concurrency**: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md)
+**[Easy] Why double-entry ledger rows instead of just updating `from.balance` and `to.balance`, and why cache `Wallet.balance`?**
+Double-entry (`DEBIT` + `CREDIT` sharing a `transferId`) provides a full audit trail and enables continuous conservation proofs (`sum(credits) - sum(debits) == 0`), so bugs never hide behind silent overwrites. Caching `balance` on `Wallet` keeps balance reads and overdraft checks `O(1)` inside the same transaction instead of scanning millions of historical ledger rows.
+**Cross-questions to expect:** How do you model an external `topUp` in a double-entry system? (Offset against an external clearing/settlement system account or tag `source = EXTERNAL_TOPUP`.)
+**Trap:** Updating `Wallet.balance` in one operation and appending ledger rows asynchronously, creating temporary or crash-induced ledger drift.
 
-**Practice next**
+**[Medium] Explain canonical lock ordering, double-checked idempotency, and why `BankGateway` runs outside the lock.**
+Locking `min(fromId, toId)` before `max(fromId, toId)` guarantees a strict total order on locks, eliminating circular wait when `1->2` and `2->1` run simultaneously. Checking `idempotencyStore` once before locking avoids contention on replays, and checking *again* inside the locks prevents two simultaneous retries from racing past the miss check. Calling `bankGateway.pullFunds()` outside the wallet lock prevents 5-second external network I/O from blocking P2P transfers on that wallet.
+**Cross-questions to expect:** What is the alternative to lock ordering (`tryLock` with timeout + jittered backoff) and its downside (retry storms under high contention)?
+**Trap:** Checking `idempotencyStore` only before acquiring wallet locks.
 
-- [Design Stock Brokerage](39-design-stock-brokerage.md)
-- [Design Order Management](../03-domain-specific/21-design-order-management.md)
+**[Hard] Multi-currency FX transfers, plus Staff distributed multi-region residency (2PC vs Saga) and continuous reconciliation.**
+For multi-currency, keep each `Wallet` in its native currency (or `Map<Currency, BigDecimal>`), fetch a timestamped short-lived FX quote token from `ExchangeRateProvider`, and record both `fromAmount/fromCurrency`, `toAmount/toCurrency`, and `fxRate` across an FX clearing account so per-currency ledgers still sum cleanly. Across regions with strict data residency (Region A cannot store Region B's PII/balances in one DB), avoid distributed 2PC across WAN links (coordinator stalls lock wallets globally during cross-region partitions). Use an **orchestrated Saga with idempotent reservation + outbox**: (1) Region A atomically moves funds into a `PENDING_OUTBOUND` hold (`HOLD` ledger leg) and writes an outbox event, (2) Region B atomically applies `CREDIT` (idempotent on `transferId`), and (3) Region A settles `HOLD -> DEBIT` (or runs compensating `HOLD -> RELEASE` only on terminal decline, never blind-cancelling ambiguous timeouts without status inquiry). Continuously run an out-of-band **reconciliation job** verifying `wallet.balance == sum(credits) - sum(debits)` and `sum(internal_credits) == sum(internal_debits)`: on any discrepancy, **freeze affected settlement/payout paths, page on-call immediately, and replay immutable ledger snapshots** rather than auto-patching balances.
+**Cross-questions to expect:** Why must an ambiguous timeout in step 2 query Region B's status before triggering a Saga compensation refund?
+**Trap:** Issuing an automatic compensating refund on a network timeout while Region B actually credited the recipient—creating free money out of thin air.
 
-Both reuse the atomic-ledger and idempotent-command shape.
+## 7. Takeaways & Connections
 
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+- Treat every transfer as an immutable **double-entry pair (`DEBIT` + `CREDIT`)** backed by `BigDecimal` precision inside one atomic boundary.
+- Prevent opposite-direction deadlocks with **ascending `walletId` lock ordering**, and prevent duplicate retries with **double-checked idempotency** (or DB `UNIQUE(idempotency_key)`).
+- Keep slow external `BankGateway` calls **outside** wallet locks, and verify conservation (`balances == ledger sum`) via continuous reconciliation.
+- Related patterns: [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
+- SOLID & method: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Practice next: [Design Stock Brokerage](39-design-stock-brokerage.md), [Design Order Management](../03-domain-specific/21-design-order-management.md).

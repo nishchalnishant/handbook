@@ -1,344 +1,192 @@
 ---
 module: "System Design / HLD Problems"
-topic: "Hard"
-tags: ["05-hld-problems", "system-design", "hard", "monitoring", "metrics", "prometheus", "time-series", "alerting"]
+topic: "Metrics Monitoring System (Prometheus + Grafana)"
+subtopic: "Gorilla delta-of-delta + XOR compression, immutable TSDB chunks, recording rules, alert noise suppression, and HLL/CMS cardinality control"
+prerequisites: ["../../04-advanced-topics/02-system-reliability/01-observability.md", "../../04-advanced-topics/01-distributed-architecture/05-stream-processing.md"]
+difficulty: "hard"
+tags: ["hld", "monitoring", "metrics", "prometheus", "gorilla", "tsdb", "alerting", "hyperloglog"]
 status: "unread"
 ---
 
 # Design a Metrics Monitoring System (Prometheus + Grafana)
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a metrics monitoring system (Prometheus + Grafana) — time-series metric collection, storage, query, and alerting for distributed service observability.
->
-> **Key design decisions:**
-> - Collection: pull model (Prometheus scrapes /metrics endpoint every 15s) vs push model (StatsD, Datadog Agent push to collector); pull easier to discover what's down
-> - Metric types: Counter (monotonically increasing, e.g. requests_total), Gauge (can decrease, e.g. memory_usage), Histogram (latency buckets), Summary
-> - Time-series storage: custom columnar format; data points sorted by (metric_name, labels, timestamp); compressed with delta + gorilla encoding
-> - Cardinality: high-cardinality labels (user_id, request_id) explode storage — enforce label cardinality limits; only low-cardinality labels (env, service, region)
-> - Query: PromQL — rate(requests_total[5m]) → compute per-second rate over 5 min; histogram_quantile(0.99, ...) for p99 latency
-> - Alerting: alert rules evaluated every 15s against time-series DB; fire when condition holds for >2 min (avoid flapping); route via Alertmanager to PagerDuty/Slack
-> - Long-term storage: Thanos or Cortex for multi-region aggregation + object storage retention (S3); Prometheus local storage limited to ~15 days
->
-> **Key takeaway:** Cardinality control is the primary operational challenge — unbounded label values (user_id, trace_id) make the time-series DB explode in memory; enforce it at ingestion.
+```mermaid
+flowchart LR
+    SVC["Services (10K-1M Instances: /metrics or Agent Push)"] -->|"scrape / push"| GW["Ingest Gateway (HLL + CMS Cardinality Guard)"]
+    GW -->|"partition by hash(metric_name)"| K["Kafka (metrics-raw)"]
+    K -->|"10s -> 1m rollups"| FL["Flink Downsampler + Recording Rules"]
+    FL --> TSDB["Hot TSDB (2h Immutable Gorilla Chunks + Inverted Index)"]
+    TSDB -->|"compact & ship cold chunks"| S3[("S3 Cold Store (Thanos / Cortex, 1y)")]
+    TSDB --> QE["PromQL Query Engine (Grafana)"]
+    S3 --> QE
+    QE -->|"eval every 10-30s"| AM["Alertmanager (PENDING -> FIRING, Inhibit & Silence)"]
+    AM -->|"critical / warning"| PD["PagerDuty / Slack / Email"]
+```
 
+## 1. The Problem & Intuition
 
-> **Difficulty**: Hard | **Asked at**: Google, Datadog, Netflix, Uber
+Asked at Google, Datadog, Netflix, and Uber. Services emit counters, gauges, and histograms continuously; the observability platform must ingest millions of time-series samples per second, answer PromQL dashboard queries in seconds, and page on-call engineers reliably without drowning in false alarms or crashing during an outage.
 
----
+**Clarifying scope and functional requirements:** ingest metrics via pull (`/metrics` scrape) or push (agents/Kafka for short-lived jobs), retain high-resolution samples for 2 weeks (10 s) and downsampled rollups for 1 year (1 min), support PromQL aggregation/rate queries and Grafana dashboards, evaluate alert rules every 10–30 s, and support anomaly detection.
 
-## Problem Statement
+**Non-functional requirements:**
 
-Design a metrics monitoring and alerting system. Services emit metrics (counters, gauges, histograms). The system collects and stores metrics at second-level granularity, provides a query language for dashboards, and alerts on-call engineers when metrics breach thresholds.
+- Scale: 10,000 services x 500 metrics = 5M active series at 500K samples/s (scaling up to 1M services x 100 metrics = 100M raw 1-second samples/s with edge/Kafka rollup).
+- Query latency: < 5 s for 24-hour range; < 30 s for 30-day long-range queries.
+- Alert latency: < 30–60 s from threshold breach to notification.
+- Availability: 99.99%—engineers cannot fly blind during an outage.
 
----
+**Why the naive design breaks.** Storing `(metric, labels, timestamp, value)` in a general row store wastes 16+ bytes per sample without compression and cannot `mmap` contiguous time ranges. Retaining raw 1-second metrics across 1M services requires ~864 PB/day. Worse, unbounded label values (`user_id`, `trace_id`) multiply 5M series into 500M overnight and OOM the TSDB right when you need telemetry most.
 
-## Functional Requirements
+## 2. First-Principles Mechanics
 
-1. **Metric ingestion**: Services push or expose metrics (time series: metric_name + labels + value + timestamp)
-2. **Storage**: Store metrics at 10-second resolution for 2 weeks; downsampled to 1-minute for 1 year
-3. **Querying**: PromQL-style queries: aggregation (sum, avg, rate), label filtering
-4. **Dashboards**: Visualize metric series over time (Grafana integration)
-5. **Alerting**: Evaluate alert rules every 30 seconds; notify via PagerDuty/email/Slack on breach
-6. **Anomaly detection**: Detect unusual metric values compared to historical baselines
+### Pull vs push collection and multi-resolution rollups
 
----
+Traditional Prometheus **pulls** `/metrics` every 15 s, which makes liveness detection trivial (`up == 0` when scrape fails) and centralizes scrape rate control. However, at 1M+ ephemeral emitters or 1-second granularity, maintaining 1M outbound scrape connections overwhelms scrapers—use **push-to-Kafka** (with Pushgateway for short batch jobs) and Flink 10 s / 1 min tumbling-window downsampling to shrink 864 PB/day raw streams by 60x–224,000x before long-term storage.
 
-## Non-Functional Requirements
+### Gorilla compression and immutable 2-hour chunks
 
-- **Scale**: 10,000 services × 500 metrics each = 5M unique time series; 500K data points/sec
-- **Query latency**: Dashboard queries < 5s for 24-hour range; < 30s for 30-day range
-- **Availability**: 99.99% — if monitoring is down, engineers are flying blind
-- **Storage efficiency**: 5M series × 1 point/10s × 2 weeks = 86B data points; must compress efficiently
-- **Alert latency**: Alert fires within 60 seconds of threshold breach
+Time-series compression works because monitoring samples arrive on regular intervals and change slowly—and it requires **columnar, immutable chunks** (2-hour blocks per series):
 
----
+1. **Timestamps (delta-of-delta):** Raw 64-bit timestamps `1735689600, 1735689610, 1735689620` have deltas `10, 10` and delta-of-delta `0`, encoding in **1–2 bits** per sample instead of 8 bytes.
+2. **Values (XOR):** Consecutive floats (`42.0, 42.1, 41.9`) share most leading/trailing bits; XORing consecutive samples stores only the differing bit window (~3.5 bytes -> **~1.37 bytes/sample** combined with timestamps, or ~60–80 GB for 2 weeks after ZSTD vs 1.4 TB raw).
 
-## Core Entities
+Sealing 2-hour chunks makes files immutable, enabling zero-copy `mmap` range scans and clean shipping to S3 via Thanos/Cortex.
 
-| Entity | Key Fields |
-|--------|-----------|
-| `Metric` | metric_name, labels (key=value map), data_type (counter/gauge/histogram) |
-| `Sample` | metric_id, timestamp, value (float64) |
-| `AlertRule` | rule_id, name, query, threshold, operator, severity, for_duration, notification_channels |
-| `Alert` | alert_id, rule_id, status (pending/firing/resolved), started_at, labels |
-| `Dashboard` | dashboard_id, panels[{ title, query, visualization_type }] |
+### Inverted index and recording rules
 
----
+Grafana runs identical `sum by (job) (rate(http_requests_total[5m]))` queries every 30 seconds for thousands of viewers. The TSDB first resolves label matchers via an **inverted index** (`status="5xx" -> [series_ids]`) in ~10 ms before touching chunks. To prevent re-scanning 10,000 series per dashboard refresh, **recording rules** materialize predictable aggregations once at write time (`O(series)` instead of `O(queries x series)`).
 
-## API Design
+### Three-layer alert noise suppression and self-monitoring
+
+Paging 50 times for one datacenter outage destroys on-call trust. Alertmanager suppresses noise across three orthogonal axes:
+
+- **`for: 2m` (`INACTIVE -> PENDING -> FIRING -> RESOLVED`):** eliminates *temporal* noise from brief 5-second spikes.
+- **Inhibition rules:** eliminates *causal* cascade storms (e.g., if `DatacenterDown` is `FIRING`, suppress downstream `ServiceHighLatency` alerts in that DC). Evaluate inhibition on alert *state* so dependents un-suppress automatically when the root alert resolves.
+- **Silencing:** eliminates *known* noise during planned maintenance windows.
+
+To ensure the monitor itself isn't silently dead, configure a dead-man's-switch heartbeat alert (`always_firing`) pushing continuously to an external pager/SaaS watchdog that fires if heartbeats stop.
+
+### Cardinality control with constant-space sketches
+
+Exact distinct-counting of `(metric_name, label_set)` reproduces the very memory explosion you are trying to stop. Pair two bounded-memory probabilistic sketches at the ingest gateway:
+
+1. **HyperLogLog (HLL) per metric name (~12 KB/metric/hour):** tracks total distinct label-set cardinality in constant memory (`PFADD cardinality:{metric}:{hour} {labelset_hash}`); triggers alerts or shedding past a budget (e.g., 100K series).
+2. **Count-Min Sketch (CMS, `w=2000, d=5`, ~40 KB):** tracks frequency of individual label keys/values (`user_id=...`). Because CMS has **one-sided error (never undercounts)**, a genuine top-talker label cannot hide. Drop runaway series at the gateway (`metrics_dropped_total{reason="cardinality"}`) to isolate blast radius to one offending team rather than crashing the entire TSDB.
+
+## 3. Worked Numerical / Trace Example
+
+```text
+Hot TSDB sizing (500K/s): 5M series x 1 sample/10s x 14 days = 86B samples
+                          Uncompressed (16 B) = 1.4 TB | Gorilla (1.37 B) = ~120 GB (~70 GB ZSTD)
+Query scan (24h, 10K ser):10,000 series x 12 two-hour chunks x ~1 KB = ~120 MB parallel read
+High-scale ingest (1M svc):100M/s x 100 B = 10 GB/s = 864 PB/day raw -> 1,000 Kafka partitions (10 MB/s each)
+Rollup reduction:         1m bucket = 1.67M/min = 880B pts/yr (~14 TB raw -> ~1.4 TB/yr Gorilla)
+Alert evaluation:         10K rules x 12 pts (2 min @ 10s) = 120K reads / 10s cycle = ~0.12 s in RAM
+```
+
+**Gorilla + Alert trace:**
+
+1. Scraper collects `http_requests_total{service="pay",status="500"} = 42.0` at `t=1735689600`, `42.0` at `+10s`, `42.0` at `+20s`.
+2. TSDB stores `delta_t = 10`, followed by `0` bits for subsequent timestamps, and `0` XOR bits for unchanged counter values—compressing 48 bytes into under 5 bytes inside the active 2-hour chunk.
+3. At ingest, HLL confirms `http_requests_total` has only `450` distinct series (< `100K` limit).
+4. Alertmanager evaluates `rate(errors_total[5m]) > 0.05` every 30 s: at `t=0s` it crosses `0.06` -> transitions `INACTIVE -> PENDING`; at `t=120s` it still exceeds `0.05` -> transitions `PENDING -> FIRING`, checks inhibition (`DatacenterDown` is inactive), and pages PagerDuty.
+
+## 4. Minimal Code / Schema / Execution Pattern
 
 ```http
-# Ingestion (Prometheus scrape model)
-GET /metrics  (on each service)
-Response: text/plain (Prometheus exposition format)
-  # HELP http_requests_total Total HTTP requests
+GET /metrics
+Response 200 (text/plain):
   # TYPE http_requests_total counter
   http_requests_total{method="GET",status="200"} 12345 1735689600000
 
-# Push model (for short-lived jobs)
-POST /api/v1/push
-Body: { "metric": "batch_job_duration_seconds", "labels": {"job": "etl"}, "value": 42.3 }
-
-# Query
 GET /api/v1/query_range?query=rate(http_requests_total[5m])&start=2026-06-29T00:00:00Z&end=2026-06-29T01:00:00Z&step=60s
-Response 200: { "data": { "resultType": "matrix", "result": [{ "metric": {...}, "values": [[timestamp, value]] }] } }
 
-# Alert rules
 POST /api/v1/rules
 Body: { "name": "high_error_rate", "query": "rate(errors_total[5m]) > 0.05", "for": "2m", "severity": "critical" }
 ```
 
----
-
-## High-Level Design
-
-```
-Services (10,000 instances)
-  │ Expose /metrics endpoint (Prometheus format)
-  │ OR push to Push Gateway (for batch jobs)
-  ▼
-Scrape Manager (Prometheus-style)
-  │ Poll each service /metrics every 15s
-  │ Parse exposition format → stream to ingestion pipeline
-  ▼
-Kafka: metric-samples (partitioned by metric_name hash)
-  │
-  ▼
-Storage Writers
-  │ Batch write to TSDB (time-series DB)
-  │ Downsampling: 10s → 1min (Flink rolling window)
-  ▼
-TSDB (Prometheus TSDB or VictoriaMetrics or Thanos)
-  │ Hot tier: 2 weeks at 10s resolution (local SSD)
-  │ Cold tier: 1 year at 1-min resolution (S3 via Thanos)
-  ▼
-Query Engine
-  │ Parse PromQL → translate to TSDB scans
-  │ Grafana calls query engine for dashboard panels
-  ▼
-Alert Manager
-  │ Evaluate alert rules every 30s (query engine)
-  │ State: pending → firing → resolved
-  │ Route: PagerDuty (critical), Slack (warning), email (info)
-```
-
----
-
-## Deep Dive 1: Time-Series Storage and Compression
-
-**Problem**: 500K data points/sec sustained for 2 weeks = 86B data points. At 16 bytes each (timestamp + float64), that's 1.4 TB uncompressed. How do you store this efficiently?
-
-**Prometheus TSDB compression (Gorilla encoding)**:
-
-**Delta-of-delta encoding for timestamps**:
-```
-Raw timestamps: 1735689600, 1735689610, 1735689620, 1735689630 (10s apart)
-Deltas: 10, 10, 10, 10
-Delta-of-deltas: 10, 0, 0, 0  → encode as: initial delta=10, then 0s
-Compressed: ~1-2 bits per timestamp instead of 8 bytes (64-bit)
-```
-
-**XOR compression for float values**:
-```
-Raw values: 42.0, 42.1, 41.9, 42.2 (similar floating-point values)
-XOR of consecutive values: small number of differing bits
-Encode: leading zeros count + significant XOR bits
-Result: ~3.5 bytes per sample instead of 8 bytes
-```
-
-**Combined**: Gorilla encoding achieves ~1.37 bytes per sample on average, reducing 1.4 TB to ~120 GB for 2 weeks of data. With additional ZSTD compression of chunk files: ~60-80 GB.
-
-**Chunk files**: TSDB stores data in 2-hour chunks per series, in a columnar format (all timestamps together, all values together). Each chunk is written atomically and immutable after sealing. Enables efficient range scans.
-
-> 🎯 **Staff signal:** The compression ratio isn't the point — the point is *why* Gorilla-style encoding works, and it works because monitoring data has two properties a general DB can't assume: timestamps arrive at a near-fixed scrape interval (delta-of-delta collapses to zero bits) and adjacent values change slowly (XOR leaves mostly zero bits). That domain assumption is also the design constraint: the columnar 2-hour immutable chunk is what makes it possible, because you can't delta-encode a column you're randomly updating. So the storage engine is co-designed with the write pattern — append-only, time-ordered, sealed-then-immutable — and that immutability is what lets old chunks ship to S3/Thanos and be memory-mapped instead of loaded. The rejected alternative, a row-store with per-point timestamps, is 5–8× larger and can't be mmap'd for range scans. E5 says "compress the time series"; E6 says "delta-of-delta + XOR exploit fixed-interval, slow-changing data, and they only work because chunks are columnar and immutable — which is also what enables cheap tiering to object storage."
-
----
-
-## Deep Dive 2: Query Processing at Scale
-
-**Problem**: A Grafana dashboard runs the query `rate(http_requests_total{status="5xx"}[5m])` across 10,000 service instances for the past 24 hours. This requires reading thousands of series across billions of data points.
-
-**PromQL evaluation**:
-```
-rate(metric[5m]) = (last_value - first_value) / 5m per series
-```
-
-1. **Series selection**: Scan TSDB index for all series matching `http_requests_total, status="5xx"`. The TSDB inverted index maps label values to series IDs. 10,000 matching series found in ~10ms.
-
-2. **Chunk loading**: For a 24-hour range, each series has 12 chunks (2h each). 10,000 series × 12 chunks = 120,000 chunks to load. Parallelized across TSDB workers. Each chunk is ~1 KB → 120 MB total read.
-
-3. **Evaluation**: For each time step (every 60s for a 24h range = 1,440 steps), compute rate for each series. Aggregate with `sum()` if needed.
-
-**Thanos for long-range queries**: Historical data (> 2 weeks) lives in S3 (Thanos object store). Thanos Query dispatches queries to both local Prometheus (recent) and Thanos Store (historical), merges results. Long-range queries (30-day) are slower (30s acceptable for dashboard load).
-
-**Recording rules**: Pre-compute expensive aggregations as new metrics:
-```yaml
-# Pre-compute sum of errors across all services every 30s
-- record: job:errors_total:rate5m
-  expr: sum by (job) (rate(errors_total[5m]))
-```
-Dashboard queries hit the pre-computed metric instead of re-aggregating 10,000 series each time.
-
-> 🎯 **Staff signal:** The move that scales query is recognizing that dashboard queries are *known in advance* — a Grafana panel runs the same `sum by (job) (rate(...))` every 30 seconds forever — so the expensive aggregation should be paid once at write time (recording rules), not re-derived on every refresh across thousands of viewers. That inverts the cost model from O(queries × series) to O(series), and it's the same materialized-view logic as any read-heavy system. The second-order insight is the series *index*: `rate(...[5m])` is only fast because the inverted index resolves label matchers to series IDs before touching any samples, so cardinality (Deep Dive 4) is what actually governs query latency — a high-cardinality metric slows every query that touches it, not just storage. E5 says "cache the query results"; E6 says "recording rules materialize the *predictable* aggregations at ingest so N dashboard viewers cost the same as one, and I watch cardinality because the index scan, not the sample read, is the query's floor."
-
----
-
-## Deep Dive 3: Alerting and Notification Routing
-
-**Problem**: A metric breaches a threshold. The alert must fire, notify the right on-call engineer (not just "someone"), and suppress duplicate notifications during a long outage.
-
-**Alert state machine**:
-```
-INACTIVE → PENDING (threshold breached) → FIRING (after "for" duration) → RESOLVED
-```
-
-The `for: 2m` clause prevents flapping — a metric must breach the threshold continuously for 2 minutes before the alert fires. This suppresses noisy alerts from brief spikes.
-
-**Alert evaluation** (Alert Manager):
 ```python
-def evaluate_rule(rule):
-    result = query_engine.instant_query(rule.query)
-    if result.value > rule.threshold:
-        if rule.state == INACTIVE:
-            rule.state = PENDING
-            rule.pending_since = now()
-        elif rule.state == PENDING and (now() - rule.pending_since) > rule.for_duration:
-            rule.state = FIRING
-            notify(rule)
-    else:
-        if rule.state in (PENDING, FIRING):
-            rule.state = RESOLVED
-            notify_resolved(rule)
+import hashlib
+from dataclasses import dataclass
+
+
+@dataclass
+class AlertRuleState:
+    threshold: float
+    for_duration_s: float
+    state: str = "INACTIVE"
+    pending_since: float = 0.0
+
+    def evaluate(self, value: float, now_s: float) -> str:
+        if value > self.threshold:
+            if self.state in ("INACTIVE", "RESOLVED"):
+                self.state = "PENDING"
+                self.pending_since = now_s
+            elif self.state == "PENDING" and (now_s - self.pending_since) >= self.for_duration_s:
+                self.state = "FIRING"
+        else:
+            if self.state in ("PENDING", "FIRING"):
+                self.state = "RESOLVED"
+        return self.state
+
+
+class CountMinSketch:
+    """Fixed-space top-talker sketch; never undercounts true label frequency."""
+
+    def __init__(self, width: int = 2000, depth: int = 5) -> None:
+        self.width = width
+        self.depth = depth
+        self.table = [[0] * width for _ in range(depth)]
+
+    def _idx(self, row: int, key: str) -> int:
+        digest = hashlib.sha256(f"{row}:{key}".encode("utf-8")).digest()
+        return int.from_bytes(digest[:8], "big") % self.width
+
+    def add(self, key: str, count: int = 1) -> None:
+        for r in range(self.depth):
+            self.table[r][self._idx(r, key)] += count
+
+    def estimate(self, key: str) -> int:
+        return min(self.table[r][self._idx(r, key)] for r in range(self.depth))
 ```
 
-**Notification routing**: Alert labels (severity, team, service) route to different channels:
-```yaml
-routes:
-  - match: { severity: critical }
-    receiver: pagerduty-oncall
-  - match: { severity: warning }
-    receiver: slack-alerts
-  - default:
-    receiver: email-ops
-```
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-**Inhibition rules**: If a datacenter goes down (high-severity alert), suppress all lower-severity alerts from that datacenter. Prevents alert storms.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Cardinality explosion / OOM | TSDB crashes mid-incident with `OOMKilled` | Unbounded labels (`user_id`, `request_id`) spawn 100M+ series | HLL + CMS cardinality guard at ingest; drop offending metric & alert |
+| Pager alert storm | Engineers receive 100 pages for 1 outage | Correlated downstream alerts fire independently | Inhibition rules driven by root alert state (`DatacenterDown`) |
+| Alert flapping | Repeated `FIRING -> RESOLVED` pages every minute | Firing immediately on single-sample threshold breach | Require `for: 2m` hysteresis window + `rate(...[5m])` smoothing |
+| Silent monitoring blindness | Outage happens with zero alerts fired | Prometheus/Alertmanager crashed or lost network | External dead-man's-switch watchdog receiving continuous heartbeat |
+| Scrape connection exhaustion | Scraper CPU/FD saturates polling fleet | Pull model trying to scrape 1M targets every 1 s | Switch high-fanout fleet to agent push -> Kafka -> Flink 10 s rollup |
+| Slow dashboard timeouts | Grafana panels stall > 30 s on 10K-instance `sum()` | Computing expensive raw `rate()` across 10K series on read | Pre-compute via recording rules at write time |
+| Out-of-order samples dropped | Late metrics rejected or break Gorilla encoding | Network jitter delivers older timestamp after chunk sealed | Maintain short out-of-order write window or buffer before sealing |
 
-**Silencing**: On-call engineer creates a silence (start_time, end_time, label matchers) during planned maintenance. Matching alerts don't notify.
+**What breaks first in practice:** **label cardinality explosion** (one innocent `http_requests_total{user_id=...}` deploy OOMing the TSDB inverted index) and alert cascade storms—not raw float compression speed.
 
-> 🎯 **Staff signal:** A junior alerting system fires on a threshold; a senior one is engineered around the fact that *the failure that trips your alerts also trips a hundred correlated ones*, and a pager that fires 100 times at 3am is worse than no pager. So the real design is three noise-suppression layers, each solving a distinct failure mode: `for: 2m` kills *temporal* noise (a 5s spike isn't an incident), inhibition kills *causal* noise (if the datacenter is down, suppress every downstream alert it caused — one root-cause page, not the cascade), and silencing kills *known* noise (planned maintenance). The subtle correctness point is that inhibition must be evaluated on alert *state*, not raw metrics, so a resolved root cause automatically un-suppresses its dependents. E5 says "fire when the metric crosses the threshold, dedupe notifications"; E6 says "flapping, alert storms, and maintenance are three different noise sources — `for`, inhibition, and silencing each target one — because on-call trust dies the first time the system pages 50× for a single outage."
+## 6. Interview Angles
 
----
+**[Easy] Compare counter vs gauge, pull vs push scraping, and what `for: 2m` accomplishes.**
+A counter is monotonically non-decreasing (resetting only on process restart, queried with `rate()`), while a gauge goes up and down (like memory usage). Pull scraping (`/metrics` every 15 s) detects dead instances automatically; push works for ephemeral batch jobs or massive agent fleets. `for: 2m` requires the breach to hold continuously for 2 minutes (`PENDING -> FIRING`), suppressing transient spike noise.
+**Cross-questions to expect:** Why query a counter with `rate()` instead of raw value? How do you compute P99 latency across pods?
+**Trap:** Averaging pre-computed pod quantiles (`avg(p99)`) instead of aggregating histogram buckets (`histogram_quantile(0.99, sum by (le) (rate(...)))`).
 
-## Deep Dive 4: Cardinality Control with Sketches
+**[Medium] Explain Gorilla compression, recording rules, and the `PENDING -> FIRING` alert state machine.**
+Gorilla exploits regular scrape intervals via delta-of-delta timestamp encoding (1–2 bits) and slow-changing floats via XOR encoding (~1.37 bytes/sample total), stored in immutable 2-hour columnar chunks. Recording rules pre-materialize frequent expensive PromQL expressions at ingest time so N dashboard viewers hit one pre-computed series. Alertmanager moves `INACTIVE -> PENDING` on initial breach, promotes to `FIRING` after `for`, and suppresses cascades via inhibition and maintenance silences.
+**Cross-questions to expect:** Why do chunks need to be immutable for Gorilla compression? How does Thanos stitch hot SSD + cold S3 queries?
+**Trap:** Caching PromQL HTTP responses alone instead of materializing predictable aggregations via recording rules.
 
-**Problem**: The non-functional requirements assume 5M active series. Cardinality explosion is the single most common way a metrics system dies: one team ships `http_requests_total{user_id="..."}` and 5M series becomes 500M overnight. Every series costs an inverted-index entry plus an open chunk in memory, so the TSDB OOMs — and it does so *during* the incident the metrics were supposed to explain.
+**[Hard] Design cardinality protection without unbounded memory, scale TSDB past one node, and build self-monitoring.**
+Exact distinct-series tracking reproduces the OOM you are guarding against. Use HyperLogLog (~12 KB/metric/hour) to detect runaway metric cardinality and Count-Min Sketch (~40 KB, one-sided never-undercounting error) to pinpoint the exact culprit label (`user_id`), shedding excess samples at the gateway before the TSDB dies. Scale past one Prometheus node by sharding scrape/ingest across stateless collectors -> Kafka -> Flink multi-resolution rollups -> Thanos/Cortex/VictoriaMetrics with S3 object storage for sealed 2-hour chunks and an in-memory hot tier for sub-second alert evaluation. Run anomaly detection via seasonal baselines (comparing current 5 m `rate()` against same-hour-last-week mean +/- 3 sigma) and guard the monitor itself via an external DeadManSwitch heartbeat.
+**Cross-questions to expect:** Why does CMS's one-sided error guarantee make it safe for top-talker enforcement? How do you handle multi-region monitoring during a cross-region partition?
+**Trap:** Running exact `HashSet` cardinality tracking inside the ingest proxy—turning the safeguard itself into the OOM trigger.
 
-Detecting this by exactly counting distinct series per metric name defeats the purpose: the tracking structure would itself hold the exploding key set.
+## 7. Takeaways & Connections
 
-**HyperLogLog per metric name**: On ingest, hash the full label-set of each incoming sample into an HLL keyed by metric name.
+- Cardinality control is survival: measure total series with **HLL** and isolate top-talker labels with **CMS** in bounded constant memory.
+- Gorilla compression (`delta-of-delta + XOR`) achieves ~10x savings because 2-hour chunks are columnar and immutable—which also unlocks `mmap` scans and S3 tiering.
+- Pre-aggregate predictable queries with recording rules (`O(series)`) and high-rate streams with multi-resolution rollups (10 s -> 1 m -> 1 h).
+- Suppress noise on three distinct axes: `for` duration (temporal), inhibition (causal cascades), and silences (planned maintenance), backed by an external watchdog.
 
-```
-PFADD cardinality:{metric_name}:{hour} {labelset_hash}
-PFCOUNT cardinality:http_requests_total:2026-07-22T14
-```
-
-12 KB per metric name per hour, regardless of whether that metric has 100 or 100M distinct label combinations. Alert when `PFCOUNT` crosses a budget (say 100K series for one metric name), and the offending metric is identified *before* it exhausts memory. Because HLLs merge losslessly, hourly counters roll up into daily cardinality trends for capacity planning without retaining raw label sets.
-
-**Count-Min Sketch for the top talkers**: HLL says *how many* series a metric has, not *which* labels are responsible. A CMS keyed on individual label values (`user_id=...`, `pod=...`) surfaces the highest-frequency offenders in ~40 KB:
-
-```
-w = 2000, d = 5  → estimate(label_value) = min across d rows
-```
-
-CMS never undercounts, so a genuine top talker cannot hide; false positives are harmless because the candidate list is then verified exactly against the index. This turns "cardinality is high" into "`user_id` on `http_requests_total` is responsible" — the difference between an alert and an actionable one.
-
-**Enforcement**: at the ingest gateway, reject or drop samples for a metric name past its series budget, emit `metrics_dropped_total{reason="cardinality"}`, and notify the owning team. Dropping one team's runaway metric is strictly better than losing the whole TSDB — a bounded, attributable failure instead of a total one.
-
-**The line to say**: cardinality limits are only enforceable if you can measure cardinality cheaply, and you cannot measure it exactly without reproducing the very explosion you're guarding against. HLL for the count, CMS for the culprit.
-
-> 🎯 **Staff signal:** The reason to reach for probabilistic sketches here — rather than treating them as a party trick — is that the guard against cardinality explosion cannot itself have unbounded cost, or it becomes the very failure it was meant to prevent. An exact distinct-count keeps the full label set in memory; that's the explosion. HLL gives the count in fixed 12 KB regardless of true cardinality, and CMS gives the top offender in fixed 40 KB, both with bounded, *safe-direction* error (CMS never undercounts, so a real top talker can't hide). This is the general staff pattern: when the monitoring must survive the pathological case, trade exactness for a hard space bound whose error direction you can prove is harmless. E5 says "count distinct series per metric and alert on it"; E6 says "exact counting reproduces the explosion — HLL for a constant-space count, CMS for a constant-space culprit, and I picked CMS specifically because its one-sided error can't let a real offender slip through."
-
----
-
-## Interviewer Questions by Level
-
-**Junior**:
-- What is a metric? What's the difference between a counter and a gauge?
-- What is the Prometheus scrape model? How does it collect metrics from services?
-- What is an alert threshold? What does "for: 2m" in an alert rule mean?
-
-**Mid-level**:
-- How does Prometheus's Gorilla encoding compress time series data? What's the compression ratio?
-- What is a recording rule? Why would you use one?
-- How does an alert state machine work? What is the difference between PENDING and FIRING?
-
-**Senior**:
-- Design the TSDB (time-series database) storage engine — from ingestion to disk layout to query.
-- How do you scale Prometheus beyond a single machine? (Thanos, Cortex, VictoriaMetrics)
-- Design an anomaly detection system that flags unusual metric values without manually configured thresholds.
-- A monitoring outage occurs. How do you design the monitoring system to be self-monitoring — alert if Prometheus itself stops scraping?
-
----
-
-## Back-of-Envelope Estimation
-
-**Scale inputs (given in NFRs):**
-- 1M services; 100 metrics each; 10B data points/day; 1-second granularity; < 30s alert latency
-
-**Metric ingest rate:**
-- 1M services × 100 metrics × 1 data point/sec = **100M data points/sec** at 1-second granularity
-- Each data point: `{metric_name, tags, timestamp, value}` ≈ 100 bytes
-- Raw ingest: 100M × 100 bytes = **~10 GB/sec** — massive; must aggregate before storage
-
-**Aggregation is the key design lever:**
-- Storing raw 1-second data: 100M points/sec × 86,400 sec/day × 100 bytes = **~864 PB/day** — impossible
-- Aggregate at ingest to 10-second buckets: 100M/sec → 10M points/10-sec bucket (10× reduction in write rate)
-- Aggregate further to 1-minute buckets for long-term storage: 100M/sec → 1.67M points/min (60× reduction)
-- After 24 hours: roll up to 1-hour buckets; after 7 days: roll up to 1-day buckets
-
-**Storage after aggregation:**
-- 1-minute resolution, 30-day retention: 1.67M points/min × 525,600 min/year = **~880B points/year**
-- At 16 bytes per point (timestamp 8B + value 8B, tag stored separately): **~14 TB/year**
-- With compression (time-series data compresses 10× with Gorilla/delta-delta encoding): **~1.4 TB/year** — fits on a single Prometheus-scale time-series DB or small VictoriaMetrics cluster
-
-**Alert evaluation:**
-- < 30 seconds alert latency: alert rules evaluated against latest data every 10 seconds
-- 10,000 alert rules (1M services × 0.01 rules/service avg) evaluated every 10 sec
-- Each rule: check the last 2 minutes of data for a metric → 12 data points to evaluate
-- 10,000 rules × 12 points = **120,000 data reads** per 10-second evaluation cycle = **12,000 reads/sec**
-- In-memory time-series (Prometheus): sub-millisecond per read → 10-second evaluation cycle takes **~0.12 seconds** — well within budget
-
-**Ingest pipeline:**
-- 100M data points/sec arrives; must reduce before hitting storage
-- Kafka: topic `metrics-raw` with 100 partitions at 1M points/sec per partition = 1 GB/sec per partition — too high
-- Better: 1000 partitions, 100M/sec ÷ 1000 = 100K points/sec/partition = 10 MB/sec per partition — workable
-- Stream processing (Flink): 10-second tumbling windows → compute min/max/avg/p99 per metric → write 10M aggregated points per 10-sec window (10× reduction)
-
-**Architecture decisions driven by these numbers:**
-- **Multi-resolution storage with automatic rollup**: Storing raw 1-second data is 864 PB/day — impossible. The key insight: no one queries 1-second granularity for data older than 1 hour. Prometheus/Thanos/VictoriaMetrics use multi-resolution compaction: keep 1-second for 1 hour, 10-second for 24 hours, 1-minute for 30 days, 1-hour for 1 year. This reduces storage from 864 PB/day to **~1.4 TB/year compressed** — a 224,000× reduction.
-- **Push-based collection with Kafka buffering, not pull-based**: Pull-based (Prometheus scraping 1M endpoints/sec) requires the monitoring system to maintain 1M TCP connections and poll each every second. At 1M services, that's 1M concurrent scrape operations — connection overhead alone is prohibitive. Push-based (services emit to Kafka) decouples the collection rate from scraper capacity. Kafka absorbs bursts; Flink aggregators process at their own rate.
-- **In-memory recent data for alert evaluation**: The < 30s alert latency requirement means alert queries must be answered in ~1ms (10K rules in 10 seconds = 1ms/rule budget). Hitting a disk-backed time-series DB for each rule evaluation adds 5–50ms I/O per read. Keeping the last 30 minutes of data in RAM (100M points × 30 min × 100 bytes uncompressed ≈ 300 GB — feasible with a dedicated in-memory store) enables sub-millisecond alert evaluation.
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [Observability](../../04-advanced-topics/02-system-reliability/01-observability.md)
-- [Telemetry & Tracing](../../04-advanced-topics/02-system-reliability/03-telemetry-tracing.md)
-- [Stream Processing](../../04-advanced-topics/01-distributed-architecture/05-stream-processing.md)
-- [Cassandra Internals](../../04-advanced-topics/03-internals/05-cassandra-internals.md)
-- [Stream vs Batch](../../04-advanced-topics/03-internals/12-stream-vs-batch.md)
-
-**Practice next**
-
-- [Ad Click Aggregator](../03-hard/ad-click-aggregator.md)
-- [Distributed Job Scheduler](../03-hard/distributed-job-scheduler.md)
-
-The click aggregator shares the approximate-counting toolkit.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [Observability](../../04-advanced-topics/02-system-reliability/01-observability.md), [Telemetry & Tracing](../../04-advanced-topics/02-system-reliability/03-telemetry-tracing.md), [Stream Processing](../../04-advanced-topics/01-distributed-architecture/05-stream-processing.md), [Cassandra Internals](../../04-advanced-topics/03-internals/05-cassandra-internals.md), [Stream vs Batch](../../04-advanced-topics/03-internals/12-stream-vs-batch.md), [Ad Click Aggregator](ad-click-aggregator.md), [Distributed Job Scheduler](distributed-job-scheduler.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

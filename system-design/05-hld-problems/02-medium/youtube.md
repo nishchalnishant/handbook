@@ -1,279 +1,216 @@
 ---
 module: "System Design / HLD Problems"
-topic: "Medium"
-tags: ["05-hld-problems", "system-design", "medium", "youtube", "video-streaming", "cdn", "transcoding"]
+topic: "YouTube (Video Upload, Transcoding & Streaming)"
+subtopic: "GOP-aligned parallel transcoding, HLS/DASH adaptive bitrate, tiered CDN caching, and buffered view counters"
+prerequisites: ["../../02-building-blocks/01-networking/05-cdn.md", "../../04-advanced-topics/01-distributed-architecture/05-stream-processing.md"]
+difficulty: "medium"
+tags: ["hld", "youtube", "video-streaming", "hls", "abr", "cdn", "transcoding", "ffmpeg", "kafka"]
 status: "unread"
 ---
 
 # Design YouTube
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design YouTube — a video upload, transcoding, and streaming platform with CDN delivery, search indexing, and recommendation engine at global scale.
->
-> **Key design decisions:**
-> - Video upload: client → resumable upload → object storage (GCS/S3); chunked to handle large files and network interruptions
-> - Transcoding pipeline: upload triggers message to Kafka → transcoding workers (FFmpeg) → multiple resolutions (360p/720p/1080p/4K) → stored in S3 per quality tier
-> - CDN delivery: videos served from CDN edge nodes; adaptive bitrate streaming (HLS/DASH) selects quality based on bandwidth
-> - Metadata storage: video metadata (title, description, tags, duration, channel_id) in PostgreSQL; Elasticsearch for search
-> - View count: async counter via Kafka → batch aggregation; don't write to DB per view (thundering herd)
-> - Recommendations: collaborative filtering (viewers who watched X also watched Y); updated offline via Spark; served from feature store
-> - Capacity: 500 hours of video uploaded per minute; storage at multiple quality levels; CDN handles 99% of bandwidth
->
-> **Key takeaway:** Separate the upload path (async transcoding pipeline) from the streaming path (CDN + adaptive bitrate) — these have very different throughput and latency requirements.
+```mermaid
+flowchart LR
+    UP["Creator Client"] -->|"presigned multipart upload"| S3RAW[("S3 Raw Storage")]
+    S3RAW -->|"upload event"| K1["Kafka (transcode-jobs)"]
+    K1 --> TF["GPU/CPU Transcoding Farm (GOP Splits + FFmpeg)"]
+    TF -->|"HLS .ts + manifest.m3u8"| S3OUT[("S3 Renditions (4K-360p)")]
+    TF -->|"status: PUBLISHED"| PG[("PostgreSQL (Video Metadata)")]
+    TF -->|"index metadata"| ES[("Elasticsearch (Search)")]
+    S3OUT -->|"~4% origin miss"| MID["Regional Mid-Tier Cache"]
+    MID --> EDGE["CDN Edge PoPs (Static Segments)"]
+    EDGE -->|"HLS HTTP GET"| VP["ABR Player (EWMA + 30s Buffer)"]
+    VP -.->|"view-events"| K2["Kafka + Flink (5s Window)"]
+    K2 -->|"batch += delta"| PG
+```
 
+## 1. The Problem & Intuition
 
-> **Difficulty**: Medium | **Asked at**: Google, Netflix, TikTok, Twitch
+Asked at Google, Netflix, TikTok, and Twitch. A global video platform has two radically different workloads: heavy asynchronous write/compute pipelines that ingest and transcode huge creator uploads, and ultra-high-bandwidth, low-latency read delivery serving billions of hours of video every day.
 
----
+**Clarifying scope and functional requirements:** resumable uploads up to 12 hours (~50 GB raw), transcoding into multiple resolutions (4K, 1080p, 720p, 480p, 360p), adaptive bitrate (ABR) playback, full-text search by title/description/tags, personalized recommendations, and engagement (likes, comments, subscriptions, watch progress).
 
-## Problem Statement
+**Non-functional requirements:**
 
-Design a video streaming platform like YouTube. Users upload videos, which are transcoded to multiple resolutions and streamed globally. Users watch videos, search by title/description, and receive recommendations.
+- Scale: 500M DAU, 500 hours of video uploaded/minute, 1B hours watched/day.
+- Bandwidth: ~42 GB/s compressed ingest (1.5 PB/h raw); 23 Tbps peak streaming tier (up to ~83 Tbps global aggregate at 2 Mbps avg).
+- Latency: video playback start under 2 s; search under 200 ms.
+- Availability: 99.99% for playback; 99.9% for upload (clients can retry resumable chunks).
 
----
+**Why the naive design breaks.** Blocking the upload HTTP call until FFmpeg finishes transcoding ties up connections for minutes or hours, while serial transcoding of a 1-hour 4K file takes ~50 minutes. Streaming directly out of S3 at 23+ Tbps saturates regional origin egress. Updating `view_count = view_count + 1` in PostgreSQL on every view locks a single row at 1M writes/s during viral premieres.
 
-## Functional Requirements
+## 2. First-Principles Mechanics
 
-1. **Upload**: Users upload videos (up to 12 hours, ~50 GB raw)
-2. **Transcode**: Convert to multiple formats and resolutions (4K, 1080p, 720p, 480p, 360p)
-3. **Stream**: Serve video to viewers with adaptive bitrate (adjusts to bandwidth)
-4. **Search**: Find videos by title, description, tags
-5. **Recommendations**: Related videos, personalized home feed
-6. **Engagement**: Likes, comments, subscriptions
+### Presigned upload and GOP-aligned parallel transcoding
 
----
+Creators upload 50 GB files directly to S3 via **presigned multipart URLs** in chunks (e.g., 10–50 MB per part), bypassing app servers completely and resuming cleanly on mobile drops. Once S3 emits a `video-uploaded` event to Kafka, a DAG worker splits the video along **Group of Pictures (GOP) keyframe boundaries** into 2-minute chunks:
 
-## Non-Functional Requirements
+- Why GOP boundaries matter: cutting mid-GOP breaks inter-frame compression references so a chunk cannot decode standalone. Splitting on keyframes makes every segment **independently decodable**, which unlocks three wins from one decomposition: embarrassingly parallel FFmpeg transcoding across stateless GPU/CPU workers, static CDN segment caching, and seamless mid-playback ABR quality switches.
+- Queue-driven autoscaling: 1 hour of video becomes 30 segments x 5 resolutions = 150 stateless tasks in Kafka `transcode-jobs`. Fifty GPU workers (~10 s/task) finish a 1-hour video in ~30 seconds.
 
-- **Scale**: 500M DAU, 500 hours of video uploaded/minute, 1B hours watched/day
-- **Upload throughput**: 500h/min × 50 GB/h = 25,000 GB/min → 400 GB/sec raw uploads
-- **Stream throughput**: 1B hours/day ÷ 86,400s × 2 Mbps avg = 23 Tbps served globally
-- **Latency**: Video start < 2s; search < 200ms
-- **Availability**: 99.99% for viewing; 99.9% for upload (can retry)
+### Client-driven Adaptive Bitrate (ABR) over HLS/DASH
 
----
+Instead of stateful server-pushed media streams, HLS/DASH stores every rendition as static 2-second `.ts`/`.m4s` files plus a `manifest.m3u8` index. Because `1080p/seg042.ts` is identical bytes for every viewer, the origin stays a dumb static store and CDN edge caches hit at maximum efficiency.
 
-## Core Entities
+The player owns the adaptation loop because only the client knows its real-time buffer depth and measured throughput. It tracks download rate via an **Exponentially Weighted Moving Average (EWMA)**:
 
-| Entity | Key Fields |
-|--------|-----------|
-| `Video` | video_id, uploader_id, title, description, tags[], status (PROCESSING/PUBLISHED), duration, view_count |
-| `VideoRendition` | video_id, resolution (1080p), codec, bitrate, s3_key, duration |
-| `Channel` | channel_id, user_id, subscriber_count, videos[] |
-| `Comment` | comment_id, video_id, user_id, text, like_count, created_at |
-| `WatchHistory` | user_id, video_id, watched_at, progress_seconds |
+```text
+estimated_bw = 0.8 * prev_bw + 0.2 * current_bw
+selected_bitrate <= 0.8 * estimated_bw   (20% safety margin)
+```
 
----
+Smoothing prevents a single slow segment from thrashing resolution down, while a ~30-second client pre-buffer absorbs transient network dips (trading slightly higher mobile data prefetch for < 1% rebuffering).
 
-## API Design
+### Tiered CDN architecture
+
+Serving 23 Tbps from a central origin is physically impossible. A three-tier hierarchy exploits Zipfian popularity (top 1% of videos drive ~50% of watch-hours):
+
+| Tier | Storage Footprint | Hit Rate | Role |
+|---|---|---|---|
+| Edge PoPs (200 sites) | ~10 TB NVMe/SSD each (2 PB total) | ~60% overall (top 0.2–1% hot videos) | Sub-10 ms local delivery; caps PoP egress |
+| Regional Mid-Tier Cache | Regional SSD/HDD clusters | ~90% of edge misses | Absorbs long-tail regional catalog |
+| Origin (S3) | ~950 PB/year across all renditions | Serves ~4% of total requests | Durable source of truth (~920 Gbps vs 23 Tbps) |
+
+### Metadata, comments, search, and buffered counters
+
+Split storage by access pattern: PostgreSQL stores video metadata (`video_id`, `status`, `uploader_id`), Elasticsearch indexes titles/tags/descriptions, and Cassandra stores append-only comments (`PRIMARY KEY ((video_id), created_at)` descending).
+
+For viral engagement (`view_count`, `like_count`), recognize that display counters are **lossy-tolerant**: streaming `view-events` through Kafka into a 5-second Flink tumbling window (or Redis `INCR` with periodic flush) collapses 1M writes/s on one primary key into a single `SET view_count = view_count + 50000` every 5 seconds. Crucially, do **not** reuse this approximate path for creator monetization watch-time—ad payout pipelines run a separate exact, deduplicated, anti-fraud stream.
+
+## 3. Worked Numerical / Trace Example
+
+```text
+Upload volume:       500 h/min * 60 = 30,000 h/hour uploaded
+                     Raw (50 GB/h): 1.5 PB/h | H.264 ingest (5 GB/h): 150 TB/h (~42 GB/s)
+Transcode compute:   30,000 h/h * 5 renditions = 150,000 CPU-h/h at 1x -> 15,000 cores at 10x
+Transcoded storage:  30,000 h/h * 10 GB (5 renditions) = 300 TB/h -> ~2.6 PB/day -> ~950 PB/year
+Global streaming:    1B h/day * 3,600 s * 2 Mbps = 7.2e15 bits/day (~83 Tbps aggregate)
+                     Peak serving tier constraint: 23 Tbps across 200 PoPs
+                     -> 115 Gbps avg/PoP (345 Gbps peak at 3x -> multiple 100 GbE NICs/PoP)
+Tiered origin load:  23 Tbps * 0.40 (edge miss) * 0.10 (mid-tier miss) = ~920 Gbps at S3 origin
+```
+
+**Playback & view-counting trace:**
+
+1. Viewer opens video `v123` (`GET /api/v1/videos/v123`) and receives `https://cdn.youtube.com/v123/manifest.m3u8`.
+2. Player downloads `manifest.m3u8` listing `360p` (800 Kbps), `720p` (3 Mbps), `1080p` (5 Mbps), and `4K` (15 Mbps).
+3. Initial segment `seg000.ts` fetches at 6.0 Mbps; previous EWMA was 5.5 Mbps -> `estimated_bw = 0.8 * 5.5 + 0.2 * 6.0 = 5.6 Mbps`. With the 0.8 safety margin (`0.8 * 5.6 = 4.48 Mbps`), the player picks **720p (3 Mbps)** rather than risking rebuffering on 1080p (5 Mbps).
+4. Edge PoP serves `720p/seg042.ts` in < 10 ms; meanwhile, the player emits a `view-event` to Kafka, where Flink batches 50,000 views over 5 seconds into one PostgreSQL increment.
+
+## 4. Minimal Code / Schema / Execution Pattern
 
 ```http
 POST /api/v1/videos/upload-url
-Body: { "title": "...", "filesize": 5000000000 }
+Body: { "title": "Distributed Consensus", "filesize": 5000000000 }
 Response 200: { "video_id": "v123", "upload_url": "https://s3.../...", "parts": [...] }
-# Client uploads directly to S3 via multipart upload
 
 POST /api/v1/videos/{video_id}/publish
-Body: { "title": "System Design Interview", "description": "...", "tags": ["tech"] }
+Body: { "title": "Distributed Consensus", "description": "...", "tags": ["systems"] }
 Response 200: { "status": "PROCESSING" }
 
 GET /api/v1/videos/{video_id}
 Response 200: {
   "video_id": "v123",
-  "title": "...",
   "manifest_url": "https://cdn.youtube.com/v123/manifest.m3u8",
-  "thumbnail_url": "...",
+  "thumbnail_url": "https://cdn.youtube.com/v123/thumb.jpg",
   "view_count": 1420000
 }
 
-GET /api/v1/search?q=system+design&sort=relevance&page=1
-
+GET /api/v1/search?q=distributed+consensus&sort=relevance&page=1
 POST /api/v1/videos/{video_id}/progress
-Body: { "progress_seconds": 342 }  # user's watch position
+Body: { "progress_seconds": 342 }
 ```
 
----
-
-## High-Level Design
-
-```
-Upload path:
-  Client → S3 (multipart, direct-to-S3 presigned)
-    → S3 event → Kafka `video-uploaded`
-    → Transcoding Farm (K8s jobs or dedicated workers):
-        Extract frames → generate thumbnails
-        FFmpeg: transcode to H.264 HLS (4K/1080p/720p/480p/360p)
-        Store renditions in S3
-    → Update video status: PUBLISHED
-    → Elasticsearch: index video metadata
-
-Stream path:
-  Client → CDN (CloudFront)
-    → CDN serves HLS segments from S3 (cached at edge)
-    → Adaptive Bitrate Player: downloads manifest.m3u8 → selects resolution based on bandwidth
-    → If CDN miss: origin = S3
-
-Search path:
-  Client → Search Service → Elasticsearch (title, description, tags)
-
-Recommendation path:
-  Client → Recommendation Service → ML model → Cassandra (user watch history)
-```
-
----
-
-## Deep Dive 1: Video Transcoding Pipeline
-
-**Problem**: A raw 4K video at 50 GB must be transcoded to 5 resolutions before it's viewable. Transcoding is CPU-intensive (10–100× real-time for 4K). For 500 hours uploaded/minute, the transcoding farm must handle an enormous sustained load.
-
-**Parallel transcoding**:
-- Split video into 2-minute segments (GOP-aligned — Group of Pictures, splits on keyframes)
-- Transcode each segment to each resolution independently in parallel
-- Each job is stateless: takes one segment, outputs one rendition segment
-- Reassemble: after all segments are transcoded, concatenate into the final HLS stream
-
-**Job scheduling**: Kafka topic `transcode-jobs`. Each message: `{video_id, segment_id, resolution, input_s3_key}`. Workers are K8s jobs with GPU nodes for faster FFmpeg. Auto-scales horizontally based on Kafka lag.
-
-**Transcoding time**: 
-- 1-hour video → 30 × 2-minute segments
-- Each segment transcoded to 5 resolutions = 150 jobs
-- Each job: ~2 min on a CPU worker, ~10s on a GPU node
-- With 50 GPU workers: 150 jobs × 10s / 50 workers = 30 seconds total
-- 1-hour video is ready to stream in ~30 seconds with enough workers
-
-**HLS output format**:
-```
+```text
 v123/
-  manifest.m3u8          (adaptive manifest listing all renditions)
-  1080p/
-    playlist.m3u8        (1080p segment list)
-    seg000.ts            (2-min segment)
-    seg001.ts
-  720p/
-    ...
+  manifest.m3u8        # master playlist listing 4K/1080p/720p/480p/360p bitrates
+  1080p/playlist.m3u8  # segment index
+  1080p/seg000.ts      # 2-second GOP-aligned segment
+  720p/playlist.m3u8
+  720p/seg000.ts
 ```
 
-> 🎯 **Staff signal:** The unlock is that transcoding is *embarrassingly parallel once you split on GOP boundaries* — because each 2-minute segment starts on a keyframe, it's independently decodable, so 150 segment×resolution jobs run as stateless FFmpeg tasks and a 1-hour video is ready in ~30s instead of ~50 minutes serial. Name why the split must be GOP-aligned: cut mid-GOP and a segment references frames it no longer contains, so it can't decode standalone — the keyframe boundary is what makes both parallel transcode *and* per-segment ABR switching possible from the same decomposition. The scheduling consequence is that this is a queue-depth problem, not a request/response one: Kafka `transcode-jobs` + workers autoscaled on consumer lag, because upload load is spiky (500 hrs/min) and you size for throughput and cost, not p99 latency. E5 says "transcode to 5 resolutions"; E6 explains that the keyframe-aligned segment is the atomic unit that simultaneously enables fan-out transcoding, CDN caching, and adaptive bitrate — one decomposition paying off three times.
+```python
+from collections import defaultdict
+from typing import Optional
 
----
 
-## Deep Dive 2: Adaptive Bitrate Streaming (ABR)
+class AbrController:
+    """Client-side EWMA bandwidth estimator with safety margin."""
 
-**Problem**: A viewer on a slow mobile connection (1 Mbps) cannot stream 1080p (5 Mbps). A viewer on fiber (100 Mbps) should get 4K. The player must dynamically switch quality without interruption.
+    def __init__(self, renditions_bps: dict[str, int], alpha: float = 0.2, safety: float = 0.8) -> None:
+        self.renditions = sorted(renditions_bps.items(), key=lambda kv: kv[1])
+        self.alpha = alpha
+        self.safety = safety
+        self.estimated_bw: Optional[float] = None
 
-**HLS (HTTP Live Streaming)**:
-- Server generates an HLS manifest (`manifest.m3u8`) listing all available renditions and their bandwidths
-- Player downloads 2-second segments via standard HTTP GET
-- Player monitors download speed: if downloading 720p takes longer than 2 seconds → switch to 480p for the next segment
-- Switching is seamless — each segment is independently decodable
+    def record_segment(self, bytes_downloaded: int, duration_s: float) -> str:
+        sample_bps = (bytes_downloaded * 8.0) / max(duration_s, 1e-6)
+        if self.estimated_bw is None:
+            self.estimated_bw = sample_bps
+        else:
+            self.estimated_bw = (1.0 - self.alpha) * self.estimated_bw + self.alpha * sample_bps
 
-**CDN segment caching**: Each 2-second HLS segment is a static file (e.g., `1080p/seg042.ts`). CDN caches segments at edge nodes. A viewer seeking to 5:24 in a popular video → segment `seg162.ts` is likely already cached at the nearest CDN edge → <10ms latency.
+        budget = self.estimated_bw * self.safety
+        chosen = self.renditions[0][0]
+        for label, bitrate in self.renditions:
+            if bitrate <= budget:
+                chosen = label
+        return chosen
 
-**Bandwidth estimation**: ABR player uses EWMA (Exponentially Weighted Moving Average) of recent download speeds to predict available bandwidth. `estimated_bw = 0.8 × prev_bw + 0.2 × current_bw`. Selects the highest rendition where `rendition_bitrate ≤ 0.8 × estimated_bw` (safety margin).
 
-**Pre-buffering**: Player downloads 30 seconds of video ahead of the playback position. Large buffer = tolerates 30 seconds of network disruption without stutter. Trade-off: uses more mobile data.
+class ViewWindowAggregator:
+    """Collapses high-QPS view events into periodic batch increments."""
 
-> 🎯 **Staff signal:** The senior framing is that ABR pushes the quality decision to the *client*, and that this is deliberate: only the player knows its real-time buffer level and measured throughput, and it's already fetching plain HTTP segments — so the server stays a dumb static-file origin and the CDN can cache every segment because nothing is personalized. That's the payoff of HLS-over-HTTP versus a stateful streaming protocol: `1080p/seg042.ts` is the same bytes for every viewer, so a viral video's segments live at the edge and origin load stays flat regardless of concurrency. The control-loop details are where E6 shows: EWMA-smoothed bandwidth (not last-sample, which oscillates on a single slow fetch) with a 0.8 safety margin, and a buffer that trades data cost for stutter tolerance. Naming the failure both extremes cause — too-aggressive switching thrashes quality, too-conservative wastes a fast link — and that the buffer is the shock absorber between them, is the E5→E6 line.
+    def __init__(self) -> None:
+        self.counts: dict[str, int] = defaultdict(int)
 
----
+    def ingest(self, video_id: str) -> None:
+        self.counts[video_id] += 1
 
-## Deep Dive 3: View Count and Engagement at Scale
+    def flush_batches(self) -> dict[str, int]:
+        batch = dict(self.counts)
+        self.counts.clear()
+        return batch
+```
 
-**Problem**: A viral video gets 1M simultaneous viewers. Each view event updating a single `view_count` column in PostgreSQL would require 1M writes/second — far exceeding DB capacity.
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-**Buffered counting**:
-1. View events streamed to Kafka `view-events` topic (no DB write on each view)
-2. Flink aggregation job: count views per video per 5-second window
-3. Batch update: every 5 seconds, one UPDATE per video: `SET view_count = view_count + 50000`
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| `view_count` DB lock storm | Video page API times out during viral premiere | Synchronous `UPDATE` per view on one PK row | Stream to Kafka + 5 s Flink/Redis window batch updates |
+| Playback artifacts on switch | Visual glitches or stalled decoder at bitrate jump | Splitting transcode chunks mid-GOP instead of keyframes | Align all segment splits strictly on GOP keyframe boundaries |
+| ABR quality thrashing | Player oscillates rapidly between 1080p and 360p | Choosing rendition from raw last-segment speed | Use EWMA smoothing + 0.8 safety margin + 30 s client buffer |
+| Origin egress overload | S3 throttles or regional links saturate | Edge PoPs miss directly to S3 on long-tail traffic | Insert regional mid-tier caches (~90% miss absorption) |
+| Transcoding queue starvation | New live/short uploads stuck behind 12h 4K files | Single FIFO Kafka queue without priority tiers | Separate Kafka priority topics (`high` vs `bulk`) + lag-based K8s autoscaling |
+| Monetization payout drift | Ad revenue diverges from approximate view counters | Using lossy/buffered display counter for billing | Run separate exact, deduplicated, fraud-filtered watch-time pipeline |
+| Failed 50 GB uploads | Creators lose hours of upload progress on Wi-Fi drop | Single monolithic HTTP `POST` through app server | Direct-to-S3 presigned multipart upload with per-part ETag retries |
 
-This reduces write rate from 1M/sec to 1 update per video per 5 seconds.
+**What breaks first in practice:** `videos.view_count` database row contention if any write path bypasses buffering, mid-tier/origin egress spikes when a long-tail catalog suddenly trends, and transcoding backlog if massive 12-hour batch uploads starve smaller time-sensitive videos in the same queue.
 
-**Redis counter** (simpler approach): `INCR view_count:{video_id}` on each view. Redis handles 1M INCR/sec easily. A background job periodically reads Redis and bulk-updates PostgreSQL. Clear Redis key after sync.
+## 6. Interview Angles
 
-**Like/dislike counts**: Same buffered approach. Like event → Kafka → aggregator → batch update. For real-time display, show an approximate count from Redis.
+**[Easy] What is adaptive bitrate streaming, why store video in S3 instead of a DB, and what happens after upload?**
+ABR dynamically matches video bitrate to the viewer's changing network speed by fetching short static segments from an HLS manifest, preventing stalls. Object storage (S3) handles multi-GB immutable blobs cheaply with built-in durability and CDN origin integration, whereas relational DBs bloat and choke on large BLOBs. After upload, an S3 event triggers async Kafka-backed FFmpeg transcoding into multiple resolutions before publishing metadata and search indexes.
+**Cross-questions to expect:** Why 2-second segments instead of 60-second segments? Why presigned upload URLs instead of streaming through the API server?
+**Trap:** Returning `PUBLISHED` synchronously from the upload endpoint before transcoding completes, or routing 50 GB uploads through backend app servers.
 
-**Comment system**: Comments stored in Cassandra (append-only, high-write). `partition_key = video_id`, `clustering_key = created_at DESC`. Top-level comments + replies (nested). Likes on comments: same buffered pattern.
+**[Medium] How does `manifest.m3u8` enable client-side ABR, how do you scale 500 hours/minute of transcoding, and how do CDN tiers cooperate?**
+The manifest lists all available renditions and bitrates; the client measures recent segment throughput with EWMA, applies a 0.8 safety factor, and switches segment URLs seamlessly on the next 2-second boundary without server state. To keep up with 500 h/min, split uploads on GOP keyframes into stateless segment x resolution jobs consumed from Kafka by autoscaled GPU workers. Edge PoPs cache the hottest ~0.2–1% of videos (~60% hit rate), regional mid-tier caches absorb ~90% of edge misses, and S3 serves only ~4% of total traffic.
+**Cross-questions to expect:** Why must segment splits be GOP-aligned? How does the CDN cache behave when someone seeks to minute 45 of a popular video?
+**Trap:** Putting personalization tokens inside segment URLs, which fragments the CDN cache key and destroys edge hit rates.
 
-> 🎯 **Staff signal:** The core move is recognizing view count as a *lossy-tolerant approximate counter*, which lets you swap synchronous DB writes for aggregation. 1M viewers × 1 write each is impossible on a single row (write-hotspot on one PK); buffering into Kafka + a 5-second Flink window collapses 1M/sec into one `+= 50000` UPDATE per video per 5s — a ~million-fold write reduction. The unlock is a *consistency downgrade justified by the domain*: nobody notices if the counter lags 5 seconds or is off by 0.1%, so you trade exactness for throughput — the same reasoning that makes Redis `INCR` (fast, non-durable) acceptable for the live display while Postgres holds the eventually-reconciled truth. The E6 discipline is stating that this pattern applies *only* where staleness is invisible: views/likes yes, watch-time-for-monetization no — that path needs the exact, deduplicated, fraud-checked count, which is why it runs a separate slower pipeline. Choosing where approximate counting is legitimate, and where it's a revenue bug, is the senior line.
+**[Hard] Transcode a 1-hour 4K video in under 2 minutes, count 1M concurrent viewers safely, and design Content ID + recommendations.**
+Parallelizing a 1-hour video into 30 GOP-aligned 2-minute segments across 5 resolutions produces 150 independent FFmpeg jobs; across 50 GPU workers at ~10 s/job, it finishes in ~30 seconds (plus muxing/thumbnail overhead). Count display views via Kafka + 5-second Flink windows (collapsing 1M/s into 1 DB update per 5 s), while isolating billing/monetization into a fraud-checked exact pipeline. Recommendations run as a two-stage funnel: offline/nearline two-tower / collaborative filtering candidate generation from watch-history embeddings into a vector/feature store, followed by real-time ranking. Content ID extracts compact audio/video perceptual fingerprints per segment during the transcode DAG and matches them against a sharded reference fingerprint index at upload time before publishing.
+**Cross-questions to expect:** How do you prevent a single 10-hour upload from blocking urgent short uploads? How do you handle live streaming (low-latency HLS / WebRTC) vs VOD?
+**Trap:** Using approximate buffered counters for creator payouts or running Content ID only after a viral copyrighted video has already accumulated millions of views.
 
----
+## 7. Takeaways & Connections
 
-## Interviewer Questions by Level
+- Decouple the **write/compute path** (presigned multipart upload -> Kafka -> GOP-parallel FFmpeg) from the **read/streaming path** (tiered CDN + static HLS segments).
+- Keyframe (GOP) boundaries are the single structural primitive enabling parallel transcoding, static CDN caching, and client-side ABR switching simultaneously.
+- Client-driven EWMA ABR keeps origins stateless and maximally cacheable.
+- Separate lossy-tolerant display counters (Kafka + Flink 5 s windows) from exact monetization/fraud pipelines.
 
-**Junior**:
-- What is adaptive bitrate streaming? Why is it important?
-- Why is video stored in S3 rather than a database?
-- What happens between "user uploads video" and "video is available to watch"?
-
-**Mid-level**:
-- How does the HLS manifest enable adaptive bitrate switching?
-- How do you scale the transcoding pipeline to handle 500 hours uploaded per minute?
-- How does CDN caching work for video segments? What's the cache hit rate for a popular video?
-
-**Senior**:
-- Design the transcoding pipeline — how do you transcode a 1-hour 4K video in under 2 minutes?
-- How do you count views for a video getting 1M concurrent viewers without overwhelming the database?
-- How would you design YouTube's recommendation system — what signals do you use and how do you serve recommendations at 500M DAU scale?
-- How do you handle copyright detection (Content ID) at upload time — scanning 500 hours/minute for matching content?
-
----
-
-## Back-of-Envelope Estimation
-
-**Scale inputs (given in NFRs):**
-- 500M DAU; 500 hours of video uploaded/minute; 1B hours watched/day; 23 Tbps global serving bandwidth
-
-**Upload throughput:**
-- 500 hours/min of video × 60 min = 30,000 hours/hour uploaded
-- At 50 GB/hour (1080p raw): 30,000 × 50 GB = **1.5 PB/hour** raw upload volume
-- Compressed source (H.264, ~5 GB/hour for upload): 30,000 × 5 GB = **~150 TB/hour** = **~42 GB/sec** inbound
-
-**Transcoding compute:**
-- Each uploaded video must be transcoded to multiple renditions (360p, 480p, 720p, 1080p, 4K)
-- Transcoding 1 hour of video to 5 renditions: ~5× real-time → 5 hours of CPU per uploaded hour
-- 30,000 hours uploaded/hour × 5 renditions = **150,000 hours** of transcoding needed per hour
-- At 10× real-time speed on a modern CPU: 150,000 ÷ 10 = **15,000 CPU-hours/hour** = 15,000 cores running continuously
-
-**Storage after transcoding:**
-- Each uploaded hour → 5 renditions at avg 2 GB/rendition = 10 GB per uploaded hour
-- 30,000 hours/hour × 10 GB = **300 TB/hour** new video storage
-- Annual: 300 TB × 8,760 hours = **~2.6 PB/day → ~950 PB/year** (with popular videos stored longer)
-
-**Streaming bandwidth:**
-- 1B hours watched/day at average 2 Mbps bitrate: 1B × 3,600 sec × 2 Mbps = **7.2 × 10¹⁵ bits/day**
-- Per second: 7.2 × 10¹⁵ ÷ 86,400 = **~83 Tbps** average; NFR says peak is **23 Tbps** (either the NFR is a peak-per-region or uses different assumptions — use 23 Tbps as the constraint)
-- At 23 Tbps across 200 CDN PoPs: **~115 Gbps per PoP** average; peak 3× = **~345 Gbps per PoP** — needs multiple 100 GbE links per PoP
-
-**CDN cache hit rate for video:**
-- Popular videos (top 1% viewed): accounts for ~50% of watch-hours
-- CDN caches top 1% videos: 950 PB/year × 1% = **~9.5 PB** of popular video across CDN edge
-- At 10 TB SSD per PoP × 200 PoPs = 2 PB CDN edge storage → caches top 0.2% of videos, serves ~30% of requests
-- For the remaining 70%, CDN fetches from origin mid-tier cache or S3
-
-**Architecture decisions driven by these numbers:**
-- **Async transcoding pipeline, not synchronous**: Transcoding 1 uploaded video takes minutes (5× duration at 1× CPU). The upload API can't block for 5 minutes before returning. Upload writes raw video to S3, publishes a `video-uploaded` Kafka event, and returns immediately (status: PROCESSING). A transcoding fleet of 15,000 cores consumes the queue asynchronously. Users see the video available for viewing minutes after upload completes.
-- **Adaptive bitrate streaming (HLS/DASH) over fixed-bitrate**: A user on a 3G phone switching to WiFi should get seamless quality improvement. HLS segments video into 2-second chunks at each quality level. The player switches renditions per-segment based on download speed. This requires pre-transcoding to 5 renditions (the 15,000 CPU-core investment), but eliminates buffering and delivers optimal quality per client, reducing rebuffering rate from ~8% (fixed bitrate) to < 1%.
-- **Tiered CDN with regional mid-tier caches**: At 23 Tbps peak, serving all video from a central origin cluster is impossible — a single S3 region maxes out at a few Tbps. Tiered CDN: edge PoPs (close to users) cache hot segments; regional mid-tier caches (one per continent) hold long-tail content; origin (S3) holds everything. Cache hit rates: edge ~60%, mid-tier ~90% of edge misses, origin serves only ~4% of total requests — reducing origin bandwidth from 23 Tbps to ~920 Gbps.
-
----
-
-## Related
-
-**Concepts used in this design**
-
-- [CDN](../../02-building-blocks/01-networking/05-cdn.md)
-- [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md)
-- [Storage Fundamentals](../../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md)
-- [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md)
-- [Stream Processing](../../04-advanced-topics/01-distributed-architecture/05-stream-processing.md)
-
-**Practice next**
-
-- [Instagram](../02-medium/instagram.md)
-- [CDN Design](../03-hard/cdn-design.md)
-
-CDN design is the delivery layer this problem assumes.
-
-**Frameworks**: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md) · [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md)
+Related: [CDN](../../02-building-blocks/01-networking/05-cdn.md), [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [Storage Fundamentals](../../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Stream Processing](../../04-advanced-topics/01-distributed-architecture/05-stream-processing.md), [Elasticsearch Internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md), [Instagram](../02-medium/instagram.md), [CDN Design](../03-hard/cdn-design.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

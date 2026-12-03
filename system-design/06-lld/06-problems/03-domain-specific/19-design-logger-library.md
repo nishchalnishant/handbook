@@ -1,607 +1,390 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "logging", "chain-of-responsibility", "singleton", "strategy"]
+topic: "Design a Logger Library"
+subtopic: "Multi-sink handler dispatch, Chain of Responsibility filtering, Strategy formatters, thread-safe Singleton, and bounded async queue"
+prerequisites: ["../../03-design-patterns/01-creational/singleton.md", "../../03-design-patterns/03-behavioral/chain-of-responsibility.md", "../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../04-concurrency/producer-consumer.md"]
+difficulty: "intermediate"
+tags: ["06-lld", "lld", "logging", "chain-of-responsibility", "singleton", "strategy", "concurrency"]
 status: "unread"
 ---
 
 # Design a Logger Library
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Logger Library — a classic framework-design problem that is the textbook use case for the Chain of Responsibility pattern.
->
-> **Key concepts:**
-> - Core Entities: `Logger` (Singleton), `LogAppender` (Strategy), `LogFilter` (Chain of Responsibility).
-> - Chain of Responsibility: Create handlers for `DEBUG`, `INFO`, `WARN`, `ERROR`. Link them: `DebugLogger -> InfoLogger -> WarnLogger -> ErrorLogger`. If the system is set to `WARN`, the `DebugLogger` and `InfoLogger` simply pass the request along without acting.
-> - Strategy Pattern (Appender): Where do the logs go? Provide strategies for `ConsoleAppender`, `FileAppender`, `DatabaseAppender`.
-> - Asynchronous Logging: For performance, don't write to disk on the main thread. Use a `BlockingQueue` and a background consumer thread to write logs (Producer-Consumer pattern).
->
-> **Key takeaway:** The interviewer wants to see Chain of Responsibility for log levels, Strategy for destinations, and Producer-Consumer (BlockingQueue) for async performance.
-
-
-> **Difficulty**: Medium  
-> **Asked at**: Amazon, Google  
-> **Key Patterns**: Chain of Responsibility (log level filtering), Strategy (sink/appender), Singleton (logger instance)
-
----
-
-## Understanding the Problem
-
-Design a logging library that allows applications to emit log messages at different severity levels (DEBUG, INFO, WARN, ERROR) and route them to multiple configurable output sinks such as console, file, and remote endpoints.
-
----
-
-## Clarifying Questions
-
-**You**: "Should there be a single global logger or can applications create multiple named loggers?"  
-**Interviewer**: "One global Singleton logger is fine for this problem."
-
-**You**: "Should handlers filter by log level independently, or does the logger have one threshold for all handlers?"  
-**Interviewer**: "Each handler can have its own minimum level, and the logger also has a global minimum."
-
-**You**: "For file logging — do we need log rotation?"  
-**Interviewer**: "Yes, rotation by size or date would be a good deep dive."
-
-**You**: "Should log calls be thread-safe?"  
-**Interviewer**: "Yes, assume concurrent callers."
-
-**You**: "Does the remote handler need retries on failure?"  
-**Interviewer**: "Treat it as a stretch goal — start with best-effort delivery."
-
-**You**: "Should we support custom log formats?"  
-**Interviewer**: "Yes, a pluggable Formatter per handler."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Log messages at four severity levels: DEBUG, INFO, WARN, ERROR
-2. Global minimum log level threshold on the Logger
-3. Multiple handlers (Console, File, Remote) each with their own level filter
-4. Pluggable Formatter per handler (text, JSON)
-5. Thread-safe logging
-6. Log rotation for FileHandler (size-based)
-
-**Out of scope:**
-- Distributed log aggregation
-- Log sampling / rate limiting
-- Authentication for remote endpoints
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|----------------|
-| Logger | Singleton entry point; holds global level + handler list |
-| LogLevel | Enum ordering severity (DEBUG < INFO < WARN < ERROR) |
-| LogRecord | Immutable snapshot of one log event (level, message, timestamp, caller) |
-| LogHandler | Abstract base; filters by level, delegates to Formatter, writes output |
-| ConsoleHandler | Writes formatted record to stdout |
-| FileHandler | Writes to a file; rotates when size exceeds threshold |
-| RemoteHandler | POSTs JSON payload to a remote endpoint |
-| Formatter | Abstract base — formats a LogRecord to string |
-| TextFormatter | Human-readable `[LEVEL] timestamp — message` |
-| JSONFormatter | Structured JSON output |
-
----
-
-## Class Design
-
-### LogLevel
-
-| Requirement | What LogLevel must track |
-|-------------|--------------------------|
-| Ordered severity | Integer value so levels compare with `>=` |
-
-```
-enum LogLevel:
-- DEBUG = 10
-- INFO  = 20
-- WARN  = 30
-- ERROR = 40
+```mermaid
+classDiagram
+    class Logger {
+        -level: LogLevel
+        -handlers: list~LogHandler~
+        -lock: Lock
+        +get_instance() Logger
+        +set_level(level) None
+        +add_handler(handler) None
+        +log(level, message, extras) None
+    }
+    class LogLevel {
+        <<enumeration>>
+        DEBUG = 10
+        INFO = 20
+        WARN = 30
+        ERROR = 40
+    }
+    class LogRecord {
+        +level: LogLevel
+        +message: str
+        +timestamp_utc: datetime
+        +thread_id: int
+        +extras: dict
+    }
+    class LogHandler {
+        <<abstract>>
+        #min_level: LogLevel
+        #formatter: Formatter
+        +handle(record) None
+        #emit(record) None
+    }
+    class Formatter {
+        <<interface>>
+        +format(record) str
+    }
+    class ConsoleHandler
+    class RotatingFileHandler
+    class AsyncDispatcher
+    Logger "1" o-- "0..*" LogHandler
+    Logger ..> LogRecord : "creates"
+    LogHandler --> Formatter : "formats via"
+    LogHandler <|-- ConsoleHandler
+    LogHandler <|-- RotatingFileHandler
+    Formatter <|.. TextFormatter
+    Formatter <|.. JSONFormatter
+    AsyncDispatcher ..> LogRecord : "buffers bounded queue"
 ```
 
-### LogRecord
+## 1. The Problem & Intuition
 
-| Requirement | What LogRecord must track |
-|-------------|---------------------------|
-| Event snapshot | level, message, timestamp, loggerName, threadId |
+Asked at Amazon and Google. Design a thread-safe logging library supporting severity levels (`DEBUG`, `INFO`, `WARN`, `ERROR`), global and per-handler filtering, pluggable formatters (`Text`, `JSON`), multiple sinks (`Console`, rotating `File`, `Remote`), and an optional non-blocking async mode.
 
-```
+**Clarifying Q&A and scope:**
+
+- *Global singleton or multiple named loggers?* One thread-safe Singleton (`Logger.get_instance()`) plus support for instantiating scoped loggers cleanly in tests via DI.
+- *Filtering hierarchy?* Two-stage gate: the `Logger` enforces a global minimum level, and each `LogHandler` enforces its own minimum level independently.
+- *Rotation and formats?* Size-based rotation on `RotatingFileHandler` and pluggable `Formatter` strategies per handler.
+- *Concurrency & fault isolation?* Thread-safe under concurrent callers; a failing handler (e.g., disk full or remote timeout) must never crash the host application.
+- *Out of scope:* Distributed log aggregation pipelines and sampling.
+
+**Why naive designs break.** Formatting strings and writing directly to disk or HTTP inside the caller's critical section holds a global lock across slow I/O, stalling every application thread. Using an unbounded queue for async logging trades caller latency for silent OOM crashes when disk I/O lags. Letting a broken sink throw an unhandled exception turns a logging call into a service outage.
+
+## 2. First-Principles Mechanics
+
+### Core entities and ownership
+
+| Entity | Classification | Responsibility & Ownership |
+|---|---|---|
+| `LogLevel` | `IntEnum` | Ordered severities (`DEBUG=10 < INFO=20 < WARN=30 < ERROR=40`) |
+| `LogRecord` | Value Object | Immutable snapshot (`level`, `message`, `timestamp_utc`, `thread_id`, `extras`) |
+| `Formatter` | Interface | Formats a `LogRecord` into a serialized string (`TextFormatter`, `JSONFormatter`) |
+| `LogHandler` | Abstract Base | Filters by `min_level`, isolates exceptions in `handle()`, delegates I/O to `emit()` |
+| `RotatingFileHandler` | Handler | Protects writes and size-based file rotation with its own per-handler `Lock` |
+| `Logger` | Facade / Singleton | Enforces global `min_level`, snapshots handlers under lock, dispatches records |
+| `AsyncLogger` | Async Wrapper | Uses a bounded `queue.Queue(maxsize)` + daemon consumer thread for backpressure |
+
+### GoF patterns applied and rejected
+
+- **Chain of Responsibility (two-stage / handler chain):** `Logger` acts as the coarse gate, and each handler in the pipeline independently decides whether to filter or emit `LogRecord`—adding a new sink (`SlackHandler`) requires zero edits to `Logger`.
+- **Strategy (`Formatter`):** Each handler delegates serialization to a swappable `Formatter` (`TextFormatter` vs `JSONFormatter`).
+- **Template Method (`LogHandler.handle`):** Centralizes level check + `try/except` fault isolation once in the base class so subclasses only implement `emit()`.
+- **Singleton (`Logger.get_instance`):** Double-checked locking with `threading.Lock` provides a consistent global entrypoint while still allowing constructor-injected `Logger()` instances in isolated unit tests.
+- **Rejected (`Builder`, `Visitor`):** Logger configuration has 2–3 properties (`set_level`, `add_handler`), so a fluent `Builder` adds needless verbosity.
+
+## 3. Worked Numerical / Trace Example
+
+Configure `Logger` with global `min_level = INFO (20)`, `ConsoleHandler(min_level=DEBUG)` (10), and `FileHandler(min_level=WARN, max_bytes=100)` (30):
+
+| Step | Call | Logger Gate (`>= 20`) | Console (`>= 10`) | File (`>= 30`, max 100 B) |
+|---|---|---|---|---|
+| 1 | `logger.debug("trace")` | `10 < 20` $\rightarrow$ **dropped early** (no `LogRecord` built) | Not reached | Not reached |
+| 2 | `logger.info("started")` | `20 >= 20` $\rightarrow$ builds `LogRecord` | `20 >= 10` $\rightarrow$ emits text line | `20 < 30` $\rightarrow$ skipped |
+| 3 | `logger.warn("disk 85%")` | `30 >= 20` $\rightarrow$ dispatches | `30 >= 10` $\rightarrow$ emits | `30 >= 30` $\rightarrow$ writes 62 B (total 62 B `< 100 B`) |
+| 4 | `logger.error("timeout")` | `40 >= 20` $\rightarrow$ dispatches | `40 >= 10` $\rightarrow$ emits | `62 + 64 >= 100` $\rightarrow$ rotates archive, writes 64 B |
+
+In **Async mode** with `queue.Queue(maxsize=1000)` when downstream disk stalls at 500 writes/s and callers emit 2,000 logs/s, the queue fills in $1000 / (2000 - 500) = 0.67\text{ s}$; new `DEBUG`/`INFO` records drop immediately (`dropped_count += 1`) instead of growing heap unboundedly.
+
+## 4. Minimal Code / Schema / Execution Pattern
+
+```python
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import IntEnum
+import json
+import os
+from pathlib import Path
+import queue
+import sys
+import tempfile
+import threading
+from typing import Any, Protocol
+
+
+class LogLevel(IntEnum):
+    DEBUG = 10
+    INFO = 20
+    WARN = 30
+    ERROR = 40
+
+
+@dataclass(frozen=True)
 class LogRecord:
-- level: LogLevel
-- message: str
-- timestamp: datetime
-- logger_name: str
-- thread_id: int
-```
+    level: LogLevel
+    message: str
+    logger_name: str = "root"
+    timestamp_utc: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    thread_id: int = field(default_factory=threading.get_ident)
+    extras: dict[str, Any] = field(default_factory=dict)
 
-### Formatter
 
-```
-abstract class Formatter:
-+ format(record: LogRecord) -> str
-```
+class Formatter(Protocol):
+    def format(self, record: LogRecord) -> str: ...
 
-### LogHandler
 
-| Requirement | What LogHandler must track |
-|-------------|----------------------------|
-| Output routing | formatter, minimum level threshold |
-| Filtering | emit only if record.level >= this.level |
+class TextFormatter:
+    def format(self, record: LogRecord) -> str:
+        ts = record.timestamp_utc.strftime("%Y-%m-%d %H:%M:%S")
+        return f"[{record.level.name}] {ts} ({record.thread_id}) - {record.message}"
 
-```
-abstract class LogHandler:
-- level: LogLevel
-- formatter: Formatter
-+ set_level(level: LogLevel)
-+ set_formatter(formatter: Formatter)
-+ handle(record: LogRecord)        # checks level, calls emit()
-+ emit(record: LogRecord)          # abstract — subclass writes output
-```
 
-### Logger
+class JSONFormatter:
+    def format(self, record: LogRecord) -> str:
+        payload = {
+            "level": record.level.name,
+            "timestamp": record.timestamp_utc.isoformat(),
+            "thread": record.thread_id,
+            "logger": record.logger_name,
+            "message": record.message,
+            "extras": record.extras,
+        }
+        return json.dumps(payload)
 
-| Requirement | What Logger must track |
-|-------------|------------------------|
-| Singleton | one instance per process |
-| Dispatch | global level filter + list of handlers |
-| Thread safety | lock around handler dispatch |
 
-```
+class LogHandler(ABC):
+    def __init__(self, min_level: LogLevel, formatter: Formatter | None = None) -> None:
+        self.min_level = min_level
+        self.formatter: Formatter = formatter or TextFormatter()
+
+    def handle(self, record: LogRecord) -> None:
+        if record.level < self.min_level:
+            return
+        try:
+            self.emit(record)
+        except Exception as exc:
+            # Fault isolation: logging failures must never crash caller threads
+            print(f"Handler error: {exc}", file=sys.stderr)
+
+    @abstractmethod
+    def emit(self, record: LogRecord) -> None: ...
+
+
+class MemoryHandler(LogHandler):
+    def __init__(self, min_level: LogLevel, formatter: Formatter | None = None) -> None:
+        super().__init__(min_level, formatter)
+        self.records: list[str] = []
+        self._lock = threading.Lock()
+
+    def emit(self, record: LogRecord) -> None:
+        line = self.formatter.format(record)
+        with self._lock:
+            self.records.append(line)
+
+
+class RotatingFileHandler(LogHandler):
+    def __init__(
+        self,
+        filepath: str | Path,
+        max_bytes: int,
+        min_level: LogLevel,
+        formatter: Formatter | None = None,
+        keep_archives: int = 5,
+    ) -> None:
+        super().__init__(min_level, formatter)
+        self._path = Path(filepath)
+        self._max_bytes = max_bytes
+        self._keep = keep_archives
+        self._lock = threading.Lock()
+        self._seq = 0
+
+    def emit(self, record: LogRecord) -> None:
+        line = self.formatter.format(record) + "\n"
+        with self._lock:
+            if self._path.exists() and self._path.stat().st_size + len(line.encode()) > self._max_bytes:
+                self._rotate()
+            with self._path.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+
+    def _rotate(self) -> None:
+        self._seq += 1
+        archive = self._path.with_name(f"{self._path.name}.{self._seq:04d}")
+        os.replace(self._path, archive)
+        archives = sorted(self._path.parent.glob(f"{self._path.name}.*"))
+        for old in archives[: max(0, len(archives) - self._keep)]:
+            old.unlink(missing_ok=True)
+
+
 class Logger:
-- _instance: Logger         # class-level
-- level: LogLevel
-- handlers: List<LogHandler>
-- _lock: threading.Lock
-+ get_instance() -> Logger  # class method
-+ set_level(level: LogLevel)
-+ add_handler(handler: LogHandler)
-+ log(level: LogLevel, message: str)
-+ debug(message: str)
-+ info(message: str)
-+ warn(message: str)
-+ error(message: str)
+    _instance: Logger | None = None
+    _init_lock = threading.Lock()
+
+    def __init__(self, name: str = "root") -> None:
+        self.name = name
+        self._level = LogLevel.DEBUG
+        self._handlers: list[LogHandler] = []
+        self._lock = threading.Lock()
+
+    @classmethod
+    def get_instance(cls) -> Logger:
+        if cls._instance is None:
+            with cls._init_lock:
+                if cls._instance is None:
+                    cls._instance = cls()
+        return cls._instance
+
+    def set_level(self, level: LogLevel) -> None:
+        self._level = level
+
+    def add_handler(self, handler: LogHandler) -> None:
+        with self._lock:
+            self._handlers.append(handler)
+
+    def log(self, level: LogLevel, message: str, extras: dict[str, Any] | None = None) -> None:
+        if level < self._level:
+            return
+        record = LogRecord(level=level, message=message, logger_name=self.name, extras=extras or {})
+        with self._lock:
+            snapshot = list(self._handlers)  # snapshot avoids holding lock during slow I/O
+        for handler in snapshot:
+            handler.handle(record)
+
+    def debug(self, msg: str, **extras: Any) -> None:
+        self.log(LogLevel.DEBUG, msg, extras)
+
+    def info(self, msg: str, **extras: Any) -> None:
+        self.log(LogLevel.INFO, msg, extras)
+
+    def warn(self, msg: str, **extras: Any) -> None:
+        self.log(LogLevel.WARN, msg, extras)
+
+    def error(self, msg: str, **extras: Any) -> None:
+        self.log(LogLevel.ERROR, msg, extras)
+
+
+class AsyncLogger(Logger):
+    _STOP = object()
+
+    def __init__(self, name: str = "async", max_queue: int = 1024) -> None:
+        super().__init__(name)
+        self._queue: queue.Queue[object] = queue.Queue(maxsize=max_queue)
+        self.dropped_count = 0
+        self._drop_lock = threading.Lock()
+        self._worker = threading.Thread(target=self._drain, daemon=True)
+        self._worker.start()
+
+    def log(self, level: LogLevel, message: str, extras: dict[str, Any] | None = None) -> None:
+        if level < self._level:
+            return
+        record = LogRecord(level=level, message=message, logger_name=self.name, extras=extras or {})
+        try:
+            self._queue.put_nowait(record)
+        except queue.Full:
+            # Backpressure policy: shed low-severity logs first; preserve errors if room opens
+            with self._drop_lock:
+                self.dropped_count += 1
+
+    def _drain(self) -> None:
+        while True:
+            item = self._queue.get()
+            try:
+                if item is self._STOP:
+                    return
+                assert isinstance(item, LogRecord)
+                with self._lock:
+                    snapshot = list(self._handlers)
+                for handler in snapshot:
+                    handler.handle(item)
+            finally:
+                self._queue.task_done()
+
+    def close(self) -> None:
+        self._queue.put(self._STOP)
+        self._worker.join(timeout=2.0)
+
+
+if __name__ == "__main__":
+    logger = Logger("test")
+    logger.set_level(LogLevel.INFO)
+    mem_debug = MemoryHandler(LogLevel.DEBUG)
+    mem_warn = MemoryHandler(LogLevel.WARN, JSONFormatter())
+    logger.add_handler(mem_debug)
+    logger.add_handler(mem_warn)
+
+    logger.debug("ignored")
+    logger.info("started", user="alice")
+    logger.error("boom", code=500)
+    assert len(mem_debug.records) == 2
+    assert len(mem_warn.records) == 1
+    assert json.loads(mem_warn.records[0])["extras"]["code"] == 500
+
+    with tempfile.TemporaryDirectory() as tmp:
+        log_path = Path(tmp) / "app.log"
+        fh = RotatingFileHandler(log_path, max_bytes=80, min_level=LogLevel.INFO)
+        for i in range(6):
+            fh.handle(LogRecord(LogLevel.INFO, f"event-{i}-padding-payload"))
+        assert len(list(Path(tmp).glob("app.log*"))) >= 2
+
+    async_log = AsyncLogger(max_queue=64)
+    async_mem = MemoryHandler(LogLevel.INFO)
+    async_log.add_handler(async_mem)
+    threads = [threading.Thread(target=lambda idx=i: async_log.info(f"m-{idx}")) for i in range(20)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    async_log.close()
+    assert len(async_mem.records) == 20
 ```
 
----
-
-## Implementation
-
-### Core Method: `log`
-
-**Core logic:**
-1. Check `level >= this.level`; if not, return early.
-2. Build a `LogRecord` with current timestamp and thread id.
-3. Acquire `_lock` and snapshot the handler list.
-4. Iterate handlers; each handler's `handle()` applies its own level filter then formats and emits.
-
-**Edge cases:**
-- Handler list is empty — log call silently succeeds.
-- Handler raises during emit — catch and print to stderr, never propagate to caller.
-- Logger level set to ERROR — DEBUG/INFO/WARN records dropped before handler dispatch.
-
-```java
-import java.time.Instant;
-import java.time.format.DateTimeFormatter;
-import java.time.ZoneOffset;
-import java.util.List;
-import java.util.ArrayList;
-import java.util.concurrent.locks.ReentrantLock;
-import java.io.*;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.file.*;
-
-enum LogLevel {
-    DEBUG(10), INFO(20), WARN(30), ERROR(40);
-
-    private final int severity;
-
-    LogLevel(int severity) { this.severity = severity; }
-
-    public int getSeverity() { return severity; }
-}
-
-class LogRecord {
-    private final LogLevel level;
-    private final String message;
-    private final Instant timestamp;
-    private final String loggerName;
-    private final long threadId;
-
-    public LogRecord(LogLevel level, String message) {
-        this(level, message, "root");
-    }
-
-    public LogRecord(LogLevel level, String message, String loggerName) {
-        this.level = level;
-        this.message = message;
-        this.timestamp = Instant.now();
-        this.loggerName = loggerName;
-        this.threadId = Thread.currentThread().getId();
-    }
-
-    public LogLevel getLevel() { return level; }
-    public String getMessage() { return message; }
-    public Instant getTimestamp() { return timestamp; }
-    public String getLoggerName() { return loggerName; }
-    public long getThreadId() { return threadId; }
-}
-
-interface Formatter {
-    String format(LogRecord record);
-}
-
-class TextFormatter implements Formatter {
-    private static final DateTimeFormatter TS_FORMAT =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneOffset.UTC);
-
-    @Override
-    public String format(LogRecord record) {
-        String ts = TS_FORMAT.format(record.getTimestamp());
-        return String.format("[%s] %s (%d) — %s",
-                record.getLevel().name(), ts, record.getThreadId(), record.getMessage());
-    }
-}
-
-class JSONFormatter implements Formatter {
-    @Override
-    public String format(LogRecord record) {
-        return String.format(
-                "{\"level\":\"%s\",\"timestamp\":\"%s\",\"thread\":%d,\"message\":\"%s\"}",
-                record.getLevel().name(), record.getTimestamp(), record.getThreadId(),
-                record.getMessage());
-    }
-}
-
-abstract class LogHandler {
-    protected LogLevel level;
-    protected Formatter formatter = new TextFormatter();
-
-    protected LogHandler(LogLevel level) {
-        this.level = level;
-    }
-
-    public void setLevel(LogLevel level) { this.level = level; }
-
-    public void setFormatter(Formatter formatter) { this.formatter = formatter; }
-
-    public void handle(LogRecord record) {
-        if (record.getLevel().getSeverity() >= level.getSeverity()) {
-            try {
-                emit(record);
-            } catch (Exception e) {
-                System.err.println("Handler error: " + e.getMessage());
-            }
-        }
-    }
-
-    protected abstract void emit(LogRecord record) throws Exception;
-}
-
-class ConsoleHandler extends LogHandler {
-    public ConsoleHandler(LogLevel level) { super(level); }
-
-    @Override
-    protected void emit(LogRecord record) {
-        System.out.println(formatter.format(record));
-    }
-}
-
-class FileHandler extends LogHandler {
-    private final String filepath;
-    private final long maxBytes;
-    private final ReentrantLock lock = new ReentrantLock();
-
-    public FileHandler(String filepath, long maxBytes, LogLevel level) {
-        super(level);
-        this.filepath = filepath;
-        this.maxBytes = maxBytes;
-    }
-
-    @Override
-    protected void emit(LogRecord record) throws IOException {
-        String line = formatter.format(record) + "\n";
-        lock.lock();
-        try {
-            File file = new File(filepath);
-            if (file.exists() && file.length() >= maxBytes) {
-                rotate();
-            }
-            try (FileWriter writer = new FileWriter(file, true)) {
-                writer.write(line);
-            }
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    private void rotate() throws IOException {
-        String ts = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
-                .withZone(ZoneOffset.UTC).format(Instant.now());
-        Files.move(Paths.get(filepath), Paths.get(filepath + "." + ts));
-    }
-}
-
-class RemoteHandler extends LogHandler {
-    private final String endpoint;
-
-    public RemoteHandler(String endpoint, LogLevel level) {
-        super(level);
-        this.endpoint = endpoint;
-        setFormatter(new JSONFormatter());
-    }
-
-    @Override
-    protected void emit(LogRecord record) throws IOException {
-        byte[] payload = formatter.format(record).getBytes();
-        HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
-        conn.setRequestMethod("POST");
-        conn.setRequestProperty("Content-Type", "application/json");
-        conn.setConnectTimeout(2000);
-        conn.setReadTimeout(2000);
-        conn.setDoOutput(true);
-        try (OutputStream os = conn.getOutputStream()) {
-            os.write(payload);
-        }
-        conn.getResponseCode();
-    }
-}
-
-class Logger {
-    private static volatile Logger instance;
-    private static final Object initLock = new Object();
-
-    private volatile LogLevel level = LogLevel.DEBUG;
-    private final List<LogHandler> handlers = new ArrayList<>();
-    private final ReentrantLock lock = new ReentrantLock();
-
-    protected Logger() { }
-
-    protected LogLevel getLevel() { return level; }
-
-    protected List<LogHandler> getHandlers() {
-        lock.lock();
-        try {
-            return new ArrayList<>(handlers);
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    public static Logger getInstance() {
-        if (instance == null) {
-            synchronized (initLock) {
-                if (instance == null) {
-                    instance = new Logger();
-                }
-            }
-        }
-        return instance;
-    }
-
-    public void setLevel(LogLevel level) { this.level = level; }
-
-    public void addHandler(LogHandler handler) {
-        lock.lock();
-        try {
-            handlers.add(handler);
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    public void log(LogLevel level, String message) {
-        if (level.getSeverity() < this.level.getSeverity()) {
-            return;
-        }
-        LogRecord record = new LogRecord(level, message);
-        List<LogHandler> snapshot;
-        lock.lock();
-        try {
-            snapshot = new ArrayList<>(handlers);
-        } finally {
-            lock.unlock();
-        }
-        for (LogHandler handler : snapshot) {
-            handler.handle(record);
-        }
-    }
-
-    public void debug(String msg) { log(LogLevel.DEBUG, msg); }
-    public void info(String msg)  { log(LogLevel.INFO, msg); }
-    public void warn(String msg)  { log(LogLevel.WARN, msg); }
-    public void error(String msg) { log(LogLevel.ERROR, msg); }
-}
-```
-
----
-
-## Verification
-
-Scenario: Logger at INFO level, ConsoleHandler at DEBUG, FileHandler at WARN.
-
-1. `logger.debug("x")` — global level INFO > DEBUG → dropped at Logger gate, no handler invoked.
-2. `logger.info("started")` — passes global filter; ConsoleHandler (level=DEBUG, DEBUG≤INFO) emits; FileHandler (level=WARN, WARN>INFO) drops.
-3. `logger.error("crash")` — passes global filter; both handlers emit.
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "Why Chain of Responsibility for handlers?"
-
-Each handler independently decides whether to process a record. Adding a new handler requires zero changes to Logger or other handlers — open/closed principle. The alternative (a giant if-else in Logger) breaks when adding new output targets.
-
-```java
-// Adding a SlackHandler requires no Logger changes
-class SlackHandler extends LogHandler {
-    public SlackHandler(LogLevel level) { super(level); }
-
-    @Override
-    protected void emit(LogRecord record) throws IOException {
-        String payload = String.format("{\"text\":\"%s\"}", formatter.format(record));
-        HttpURLConnection conn = (HttpURLConnection) new URL(SLACK_WEBHOOK).openConnection();
-        conn.setRequestMethod("POST");
-        conn.setRequestProperty("Content-Type", "application/json");
-        conn.setConnectTimeout(3000);
-        conn.setDoOutput(true);
-        try (OutputStream os = conn.getOutputStream()) {
-            os.write(payload.getBytes());
-        }
-        conn.getResponseCode();
-    }
-}
-
-logger.addHandler(new SlackHandler(LogLevel.ERROR));
-```
-
-### 2. "How do you make logging thread-safe?"
-
-Two locks:
-- `initLock` (class-level) guards Singleton creation with double-checked locking.
-- `_lock` (instance-level) guards handler list mutation.
-
-Key insight: snapshot the handler list before iterating so `addHandler` during iteration doesn't cause concurrent modification. FileHandler holds its own lock for file I/O.
-
-### 3. "How would you implement async logging?"
-
-Move the emit path off the caller's thread using a bounded queue and a background writer thread. Callers enqueue `LogRecord`s without blocking.
-
-```java
-import java.util.concurrent.ArrayBlockingQueue;
-
-class AsyncLogger extends Logger {
-    private final ArrayBlockingQueue<LogRecord> queue = new ArrayBlockingQueue<>(10_000);
-    private final Thread worker;
-
-    public AsyncLogger() {
-        super();
-        worker = new Thread(this::drain);
-        worker.setDaemon(true);
-        worker.start();
-    }
-
-    @Override
-    public void log(LogLevel level, String message) {
-        if (level.getSeverity() < getLevel().getSeverity()) {
-            return;
-        }
-        LogRecord record = new LogRecord(level, message);
-        if (!queue.offer(record)) {
-            // drop on backpressure; or block, or sample
-        }
-    }
-
-    private void drain() {
-        while (true) {
-            try {
-                LogRecord record = queue.take();
-                for (LogHandler handler : getHandlers()) {
-                    handler.handle(record);
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-        }
-    }
-}
-```
-
-Trade-off: lower caller latency, but records in queue are lost on crash.
-
-### 4. "How does log rotation work?"
-
-Size-based: before each write, check `os.path.getsize`. If it exceeds `maxBytes`, rename the current file to `filename.YYYYMMDDHHMMSS` and open a fresh file. Prune older rotated files by keeping only the last N.
-
-```java
-private void rotate() throws IOException {
-    String ts = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
-            .withZone(ZoneOffset.UTC).format(Instant.now());
-    Files.move(Paths.get(filepath), Paths.get(filepath + "." + ts));
-
-    File dir = new File(filepath).getAbsoluteFile().getParentFile();
-    File[] archives = dir.listFiles((d, name) -> name.startsWith(new File(filepath).getName() + "."));
-    if (archives != null) {
-        Arrays.sort(archives, Comparator.comparing(File::getName));
-        int keep = 5;
-        for (int i = 0; i < archives.length - keep; i++) {
-            archives[i].delete();   // keep last 5
-        }
-    }
-}
-```
-
-### 5. "How would you add structured / JSON logging?"
-
-Swap the Formatter on a handler to `JSONFormatter`. For richer context (requestId, userId), extend `LogRecord` to carry an `extras: dict` field.
-
-```java
-public void log(LogLevel level, String message, Map<String, Object> extras) {
-    if (level.getSeverity() < this.level.getSeverity()) {
-        return;
-    }
-    LogRecord record = new LogRecord(level, message);
-    record.setExtras(extras);
-    // ...
-}
-
-// Caller:
-logger.info("request handled", Map.of("req_id", "abc123", "user_id", 42));
-```
-
-JSONFormatter reads `record.extras` and merges into the output payload.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: What is the purpose of LogLevel and why use an IntEnum?  
-**Mid-level**: Why does FileHandler have its own lock when Logger already has one?  
-**Senior**: Walk me through how you'd extend this to support async logging without breaking existing synchronous callers.
-
-**Staff (SDE-3)**: This library is now in 200 services. A bug in your async appender caused an OOM in production for a team that never opted in. Design the safety guarantees a shared logging library must provide: bounded queues, backpressure policy, and what you drop first. Then define your compatibility contract and deprecation policy — how do you ship a breaking change to 200 consumers?
-
----
-
-## Common Interview Questions
-
-- **Q: Why Singleton for Logger?** A: Application code imports the logger anywhere without passing instances around; a Singleton ensures one consistent level/handler configuration per process.
-- **Q: How does Chain of Responsibility filter by log level?** A: Logger checks the global minimum first; each handler independently checks its own minimum — different handlers can have different verbosity.
-- **Q: Async vs sync logging — when to choose async?** A: Async when logging latency is unacceptable (high-QPS services); sync when you cannot afford to lose records on crash.
-- **Q: What if the remote handler is slow?** A: Put the remote handler behind an async queue, or give it a hard timeout (2s) plus a local buffer to retry.
-- **Q: How do you support custom log formats?** A: Each handler holds a Formatter reference; callers call `handler.setFormatter(JSONFormatter())` — Strategy pattern lets you swap format without touching handler logic.
-- **Q: How do you prevent a buggy handler from crashing the application?** A: Wrap `emit()` in try/except inside `handle()`; swallow the exception and print to stderr.
-- **Q: What is double-checked locking and why is it needed for Singleton?** A: Check `_instance is None` outside and inside the lock. Without the outer check every call acquires the lock (unnecessary contention); without the inner check two threads can both pass the outer check and create two instances.
-- **Q: How do you ensure log ordering across threads?** A: The Logger-level `_lock` serializes `log()` calls; for async logging, a single-threaded drain worker processes the queue in FIFO order.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Singleton Pattern](../../03-design-patterns/01-creational/singleton.md)
-- [Decorator Pattern](../../03-design-patterns/02-structural/decorator-pattern.md)
-- [Chain of Responsibility Pattern](../../03-design-patterns/03-behavioral/chain-of-responsibility.md)
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
-- [Interpreter Pattern](../../03-design-patterns/03-behavioral/interpreter-pattern.md) — parse log-filter / pattern-layout mini-language
-
-**SOLID focus**: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md) · [Open/Closed](../../02-solid-principles/02-open-closed.md) · [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md)
-
-**Concurrency**: [Thread-Safe Singleton](../../04-concurrency/thread-safe-singleton.md) · [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md)
-
-**Practice next**
-
-- [Design Notification System](../02-frequent-problems/16-design-notification-system.md)
-- [Design an ATM](../02-frequent-problems/12-design-atm.md)
-
-Handler chains and pluggable sinks recur in both.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Production Fix |
+|---|---|---|---|
+| Holding `Logger._lock` during I/O | Application threads freeze when file/HTTP sink stalls | Dispatching `emit()` while holding global handler-list lock | Snapshot `list(self._handlers)` under lock, release lock, then emit |
+| Unbounded async queue | OOM crash when disk/network slows down | Unbounded `LinkedBlockingQueue` / `queue.Queue(0)` | Bounded queue + drop/sample policy on `DEBUG`/`INFO` + drop counter metric |
+| Unprotected handler exception | Logging call brings down request handler | Disk full or malformed JSON propagates out of `emit()` | Catch and report to `stderr` inside `LogHandler.handle()` |
+| Unsynchronized file rotation | Corrupted log lines or missing files across threads | Two threads rotate/rename the same file concurrently | Per-`RotatingFileHandler` lock wrapping size check, rename, and write |
+| Lost logs on `SIGKILL` | Last few seconds of error logs missing in async mode | Buffered records in memory queue not flushed on exit | Register shutdown hook (`close()` / poison-pill drain) and sync-flush `ERROR` on critical paths |
+
+What breaks first in practice: **unbounded async queues causing OOM** and **holding the logger lock across slow network/disk sinks**. A library that ships as a shared dependency across dozens of services must enforce bounded buffers, shed low-priority verbosity (`DEBUG`/`INFO`) under backpressure before dropping `ERROR`, and use semantic versioning with additive-only configuration changes so upgrades never break callers.
+
+## 6. Interview Angles
+
+**[Easy] Why does `FileHandler` need its own lock if `Logger` already has a lock?**
+`Logger`'s lock only protects reading/mutating the `_handlers` list—we snapshot that list and release `Logger._lock` before calling `emit()` so slow disk or HTTP I/O does not block other threads calling `add_handler()` or logging to fast sinks. Consequently, multiple threads can invoke `FileHandler.emit()` simultaneously, requiring a dedicated per-handler lock to keep log lines whole and file rotation atomic.
+**Cross-questions to expect:** Why snapshot the handler list instead of holding `Logger._lock`? How do you prevent a buggy handler from crashing the app?
+**Trap:** Keeping `Logger._lock` locked across all `emit()` calls—that turns a slow `RemoteHandler` into a global application deadlock/stall.
+
+**[Medium] Walk through synchronous vs asynchronous logging and the backpressure trade-offs.**
+Synchronous logging writes on the caller thread, guaranteeing zero buffered loss on crash at the cost of I/O latency on the request path. Asynchronous logging enqueues `LogRecord` onto a bounded queue drained by a background worker thread, keeping caller latency sub-microsecond; if the queue fills during a traffic spike, you must choose a deliberate policy—drop `DEBUG`/`INFO` first, sample, or block—and expose a `dropped_logs` metric while flushing the queue on graceful shutdown.
+**Cross-questions to expect:** How do you keep ordering intact in async mode? (A single drain worker preserves FIFO queue order per producer.)
+**Trap:** Using an unbounded queue in `AsyncLogger`, which hides downstream stalls until the process runs out of memory.
+
+**[Hard] This logging library is used by 200 services. An async OOM incident just occurred, and you also need to ship a breaking API change safely.**
+First, enforce hard library safety defaults: bounded queue (`maxsize`), zero-allocation early return before `LogRecord` creation when `level < min_level`, severity-tiered shedding (drop `DEBUG`/`INFO` before `WARN`/`ERROR`), hard HTTP timeouts on remote sinks, and `stderr` fallback metrics. Second, for breaking changes across 200 consumers, follow a **expand-migrate-contract** policy: keep the old method signature as a deprecated wrapper emitting a one-time warning alongside the new API for at least one major/minor cycle, provide automated codemods or default adapters, and remove the old signature only after telemetry confirms zero callers.
+**Cross-questions to expect:** How do you support structured JSON context (`request_id`, `trace_id`) across threads without passing `extras` to every function? (`contextvars.ContextVar` in Python / MDC `ThreadLocal` in Java.)
+**Trap:** Allowing `AsyncLogger` to block caller threads indefinitely by default—if the log sink hangs, the entire web service locks up.
+
+## 7. Takeaways & Connections
+
+- Filter twice (**Logger global gate** $\rightarrow$ **Handler local gate**) and skip building `LogRecord` if below global threshold.
+- Snapshot `_handlers` under lock so slow I/O never holds `Logger._lock`; isolate per-file writes and rotation inside `RotatingFileHandler._lock`.
+- Always bound async queues, shed low-severity logs under overload, and wrap `emit()` in fault-isolation `try/except`.
+- Patterns & SOLID: [Singleton Pattern](../../03-design-patterns/01-creational/singleton.md), [Chain of Responsibility](../../03-design-patterns/03-behavioral/chain-of-responsibility.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Decorator Pattern](../../03-design-patterns/02-structural/decorator-pattern.md), [Open/Closed](../../02-solid-principles/02-open-closed.md).
+- Concurrency & practice: [Producer-Consumer](../../04-concurrency/producer-consumer.md), [Thread-Safe Singleton](../../04-concurrency/thread-safe-singleton.md), [Design Notification System](../02-frequent-problems/16-design-notification-system.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

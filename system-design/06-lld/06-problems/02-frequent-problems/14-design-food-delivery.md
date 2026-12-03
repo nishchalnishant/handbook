@@ -1,760 +1,458 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "food-delivery", "state-machine", "observer", "strategy"]
+topic: "Design a Food Delivery System"
+subtopic: "Order state DAG, Cart-to-Order snapshot, Strategy dispatch, and Observer notifications"
+prerequisites: ["../../03-design-patterns/03-behavioral/state-pattern.md", "../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../03-design-patterns/03-behavioral/observer-pattern.md"]
+difficulty: "medium"
+tags: ["06-lld", "lld", "food-delivery", "state-machine", "strategy", "observer"]
 status: "unread"
 ---
 
 # Design a Food Delivery System
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Food Delivery System (e.g., UberEats, DoorDash) — a massive, multi-actor system focusing on order lifecycle, geolocation, and dynamic assignment.
->
-> **Key concepts:**
-> - Core Entities: `User`, `Restaurant`, `MenuItem`, `DeliveryAgent`, `Order`.
-> - State Pattern: `Order` lifecycle (`PLACED`, `ACCEPTED`, `PREPARING`, `OUT_FOR_DELIVERY`, `DELIVERED`).
-> - Observer Pattern: As the `Order` state changes, notifications must be pushed to both the `User` and the `Restaurant`.
-> - Strategy Pattern (Dispatching): How do you assign a `DeliveryAgent` to an order? You could use a `NearestAgentStrategy`, a `HighestRatedAgentStrategy`, or a `LeastBusyAgentStrategy`.
-> - Search: Implementing a menu search requires a Strategy pattern as well (search by name, category, or rating).
->
-> **Key takeaway:** In an LLD interview, you can't design the whole backend. Focus on the core domain models and specifically on the dispatching logic (Strategy) and the status updates (Observer).
-
-
-> **Difficulty**: Medium-Hard  
-> **Asked at**: Amazon, Uber, DoorDash  
-> **Key Patterns**: State (order lifecycle), Observer (tracking), Strategy (delivery assignment)
-
----
-
-## Understanding the Problem
-
-Design a food delivery platform like Swiggy or DoorDash where users can browse restaurant menus, add items to a cart, place orders, and track them through preparation and delivery. The system assigns a delivery agent to each order and updates order status in real time.
-
----
-
-## Clarifying Questions
-
-**You**: "Can a cart contain items from multiple restaurants?"  
-**Interviewer**: "No. One cart per user, one restaurant per cart. If the user switches restaurants, the cart is cleared."
-
-**You**: "Who assigns the delivery agent — the system automatically, or a human dispatcher?"  
-**Interviewer**: "System automatically. Assign the nearest available agent."
-
-**You**: "What are the order statuses we need to model?"  
-**Interviewer**: "PLACED → CONFIRMED → PREPARING → PICKED_UP → DELIVERED. Also CANCELLED."
-
-**You**: "Can an order be cancelled after the restaurant confirms it?"  
-**Interviewer**: "Only before PREPARING. Once the restaurant starts preparing, no cancellation."
-
-**You**: "Do we need real-time tracking — like GPS coordinates streaming?"  
-**Interviewer**: "Mention the approach in deep dive. For now, polling-based status updates are fine."
-
-**You**: "Should we handle restaurant going offline mid-order?"  
-**Interviewer**: "Yes, handle it in deep dive."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Browse restaurant menus; add items to cart
-2. Place order from cart
-3. Order moves through status lifecycle: PLACED → CONFIRMED → PREPARING → PICKED_UP → DELIVERED
-4. Delivery agent automatically assigned when order is confirmed
-5. Update order status (by restaurant or agent)
-6. Cancel order (only before PREPARING)
-
-**Out of scope:**
-- Payment processing
-- GPS streaming / real-time tracking infra
-- Multi-restaurant carts
-- Surge pricing
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| Restaurant | Owns a menu of MenuItems; has an availability status |
-| MenuItem | Name, price, availability flag |
-| Cart | Belongs to a user; holds CartItems (item + quantity) for one restaurant |
-| Order | Snapshot of cart at placement; owns its status; links to delivery agent |
-| OrderStatus | Enum — PLACED, CONFIRMED, PREPARING, PICKED_UP, DELIVERED, CANCELLED |
-| DeliveryAgent | Has availability status and location; accepts order assignments |
-| DeliveryService | Finds and assigns nearest available agent |
-| NotificationService | Notifies users/agents on status changes (Observer) |
-
-`Cart` is mutable during browsing. `Order` is an immutable snapshot created at placement. `DeliveryService` uses a Strategy for agent selection. `Order` owns its state transitions with validation.
-
----
-
-## Class Design
-
-### MenuItem and Restaurant
-
-| Requirement | What Restaurant must track |
-|-------------|---------------------------|
-| Identity | restaurantId, name, cuisine |
-| Availability | isOpen: bool |
-| Menu | menuItems: Map<String, MenuItem> |
-
+```mermaid
+flowchart LR
+    OS["OrderService"] -->|"snapshots"| Cart["Cart (1 Restaurant)"]
+    OS -->|"creates"| Order["Order (State DAG)"]
+    Order -->|"notifies"| Obs["OrderObserver (Customer / Restaurant)"]
+    OS -->|"CONFIRMED -> assign"| DS["DeliveryService"]
+    DS -->|"uses"| Strat["AgentMatchingStrategy (Nearest Haversine)"]
+    Strat -->|"claims"| Agent["DeliveryAgent (AVAILABLE -> BUSY)"]
 ```
+
+## 1. The Problem & Intuition
+
+**Prompt:** Design a food delivery platform (like Swiggy, UberEats, or DoorDash) where customers browse restaurant menus, manage a cart, place orders, track status from placement to delivery, and get matched automatically with an available delivery agent.
+
+### Clarifying Questions & Scope
+
+- **Single-restaurant cart:** *"Can a cart hold items from multiple restaurants?"* No—one restaurant per cart; switching restaurants clears the cart.
+- **Agent assignment:** *"Automatic or manual dispatch?"* Automatic; pick the nearest available agent to the restaurant.
+- **Order lifecycle:** `PLACED -> CONFIRMED -> PREPARING -> PICKED_UP -> DELIVERED`, plus `CANCELLED`.
+- **Cancellation window:** *"When can a user cancel?"* Only while `PLACED` or `CONFIRMED`—once `PREPARING` starts, food cost is incurred and cancellation is blocked.
+- **Live tracking & offline restaurants:** Discuss WebSockets vs polling and restaurant-offline mid-order handling in deep dive.
+
+**In scope:** Menu browsing, single-restaurant cart, order placement snapshot, DAG state transitions, nearest-agent assignment, cancellation rules, status observers, and post-delivery reviews. **Out of scope:** Payment gateway settlement, live GPS streaming infra, surge pricing.
+
+### The Core Naive Bug
+
+Three bugs plague first drafts: (1) storing a live reference to `Cart` inside `Order` (when the user clears or mutates `Cart`, or when menu prices change later, past `Order` totals corrupt); (2) replacing a transition table with nested `if/else` status checks that allow illegal jumps like `DELIVERED -> CANCELLED`; and (3) assigning an `AVAILABLE` agent without locking, letting two concurrent orders claim the exact same courier.
+
+## 2. First-Principles Mechanics
+
+### Core Entities & Ownership
+
+| Entity | Responsibility | Key Fields / Invariants |
+|---|---|---|
+| `Restaurant` & `MenuItem` | Owns menu catalog, open/closed status, and coordinates | `price_cents` (integer minor units), `available: bool`, `(lat, lng)` |
+| `Cart` & `CartItem` | Mutable browsing basket for **one** `restaurant_id` per user | Clears items automatically if user adds from a different restaurant |
+| `Order` | Immutable snapshot of `CartItem`s + prices at placement; owns `OrderStatus` DAG | `VALID_TRANSITIONS` map; `cancel()` allowed only in `{PLACED, CONFIRMED}` |
+| `DeliveryAgent` | Tracks courier availability (`AVAILABLE`, `BUSY`, `OFFLINE`) and GPS coordinates | Atomic `try_claim()` / `release()` guarded by lock |
+| `AgentMatchingStrategy` | Strategy interface selecting an agent for an order | Concrete `NearestAgentStrategy` (Haversine distance) |
+| `DeliveryService` | Coordinates agent pool and delegates selection to `AgentMatchingStrategy` | Thread-safe agent claim on assignment |
+| `OrderObserver` | Observer notified on status transitions and cancellations | Decouples `OrderService` from push/SMS delivery |
+| `OrderService` | Application orchestrator for cart, order placement, status updates, offline/review flows | Coordinates `Order`, `DeliveryService`, and observers |
+
+### Patterns Justified vs. Rejected
+
+- **State Transition Table (`VALID_TRANSITIONS`):** Justified to enforce the order DAG (`PLACED -> CONFIRMED -> PREPARING -> PICKED_UP -> DELIVERED`, `CANCELLED` from `PLACED`/`CONFIRMED` only) declaratively without `if/else` sprawl.
+- **Strategy (`AgentMatchingStrategy`):** Justified because dispatch rules evolve (`NearestAgentStrategy` $\rightarrow$ `HighestRatedStrategy` or ETA/batching optimizer) without editing `DeliveryService`.
+- **Observer (`OrderObserver`):** Justified because multiple stakeholders (customer app, restaurant tablet, courier app, analytics) react to order status changes independently.
+- **Builder (Rejected for `Order`):** `Order` is a deterministic snapshot of `Cart`, not a 10-optional-parameter config object.
+- **Singleton (Rejected for `OrderService`):** Inject dependencies (`DeliveryService`, observers) via constructor for testability.
+
+## 3. Worked Numerical / Trace Example
+
+Restaurant `R1` is at `(12.9716, 77.5946)` with `Burger` (`1000` cents = 10.00 USD). Agents: `A1` at `(12.9720, 77.5950)` (~0.06 km away, `AVAILABLE`) and `A2` at `(12.9900, 77.6100)` (~2.64 km away, `AVAILABLE`).
+
+| Step | Call | State / Calculation | Result |
+|---|---|---|---|
+| 1 | `add_to_cart("u1", R1, "b1", 2)` | Cart bound to `R1`, `2 x 1000` cents | Cart total = `2000` cents |
+| 2 | `place_order("u1", R1)` | Snapshots 2x `Burger`, clears Cart, notifies observers | `Order(o1, status=PLACED, total=2000)` |
+| 3 | `update_order_status("o1", CONFIRMED)` | `NearestAgentStrategy` picks `A1` (0.06 km < 2.64 km); claims `A1` | `o1.status=CONFIRMED`, `A1.status=BUSY` |
+| 4 | `update_order_status("o1", PREPARING)` | Valid DAG transition `CONFIRMED -> PREPARING` | `o1.status=PREPARING` |
+| 5 | `cancel_order("o1")` | `PREPARING` not in `{PLACED, CONFIRMED}` | Raises `ValueError` (blocked!) |
+| 6 | `update_order_status("o1", PICKED_UP)` | Valid transition `PREPARING -> PICKED_UP` | `o1.status=PICKED_UP` |
+| 7 | `update_order_status("o1", DELIVERED)` | Valid transition; releases `A1` | `o1.status=DELIVERED`, `A1.status=AVAILABLE` |
+| 8 | `submit_review("o1", 5, 5, "Hot!")` | `DELIVERED` check + 1 review per `order_id` | `Review` stored |
+
+## 4. Minimal Code / Config / Execution Pattern
+
+```python
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from enum import Enum
+import math
+import threading
+from typing import Dict, List, Optional, Set
+import uuid
+
+
+class OrderStatus(Enum):
+    PLACED = "PLACED"
+    CONFIRMED = "CONFIRMED"
+    PREPARING = "PREPARING"
+    PICKED_UP = "PICKED_UP"
+    DELIVERED = "DELIVERED"
+    CANCELLED = "CANCELLED"
+
+
+class AgentStatus(Enum):
+    AVAILABLE = "AVAILABLE"
+    BUSY = "BUSY"
+    OFFLINE = "OFFLINE"
+
+
 class MenuItem:
-- item_id: String
-- name: String
-- price: double
-- is_available: boolean
+    def __init__(self, item_id: str, name: str, price_cents: int, available: bool = True) -> None:
+        self.item_id = item_id
+        self.name = name
+        self.price_cents = price_cents
+        self.available = available
+
 
 class Restaurant:
-- restaurant_id: String
-- name: String
-- menu_items: Map<String, MenuItem>
-- is_open: boolean
-+ add_item(item: MenuItem) -> void
-+ get_menu() -> List<MenuItem>
-```
+    def __init__(self, restaurant_id: str, name: str, lat: float, lng: float) -> None:
+        self.restaurant_id = restaurant_id
+        self.name = name
+        self.lat = lat
+        self.lng = lng
+        self.is_open = True
+        self._menu: Dict[str, MenuItem] = {}
 
-### Cart and CartItem
+    def add_item(self, item: MenuItem) -> None:
+        self._menu[item.item_id] = item
 
-```
+    def get_item(self, item_id: str) -> MenuItem:
+        if item_id not in self._menu:
+            raise KeyError(f"MenuItem {item_id} not found")
+        return self._menu[item_id]
+
+
+@dataclass(frozen=True)
+class OrderLine:
+    """Immutable snapshot of a cart item at order placement."""
+    item_id: str
+    name: str
+    unit_price_cents: int
+    quantity: int
+
+    @property
+    def subtotal_cents(self) -> int:
+        return self.unit_price_cents * self.quantity
+
+
 class CartItem:
-- item: MenuItem
-- quantity: int
-+ subtotal() -> double
+    def __init__(self, item: MenuItem, quantity: int) -> None:
+        self.item = item
+        self.quantity = quantity
+
 
 class Cart:
-- cart_id: String
-- user_id: String
-- restaurant_id: String
-- items: Map<String, CartItem>  # item_id -> CartItem
-+ add_item(item: MenuItem, quantity: int) -> void
-+ remove_item(item_id: String) -> void
-+ total() -> double
-+ clear() -> void
-+ is_empty() -> boolean
-```
+    def __init__(self, user_id: str) -> None:
+        self.user_id = user_id
+        self.restaurant_id: Optional[str] = None
+        self.items: Dict[str, CartItem] = {}
 
-### Order
+    def add_item(self, restaurant: Restaurant, item: MenuItem, quantity: int) -> None:
+        if quantity <= 0:
+            raise ValueError("Quantity must be positive")
+        if self.restaurant_id is not None and self.restaurant_id != restaurant.restaurant_id:
+            self.clear()
+        self.restaurant_id = restaurant.restaurant_id
+        if item.item_id in self.items:
+            self.items[item.item_id].quantity += quantity
+        else:
+            self.items[item.item_id] = CartItem(item, quantity)
 
-| Requirement | What Order must track |
-|-------------|----------------------|
-| Identity | orderId |
-| Parties | userId, restaurantId, deliveryAgent: Optional<DeliveryAgent> |
-| Snapshot | items: List<CartItem>, total: double |
-| Lifecycle | status: OrderStatus |
+    def clear(self) -> None:
+        self.items.clear()
+        self.restaurant_id = None
 
-```
-enum OrderStatus:
-    PLACED, CONFIRMED, PREPARING, PICKED_UP, DELIVERED, CANCELLED
+    def is_empty(self) -> bool:
+        return len(self.items) == 0
 
-class Order:
-- order_id: String
-- user_id: String
-- restaurant: Restaurant
-- items: List<CartItem>
-- total: double
-- status: OrderStatus
-- delivery_agent: Optional<DeliveryAgent>
-- created_at: Instant
-+ update_status(new_status: OrderStatus) -> void
-+ assign_agent(agent: DeliveryAgent) -> void
-+ cancel() -> void
-```
-
-### DeliveryAgent
-
-```
-enum AgentStatus:
-    AVAILABLE, BUSY, OFFLINE
 
 class DeliveryAgent:
-- agent_id: String
-- name: String
-- status: AgentStatus
-- latitude: double
-- longitude: double
-+ accept_order(order: Order) -> void
-+ complete_delivery() -> void
-```
+    def __init__(self, agent_id: str, name: str, lat: float, lng: float) -> None:
+        self.agent_id = agent_id
+        self.name = name
+        self.lat = lat
+        self.lng = lng
+        self.status = AgentStatus.AVAILABLE
+        self._lock = threading.Lock()
 
-### DeliveryService and OrderService
+    def try_claim(self) -> bool:
+        with self._lock:
+            if self.status != AgentStatus.AVAILABLE:
+                return False
+            self.status = AgentStatus.BUSY
+            return True
 
-```
+    def complete_delivery(self) -> None:
+        with self._lock:
+            self.status = AgentStatus.AVAILABLE
+
+
+class Order:
+    VALID_TRANSITIONS: Dict[OrderStatus, Set[OrderStatus]] = {
+        OrderStatus.PLACED: {OrderStatus.CONFIRMED, OrderStatus.CANCELLED},
+        OrderStatus.CONFIRMED: {OrderStatus.PREPARING, OrderStatus.CANCELLED},
+        OrderStatus.PREPARING: {OrderStatus.PICKED_UP},
+        OrderStatus.PICKED_UP: {OrderStatus.DELIVERED},
+        OrderStatus.DELIVERED: set(),
+        OrderStatus.CANCELLED: set(),
+    }
+
+    def __init__(
+        self,
+        order_id: str,
+        user_id: str,
+        restaurant: Restaurant,
+        lines: List[OrderLine],
+    ) -> None:
+        self.order_id = order_id
+        self.user_id = user_id
+        self.restaurant = restaurant
+        self.lines = tuple(lines)
+        self.total_cents = sum(line.subtotal_cents for line in lines)
+        self.status = OrderStatus.PLACED
+        self.delivery_agent: Optional[DeliveryAgent] = None
+        self.created_at = datetime.now(timezone.utc)
+
+    def update_status(self, new_status: OrderStatus) -> None:
+        if new_status not in self.VALID_TRANSITIONS[self.status]:
+            raise ValueError(f"Cannot transition from {self.status.value} to {new_status.value}")
+        self.status = new_status
+
+    def cancel(self) -> None:
+        if self.status not in (OrderStatus.PLACED, OrderStatus.CONFIRMED):
+            raise ValueError(f"Cannot cancel order in status {self.status.value}")
+        self.status = OrderStatus.CANCELLED
+        if self.delivery_agent is not None:
+            self.delivery_agent.complete_delivery()
+
+
+def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    earth_r = 6371.0
+    dlat = math.radians(lat2 - lat1)
+    dlng = math.radians(lng2 - lng1)
+    a = (
+        math.sin(dlat / 2) ** 2
+        + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlng / 2) ** 2
+    )
+    return earth_r * 2 * math.asin(math.sqrt(a))
+
+
+class AgentMatchingStrategy(ABC):
+    @abstractmethod
+    def rank_candidates(self, restaurant: Restaurant, agents: List[DeliveryAgent]) -> List[DeliveryAgent]:
+        pass
+
+
+class NearestAgentStrategy(AgentMatchingStrategy):
+    def rank_candidates(self, restaurant: Restaurant, agents: List[DeliveryAgent]) -> List[DeliveryAgent]:
+        available = [a for a in agents if a.status == AgentStatus.AVAILABLE]
+        available.sort(key=lambda a: haversine_km(restaurant.lat, restaurant.lng, a.lat, a.lng))
+        return available
+
+
+class OrderObserver(ABC):
+    @abstractmethod
+    def on_status_changed(self, order: Order) -> None:
+        pass
+
+
+class NotificationLogger(OrderObserver):
+    def __init__(self) -> None:
+        self.events: List[str] = []
+
+    def on_status_changed(self, order: Order) -> None:
+        self.events.append(f"{order.order_id}:{order.status.value}")
+
+
 class DeliveryService:
-- agents: List<DeliveryAgent>
-+ assign_agent(order: Order) -> Optional<DeliveryAgent>
-- _find_nearest_available(order: Order) -> Optional<DeliveryAgent>
+    def __init__(self, strategy: Optional[AgentMatchingStrategy] = None) -> None:
+        self._agents: List[DeliveryAgent] = []
+        self._strategy = strategy or NearestAgentStrategy()
+
+    def add_agent(self, agent: DeliveryAgent) -> None:
+        self._agents.append(agent)
+
+    def assign_agent(self, order: Order) -> Optional[DeliveryAgent]:
+        for candidate in self._strategy.rank_candidates(order.restaurant, self._agents):
+            if candidate.try_claim():
+                order.delivery_agent = candidate
+                return candidate
+        return None
+
+
+@dataclass(frozen=True)
+class Review:
+    review_id: str
+    order_id: str
+    user_id: str
+    restaurant_rating: int
+    agent_rating: int
+    comment: str
+
 
 class OrderService:
-- orders: Map<String, Order>
-- carts: Map<String, Cart>  # user_id -> Cart
-- delivery_service: DeliveryService
-- notification_service: NotificationService
-+ add_to_cart(user_id, restaurant, item_id, quantity) -> void
-+ place_order(user_id) -> Order
-+ update_order_status(order_id, new_status) -> void
-+ cancel_order(order_id) -> void
-+ get_order(order_id) -> Order
+    def __init__(self, delivery_service: DeliveryService) -> None:
+        self.orders: Dict[str, Order] = {}
+        self.carts: Dict[str, Cart] = {}
+        self.restaurants: Dict[str, Restaurant] = {}
+        self.reviews: Dict[str, Review] = {}
+        self.delivery_service = delivery_service
+        self._observers: List[OrderObserver] = []
+
+    def add_observer(self, observer: OrderObserver) -> None:
+        self._observers.append(observer)
+
+    def register_restaurant(self, restaurant: Restaurant) -> None:
+        self.restaurants[restaurant.restaurant_id] = restaurant
+
+    def _notify(self, order: Order) -> None:
+        for obs in self._observers:
+            obs.on_status_changed(order)
+
+    def add_to_cart(self, user_id: str, restaurant: Restaurant, item_id: str, quantity: int) -> None:
+        item = restaurant.get_item(item_id)
+        if not item.available:
+            raise ValueError(f"Item {item.name} is unavailable")
+        cart = self.carts.setdefault(user_id, Cart(user_id))
+        cart.add_item(restaurant, item, quantity)
+
+    def place_order(self, user_id: str, restaurant: Restaurant) -> Order:
+        cart = self.carts.get(user_id)
+        if cart is None or cart.is_empty():
+            raise ValueError("Cart is empty")
+        if not restaurant.is_open:
+            raise ValueError("Restaurant is closed")
+        lines = []
+        for ci in cart.items.values():
+            if not ci.item.available:
+                raise ValueError(f"Item unavailable: {ci.item.name}")
+            lines.append(OrderLine(ci.item.item_id, ci.item.name, ci.item.price_cents, ci.quantity))
+        order = Order(str(uuid.uuid4()), user_id, restaurant, lines)
+        self.orders[order.order_id] = order
+        cart.clear()
+        self._notify(order)
+        return order
+
+    def update_order_status(self, order_id: str, new_status: OrderStatus) -> None:
+        order = self.orders[order_id]
+        order.update_status(new_status)
+        if new_status == OrderStatus.CONFIRMED:
+            self.delivery_service.assign_agent(order)
+        if new_status == OrderStatus.DELIVERED and order.delivery_agent is not None:
+            order.delivery_agent.complete_delivery()
+        self._notify(order)
+
+    def cancel_order(self, order_id: str) -> None:
+        order = self.orders[order_id]
+        order.cancel()
+        self._notify(order)
+
+    def restaurant_go_offline(self, restaurant_id: str) -> None:
+        rest = self.restaurants[restaurant_id]
+        rest.is_open = False
+        for order in self.orders.values():
+            if order.restaurant.restaurant_id == restaurant_id and order.status in (
+                OrderStatus.PLACED,
+                OrderStatus.CONFIRMED,
+            ):
+                order.cancel()
+                self._notify(order)
+
+    def submit_review(
+        self, order_id: str, restaurant_rating: int, agent_rating: int, comment: str
+    ) -> Review:
+        order = self.orders[order_id]
+        if order.status != OrderStatus.DELIVERED:
+            raise ValueError("Can only review delivered orders")
+        if order_id in self.reviews:
+            raise ValueError("Order already reviewed")
+        if not (1 <= restaurant_rating <= 5 and 1 <= agent_rating <= 5):
+            raise ValueError("Ratings must be 1..5")
+        rev = Review(str(uuid.uuid4()), order_id, order.user_id, restaurant_rating, agent_rating, comment)
+        self.reviews[order_id] = rev
+        return rev
+
+
+if __name__ == "__main__":
+    rest = Restaurant("R1", "Burger Hub", 12.9716, 77.5946)
+    burger = MenuItem("b1", "Burger", 1000)
+    rest.add_item(burger)
+
+    ds = DeliveryService()
+    a1 = DeliveryAgent("A1", "Near Rider", 12.9720, 77.5950)
+    a2 = DeliveryAgent("A2", "Far Rider", 12.9900, 77.6100)
+    ds.add_agent(a2)
+    ds.add_agent(a1)
+
+    svc = OrderService(ds)
+    svc.register_restaurant(rest)
+    logger = NotificationLogger()
+    svc.add_observer(logger)
+
+    svc.add_to_cart("u1", rest, "b1", 2)
+    order = svc.place_order("u1", rest)
+    assert order.total_cents == 2000
+    # Mutating menu price after placement must not mutate existing order
+    burger.available = False
+
+    svc.update_order_status(order.order_id, OrderStatus.CONFIRMED)
+    assert order.delivery_agent is a1 and a1.status == AgentStatus.BUSY
+    svc.update_order_status(order.order_id, OrderStatus.PREPARING)
+    try:
+        svc.cancel_order(order.order_id)
+        assert False, "Should block cancel in PREPARING"
+    except ValueError:
+        pass
+    svc.update_order_status(order.order_id, OrderStatus.PICKED_UP)
+    svc.update_order_status(order.order_id, OrderStatus.DELIVERED)
+    assert a1.status == AgentStatus.AVAILABLE
+    svc.submit_review(order.order_id, 5, 5, "Fast delivery")
+    print("Food delivery smoke test passed:", logger.events)
 ```
 
----
-
-## Implementation
-
-### Core Method: placeOrder + assignDeliveryAgent
-
-**Core logic:**
-1. Validate cart is non-empty and restaurant is open
-2. Snapshot cart into Order (immutable from here)
-3. Clear cart
-4. Save order with status PLACED
-5. Notify restaurant
-6. Restaurant confirms → trigger agent assignment → status moves to CONFIRMED
-
-**Edge cases:**
-- Item becomes unavailable between add-to-cart and placeOrder → raise error listing unavailable items
-- Restaurant closed at placement time → raise error
-- No available delivery agents → order stays CONFIRMED, retry assignment
-
-```java
-import java.util.*;
-import java.time.Instant;
-
-enum OrderStatus {
-    PLACED, CONFIRMED, PREPARING, PICKED_UP, DELIVERED, CANCELLED
-}
-
-enum AgentStatus {
-    AVAILABLE, BUSY, OFFLINE
-}
-
-class MenuItem {
-    private final String itemId;
-    private final String name;
-    private final double price;
-    private boolean available;
-
-    public MenuItem(String itemId, String name, double price) {
-        this.itemId = itemId;
-        this.name = name;
-        this.price = price;
-        this.available = true;
-    }
-
-    public String getItemId() { return itemId; }
-    public String getName() { return name; }
-    public double getPrice() { return price; }
-    public boolean isAvailable() { return available; }
-    public void setAvailable(boolean available) { this.available = available; }
-}
-
-class Restaurant {
-    private final String restaurantId;
-    private final String name;
-    private final Map<String, MenuItem> menuItems = new HashMap<>();
-    private boolean open = true;
-    private double latitude;
-    private double longitude;
-
-    public Restaurant(String restaurantId, String name) {
-        this.restaurantId = restaurantId;
-        this.name = name;
-    }
-
-    public String getRestaurantId() { return restaurantId; }
-    public String getName() { return name; }
-    public boolean isOpen() { return open; }
-    public void setOpen(boolean open) { this.open = open; }
-    public double getLatitude() { return latitude; }
-    public double getLongitude() { return longitude; }
-
-    public void addItem(MenuItem item) {
-        menuItems.put(item.getItemId(), item);
-    }
-
-    public MenuItem getItem(String itemId) {
-        if (!menuItems.containsKey(itemId)) {
-            throw new NoSuchElementException("Item " + itemId + " not found");
-        }
-        return menuItems.get(itemId);
-    }
-}
-
-class CartItem {
-    private final MenuItem item;
-    private int quantity;
-
-    public CartItem(MenuItem item, int quantity) {
-        this.item = item;
-        this.quantity = quantity;
-    }
-
-    public MenuItem getItem() { return item; }
-    public int getQuantity() { return quantity; }
-    public void setQuantity(int quantity) { this.quantity = quantity; }
-
-    public double subtotal() {
-        return item.getPrice() * quantity;
-    }
-}
-
-class Cart {
-    private final String userId;
-    private String restaurantId;
-    private final Map<String, CartItem> items = new HashMap<>();
-
-    public Cart(String userId) {
-        this.userId = userId;
-    }
-
-    public String getUserId() { return userId; }
-    public Map<String, CartItem> getItems() { return items; }
-
-    public void addItem(Restaurant restaurant, MenuItem item, int quantity) {
-        if (restaurantId != null && !restaurantId.equals(restaurant.getRestaurantId())) {
-            items.clear();
-            restaurantId = null;
-        }
-        restaurantId = restaurant.getRestaurantId();
-        if (items.containsKey(item.getItemId())) {
-            CartItem existing = items.get(item.getItemId());
-            existing.setQuantity(existing.getQuantity() + quantity);
-        } else {
-            items.put(item.getItemId(), new CartItem(item, quantity));
-        }
-    }
-
-    public void removeItem(String itemId) {
-        items.remove(itemId);
-    }
-
-    public double total() {
-        double sum = 0;
-        for (CartItem ci : items.values()) {
-            sum += ci.subtotal();
-        }
-        return sum;
-    }
-
-    public void clear() {
-        items.clear();
-        restaurantId = null;
-    }
-
-    public boolean isEmpty() {
-        return items.isEmpty();
-    }
-}
-
-class DeliveryAgent {
-    private final String agentId;
-    private final String name;
-    private double latitude;
-    private double longitude;
-    private AgentStatus status;
-
-    public DeliveryAgent(String agentId, String name, double lat, double lng) {
-        this.agentId = agentId;
-        this.name = name;
-        this.latitude = lat;
-        this.longitude = lng;
-        this.status = AgentStatus.AVAILABLE;
-    }
-
-    public String getAgentId() { return agentId; }
-    public double getLatitude() { return latitude; }
-    public double getLongitude() { return longitude; }
-    public AgentStatus getStatus() { return status; }
-
-    public void acceptOrder() {
-        this.status = AgentStatus.BUSY;
-    }
-
-    public void completeDelivery() {
-        this.status = AgentStatus.AVAILABLE;
-    }
-}
-
-class Order {
-    private static final Map<OrderStatus, Set<OrderStatus>> VALID_TRANSITIONS = new HashMap<>();
-    static {
-        VALID_TRANSITIONS.put(OrderStatus.PLACED, EnumSet.of(OrderStatus.CONFIRMED, OrderStatus.CANCELLED));
-        VALID_TRANSITIONS.put(OrderStatus.CONFIRMED, EnumSet.of(OrderStatus.PREPARING, OrderStatus.CANCELLED));
-        VALID_TRANSITIONS.put(OrderStatus.PREPARING, EnumSet.of(OrderStatus.PICKED_UP));
-        VALID_TRANSITIONS.put(OrderStatus.PICKED_UP, EnumSet.of(OrderStatus.DELIVERED));
-        VALID_TRANSITIONS.put(OrderStatus.DELIVERED, EnumSet.noneOf(OrderStatus.class));
-        VALID_TRANSITIONS.put(OrderStatus.CANCELLED, EnumSet.noneOf(OrderStatus.class));
-    }
-
-    private final String orderId;
-    private final String userId;
-    private final Restaurant restaurant;
-    private final List<CartItem> items;
-    private final double total;
-    private OrderStatus status;
-    private DeliveryAgent deliveryAgent;
-    private final Instant createdAt;
-
-    public Order(String orderId, String userId, Restaurant restaurant,
-                 List<CartItem> items, double total) {
-        this.orderId = orderId;
-        this.userId = userId;
-        this.restaurant = restaurant;
-        this.items = items;
-        this.total = total;
-        this.status = OrderStatus.PLACED;
-        this.deliveryAgent = null;
-        this.createdAt = Instant.now();
-    }
-
-    public String getOrderId() { return orderId; }
-    public String getUserId() { return userId; }
-    public Restaurant getRestaurant() { return restaurant; }
-    public OrderStatus getStatus() { return status; }
-    public Optional<DeliveryAgent> getDeliveryAgent() { return Optional.ofNullable(deliveryAgent); }
-
-    public void updateStatus(OrderStatus newStatus) {
-        if (!VALID_TRANSITIONS.get(status).contains(newStatus)) {
-            throw new IllegalStateException("Cannot transition from " + status + " to " + newStatus);
-        }
-        this.status = newStatus;
-    }
-
-    public void assignAgent(DeliveryAgent agent) {
-        this.deliveryAgent = agent;
-    }
-
-    public void cancel() {
-        if (status != OrderStatus.PLACED && status != OrderStatus.CONFIRMED) {
-            throw new IllegalStateException("Cannot cancel order in status " + status);
-        }
-        this.status = OrderStatus.CANCELLED;
-        if (deliveryAgent != null) {
-            deliveryAgent.completeDelivery();
-        }
-    }
-}
-
-class DistanceUtil {
-    /** Approximate distance in km between two lat/lng points. */
-    public static double haversineDistance(double lat1, double lng1, double lat2, double lng2) {
-        double R = 6371;
-        double dlat = Math.toRadians(lat2 - lat1);
-        double dlng = Math.toRadians(lng2 - lng1);
-        double a = Math.pow(Math.sin(dlat / 2), 2)
-                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2)) * Math.pow(Math.sin(dlng / 2), 2);
-        return R * 2 * Math.asin(Math.sqrt(a));
-    }
-}
-
-class DeliveryService {
-    private final List<DeliveryAgent> agents = new ArrayList<>();
-
-    public void addAgent(DeliveryAgent agent) {
-        agents.add(agent);
-    }
-
-    /** Assigns nearest available agent. Returns Optional.empty() if no agent available. */
-    public Optional<DeliveryAgent> assignAgent(Order order) {
-        Restaurant restaurant = order.getRestaurant();
-        List<DeliveryAgent> available = new ArrayList<>();
-        for (DeliveryAgent a : agents) {
-            if (a.getStatus() == AgentStatus.AVAILABLE) {
-                available.add(a);
-            }
-        }
-        if (available.isEmpty()) {
-            return Optional.empty();
-        }
-        DeliveryAgent nearest = null;
-        double bestDistance = Double.MAX_VALUE;
-        for (DeliveryAgent a : available) {
-            double distance = DistanceUtil.haversineDistance(
-                    restaurant.getLatitude(), restaurant.getLongitude(),
-                    a.getLatitude(), a.getLongitude());
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                nearest = a;
-            }
-        }
-        nearest.acceptOrder();
-        order.assignAgent(nearest);
-        return Optional.of(nearest);
-    }
-}
-
-class OrderService {
-    private final Map<String, Order> orders = new HashMap<>();
-    private final Map<String, Cart> carts = new HashMap<>();
-    private final DeliveryService deliveryService;
-
-    public OrderService(DeliveryService deliveryService) {
-        this.deliveryService = deliveryService;
-    }
-
-    private Cart getOrCreateCart(String userId) {
-        return carts.computeIfAbsent(userId, Cart::new);
-    }
-
-    public void addToCart(String userId, Restaurant restaurant, String itemId, int quantity) {
-        MenuItem item = restaurant.getItem(itemId);
-        if (!item.isAvailable()) {
-            throw new IllegalStateException("Item " + item.getName() + " is not available");
-        }
-        Cart cart = getOrCreateCart(userId);
-        cart.addItem(restaurant, item, quantity);
-    }
-
-    public Order placeOrder(String userId, Restaurant restaurant) {
-        Cart cart = getOrCreateCart(userId);
-        if (cart.isEmpty()) {
-            throw new IllegalStateException("Cart is empty");
-        }
-        if (!restaurant.isOpen()) {
-            throw new IllegalStateException("Restaurant is currently closed");
-        }
-        List<String> unavailable = new ArrayList<>();
-        for (CartItem ci : cart.getItems().values()) {
-            if (!ci.getItem().isAvailable()) {
-                unavailable.add(ci.getItem().getName());
-            }
-        }
-        if (!unavailable.isEmpty()) {
-            throw new IllegalStateException("Unavailable items: " + String.join(", ", unavailable));
-        }
-        Order order = new Order(
-                UUID.randomUUID().toString(),
-                userId,
-                restaurant,
-                new ArrayList<>(cart.getItems().values()),
-                cart.total()
-        );
-        orders.put(order.getOrderId(), order);
-        cart.clear();
-        return order;
-    }
-
-    public void updateOrderStatus(String orderId, OrderStatus newStatus) {
-        Order order = getOrder(orderId);
-        order.updateStatus(newStatus);
-        if (newStatus == OrderStatus.CONFIRMED) {
-            Optional<DeliveryAgent> agent = deliveryService.assignAgent(order);
-            if (agent.isEmpty()) {
-                System.out.println("No agent available for order " + orderId + ". Will retry.");
-            }
-        }
-        if (newStatus == OrderStatus.DELIVERED && order.getDeliveryAgent().isPresent()) {
-            order.getDeliveryAgent().get().completeDelivery();
-        }
-    }
-
-    public void cancelOrder(String orderId) {
-        Order order = getOrder(orderId);
-        order.cancel();
-    }
-
-    public Order getOrder(String orderId) {
-        if (!orders.containsKey(orderId)) {
-            throw new NoSuchElementException("Order " + orderId + " not found");
-        }
-        return orders.get(orderId);
-    }
-}
-```
-
----
-
-## Verification
-
-Trace: User places order, restaurant confirms, agent assigned, delivered.
-
-1. `addToCart("u1", restaurant, "item1", 2)` → Cart has 2x Burger ($10 each), total=$20
-2. `placeOrder("u1", restaurant)` → Order(id="o1", status=PLACED), cart cleared
-3. `updateOrderStatus("o1", CONFIRMED)` → order.status=CONFIRMED, nearest agent found (agentA), agentA.status=BUSY
-4. `updateOrderStatus("o1", PREPARING)` → order.status=PREPARING (valid transition)
-5. `cancelOrder("o1")` → throws IllegalStateException: Cannot cancel in PREPARING
-6. `updateOrderStatus("o1", PICKED_UP)` → order.status=PICKED_UP
-7. `updateOrderStatus("o1", DELIVERED)` → order.status=DELIVERED, agentA.status=AVAILABLE
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "How do you assign the nearest delivery agent?"
-
-Use Haversine distance from the restaurant's location to each available agent's last known location. This runs in O(n) where n = number of available agents.
-
-For production at scale: index agent locations in a geospatial data structure (PostGIS, Redis GEOSEARCH, or a quadtree). Query returns agents within a radius in O(log n + k).
-
-```java
-// Redis GEOSEARCH approach (pseudocode):
-// On agent location update: GEOADD agents_geo lng lat agent_id
-// On assignment: GEOSEARCH agents_geo FROMLONLAT restaurant_lng restaurant_lat
-//                BYRADIUS 5 km ASC COUNT 1
-```
-
-### 2. "Walk through the order status state machine."
-
-Valid transitions form a DAG:
-
-```
-PLACED → CONFIRMED → PREPARING → PICKED_UP → DELIVERED
-  ↓           ↓
-CANCELLED  CANCELLED
-```
-
-Enforced via a transition table (`Map<OrderStatus, Set<OrderStatus>>`). Any invalid transition throws `IllegalStateException` immediately. This is better than a series of if/else because:
-- Adding a new status = add one entry to the map
-- Transitions are data, not code — easy to audit
-
-### 3. "Real-time tracking — polling vs WebSocket?"
-
-**Polling**: Client calls `GET /orders/{id}/status` every 5s. Simple to implement. Wasteful when nothing changes. Adds server load proportional to active orders × polling frequency.
-
-**WebSocket**: Server pushes status updates to client when they happen. Efficient — one persistent connection per active session. Requires connection management infrastructure. Best for live tracking.
-
-**Server-Sent Events (SSE)**: Server pushes over HTTP. One-directional (server → client). Simpler than WebSocket for read-only streams. Works through HTTP proxies.
-
-For a food delivery app: use WebSocket for the live tracking map screen. Use push notifications (FCM/APNS) for key milestones (order confirmed, agent on the way, delivered).
-
-### 4. "Restaurant goes offline mid-order — what happens?"
-
-On order PLACED or CONFIRMED, if the restaurant marks itself `isOpen=False`:
-- Orders already in PREPARING or beyond: continue to completion (restaurant is physically making the food)
-- Orders in PLACED or CONFIRMED: cancel with a full refund, notify the user
-
-```java
-public void restaurantGoOffline(String restaurantId) {
-    Restaurant restaurant = restaurants.get(restaurantId);
-    restaurant.setOpen(false);
-    for (Order order : orders.values()) {
-        boolean matchesRestaurant = order.getRestaurant().getRestaurantId().equals(restaurantId);
-        boolean cancellable = order.getStatus() == OrderStatus.PLACED
-                || order.getStatus() == OrderStatus.CONFIRMED;
-        if (matchesRestaurant && cancellable) {
-            order.cancel();
-            // trigger refund and user notification
-        }
-    }
-}
-```
-
-### 5. "How would you implement ratings and reviews?"
-
-Add a `Review` entity linked to a completed Order. Enforce one review per order (not per user/restaurant pair — so the user can review every delivery).
-
-```java
-class Review {
-    private final String reviewId;
-    private final String orderId;
-    private final String userId;
-    private final int restaurantRating;
-    private final int agentRating;
-    private final String comment;
-    private final Instant createdAt;
-
-    public Review(String reviewId, String orderId, String userId,
-                  int restaurantRating, int agentRating, String comment) {
-        if (!(restaurantRating >= 1 && restaurantRating <= 5
-                && agentRating >= 1 && agentRating <= 5)) {
-            throw new IllegalArgumentException("Ratings must be 1-5");
-        }
-        this.reviewId = reviewId;
-        this.orderId = orderId;
-        this.userId = userId;
-        this.restaurantRating = restaurantRating;
-        this.agentRating = agentRating;
-        this.comment = comment;
-        this.createdAt = Instant.now();
-    }
-
-    public String getReviewId() { return reviewId; }
-    public String getOrderId() { return orderId; }
-    public String getUserId() { return userId; }
-    public int getRestaurantRating() { return restaurantRating; }
-    public int getAgentRating() { return agentRating; }
-    public String getComment() { return comment; }
-    public Instant getCreatedAt() { return createdAt; }
-}
-
-// Inside OrderService (or a dedicated ReviewService):
-private final Map<String, Review> reviews = new HashMap<>();
-
-public Review submitReview(String orderId, int restRating,
-                            int agentRating, String comment) {
-    Order order = getOrder(orderId);
-    if (order.getStatus() != OrderStatus.DELIVERED) {
-        throw new IllegalStateException("Can only review completed orders");
-    }
-    if (reviews.containsKey(orderId)) {
-        throw new IllegalStateException("Order already reviewed");
-    }
-    Review review = new Review(UUID.randomUUID().toString(), orderId, order.getUserId(),
-            restRating, agentRating, comment);
-    reviews.put(orderId, review);
-    return review;
-}
-```
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: Why does Cart store a restaurantId and clear itself when the restaurant changes? What problem does that prevent?
-
-**Mid-level**: The Order status machine is implemented as a transition table dict. What would break if you used if/else in `updateStatus` instead? What's harder to maintain?
-
-**Senior**: At 100k concurrent orders, the `assignAgent` method iterates all available agents linearly. How would you redesign the agent selection to handle this at scale?
-
-**Staff (SDE-3)**: Assignment quality now has real business impact: agent utilization, delivery time SLA, and restaurant prep-time variance all interact. Frame the assignment as an optimization problem, not a lookup. Then explain how you'd ship a new assignment algorithm safely across 200 cities — shadow-mode evaluation, per-city rollout, and the metric that triggers automatic rollback.
-
----
-
-## Common Interview Questions
-
-- **Q: Why is Order a snapshot of Cart rather than a reference to it?**  
-  A: Cart is mutable — users can modify it at any time. Order must be immutable once placed. Snapshotting prices and items at placement time prevents price changes or item removals from affecting existing orders.
-
-- **Q: What is the order status state machine?**  
-  A: PLACED → CONFIRMED → PREPARING → PICKED_UP → DELIVERED. CANCELLED is reachable from PLACED and CONFIRMED only.
-
-- **Q: How do you assign the nearest delivery agent?**  
-  A: Compute Haversine distance from restaurant to each available agent, pick the minimum. For scale: use Redis GEOSEARCH or PostGIS spatial index.
-
-- **Q: What if the assigned agent rejects the delivery?**  
-  A: Mark that agent OFFLINE or UNAVAILABLE temporarily. Retry assignment with the next nearest agent. After N retries, escalate to manual dispatch.
-
-- **Q: How do you handle cart abandonment?**  
-  A: Run a background job that clears carts older than 30 minutes with no activity. Send a push notification to re-engage the user before clearing.
-
-- **Q: Why can't you cancel an order in PREPARING status?**  
-  A: The restaurant has already started cooking — food cost is incurred. The policy prevents waste. Some platforms allow cancellation with a partial fee.
-
-- **Q: How would you model a multi-restaurant cart?**  
-  A: Cart becomes a `Map<String, List<CartItem>>` keyed by restaurantId. Placing the order creates one Order per restaurant. Delivery assignments are per-order. Checkout total aggregates across all sub-orders.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md)
-- [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md)
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
-
-**SOLID focus**: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md) · [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md)
-
-**Concurrency**: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md)
-
-**Practice next**
-
-- [Design Ride-Sharing](../03-domain-specific/22-design-ride-sharing.md)
-- [Design Order Management](../03-domain-specific/21-design-order-management.md)
-
-Ride-sharing shares the matching and dispatch model.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| `Order` references mutable `Cart` | Past order prices/items change when menu updates or cart resets | Missing snapshot at `place_order()` | Copy cart into immutable `OrderLine` tuples with `unit_price_cents` |
+| Double-assigning one courier | Two simultaneous orders claim the same `DeliveryAgent` | Scanning `status == AVAILABLE` and assigning without lock | Lock `DeliveryAgent.try_claim()` (or DB CAS `WHERE status='AVAILABLE'`) |
+| $O(N)$ agent scan under load | Dispatch latency spikes at 100k active couriers | Linearly computing Haversine against all agents | Index locations via Redis `GEOSEARCH` / PostGIS / H3 cells and rank top-$K$ candidates |
+| Restaurant goes offline mid-order | Orders stuck in `PLACED`/`CONFIRMED` forever | No offline cascade handler | Auto-cancel + refund `PLACED`/`CONFIRMED` orders; let `PREPARING`+ finish |
+| Client polling floods API | 1M active orders polling every 5 s = 200k QPS | `GET /orders/{id}/status` polling loop | Use WebSockets / SSE for live map screens and FCM/APNS push for milestone transitions |
+
+**What breaks first in practice:** Dispatch races and $O(N)$ geospatial lookups. Two orders confirming in the same millisecond both pick the same nearest rider unless `try_claim()` is atomic, and scanning all city riders linearly collapses once active couriers pass a few thousand—requiring spatial indexing (H3/Geohash/Redis `GEOSEARCH`) and retry loops when a rider declines an offer.
+
+## 6. Interview Angles
+
+**[Easy] Why must `Order` snapshot `Cart` into immutable `OrderLine`s, and why does switching restaurants clear `Cart`?**
+`Cart` is a mutable shopping scratchpad while `Order` is a legal financial record; if `MenuItem.price` rises or the user adds items later, an `Order` holding references would corrupt history. Restricting a cart to one restaurant guarantees a single pickup origin and simple checkout atomicity (multi-restaurant carts require splitting into sub-orders per restaurant).
+**Cross-questions to expect:** How would you support a multi-restaurant cart? (Map `restaurant_id -> List[CartItem]` in `Cart` and spawn one `Order` per restaurant at checkout.)
+**Trap:** Mutating `MenuItem` prices directly in place without snapshotting onto `OrderLine`.
+
+**[Medium] How do you handle a restaurant going offline mid-order, or an assigned agent rejecting the delivery?**
+If a restaurant goes offline (`isOpen = False`), cancel and refund orders still in `PLACED` or `CONFIRMED`, while allowing `PREPARING` and `PICKED_UP` orders to finish since food is already cooked. If an assigned `DeliveryAgent` rejects, mark that agent temporarily ineligible/cooldown for that order, release them, and re-run `assign_agent` on the next ranked candidate (escalating to manual dispatch after $N$ rejections).
+**Cross-questions to expect:** Polling vs WebSocket vs SSE for live tracking? Why block cancellation once `PREPARING` starts?
+**Trap:** Cancelling `PREPARING` orders silently when a restaurant toggles offline, wasting cooked food and confusing couriers already en route.
+
+**[Hard] At 100k concurrent orders across 200 cities, how do you scale agent matching and safely ship a new dispatch algorithm?**
+Replace linear agent scans with spatial bucketing (H3/geohash or Redis `GEOSEARCH` within 5 km) and formulate assignment as a periodic bipartite matching / batch optimization problem balancing courier utilization, restaurant prep-time ETA, and delivery SLA rather than pure greedy nearest-neighbor. Ship new algorithms via **shadow-mode evaluation** (scoring without dispatching), **city-by-city canary rollouts**, and automated rollback triggered if p95 delivery ETA or rider cancellation rate regresses beyond a threshold.
+**Cross-questions to expect:** How do you keep agent GPS updates from overwhelming the DB? (Write high-frequency pings to Redis/time-series store; sync coarse milestones to relational DB.)
+**Trap:** Picking the closest courier to the restaurant when the food still needs 25 minutes of prep time—the courier sits idle while a further rider finishing a drop-off in 20 minutes would have zero wait.
+
+## 7. Takeaways & Connections
+
+- **Core design:** Immutable `OrderLine` snapshots, declarative `VALID_TRANSITIONS` DAG, atomic `DeliveryAgent.try_claim()`, `NearestAgentStrategy`, and `OrderObserver`.
+- **Scaling dispatch:** Move from $O(N)$ Haversine scan to spatial indexing (`GEOSEARCH`/H3) + batched ETA-aware matching.
+- **Resilience:** Guard restaurant offline transitions, courier rejections, and one-review-per-order constraints explicitly.
+- Patterns & principles: [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md).
+- Related lessons & problems: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Design Ride-Sharing](../03-domain-specific/22-design-ride-sharing.md), [Design Order Management](../03-domain-specific/21-design-order-management.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

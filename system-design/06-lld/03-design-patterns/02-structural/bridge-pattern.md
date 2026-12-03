@@ -1,276 +1,141 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Design Patterns"
-subtopic: "Structural"
-tags: ["06-lld", "system-design", "design-patterns"]
+topic: "Bridge Pattern"
+subtopic: "Decoupling two orthogonal dimensions of variation (abstraction and implementation) via composition"
+prerequisites: ["../../02-solid-principles/02-open-closed.md", "../../02-solid-principles/01-single-responsibility.md"]
+difficulty: "intermediate"
+tags: ["lld", "design-patterns", "structural", "bridge", "composition"]
 status: "unread"
 ---
 
 # Bridge Pattern
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Bridge Pattern — decouples an abstraction from its implementation so that the two can vary independently.
->
-> **Key concepts:**
-> - The problem: class explosion via inheritance. If you have 3 shapes (Circle, Square, Triangle) and 3 colors (Red, Blue, Green), inheritance requires 9 classes (`RedCircle`, `BlueSquare`, etc.).
-> - The fix: favor composition over inheritance. Split them into two separate hierarchies: `Shape` and `Color`.
-> - The bridge: The `Shape` class holds a reference to a `Color` object (the bridge). When `Shape` needs to draw, it delegates the color part to its composed `Color` object.
-> - Result: you now have 3 Shape classes + 3 Color classes = 6 classes (instead of 9). Adding a new shape (e.g., Pentagon) requires adding exactly 1 class, not 3.
-> - Common use case: Cross-platform UI (a `Button` abstraction bridging to a `WindowsRenderer` or `MacRenderer` implementation).
->
-> **Key takeaway:** Bridge is the ultimate application of "prefer composition over inheritance." Whenever you see an inheritance tree growing multiplicatively on two different dimensions, use a Bridge to split them.
-
-
-> 🔵 **Java idiom:** The abstraction holds a reference to an implementor `interface` (composition), and both hierarchies vary independently — `abstract class Shape { protected Renderer renderer; }` with `Renderer` implemented by `VectorRenderer`/`RasterRenderer`. **JDK equivalent:** JDBC — your code targets the `java.sql` interfaces (abstraction) while each vendor ships a `Driver` (implementor); AWT's peer architecture. **Interview gotcha:** the giveaway is a **Cartesian-product explosion** (`Shape × Renderer` → don't create `VectorCircle`, `RasterCircle`, `VectorSquare`…). Bridge = "prefer composition over inheritance" applied to two independent dimensions of change. Structurally similar to Strategy but Bridge is about *structure* (both sides are hierarchies) vs Strategy's swappable *behavior*.
-
-## Question
-
-You are building a video player that must run on Web, Mobile, and SmartTV. It must support SD, HD, and 4K quality. Model this with inheritance: `WebSDPlayer`, `WebHDPlayer`, `Web4KPlayer`, `MobileSDPlayer`, `MobileHDPlayer`... How many classes do you need? What happens when you add a fourth platform?
-
-Try to count before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Bridge Pattern]
-├── Core Concept
-│   ├── What → Decouple abstraction from implementation so both vary independently
-│   └── Why → Prevents M×N class explosion from combining two orthogonal dimensions
-├── Key Components
-│   ├── Abstraction → high-level control layer (VideoPlayer); holds ref to Implementor
-│   ├── Refined Abstraction → WebPlayer, MobilePlayer, SmartTVPlayer
-│   ├── Implementor interface → VideoRenderer with render(quality, title)
-│   └── Concrete Implementor → SDRenderer, HDRenderer, FourKRenderer
-├── When to Use
-│   ├── ✓ Two independent dimensions of variation (platform × quality, shape × color)
-│   ├── ✓ Want to switch implementations at runtime
-│   └── ✓ Inheritance would create a combinatorial class explosion
-├── When NOT to Use
-│   ├── ✗ Only one dimension varies — simpler inheritance or strategy is enough
-│   └── ✗ Both dimensions are stable and rarely change
-├── Trade-offs
-│   ├── Pro: Add new platform or quality without touching existing classes
-│   └── Con: Indirection makes call stack harder to trace; extra interfaces to define
-├── Real-World Examples
-│   ├── JDBC Driver → Connection abstraction bridges to MySQLDriver / OracleDriver
-│   └── GUI frameworks → Window abstraction bridges to WindowsImpl / MacImpl
-└── Interview Angles
-    ├── vs Adapter → Bridge is designed upfront; Adapter retrofits incompatible interfaces
-    ├── vs Strategy → Strategy swaps one algorithm; Bridge decouples two class hierarchies
-    └── Code challenge: model Shape (Circle/Square) × Color (Red/Blue) without 4 subclasses
+```mermaid
+classDiagram
+    class VideoPlayer {
+        <<abstract>>
+        #VideoQuality quality
+        +VideoPlayer(VideoQuality quality)
+        +play(String title)*
+    }
+    class WebPlayer {
+        +play(String title)
+    }
+    class MobilePlayer {
+        +play(String title)
+    }
+    class VideoQuality {
+        <<interface>>
+        +load(String title)
+    }
+    class HDQuality {
+        +load(String title)
+    }
+    class UltraHDQuality {
+        +load(String title)
+    }
+    VideoPlayer <|-- WebPlayer
+    VideoPlayer <|-- MobilePlayer
+    VideoQuality <|.. HDQuality
+    VideoQuality <|.. UltraHDQuality
+    VideoPlayer o-- VideoQuality : "bridge"
 ```
 
----
+## 1. The Problem & Intuition
 
-## Problem Without the Pattern
-
-With 3 platforms and 3 quality settings, pure inheritance creates one class per combination:
+You are building a video player that must run across platforms (`Web`, `Mobile`, `SmartTV`) and stream across quality tiers (`SD`, `HD`, `4K`). Modeling both dimensions through inheritance creates one subclass per pair:
 
 ```java
-class WebSDPlayer {
-    void play(String title) { }
-}
-
-class WebHDPlayer {
-    void play(String title) { }
-}
-
-class Web4KPlayer {
-    void play(String title) { }
-}
-
-class MobileSDPlayer {
-    void play(String title) { }
-}
-
-class MobileHDPlayer {
-    void play(String title) { }
-}
-
-class Mobile4KPlayer {
-    void play(String title) { }
-}
-
-class SmartTVSDPlayer { void play(String title) { } }
-class SmartTVHDPlayer { void play(String title) { } }
-class SmartTV4KPlayer { void play(String title) { } }
-// 3 platforms × 3 qualities = 9 classes
-// Add SmartWatch → 3 more classes
-// Add 8K quality → 4 more classes (one per platform)
+class WebSDPlayer { void play(String title) { } }
+class WebHDPlayer { void play(String title) { } }
+class Web4KPlayer { void play(String title) { } }
+class MobileSDPlayer { void play(String title) { } }
+// ... 3 platforms x 3 qualities = 9 classes
 ```
 
-**What breaks**:
-1. **Class explosion**: M platforms × N qualities = M×N classes. Every addition multiplies.
-2. **Duplication**: The HD streaming logic is nearly identical across `WebHDPlayer`, `MobileHDPlayer`, `SmartTVHDPlayer` — only the platform output differs.
-3. **Adding one thing forces adding many**: A new quality tier requires one subclass per platform.
-4. **Static binding**: You cannot switch quality at runtime — it is baked into the class name.
+Three things break as this grows. First is **Cartesian-product class explosion**: `M` platforms x `N` qualities require `M * N` subclasses, so adding `SmartWatch` spawns 3 classes and adding `8K` spawns 4. Second is **duplication**: HD decoding logic is copied across `WebHDPlayer`, `MobileHDPlayer`, and `SmartTVHDPlayer`. Third is **static compile-time binding**: a mobile player cannot downgrade from `4K` to `SD` at runtime when cellular bandwidth drops because the quality is baked into the class name.
 
----
+The **Bridge pattern** fixes this by splitting the two orthogonal dimensions into two independent hierarchies—an **Abstraction** (what platform/control you use) holding a reference to an **Implementor** (how the rendering/quality executes)—just like a TV remote (Basic, Universal, Smart) controlling any TV brand (Sony, LG, Samsung) through a common IR/API interface without needing `UniversalRemoteForSonyTV`.
 
-## Derive the Minimal Fix
+## 2. First-Principles Mechanics
 
-The constraint: **the two dimensions (platform and quality) must vary independently**.
+Four participants form the bridge:
 
-Step 1 — recognize the two hierarchies: what you're doing (platform abstraction) and how (quality implementation). Separate them:
+- **Abstraction (`VideoPlayer`)**: defines the high-level control layer and holds a `protected` reference (`quality`) to the implementor—this reference *is* the bridge.
+- **Refined Abstractions (`WebPlayer`, `MobilePlayer`, `SmartTVPlayer`)**: extend platform-specific control flow while delegating rendering work to `quality`.
+- **Implementor (`VideoQuality`)**: defines the lower-level capability interface (`load(title)`), which does not have to match the Abstraction's methods 1-to-1.
+- **Concrete Implementors (`SDQuality`, `HDQuality`, `UltraHDQuality`)**: supply each implementation independently.
+
+Because both sides vary separately, `M` platforms + `N` qualities require `M + N` classes instead of `M * N`. Java's **JDBC** is the canonical JDK example: your application codes against `java.sql.Connection` / `Statement` (abstraction) while each vendor ships a `Driver` (implementor).
+
+### Bridge vs Strategy vs Adapter
+
+| Pattern | Intent | Structure | When Chosen |
+|---|---|---|---|
+| **Bridge** | Decouple two independent **class hierarchies** (M + N vs M x N) | Abstraction hierarchy composes Implementor hierarchy | Upfront design when two axes grow independently |
+| [Strategy](../03-behavioral/strategy-pattern.md) | Swap one **algorithm** inside a context | Single Context composes interchangeable Strategy | Behavioral variation along one axis |
+| [Adapter](adapter-pattern.md) | Retrofit **incompatible** existing interfaces | Wrapper translates Target -> Adaptee | Integration after classes already exist |
+
+## 3. Worked Numerical / Trace Example
+
+Compare class growth as platforms and quality tiers expand:
+
+| Dimensions | Pure Inheritance (`M x N`) | Bridge (`M + N`) | Classes Saved |
+|---|---|---|---|
+| 3 platforms, 3 qualities | `3 x 3 = 9` | `3 + 3 = 6` | 3 |
+| Add `SmartWatch` (+1 platform) | `4 x 3 = 12` (+3 classes) | `4 + 3 = 7` (+1 class) | 5 |
+| Add `8K` (+1 quality) | `4 x 4 = 16` (+4 classes) | `4 + 4 = 8` (+1 class) | 8 |
+| 5 shapes x 6 renderers | `5 x 6 = 30` | `5 + 6 = 11` | 19 |
+
+**Runtime execution trace (`new MobilePlayer(new UltraHDQuality()).play("Inception")`):**
+
+1. Caller constructs `UltraHDQuality` and injects it into `MobilePlayer`.
+2. `MobilePlayer.play("Inception")` runs platform-specific setup (`"Mobile Platform:"`).
+3. `MobilePlayer` delegates through the bridge field `quality.load("Inception")`.
+4. Dynamic dispatch executes `UltraHDQuality.load("Inception")`. If network bandwidth drops mid-session, swapping the reference to `new SDQuality()` (via setter or new wrapper) changes streaming quality immediately without changing platform code.
+
+## 4. Minimal Code / Config / Execution Pattern
 
 ```java
-// Implementation hierarchy: how the video is rendered
+// 1. Implementor interface — quality dimension
 interface VideoQuality {
     void load(String title);
 }
 
-class HDQuality implements VideoQuality {
-    public void load(String title) {
-        System.out.println("Streaming " + title + " in HD");
-    }
-}
-
-// Abstraction hierarchy: which platform
-abstract class VideoPlayer {
-    protected final VideoQuality quality; // bridge — holds the implementation
-
-    protected VideoPlayer(VideoQuality quality) {
-        this.quality = quality;
-    }
-
-    abstract void play(String title);
-}
-
-class WebPlayer extends VideoPlayer {
-    public WebPlayer(VideoQuality quality) { super(quality); }
-
-    void play(String title) {
-        System.out.print("Web: ");
-        quality.load(title);  // delegates to whichever quality was injected
-    }
-}
-```
-
-Step 2 — compose at runtime:
-```java
-VideoPlayer player = new WebPlayer(new HDQuality());          // HD on Web
-player = new MobilePlayer(new UltraHDQuality());               // 4K on Mobile
-```
-
-Now: 3 platforms + 3 qualities = 6 classes instead of 9. Adding SmartWatch = 1 class. Adding 8K = 1 class. They work with all combinations automatically.
-
----
-
-## Real-Life Analogy
-
-A TV and a remote control are two separate hierarchies that communicate through a common interface.
-
-- The **TV** (Sony, Samsung, LG) is the **implementation** — it knows how to change channels, adjust volume, switch inputs.
-- The **remote** (Basic, Universal, Smart) is the **abstraction** — it knows *what* you want to do, but delegates the *how* to the TV.
-
-A Samsung remote can control a Sony TV. A universal remote can control an LG TV. You never need a `SamsungRemoteForSonyTV` class or a `UniversalRemoteForLGTV` class.
-
-**Without Bridge**: If you have 3 remote types and 4 TV brands, you need 12 classes.  
-**With Bridge**: You need 3 remote classes + 4 TV classes = 7 classes. The math keeps improving as you scale.
-
----
-
-## What Problem Does It Solve?
-
-When you have **multiple dimensions of variability**, inheritance creates a combinatorial class explosion. Bridge separates the two dimensions into independent hierarchies connected via composition.
-
-- **Abstraction**: The high-level control layer (VideoPlayer: Web, Mobile, SmartTV).
-- **Implementation**: The concrete behavior (VideoQuality: SD, HD, 4K).
-
-Both can vary independently.
-
----
-
-## Understanding the Problem
-
-Consider building a video player with multiple platforms and multiple quality options:
-
-```java
-// Each class is a platform + quality combination
-class WebHDPlayer {
-    void play(String title) {
-        System.out.println("Web Player: Playing " + title + " in HD");
-    }
-}
-
-class MobileHDPlayer {
-    void play(String title) {
-        System.out.println("Mobile Player: Playing " + title + " in HD");
-    }
-}
-
-class SmartTVUltraHDPlayer {
-    void play(String title) {
-        System.out.println("Smart TV: Playing " + title + " in ultra HD");
-    }
-}
-
-class Web4KPlayer {
-    void play(String title) {
-        System.out.println("Web Player: Playing " + title + " in 4K");
-    }
-}
-
-public class Main {
-    public static void main(String[] args) {
-        WebHDPlayer player = new WebHDPlayer();
-        player.play("Interstellar");
-    }
-}
-```
-
-**The problem**: 3 platforms × 4 quality options = 12 classes. Add one new platform? 4 more classes. Add one new quality? 3 more classes. This is the combinatorial explosion the Bridge Pattern eliminates.
-
----
-
-## Solution: Bridge Pattern
-
-```java
-// ======== Implementor Interface =========
-interface VideoQuality {
-    void load(String title);
-}
-
-// ============ Concrete Implementors ==============
 class SDQuality implements VideoQuality {
-    public void load(String title) {
-        System.out.println("Streaming " + title + " in SD Quality");
-    }
+    public void load(String title) { System.out.println("Streaming " + title + " in SD"); }
 }
 
 class HDQuality implements VideoQuality {
-    public void load(String title) {
-        System.out.println("Streaming " + title + " in HD Quality");
-    }
+    public void load(String title) { System.out.println("Streaming " + title + " in HD"); }
 }
 
 class UltraHDQuality implements VideoQuality {
-    public void load(String title) {
-        System.out.println("Streaming " + title + " in 4K Ultra HD Quality");
-    }
+    public void load(String title) { System.out.println("Streaming " + title + " in 4K"); }
 }
 
-// ========== Abstraction ==========
+// 2. Abstraction — holds the bridge reference to VideoQuality
 abstract class VideoPlayer {
-    protected final VideoQuality quality;
+    protected VideoQuality quality;
 
     protected VideoPlayer(VideoQuality quality) {
         this.quality = quality;
     }
 
+    public void setQuality(VideoQuality quality) {
+        this.quality = quality; // supports runtime switching
+    }
+
     abstract void play(String title);
 }
 
-// =========== Refined Abstractions ==============
+// 3. Refined Abstractions — platform dimension
 class WebPlayer extends VideoPlayer {
     public WebPlayer(VideoQuality quality) { super(quality); }
 
+    @Override
     void play(String title) {
-        System.out.println("Web Platform:");
+        System.out.print("Web -> ");
         quality.load(title);
     }
 }
@@ -278,119 +143,85 @@ class WebPlayer extends VideoPlayer {
 class MobilePlayer extends VideoPlayer {
     public MobilePlayer(VideoQuality quality) { super(quality); }
 
+    @Override
     void play(String title) {
-        System.out.println("Mobile Platform:");
+        System.out.print("Mobile -> ");
         quality.load(title);
     }
 }
-
-// Client Code
-public class Main {
-    public static void main(String[] args) {
-        // Playing on Web with HD Quality
-        VideoPlayer player1 = new WebPlayer(new HDQuality());
-        player1.play("Interstellar");
-
-        // Playing on Mobile with Ultra HD Quality
-        VideoPlayer player2 = new MobilePlayer(new UltraHDQuality());
-        player2.play("Inception");
-    }
-}
 ```
 
-Now: 2 platforms + 3 quality types = 5 classes total.  
-Add `SmartTVPlayer`? One class. It works with all existing qualities automatically.  
-Add `FullHDQuality`? One class. It works with all existing players automatically.
+Python equivalent using `ABC` and `Protocol`:
 
----
+```python
+from abc import ABC, abstractmethod
+from typing import Protocol
 
-## Class Diagram
 
-```mermaid
-classDiagram
-    class VideoQuality {
-        <<interface>>
-        +load(String title)
-    }
+class VideoQuality(Protocol):
+    def load(self, title: str) -> str: ...
 
-    class SDQuality {
-        +load(String title)
-    }
 
-    class HDQuality {
-        +load(String title)
-    }
+class HDQuality:
+    def load(self, title: str) -> str:
+        return f"Streaming {title} in HD"
 
-    class UltraHDQuality {
-        +load(String title)
-    }
 
-    class VideoPlayer {
-        <<abstract>>
-        #VideoQuality quality
-        +VideoPlayer(VideoQuality quality)
-        +play(String title)*
-    }
+class UltraHDQuality:
+    def load(self, title: str) -> str:
+        return f"Streaming {title} in 4K"
 
-    class WebPlayer {
-        +WebPlayer(VideoQuality quality)
-        +play(String title)
-    }
 
-    class MobilePlayer {
-        +MobilePlayer(VideoQuality quality)
-        +play(String title)
-    }
+class VideoPlayer(ABC):
+    def __init__(self, quality: VideoQuality) -> None:
+        self.quality = quality
 
-    class Main {
-        +main(String[] args)
-    }
+    @abstractmethod
+    def play(self, title: str) -> str: ...
 
-    VideoQuality <|.. SDQuality
-    VideoQuality <|.. HDQuality
-    VideoQuality <|.. UltraHDQuality
 
-    VideoPlayer <|-- WebPlayer
-    VideoPlayer <|-- MobilePlayer
+class WebPlayer(VideoPlayer):
+    def play(self, title: str) -> str:
+        return f"Web: {self.quality.load(title)}"
 
-    VideoPlayer o-- VideoQuality : bridge
-    Main ..> VideoPlayer : uses
-    Main ..> VideoQuality : uses
+
+class MobilePlayer(VideoPlayer):
+    def play(self, title: str) -> str:
+        return f"Mobile: {self.quality.load(title)}"
 ```
 
----
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-## When to Use Bridge Pattern
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Premature Bridge | Extra interfaces & classes for a single varying axis | Applying Bridge when only 1 dimension ever changes | Use simple [Strategy](../03-behavioral/strategy-pattern.md) or direct interface |
+| Leaky implementor details | `WebPlayer` casts `quality` to `UltraHDQuality` | `VideoQuality` interface is too narrow for platform needs | Enrich the `Implementor` contract cleanly, never downcast |
+| 3+ dimension creep | `VideoPlayer` grows `quality`, `drm`, `subtitle`, `codec` bridges | Stuffing every axis into one bloated constructor | Group cohesive capabilities or combine with [Decorator](decorator-pattern.md) |
+| Confused call tracing | Developers struggle to trace where behavior executes | Jumping across two parallel hierarchies at runtime | Keep abstraction methods focused and document the bridge boundary |
 
-- You have **two independent dimensions of variation** (platform + format, shape + color, device + protocol).
-- You want to **mix and match** combinations at runtime without hardcoding them.
-- Adding to one dimension should not require changes to the other.
-- You anticipate frequent additions on either side.
-- You want composition over inheritance.
+**What breaks first in practice:** **over-abstraction on one stable dimension**. When one side only ever has one concrete class (for example, only one renderer), Bridge adds two files of indirection for zero decoupling gain. Introduce the bridge only when a second concrete variant on *both* axes is real or imminent.
 
----
+## 6. Interview Angles
 
-## How Bridge Solves the Issues
+**[Easy] What problem does the Bridge pattern solve?**
+It prevents combinatorial (`M x N`) subclass explosion when a class varies along two orthogonal dimensions (such as `Shape x Color` or `Platform x VideoQuality`) by splitting them into two separate hierarchies linked by composition (`M + N` classes).
+**Cross-questions to expect:** Give a real-world analogy or JDK example (Remote + TV; JDBC `Connection` + `Driver`).
+**Trap:** Explaining Bridge as just "an interface with implementations," missing that *both* sides are independent hierarchies.
 
-| Problem | Solution |
-|---|---|
-| **Class explosion** | Platform and quality are separate hierarchies. M platforms + N qualities = M+N classes instead of M×N. |
-| **Tight coupling** | `VideoPlayer` holds a reference to `VideoQuality` via composition, not inheritance. |
-| **Hard to extend** | New platforms and quality types each require exactly one new class. |
-| **Code duplication** | Each class has one responsibility. Quality logic lives in quality classes, not duplicated in every player. |
+**[Medium] Bridge vs Strategy vs Adapter?**
+Bridge and Strategy share a similar UML shape (composition + delegation), but Strategy swaps one behavioral algorithm inside a context, whereas Bridge decouples two independent hierarchies (`Abstraction` and `Implementor`) upfront so both can be extended without modifying each other. Adapter is applied *retroactively* to make incompatible existing interfaces work together; Bridge is designed *upfront*.
+**Cross-questions to expect:** Can you swap the Implementor at runtime? How do you model `Circle/Square` x `Vector/Raster` cleanly?
+**Trap:** Claiming Bridge and Strategy are identical because both compose an interface.
 
----
+**[Hard] Design a cross-platform notification/rendering engine with 3+ axes (channel, urgency, locale) without constructor bloat.**
+Use Bridge along the two primary structural hierarchies (e.g., `Notification` urgency/workflow abstraction bridging to `ChannelProvider` like Email/SMS/Push), and handle orthogonal cross-cutting formatting or delivery wrappers (locale formatting, retry, encryption) via [Decorator](decorator-pattern.md) or [Strategy](../03-behavioral/strategy-pattern.md) rather than adding five separate bridge fields into one base class.
+**Cross-questions to expect:** How do you prevent a Refined Abstraction from downcasting the Implementor? How do you test both hierarchies independently?
+**Trap:** Creating `UrgentEmailWithRetryNotification` subclasses or cramming four unrelated bridge fields into one abstract constructor.
 
-## Advantages
+## 7. Takeaways & Connections
 
-- **Decouples abstraction and implementation**: Either side can change independently.
-- **Avoids class explosion**: M + N instead of M × N.
-- **Supports Open/Closed Principle**: Extend either hierarchy without touching the other.
-- **Runtime flexibility**: Swap implementations at runtime (e.g., downgrade quality when bandwidth drops).
-- **Ideal for cross-platform code**: One abstraction hierarchy works across all platforms.
-
-## Disadvantages
-
-- **Increased upfront complexity**: Overkill if there's only one variation dimension.
-- **Can be confused with Strategy**: Bridge is structural (object composition for class hierarchy); Strategy is behavioral (swapping algorithms). Bridge separates abstraction from implementation; Strategy swaps algorithms within a context.
-- **Indirection**: Two class hierarchies to follow mentally instead of one.
+- Spot Bridge whenever two orthogonal dimensions threaten an `M x N` inheritance explosion—composition turns `M x N` into `M + N`.
+- Abstraction = high-level control (`VideoPlayer`, JDBC `Connection`); Implementor = underlying mechanism (`VideoQuality`, vendor `Driver`).
+- Bridge is an upfront structural split of two hierarchies; [Strategy](../03-behavioral/strategy-pattern.md) swaps one algorithm; [Adapter](adapter-pattern.md) retrofits incompatible existing APIs.
+- Siblings: [Composite](composite-pattern.md), [Decorator](decorator-pattern.md), [Facade](facade-pattern.md).
+- Principles & framing: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

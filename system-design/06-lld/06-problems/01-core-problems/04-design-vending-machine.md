@@ -1,849 +1,473 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "vending-machine", "state-pattern", "strategy", "command"]
+topic: "Design a Vending Machine"
+subtopic: "Polymorphic State pattern, non-mutating greedy CoinChanger, PaymentMethod Strategy, integer-cent accounting, and RLock transaction serialization"
+prerequisites: ["../../03-design-patterns/03-behavioral/state-pattern.md", "../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../04-concurrency/concurrency-patterns.md"]
+difficulty: "intermediate"
+tags: ["06-lld", "lld", "vending-machine", "state-pattern", "strategy", "concurrency", "coin-changer"]
 status: "unread"
 ---
 
 # Design a Vending Machine
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Vending Machine — the textbook example for demonstrating the State Design Pattern.
->
-> **Key concepts:**
-> - Core Entities: `VendingMachine` (context), `State` (interface), `Item`, `Inventory` (manages stock), `Coin`/`Note` (Enums).
-> - States: `IdleState`, `HasMoneyState`, `DispensingState`, `OutOfStockState`.
-> - State Pattern implementation: Each state implements methods like `insertCoin()`, `selectProduct()`, `dispense()`, and `cancel()`. If an action is invalid for a state (e.g., `dispense()` while in `IdleState`), it throws an exception.
-> - Workflow: User inserts coin -> transitions to `HasMoneyState`. User selects product -> validates stock -> transitions to `DispensingState`. Dispenses item, returns change -> transitions back to `IdleState`.
->
-> **Key takeaway:** DO NOT use if-else blocks for state management in a Vending Machine interview. The interviewer specifically wants to see a clean, polymorphic State Pattern implementation.
-
-
-> **Difficulty**: Medium  
-> **Asked at**: Amazon, Google, Microsoft  
-> **Key Patterns**: State pattern (machine states), Strategy (payment), Command (dispense)
-
----
-
-## Understanding the Problem
-
-Design a vending machine that accepts item selection and coin/card payments, dispenses items and change, manages inventory, and handles the full transaction lifecycle through distinct states.
-
----
-
-## Clarifying Questions
-
-**You**: "What payment methods should we support?"  
-**Interviewer**: "Coins for now. Make it extensible to credit card."
-
-**You**: "Should the machine give change?"  
-**Interviewer**: "Yes. If the user inserts more than the item price, return the difference."
-
-**You**: "What happens if the machine can't make exact change?"  
-**Interviewer**: "Reject the transaction and return the inserted coins — don't dispense the item without giving correct change."
-
-**You**: "Do we need to handle multiple items in one transaction?"  
-**Interviewer**: "No — one item per transaction."
-
-**You**: "What happens if a user selects a sold-out item?"  
-**Interviewer**: "Display an error, stay in idle state — don't accept payment."
-
-**You**: "Should we handle admin operations like restocking?"  
-**Interviewer**: "That's a follow-up. Focus on the user-facing flow first."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Item selection with inventory check
-2. Coin insertion and accumulation within a transaction
-3. Purchase completion — dispense item + return change
-4. Transaction cancellation — return all inserted coins
-5. State machine: IDLE → ITEM_SELECTED → PAYMENT → DISPENSING → IDLE
-6. Inventory management (decrement on successful purchase)
-7. Change calculation using coin denominations
-
-**Out of scope:**
-- Credit card payment (mentioned as extensibility)
-- Multi-item transactions
-- Admin restocking (follow-up only)
-- Receipt printing
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| VendingMachine | Context in State pattern; delegates all actions to current state |
-| VendingMachineState | Abstract state — defines allowed operations |
-| IdleState | Accepts item selection only |
-| ItemSelectedState | Accepts coin insertion or cancellation |
-| PaymentState | Accepts more coins or triggers purchase if sufficient |
-| DispensingState | Dispenses item and change, resets to idle |
-| Item | Name, price, item code |
-| Inventory | Maps item code to Item and quantity |
-| CoinChanger | Computes change using available coin denominations |
-
-VendingMachine holds a reference to the current state object. State transitions are triggered by user actions. Each state object has a reference back to the machine to read/write machine context (selected item, inserted amount).
-
----
-
-## Class Design
-
-### Item
-
+```mermaid
+classDiagram
+    class VendingMachine {
+        -inventory: Inventory
+        -coin_changer: CoinChanger
+        -state: VendingMachineState
+        -selected_item: Item
+        -inserted_cents: int
+        -revenue_cents: int
+        +select_item(code) Item
+        +insert_coin(denom_cents) int
+        +complete_purchase() tuple
+        +cancel() dict
+    }
+    class VendingMachineState {
+        <<interface>>
+        +select_item(code) Item
+        +insert_coin(denom_cents) int
+        +complete_purchase() tuple
+        +cancel() dict
+    }
+    class Inventory {
+        -items: dict
+        -quantities: dict
+        +is_available(code) bool
+        +decrement(code) None
+        +restock(code, qty) None
+    }
+    class Item {
+        -code: str
+        -name: str
+        -price_cents: int
+    }
+    class CoinChanger {
+        -available_coins: dict
+        +can_make_change(amount_cents) bool
+        +make_change(amount_cents) dict
+    }
+    class PaymentMethod {
+        <<interface>>
+        +authorize(amount_cents) bool
+    }
+    VendingMachine *-- Inventory
+    VendingMachine *-- CoinChanger
+    VendingMachine --> VendingMachineState
+    VendingMachine --> PaymentMethod
+    Inventory o-- Item
+    VendingMachineState <|.. IdleState
+    VendingMachineState <|.. ItemSelectedState
+    VendingMachineState <|.. PaymentState
+    VendingMachineState <|.. DispensingState
+    PaymentMethod <|.. CoinPayment
+    PaymentMethod <|.. CardPayment
 ```
+
+## 1. The Problem & Intuition
+
+Asked at Amazon, Google, and Microsoft. Design a vending machine controller that accepts item selection and payments, validates stock and exact-change availability, dispenses products with change, handles cancellations, and serializes concurrent physical interactions safely.
+
+**Clarifying Q&A and scope:**
+
+- *Payment types?* Coins in cents (`100, 50, 25, 10, 5, 1`) first, with a pluggable `PaymentMethod` strategy for credit/NFC cards.
+- *Insufficient change?* If the drawer cannot return exact change, abort the purchase, refund the exact inserted coins, and keep inventory untouched.
+- *Quantity & restocking?* One item per transaction; admin restocking/revenue collection is allowed only when idle.
+
+**Why naive designs break.** Scattering `if state == "IDLE": ... elif state == "PAYMENT": ...` across every method creates brittle branching that breaks Open/Closed whenever a `MaintenanceState` is added. Using floating-point dollars (`0.10 + 0.20 != 0.30`) introduces penny rounding bugs during change calculation. Deducting coins from `CoinChanger` *before* checking whether exact change exists corrupts drawer counts on failure. And lacking a transaction lock lets Thread B's purchase steal Thread A's inserted coins.
+
+## 2. First-Principles Mechanics
+
+### Core entities and state lifecycle
+
+| Entity | Classification | Responsibility |
+|---|---|---|
+| `VendingMachine` | Context | Holds `Inventory`, `CoinChanger`, `selected_item`, `inserted_coins`, `revenue_cents`, `RLock`, and active `state` |
+| `VendingMachineState` | State Interface | Declares `select_item`, `insert_coin`, `complete_purchase`, `cancel`, `dispense` |
+| `IdleState` | Concrete State | Accepts valid in-stock `select_item()`; rejects coin/dispense operations |
+| `ItemSelectedState` | Concrete State | Accepts first `insert_coin()` (transitions to `PaymentState`) or `cancel()` |
+| `PaymentState` | Concrete State | Accumulates coins, triggers purchase on sufficient funds, refunds exact coins on `cancel()` |
+| `DispensingState` | Concrete State | Decrements stock, commits coins to drawer, returns change, resets to `IdleState` |
+| `Inventory` & `Item` | Store & Value | Maps `code -> Item(code, name, price_cents)` and stock counts |
+| `CoinChanger` | Domain Service | Simulates greedy change (`can_make_change`) without mutating state before committing `make_change` |
+| `PaymentMethod` | Strategy Interface | Abstracts cash/coin pooling vs card gateway authorization (`CoinPayment`, `CardPayment`) |
+
+### GoF patterns applied and rejected
+
+- **State (`VendingMachineState`):** Eliminates cross-method `if/elif` trees; each state class encapsulates only its valid transitions and can be unit-tested in isolation.
+- **Strategy (`PaymentMethod`):** Separates *how funds are settled* (`CoinPayment` vs `CardPayment`) from the machine's inventory/dispense lifecycle.
+- **Thread safety (`threading.RLock`):** A physical vending machine handles one user session at a time, and states call transitions re-entrantly (`insert_coin` -> `complete_purchase` -> `dispense`), making `RLock` the exact lock primitive to serialize sessions without self-deadlock.
+- **Rejected (`Singleton`):** A fleet operator manages 10,000 machines; forcing a global Singleton prevents running multiple `VendingMachine` instances in one process or test suite.
+
+### Exact-change safety invariant
+
+Track `inserted_coins: dict[int, int]` separately from the permanent `CoinChanger` drawer until `DispensingState` commits! If `can_make_change(change_cents)` fails—simulated on a temporary combined copy of `drawer + inserted_coins`—refund `inserted_coins` verbatim without ever mutating drawer state.
+
+## 3. Worked Numerical / Trace Example
+
+Machine starts in `IdleState` with `"COLA"` (`150` cents, qty `5`) and drawer `{25: 2, 10: 5}` (`$1.00` in change):
+
+| Step | State Before | Action | Validation / Math | State After |
+|---|---|---|---|---|
+| 1 | `IdleState` | `select_item("COLA")` | Exists, `qty=5 > 0` -> `selected_item=COLA` | `ItemSelectedState` |
+| 2 | `ItemSelectedState` | `insert_coin(100)` | `inserted_coins={100: 1}`, `inserted=100 < 150` | `PaymentState` |
+| 3 | `PaymentState` | `insert_coin(100)` | `inserted=200 >= 150` -> `change = 200 - 150 = 50` cents. Dry-run `can_make_change(50)` with `{25:2}` -> `True` | `DispensingState` |
+| 4 | `DispensingState` | `dispense()` | `qty: 5 -> 4`; drawer merges `{100:2}`; `make_change(50)` -> returns `{25: 2}`; `revenue += 150`; clears session | `IdleState` |
+
+If the drawer held `{100: 5}` only (zero quarters/dimes), step 3's dry-run `can_make_change(50)` returns `False`, refunds `{100: 2}`, resets to `IdleState`, keeps `qty = 5`, and raises `InsufficientChangeError`.
+
+## 4. Minimal Code / Schema / Execution Pattern
+
+```python
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+import threading
+from typing import Optional
+
+
+class VendingError(RuntimeError):
+    pass
+
+
+class InvalidOperationError(VendingError):
+    pass
+
+
+class OutOfStockError(VendingError):
+    pass
+
+
+class InsufficientChangeError(VendingError):
+    pass
+
+
+@dataclass(frozen=True)
 class Item:
-- code: str
-- name: str
-- price: float
-```
+    code: str
+    name: str
+    price_cents: int
 
-### Inventory
 
-```
 class Inventory:
-- items: dict[str, Item]
-- quantities: dict[str, int]
+    def __init__(self) -> None:
+        self._items: dict[str, Item] = {}
+        self._quantities: dict[str, int] = {}
 
-+ get_item(code: str) -> Item | None
-+ is_available(code: str) -> bool
-+ decrement(code: str) -> None
-+ restock(code: str, quantity: int) -> None
-```
+    def add_item(self, item: Item, qty: int) -> None:
+        if qty < 0:
+            raise ValueError("Quantity cannot be negative")
+        self._items[item.code] = item
+        self._quantities[item.code] = qty
 
-### CoinChanger
+    def get_item(self, code: str) -> Item:
+        if code not in self._items:
+            raise VendingError(f"Unknown item code: {code}")
+        return self._items[code]
 
-```
+    def is_available(self, code: str) -> bool:
+        return self._quantities.get(code, 0) > 0
+
+    def decrement(self, code: str) -> None:
+        if not self.is_available(code):
+            raise OutOfStockError(f"Out of stock: {code}")
+        self._quantities[code] -= 1
+
+    def restock(self, code: str, qty: int) -> None:
+        if code not in self._items or qty < 0:
+            raise ValueError("Invalid restock parameters")
+        self._quantities[code] += qty
+
+    def quantity(self, code: str) -> int:
+        return self._quantities.get(code, 0)
+
+
 class CoinChanger:
-- available_coins: dict[int, int]  # denomination(cents) -> count
-- coin_denominations: list[int]    # sorted descending: [100, 50, 25, 10, 5, 1]
+    DENOMS = (100, 50, 25, 10, 5, 1)
 
-+ can_make_change(amount_cents: int) -> bool
-+ make_change(amount_cents: int) -> dict[int, int]  # denomination -> count returned
-+ add_coins(coins: dict[int, int]) -> None
-```
+    def __init__(self, initial_coins: Optional[dict[int, int]] = None) -> None:
+        self.available: dict[int, int] = {d: 0 for d in self.DENOMS}
+        if initial_coins:
+            self.add_coins(initial_coins)
 
-### VendingMachineState (abstract)
+    def add_coins(self, coins: dict[int, int]) -> None:
+        for denom, cnt in coins.items():
+            if denom not in self.available or cnt < 0:
+                raise ValueError(f"Unsupported coin or negative count: {denom}")
+            self.available[denom] += cnt
 
-```
-class VendingMachineState:           # abstract
-+ select_item(code: str) -> None
-+ insert_coin(amount_cents: int) -> None
-+ complete_purchase() -> None
-+ cancel() -> None
-```
+    def can_make_change(
+        self, amount_cents: int, pending_coins: Optional[dict[int, int]] = None
+    ) -> bool:
+        pool = dict(self.available)
+        if pending_coins:
+            for d, c in pending_coins.items():
+                pool[d] = pool.get(d, 0) + c
+        remaining = amount_cents
+        for d in self.DENOMS:
+            take = min(remaining // d, pool.get(d, 0))
+            remaining -= take * d
+        return remaining == 0
 
-### Concrete States
+    def make_change(self, amount_cents: int) -> dict[int, int]:
+        if amount_cents == 0:
+            return {}
+        if not self.can_make_change(amount_cents):
+            raise InsufficientChangeError(f"Cannot make change for {amount_cents} cents")
+        change: dict[int, int] = {}
+        remaining = amount_cents
+        for d in self.DENOMS:
+            take = min(remaining // d, self.available[d])
+            if take > 0:
+                change[d] = take
+                self.available[d] -= take
+                remaining -= take * d
+        return change
 
-```
+
+class PaymentMethod(ABC):
+    @abstractmethod
+    def authorize(self, amount_cents: int) -> bool:
+        raise NotImplementedError
+
+
+class CoinPayment(PaymentMethod):
+    def authorize(self, amount_cents: int) -> bool:
+        return amount_cents >= 0
+
+
+class CardPayment(PaymentMethod):
+    def authorize(self, amount_cents: int) -> bool:
+        return amount_cents > 0
+
+
+class VendingMachineState(ABC):
+    def __init__(self, machine: VendingMachine) -> None:
+        self.machine = machine
+
+    def select_item(self, code: str) -> Item:
+        raise InvalidOperationError(f"Cannot select item in {type(self).__name__}")
+
+    def insert_coin(self, denom_cents: int) -> int:
+        raise InvalidOperationError(f"Cannot insert coin in {type(self).__name__}")
+
+    def complete_purchase(self) -> tuple[Item, dict[int, int]]:
+        raise InvalidOperationError(f"Cannot complete purchase in {type(self).__name__}")
+
+    def cancel(self) -> dict[int, int]:
+        raise InvalidOperationError(f"Cannot cancel in {type(self).__name__}")
+
+    def dispense(self) -> tuple[Item, dict[int, int]]:
+        raise InvalidOperationError(f"Cannot dispense in {type(self).__name__}")
+
+
 class IdleState(VendingMachineState):
-- machine: VendingMachine
-# Only select_item is valid; all others throw InvalidOperationException
+    def select_item(self, code: str) -> Item:
+        item = self.machine.inventory.get_item(code)
+        if not self.machine.inventory.is_available(code):
+            raise OutOfStockError(f"{item.name} is out of stock")
+        self.machine.selected_item = item
+        self.machine.set_state(ItemSelectedState(self.machine))
+        return item
+
+    def cancel(self) -> dict[int, int]:
+        return {}
+
 
 class ItemSelectedState(VendingMachineState):
-- machine: VendingMachine
-# insert_coin and cancel are valid; select_item raises error
+    def insert_coin(self, denom_cents: int) -> int:
+        self.machine.set_state(PaymentState(self.machine))
+        return self.machine.state.insert_coin(denom_cents)
+
+    def cancel(self) -> dict[int, int]:
+        self.machine.reset_session()
+        return {}
+
 
 class PaymentState(VendingMachineState):
-- machine: VendingMachine
-# insert_coin (accumulate), complete_purchase if sufficient, cancel
+    def insert_coin(self, denom_cents: int) -> int:
+        if denom_cents not in CoinChanger.DENOMS:
+            raise ValueError(f"Unsupported coin denomination: {denom_cents}")
+        self.machine.inserted_coins[denom_cents] = (
+            self.machine.inserted_coins.get(denom_cents, 0) + 1
+        )
+        self.machine.inserted_cents += denom_cents
+        return self.machine.inserted_cents
+
+    def complete_purchase(self) -> tuple[Item, dict[int, int]]:
+        item = self.machine.selected_item
+        assert item is not None
+        if self.machine.inserted_cents < item.price_cents:
+            raise VendingError(
+                f"Insufficient funds: need {item.price_cents}, have {self.machine.inserted_cents}"
+            )
+        change_cents = self.machine.inserted_cents - item.price_cents
+        if change_cents > 0 and not self.machine.coin_changer.can_make_change(
+            change_cents, self.machine.inserted_coins
+        ):
+            self.machine.reset_session()
+            raise InsufficientChangeError("Cannot make exact change; coins returned")
+        self.machine.set_state(DispensingState(self.machine))
+        return self.machine.state.dispense()
+
+    def cancel(self) -> dict[int, int]:
+        refund = dict(self.machine.inserted_coins)
+        self.machine.reset_session()
+        return refund
+
 
 class DispensingState(VendingMachineState):
-- machine: VendingMachine
-# Automatic — dispenses and transitions back to idle
-```
+    def dispense(self) -> tuple[Item, dict[int, int]]:
+        item = self.machine.selected_item
+        assert item is not None
+        change_cents = self.machine.inserted_cents - item.price_cents
+        self.machine.inventory.decrement(item.code)
+        self.machine.coin_changer.add_coins(self.machine.inserted_coins)
+        change = self.machine.coin_changer.make_change(change_cents)
+        self.machine.revenue_cents += item.price_cents
+        self.machine.reset_session()
+        return item, change
 
-### VendingMachine (Context)
 
-```
 class VendingMachine:
-- inventory: Inventory
-- coin_changer: CoinChanger
-- state: VendingMachineState
-- selected_item: Item | None
-- inserted_amount: int             # in cents
+    def __init__(
+        self,
+        inventory: Optional[Inventory] = None,
+        coin_changer: Optional[CoinChanger] = None,
+    ) -> None:
+        self.inventory = inventory or Inventory()
+        self.coin_changer = coin_changer or CoinChanger()
+        self.state: VendingMachineState = IdleState(self)
+        self.selected_item: Optional[Item] = None
+        self.inserted_cents: int = 0
+        self.inserted_coins: dict[int, int] = {}
+        self.revenue_cents: int = 0
+        self._lock = threading.RLock()
 
-+ select_item(code: str) -> None
-+ insert_coin(amount_cents: int) -> None
-+ complete_purchase() -> None
-+ cancel() -> None
-+ set_state(state: VendingMachineState) -> None
+    def set_state(self, new_state: VendingMachineState) -> None:
+        self.state = new_state
+
+    def reset_session(self) -> None:
+        self.selected_item = None
+        self.inserted_cents = 0
+        self.inserted_coins = {}
+        self.state = IdleState(self)
+
+    def select_item(self, code: str) -> Item:
+        with self._lock:
+            return self.state.select_item(code)
+
+    def insert_coin(self, denom_cents: int) -> int:
+        with self._lock:
+            return self.state.insert_coin(denom_cents)
+
+    def complete_purchase(self) -> tuple[Item, dict[int, int]]:
+        with self._lock:
+            return self.state.complete_purchase()
+
+    def cancel(self) -> dict[int, int]:
+        with self._lock:
+            return self.state.cancel()
+
+
+class AdminPanel:
+    def __init__(self, machine: VendingMachine) -> None:
+        self.machine = machine
+
+    def restock(self, code: str, qty: int) -> None:
+        with self.machine._lock:
+            if not isinstance(self.machine.state, IdleState):
+                raise InvalidOperationError("Cannot restock mid-transaction")
+            self.machine.inventory.restock(code, qty)
+
+
+if __name__ == "__main__":
+    inv = Inventory()
+    inv.add_item(Item("A1", "Cola", 150), 10)
+    changer = CoinChanger({25: 10, 10: 10})
+    vm = VendingMachine(inv, changer)
+
+    # 1. Exact flow trace
+    vm.select_item("A1")
+    vm.insert_coin(100)
+    vm.insert_coin(100)
+    dispensed, change = vm.complete_purchase()
+    assert dispensed.code == "A1" and change == {25: 2}
+    assert vm.inventory.quantity("A1") == 9 and vm.revenue_cents == 150
+
+    # 2. Insufficient change rollback leaves inventory untouched
+    poor_vm = VendingMachine(Inventory(), CoinChanger({100: 1}))
+    poor_vm.inventory.add_item(Item("B1", "Tea", 150), 2)
+    poor_vm.select_item("B1")
+    poor_vm.insert_coin(100)
+    poor_vm.insert_coin(100)
+    try:
+        poor_vm.complete_purchase()
+        raise AssertionError("Expected InsufficientChangeError")
+    except InsufficientChangeError:
+        assert poor_vm.inventory.quantity("B1") == 2
+        assert isinstance(poor_vm.state, IdleState)
+
+    # 3. Concurrency safety: 100 threads compete for 9 remaining Colas
+    successes: list[int] = []
+    ok_lock = threading.Lock()
+
+    def buy_one() -> None:
+        with vm._lock:  # serialized full user session
+            try:
+                vm.select_item("A1")
+                vm.insert_coin(100)
+                vm.insert_coin(50)
+                vm.complete_purchase()
+                with ok_lock:
+                    successes.append(1)
+            except VendingError:
+                vm.cancel()
+
+    threads = [threading.Thread(target=buy_one) for _ in range(100)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert len(successes) == 9 and vm.inventory.quantity("A1") == 0
+    assert vm.revenue_cents == 10 * 150
 ```
 
----
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-## Implementation
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Drawer corrupted on failed change | Customer loses coins or drawer counts drift negative | Added inserted coins or deducted change before verifying exact change | Simulate `can_make_change()` on a temporary copy before mutating drawer |
+| Floating-point penny bug | `$1.50 - $1.40 != $0.10` fails change check | Representing prices and coins as `float` dollars | Store all prices, coins, and revenue strictly as integer cents |
+| Greedy coin trap (non-canonical) | Fails to find change even when coins exist (e.g. `25c + 25c` vs `30c + 20c`) | Pure greedy fails for non-standard denominations | Safe for US/EU canonical coinages; use bounded coin-change DP if custom tokens exist |
+| Interleaved concurrent sessions | Thread B buys an item using Thread A's coins | Locking individual methods without session serialization or cancel cleanup | `RLock` around operations + session isolation + `cancel()` cleanup |
+| Restock mid-purchase race | Restocker updates inventory/drawer during active dispense | Admin endpoints bypass machine state/lock | Gate `AdminPanel` behind `_lock` and `isinstance(state, IdleState)` |
 
-### Core Method: selectItem (in IdleState)
+**What breaks first in practice:** **non-atomic change verification** (mutating coin counts before validating change) and **power/network loss mid-dispense** in physical machines (requiring non-volatile transaction logs and at-least-once idempotent cloud ledger sync).
 
-**Core logic:**
-1. Validate item code exists in inventory
-2. Validate item is in stock
-3. Store selected item on machine context
-4. Transition machine to ItemSelectedState
+## 6. Interview Angles
 
-**Edge cases:**
-- Invalid item code — raise error, stay in IDLE
-- Item out of stock — raise error, stay in IDLE
+**[Easy] Why use the State pattern instead of `if/elif` chains, and why represent money in integer cents?**
+With 4 states and 5 operations, `if/elif` spreads 20 branches across every method; adding a `MaintenanceState` forces edits everywhere. State classes isolate each state's valid transitions and fail cleanly on illegal operations. Integer cents eliminate IEEE-754 floating-point drift when comparing prices and computing coin change.
+**Cross-questions to expect:** Why does `ItemSelectedState` exist separately from `PaymentState`? How do you unit-test `DispensingState` alone?
+**Trap:** Leaving `if/elif` state checks inside `VendingMachine` after creating State classes.
 
-```java
-public class IdleState implements VendingMachineState {
-    private final VendingMachine machine;
+**[Medium] How do you handle insufficient change safely, and how do you plug in credit/NFC payments?**
+Keep `inserted_coins` separate from the permanent `CoinChanger` drawer until dispense commits; simulate `can_make_change(change, pending=inserted_coins)` on a copy, and if it fails, refund `inserted_coins` verbatim and reset to `IdleState`. Wrap payment authorization behind a `PaymentMethod` Strategy (`CoinPayment` vs `CardPayment`) so state transitions stay identical regardless of tender type.
+**Cross-questions to expect:** When does greedy coin-change fail? How do you prevent admin restocks from racing with an active buyer?
+**Trap:** Merging inserted coins into `CoinChanger` before checking change, then failing to return the exact coins if the drawer cannot break a dollar.
 
-    public IdleState(VendingMachine machine) {
-        this.machine = machine;
-    }
+**[Hard] Manage a fleet of 10,000 intermittently connected machines whose revenue ledgers must reconcile to the penny.**
+Treat each machine's local non-volatile storage (SQLite/EEPROM WAL) as the edge source of truth for physical dispenses, writing a monotonic `(machine_id, tx_seq)` event before energizing the motor. Sync buffered transaction events asynchronously at-least-once over MQTT/HTTP to a central payment/inventory service that enforces `UNIQUE(machine_id, tx_seq)` idempotency and posts double-entry ledger entries. Reconcile physical coin-box counts during technician cash pickups against expected `starting_float + cash_sales - change_dispensed` to detect jammed sensors or unrecorded dispenses.
+**Cross-questions to expect:** What happens if a machine crashes right after dispensing a soda but before syncing? Why prefer at-least-once + idempotency over distributed 2PC from the vending machine?
+**Trap:** Requiring synchronous online confirmation before dispensing cash purchases, turning cellular dead zones into broken vending machines.
 
-    @Override
-    public void selectItem(String code) {
-        Item item = machine.getInventory().getItem(code);
-        if (item == null) {
-            throw new IllegalArgumentException("Unknown item code: " + code);
-        }
-        if (!machine.getInventory().isAvailable(code)) {
-            throw new OutOfStockError(item.getName() + " is out of stock");
-        }
-        machine.setSelectedItem(item);
-        machine.setState(new ItemSelectedState(machine));
-    }
+## 7. Takeaways & Connections
 
-    @Override
-    public void insertCoin(int amountCents) {
-        throw new InvalidOperationError("Select an item first");
-    }
+- **State pattern** replaces sprawling `if/elif` state machines with cohesive, independently testable state classes.
+- **Simulate before mutating:** keep `inserted_coins` staged and run `can_make_change()` on a copy before touching inventory or drawer counts.
+- **Integer cents + `RLock`** prevent penny rounding bugs and re-entrant session races.
 
-    @Override
-    public void completePurchase() {
-        throw new InvalidOperationError("Select an item first");
-    }
-
-    @Override
-    public void cancel() {
-        // Nothing to cancel in idle
-    }
-}
-```
-
-### Core Method: insertCoin (in PaymentState)
-
-**Core logic:**
-1. Accumulate insertedAmount
-2. Add coin to machine's CoinChanger pool
-3. If insertedAmount >= item price, automatically attempt purchase
-
-```java
-public class PaymentState implements VendingMachineState {
-    private final VendingMachine machine;
-
-    public PaymentState(VendingMachine machine) {
-        this.machine = machine;
-    }
-
-    @Override
-    public void insertCoin(int amountCents) {
-        machine.setInsertedAmount(machine.getInsertedAmount() + amountCents);
-        machine.getCoinChanger().addCoins(Map.of(amountCents, 1));
-
-        if (machine.getInsertedAmount() >= machine.getSelectedItem().getPriceCents()) {
-            completePurchase();
-        }
-    }
-
-    @Override
-    public void completePurchase() {
-        Item item = machine.getSelectedItem();
-        int change = machine.getInsertedAmount() - item.getPriceCents();
-
-        if (change > 0 && !machine.getCoinChanger().canMakeChange(change)) {
-            // Cannot give change — refund all coins
-            Map<Integer, Integer> returned = machine.getCoinChanger()
-                .makeChange(machine.getInsertedAmount());
-            machine.setInsertedAmount(0);
-            machine.setSelectedItem(null);
-            machine.setState(new IdleState(machine));
-            throw new InsufficientChangeError(
-                "Cannot make change of " + change + " cents. Coins returned.");
-        }
-
-        machine.setState(new DispensingState(machine));
-        machine.getState().dispense();
-    }
-
-    @Override
-    public void cancel() {
-        Map<Integer, Integer> returned = machine.getCoinChanger()
-            .makeChange(machine.getInsertedAmount());
-        machine.setInsertedAmount(0);
-        machine.setSelectedItem(null);
-        machine.setState(new IdleState(machine));
-    }
-}
-```
-
-### Core Method: CoinChanger.makeChange
-
-**Core logic:**
-Uses a greedy algorithm with available denominations (works correctly when denominations are standard currency coins).
-
-```java
-public Map<Integer, Integer> makeChange(int amountCents) {
-    Map<Integer, Integer> change = new HashMap<>();
-    int remaining = amountCents;
-    for (int denom : coinDenominations) { // sorted descending
-        int count = Math.min(remaining / denom, availableCoins.getOrDefault(denom, 0));
-        if (count > 0) {
-            change.put(denom, count);
-            remaining -= count * denom;
-            availableCoins.merge(denom, -count, Integer::sum);
-        }
-    }
-    if (remaining != 0) {
-        throw new InsufficientChangeError(
-            "Cannot make exact change for " + amountCents + " cents");
-    }
-    return change;
-}
-
-public boolean canMakeChange(int amountCents) {
-    try {
-        // Simulate without modifying state
-        Map<Integer, Integer> temp = new HashMap<>(availableCoins);
-        int remaining = amountCents;
-        for (int denom : coinDenominations) {
-            int count = Math.min(remaining / denom, temp.getOrDefault(denom, 0));
-            remaining -= count * denom;
-        }
-        return remaining == 0;
-    } catch (Exception e) {
-        return false;
-    }
-}
-```
-
-### DispensingState.dispense
-
-```java
-public class DispensingState implements VendingMachineState {
-    private final VendingMachine machine;
-
-    public DispensingState(VendingMachine machine) {
-        this.machine = machine;
-    }
-
-    @Override
-    public void dispense() {
-        Item item = machine.getSelectedItem();
-        int change = machine.getInsertedAmount() - item.getPriceCents();
-
-        // Dispense item
-        machine.getInventory().decrement(item.getCode());
-        System.out.println("Dispensing: " + item.getName());
-
-        // Return change
-        if (change > 0) {
-            Map<Integer, Integer> returned = machine.getCoinChanger().makeChange(change);
-            System.out.println("Returning change: " + returned);
-        }
-
-        // Reset machine
-        machine.setInsertedAmount(0);
-        machine.setSelectedItem(null);
-        machine.setState(new IdleState(machine));
-    }
-}
-```
-
----
-
-## Verification
-
-**Scenario**: User selects "Cola" ($1.50), inserts $1.00 then $1.00, receives Cola and $0.50 change.
-
-1. `selectItem("COLA")` in IdleState → Cola exists, qty=5 → `selectedItem=Cola`, → ItemSelectedState
-2. `insertCoin(100)` in ItemSelectedState → transitions to PaymentState, then calls `insertCoin(100)`: `insertedAmount=100`, 100 < 150, stay in PaymentState
-3. `insertCoin(100)` in PaymentState: `insertedAmount=200`, 200 >= 150 → `completePurchase()`
-4. `change = 200 - 150 = 50 cents`. `canMakeChange(50)` checks coin pool → True (has quarters)
-5. Transition to DispensingState → `dispense()`
-6. `inventory.decrement("COLA")` → qty=4
-7. `makeChange(50)` → `{25: 2}` returned (two quarters)
-8. `insertedAmount=0`, `selectedItem=None` → IdleState
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "Why use the State pattern instead of if/else chains?"
-
-Without State pattern:
-
-```java
-public void insertCoin(int amount) {
-    if (state.equals("IDLE")) {
-        throw new InvalidOperationError("...");
-    } else if (state.equals("ITEM_SELECTED")) {
-        transitionTo("PAYMENT");
-        insertedAmount += amount;
-    } else if (state.equals("PAYMENT")) {
-        insertedAmount += amount;
-        if (insertedAmount >= item.getPrice()) {
-            completePurchase();
-        }
-    } else if (state.equals("DISPENSING")) {
-        throw new InvalidOperationError("...");
-    }
-}
-```
-
-Every method has a growing if/else block. Adding a new state means modifying every action method. With State pattern, adding a new state (e.g., `MaintenanceState`) means adding one class — zero changes to existing state classes. Each state class is independently testable and has a single clear responsibility.
-
-### 2. "How would you add credit card payment?"
-
-Credit card payment is a different `PaymentMethod` strategy:
-
-```java
-public interface PaymentMethod {
-    String initiate(double amount);       // returns transactionId
-    boolean confirm(String transactionId);
-    boolean refund(String transactionId);
-}
-
-public class CoinPayment implements PaymentMethod {
-    @Override
-    public String initiate(double amount) {
-        // accumulate coins — return null (no external transaction)
-        return null;
-    }
-
-    @Override
-    public boolean confirm(String transactionId) {
-        return true;
-    }
-
-    @Override
-    public boolean refund(String transactionId) {
-        return true;
-    }
-}
-
-public class CardPayment implements PaymentMethod {
-    private final PaymentGateway gateway;
-
-    public CardPayment(PaymentGateway paymentGateway) {
-        this.gateway = paymentGateway;
-    }
-
-    @Override
-    public String initiate(double amount) {
-        return gateway.charge(amount);
-    }
-
-    @Override
-    public boolean confirm(String transactionId) {
-        return gateway.verify(transactionId);
-    }
-
-    @Override
-    public boolean refund(String transactionId) {
-        return gateway.refund(transactionId);
-    }
-}
-```
-
-VendingMachine accepts a `PaymentMethod` at construction or per-session. The PaymentState uses whichever method is set. The state machine logic (transitions, inventory update) stays identical — only the payment mechanism changes.
-
-### 3. "How do you handle the case where the machine can't make exact change?"
-
-Two options depending on business rules:
-
-**Option A (strict)**: Check `canMakeChange` before accepting the transaction. On `completePurchase`, if change can't be made, refund all inserted coins and transition back to IDLE. User keeps their coins, item stays in inventory.
-
-**Option B (lenient)**: Show a "Exact change only" warning before purchase. Accept exact-payment amounts only when coins are low.
-
-The implementation above uses Option A. The `canMakeChange` simulation runs without modifying the coin pool — it creates a temporary copy of `availableCoins` and tests greedily. This is O(D) where D is the number of denomination types (constant in practice).
-
-### 4. "How would you add an admin restocking interface?"
-
-Add an `AdminPanel` class that operates on `Inventory` and `CoinChanger` directly, bypassing the state machine:
-
-```java
-public class AdminPanel {
-    private final VendingMachine machine;
-
-    public AdminPanel(VendingMachine machine) {
-        this.machine = machine;
-    }
-
-    public void restockItem(String code, int quantity) {
-        if (!(machine.getState() instanceof IdleState)) {
-            throw new InvalidOperationError("Cannot restock during a transaction");
-        }
-        machine.getInventory().restock(code, quantity);
-    }
-
-    public void addCoins(Map<Integer, Integer> coins) {
-        machine.getCoinChanger().addCoins(coins);
-    }
-
-    public void addItemType(Item item, int quantity) {
-        machine.getInventory().addItem(item, quantity);
-    }
-
-    public double collectRevenue() {
-        double revenue = machine.getRevenue();
-        machine.setRevenue(0);
-        return revenue;
-    }
-}
-```
-
-The machine tracks `revenue: float` incrementing on each successful purchase. Admin can only restock when the machine is in IdleState to avoid race conditions mid-transaction.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: Draw the state transition diagram. Identify what actions are valid in each state. Explain why the machine has a "selectedItem" field.
-
-**Mid-level**: Implement `selectItem` and `insertCoin` in their respective state classes. Implement `CoinChanger.makeChange` using greedy algorithm. Explain why the State pattern makes testing easier.
-
-**Senior**: Explain why `canMakeChange` must simulate without modifying coin state. Design the credit card payment extension. Discuss thread safety — what happens if two users interact with the machine concurrently and how to prevent it.
-
-**Staff (SDE-3)**: Fleet of 10k machines, intermittent connectivity, and finance needs the revenue ledger to reconcile exactly. Design the offline-first sync: what's the source of truth for coin inventory, how do you handle a machine that dispensed but never reported, and what's your reconciliation job? Defend at-least-once reporting with idempotent ledger writes over trying to achieve exactly-once at the device.
-
----
-
-## Common Interview Questions
-
-- Q: What happens if power cuts mid-transaction? A: Without persistence, all in-flight state is lost. Inserted coins can't be tracked. In a real system, store transaction state to non-volatile memory (EEPROM or a small DB). On restart, check for incomplete transactions and dispense coins or refund.
-- Q: Draw the state transition diagram. A: IDLE →(selectItem)→ ITEM_SELECTED →(insertCoin)→ PAYMENT →(sufficient funds)→ DISPENSING →(auto)→ IDLE. Cancel from any state returns to IDLE. Out-of-stock in IDLE stays in IDLE.
-- Q: Why does ItemSelectedState transition to PaymentState on first coin insert? A: To model that payment has begun. Once coins are inserted, different rules apply (cancel must refund). Separating "item chosen, no money yet" from "money inserted" makes each state's valid operations clearer.
-- Q: How do you test each state in isolation? A: Construct a VendingMachine with its state manually set to the target state. Mock the machine context. Call the state's methods and assert transitions and outputs. No need to drive through the full flow each time.
-- Q: What if the user inserts the exact amount — what change is returned? A: `change = inserted - price = 0`. Skip the `makeChange` call entirely. Dispense the item. No coins returned.
-- Q: How is partial payment handled? A: Payment accumulates in `insertedAmount`. Each `insertCoin` call adds to it. The state stays in PaymentState until `insertedAmount >= item.priceCents`. This allows multiple coin insertions before reaching the required amount.
-
----
-
-## Concurrency Test Harness
-
-A vending machine is a single physical device — transactions must be strictly sequential. These tests verify that concurrent access is correctly serialized and invariants hold under race conditions.
-
-```java
-import java.util.*;
-import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.ReentrantLock;
-
-// ── Minimal stub implementation (self-contained) ──
-
-class VendingException extends RuntimeException {
-    public VendingException(String message) {
-        super(message);
-    }
-}
-
-class Item {
-    private final String code;
-    private final String name;
-    private final int priceCents;
-
-    public Item(String code, String name, int priceCents) {
-        this.code = code;
-        this.name = name;
-        this.priceCents = priceCents;
-    }
-
-    public String getCode() { return code; }
-    public String getName() { return name; }
-    public int getPriceCents() { return priceCents; }
-}
-
-class Inventory {
-    private final Map<String, Item> items = new HashMap<>();
-    private final Map<String, Integer> quantities = new HashMap<>();
-    private final ReentrantLock lock = new ReentrantLock();
-
-    public void addItem(Item item, int qty) {
-        lock.lock();
-        try {
-            items.put(item.getCode(), item);
-            quantities.put(item.getCode(), qty);
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    public Item getItem(String code) {
-        lock.lock();
-        try {
-            if (!items.containsKey(code)) {
-                throw new VendingException("Unknown code: " + code);
-            }
-            if (quantities.get(code) == 0) {
-                throw new VendingException("Out of stock: " + code);
-            }
-            return items.get(code);
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    public void decrement(String code) {
-        lock.lock();
-        try {
-            if (quantities.getOrDefault(code, 0) == 0) {
-                throw new VendingException("Out of stock: " + code);
-            }
-            quantities.merge(code, -1, Integer::sum);
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    public int quantity(String code) {
-        lock.lock();
-        try {
-            return quantities.getOrDefault(code, 0);
-        } finally {
-            lock.unlock();
-        }
-    }
-}
-
-/** Single-transaction serialization via a global reentrant lock. */
-class VendingMachine {
-    private final Inventory inventory = new Inventory();
-    private final ReentrantLock transactionLock = new ReentrantLock();
-    private int insertedCents = 0;
-    private String selectedCode = null;
-    private int revenue = 0;
-
-    public Inventory getInventory() { return inventory; }
-    public int getRevenue() { return revenue; }
-
-    public Item selectItem(String code) {
-        transactionLock.lock();
-        try {
-            Item item = inventory.getItem(code);
-            selectedCode = code;
-            insertedCents = 0;
-            return item;
-        } finally {
-            transactionLock.unlock();
-        }
-    }
-
-    public void insertCoin(int cents) {
-        transactionLock.lock();
-        try {
-            if (selectedCode == null) {
-                throw new VendingException("No item selected");
-            }
-            insertedCents += cents;
-        } finally {
-            transactionLock.unlock();
-        }
-    }
-
-    public int dispense() {
-        transactionLock.lock();
-        try {
-            if (selectedCode == null) {
-                throw new VendingException("No item selected");
-            }
-            Item item = inventory.getItem(selectedCode);
-            if (insertedCents < item.getPriceCents()) {
-                throw new VendingException(
-                    "Insufficient: need " + item.getPriceCents() + ", have " + insertedCents);
-            }
-            int change = insertedCents - item.getPriceCents();
-            inventory.decrement(selectedCode);
-            revenue += item.getPriceCents();
-            selectedCode = null;
-            insertedCents = 0;
-            return change;
-        } finally {
-            transactionLock.unlock();
-        }
-    }
-
-    public int cancel() {
-        transactionLock.lock();
-        try {
-            int refund = insertedCents;
-            selectedCode = null;
-            insertedCents = 0;
-            return refund;
-        } finally {
-            transactionLock.unlock();
-        }
-    }
-}
-
-public class VendingMachineConcurrencyTest {
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 1: Inventory never goes negative under concurrent purchases
-    // 100 threads all try to buy the same item (stock=10).
-    // Exactly 10 must succeed; 90 must get VendingException.
-    // ─────────────────────────────────────────────────────────────
-    static void testInventoryNeverNegative() throws InterruptedException {
-        VendingMachine vm = new VendingMachine();
-        Item cola = new Item("A1", "Cola", 150);
-        vm.getInventory().addItem(cola, 10);
-
-        List<Integer> successes = Collections.synchronizedList(new ArrayList<>());
-        List<String> failures = Collections.synchronizedList(new ArrayList<>());
-
-        Runnable buy = () -> {
-            try {
-                vm.selectItem("A1");
-                vm.insertCoin(200);
-                int change = vm.dispense();
-                successes.add(change);
-            } catch (VendingException e) {
-                failures.add(e.getMessage());
-            }
-        };
-
-        List<Thread> threads = new ArrayList<>();
-        for (int i = 0; i < 100; i++) {
-            threads.add(new Thread(buy));
-        }
-        for (Thread t : threads) t.start();
-        for (Thread t : threads) t.join();
-
-        // Exactly 10 purchases; 90 stock-out failures
-        // Note: serialization means each thread sees a consistent state
-        int finalQty = vm.getInventory().quantity("A1");
-        int sold = 10 - finalQty;
-        assert finalQty >= 0 : "Inventory went negative: " + finalQty;
-        assert successes.size() == sold : "Success count " + successes.size() + " != sold " + sold;
-        System.out.println("PASS: testInventoryNeverNegative (" + sold + " sold, " + finalQty + " remaining)");
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 2: No revenue corruption under concurrent transactions
-    // N threads each complete a full transaction.
-    // Total revenue must equal N x item price.
-    // ─────────────────────────────────────────────────────────────
-    static void testRevenueConsistency() throws InterruptedException {
-        VendingMachine vm = new VendingMachine();
-        Item water = new Item("B1", "Water", 100);
-        vm.getInventory().addItem(water, 50);
-
-        AtomicInteger successCount = new AtomicInteger(0);
-
-        Runnable buy = () -> {
-            try {
-                vm.selectItem("B1");
-                vm.insertCoin(100);
-                vm.dispense();
-                successCount.incrementAndGet();
-            } catch (VendingException e) {
-                // ignore
-            }
-        };
-
-        List<Thread> threads = new ArrayList<>();
-        for (int i = 0; i < 50; i++) {
-            threads.add(new Thread(buy));
-        }
-        for (Thread t : threads) t.start();
-        for (Thread t : threads) t.join();
-
-        int expectedRevenue = successCount.get() * 100;
-        assert vm.getRevenue() == expectedRevenue :
-            "Revenue mismatch: expected " + expectedRevenue + ", got " + vm.getRevenue();
-        System.out.println("PASS: testRevenueConsistency (" + successCount.get()
-            + " purchases, revenue=" + vm.getRevenue() + ")");
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 3: Cancel returns inserted amount, leaves machine in clean state
-    // Thread A inserts coins and then cancels.
-    // Thread B then completes a transaction.
-    // Thread B must see a clean machine state (not A's insertedCents).
-    // ─────────────────────────────────────────────────────────────
-    static void testCancelResetsState() throws InterruptedException {
-        VendingMachine vm = new VendingMachine();
-        Item snack = new Item("C1", "Snack", 75);
-        vm.getInventory().addItem(snack, 5);
-
-        CyclicBarrier barrier = new CyclicBarrier(2);
-        Map<String, Integer> results = new ConcurrentHashMap<>();
-
-        Runnable threadA = () -> {
-            vm.selectItem("C1");
-            vm.insertCoin(200);
-            int refund = vm.cancel();
-            results.put("refund", refund);
-            try {
-                barrier.await(); // signal B to proceed
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-        };
-
-        Runnable threadB = () -> {
-            try {
-                barrier.await(); // wait for A to cancel
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-            vm.selectItem("C1");
-            vm.insertCoin(75);
-            int change = vm.dispense();
-            results.put("change", change);
-        };
-
-        Thread ta = new Thread(threadA);
-        Thread tb = new Thread(threadB);
-        ta.start();
-        tb.start();
-        ta.join();
-        tb.join();
-
-        assert results.get("refund") == 200 : "Expected refund 200, got " + results.get("refund");
-        assert results.get("change") == 0 : "Expected change 0, got " + results.get("change");
-        assert vm.getInventory().quantity("C1") == 4 : "Inventory not decremented correctly";
-        System.out.println("PASS: testCancelResetsState");
-    }
-
-    public static void main(String[] args) throws InterruptedException {
-        testInventoryNeverNegative();
-        testRevenueConsistency();
-        testCancelResetsState();
-        System.out.println("All concurrency tests passed.");
-    }
-}
-```
-
-**What each test verifies:**
-- `testInventoryNeverNegative`: The `transactionLock` serializes select→insert→dispense triples. Without it, two threads can both pass the "quantity > 0" check and both decrement, driving stock negative.
-- `testRevenueConsistency`: Revenue is incremented inside the same lock as inventory decrement; they update atomically per transaction with no partial writes visible between threads.
-- `testCancelResetsState`: A barrier coordinates A's cancel before B's transaction to confirm that cancel fully resets `selectedCode` and `insertedCents`, leaving the machine in `IdleState` for the next user.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md)
-- [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md)
-
-**SOLID focus**: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md) · [Open/Closed](../../02-solid-principles/02-open-closed.md)
-
-**Practice next**
-
-- [Design an ATM](../02-frequent-problems/12-design-atm.md)
-- [Design Parking Lot](01-design-parking-lot.md)
-
-The ATM is the same state machine with money and auth.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+Related: [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Design an ATM](../02-frequent-problems/12-design-atm.md), [Design Parking Lot](01-design-parking-lot.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

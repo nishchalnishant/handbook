@@ -1,413 +1,300 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Design Patterns"
-subtopic: "Behavioral"
-tags: ["06-lld", "system-design", "design-patterns"]
+topic: "Interpreter Pattern"
+subtopic: "Representing a small grammar as an AST of expression objects; Interpreter vs parser generators"
+prerequisites: ["../02-structural/composite-pattern.md", "../../02-solid-principles/02-open-closed.md"]
+difficulty: "advanced"
+tags: ["lld", "design-patterns", "behavioral", "interpreter", "ast", "dsl", "java"]
 status: "unread"
 ---
 
 # Interpreter Pattern
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Interpreter Pattern — defines a grammar for a simple language and an interpreter that evaluates sentences in that language, representing each grammar rule as a class.
->
-> **Key concepts:**
-> - The problem: you have a small domain language (arithmetic expressions, filter rules, boolean queries) and need to parse + evaluate it repeatedly.
-> - The fix: model the grammar as a **class hierarchy of expressions**. Each rule = one class with an `interpret(context)` method.
-> - **Terminal expressions** are the leaves (a number, a variable). **Non-terminal expressions** compose others (`Add`, `And`, `GreaterThan`).
-> - The parsed sentence becomes an **Abstract Syntax Tree (AST)**; interpreting = recursively calling `interpret()` down the tree.
->
-> **Key takeaway:** Interpreter is niche but shows up for rules engines, query/filter DSLs, calculators, and feature-flag conditions. For anything beyond a *simple, stable* grammar, use a real parser generator (ANTLR) instead — Interpreter doesn't scale to complex languages.
-
-
-> 🔵 **Java idiom:** An `Expression` interface with `interpret(Context)`, implemented by terminal expressions (literals/variables) and non-terminal expressions (`AndExpression`, `OrExpression`) that compose sub-expressions into an AST. **JDK equivalent:** `java.util.regex.Pattern` interprets a regex grammar; `java.text.Format`. **Interview gotcha:** this is the *least* used GoF pattern and only fits small, stable grammars (rule engines, simple DSLs, boolean filters) — for anything real you reach for a parser generator (ANTLR) instead, so say that. It pairs with Composite (the AST *is* a composite tree) and the Visitor pattern (to add operations over the tree without touching node classes).
-
-## Question
-
-You are building a rules engine. Users define conditions like `age > 18 AND country == "US"` in a small text DSL, and your system must evaluate each rule against many records. Design a way to represent and evaluate these expressions.
-
-Try it before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Interpreter Pattern]
-├── Problem It Solves
-│   ├── A recurring small language (arithmetic, boolean filters, query DSL)
-│   ├── Naive fix: one giant eval() with nested if/else per operator → unmaintainable
-│   └── Need to evaluate the same grammar against many inputs
-├── Core Structure
-│   ├── AbstractExpression: interpret(context) interface
-│   ├── TerminalExpression: leaves — Number, Variable (no children)
-│   ├── NonTerminalExpression: Add, And, GreaterThan (compose sub-expressions)
-│   ├── Context: variable bindings / input the expression evaluates against
-│   └── AST: the parsed sentence as a tree of expression objects
-├── How Evaluation Works
-│   ├── Build the AST once (parse the sentence into expression objects)
-│   ├── interpret() recurses: a node evaluates its children then combines
-│   └── Same AST is reusable across many contexts (inputs)
-├── Analogy
-│   ├── A math teacher reading "3 + 4 × 2": grammar rules say × before +
-│   └── Each rule (times, plus) is a small reusable evaluator
-├── When to Use
-│   ├── Simple, well-defined, STABLE grammar
-│   ├── Rules engines, filter/search DSLs, calculators, feature-flag conditions
-│   └── The language is small enough that a class-per-rule stays manageable
-├── When NOT to Use (critical)
-│   ├── Complex grammar → class explosion; use ANTLR/parser generator instead
-│   ├── Grammar changes often → maintenance nightmare
-│   └── Performance-critical parsing of huge inputs
-├── Trade-offs
-│   ├── Each grammar rule = one class → clean but grows with grammar size
-│   ├── Easy to add a new operation (new expression class)
-│   └── Parsing itself is NOT the pattern's job (often paired with a separate parser)
-└── Interview Angles
-    ├── Why not just a big switch on operator?
-    ├── Terminal vs non-terminal expressions?
-    └── When would you reach for ANTLR instead of hand-rolling this?
-```
-
-## Problem Without the Pattern
-
-```java
-Object evaluate(Map<String, Object> expr, Map<String, Object> context) {
-    // One monolithic evaluator that re-parses and branches on every call
-    String op = (String) expr.get("op");
-    if (op.equals("num")) {
-        return expr.get("value");
-    } else if (op.equals("var")) {
-        return context.get(expr.get("name"));
-    } else if (op.equals("add")) {
-        return (int) evaluate((Map<String, Object>) expr.get("left"), context)
-                + (int) evaluate((Map<String, Object>) expr.get("right"), context);
-    } else if (op.equals("and")) {
-        return (boolean) evaluate((Map<String, Object>) expr.get("left"), context)
-                && (boolean) evaluate((Map<String, Object>) expr.get("right"), context);
-    } else if (op.equals("gt")) {
-        return (int) evaluate((Map<String, Object>) expr.get("left"), context)
-                > (int) evaluate((Map<String, Object>) expr.get("right"), context);
-    }
-    // ... one more branch for every operator, forever
-    throw new IllegalArgumentException("Unknown op");
-}
-```
-
-**What breaks**:
-1. **OCP violation**: Adding an operator (`OR`, `<=`, `contains`) means editing this one function every time.
-2. **No structure**: The grammar lives implicitly inside a dict shape + a switch. There's no first-class notion of "an expression" you can compose, print, or optimize.
-3. **Untestable rules**: You can't unit-test the `AND` rule in isolation — it's a branch buried in a mega-function.
-4. **Hard to extend behavior**: Want to *pretty-print* or *type-check* the same expression? You'd write another parallel giant switch.
-
----
-
-## Derive the Minimal Fix
-
-The constraint: **each grammar rule should be its own object that knows how to interpret itself.**
-
-Step 1 — one interface: every expression can `interpret(context)`:
-```java
-interface Expression {
-    Object interpret(Map<String, Object> context);
-}
-```
-
-Step 2 — terminal expressions are the leaves (no children):
-```java
-class Number implements Expression {
-    private final int value;
-
-    Number(int value) {
-        this.value = value;
-    }
-
-    public Object interpret(Map<String, Object> context) {
-        return value;
-    }
-}
-
-class Variable implements Expression {
-    private final String name;
-
-    Variable(String name) {
-        this.name = name;
-    }
-
-    public Object interpret(Map<String, Object> context) {
-        return context.get(name);
-    }
-}
-```
-
-Step 3 — non-terminal expressions compose sub-expressions:
-```java
-class GreaterThan implements Expression {
-    private final Expression left, right;
-
-    GreaterThan(Expression left, Expression right) {
-        this.left = left;
-        this.right = right;
-    }
-
-    public Object interpret(Map<String, Object> context) {
-        return (int) left.interpret(context) > (int) right.interpret(context);
-    }
-}
-
-class And implements Expression {
-    private final Expression left, right;
-
-    And(Expression left, Expression right) {
-        this.left = left;
-        this.right = right;
-    }
-
-    public Object interpret(Map<String, Object> context) {
-        return (boolean) left.interpret(context) && (boolean) right.interpret(context);
-    }
-}
-```
-
-Adding `Or` is now one new class. Nothing existing changes. And the *same* expression tree can later get a `prettyPrint()` method — the structure is reusable.
-
----
-
-> **Category**: Behavioral Pattern
-> **Purpose**: Given a language, define a representation for its grammar along with an interpreter that uses the representation to interpret sentences in the language.
-
-## Real-Life Analogy
-
-**A math teacher grading arithmetic.**
-
-Give a student `3 + 4 × 2`. They don't evaluate left-to-right blindly — they apply **grammar rules**: "multiplication binds tighter than addition." So they first compute `4 × 2 = 8`, then `3 + 8 = 11`.
-
-Each rule is a small, reusable evaluator:
-- The "number" rule just reads the value (a *terminal*).
-- The "times" rule evaluates its two operands, then multiplies (a *non-terminal* that composes others).
-- The "plus" rule evaluates its two operands, then adds.
-
-The full expression is a **tree** of these rules. To evaluate the whole thing, you evaluate the leaves and let each rule combine its children's results upward.
-
-**The key insight**: Each grammar rule becomes a class. A sentence in the language becomes a tree of those class instances (an AST), and "interpreting" is just recursion over that tree.
-
----
-
-## When to Use
-
-- You have a **simple, well-defined, and stable** grammar (arithmetic, boolean filters, a query DSL).
-- You need to **evaluate sentences of that grammar repeatedly**, often against many different inputs.
-- The number of grammar rules is small enough that a **class-per-rule** stays manageable.
-- Building a rules engine, search/filter DSL, calculator, or feature-flag condition evaluator.
-
----
-
-## Understanding the Problem
-
-Consider a filter DSL: `age > 18 AND country == "US"`. You want to run this filter over a million user records.
-
-If you hard-code the filter in Java, changing the rule means a code deploy. If you evaluate it with a giant switch (above), every new operator edits the same function and you can't reuse the parsed rule for anything but evaluation.
-
-What you want: **parse the rule once into a tree of small rule-objects**, then evaluate that tree against each record's context — and be able to add new operators without touching existing ones.
-
----
-
-## Solution: Interpreter Pattern
-
-```java
-// 1. Abstract Expression
-interface Expression {
-    Object interpret(Map<String, Object> context);
-}
-
-
-// 2. Terminal Expressions (leaves — no sub-expressions)
-class Literal implements Expression {
-    private final Object value;
-
-    Literal(Object value) {
-        this.value = value;
-    }
-
-    public Object interpret(Map<String, Object> context) {
-        return value;
-    }
-}
-
-
-class Variable implements Expression {
-    private final String name;
-
-    Variable(String name) {
-        this.name = name;
-    }
-
-    public Object interpret(Map<String, Object> context) {
-        return context.get(name);
-    }
-}
-
-
-// 3. Non-Terminal Expressions (compose other expressions)
-class GreaterThan implements Expression {
-    private final Expression left, right;
-
-    GreaterThan(Expression left, Expression right) {
-        this.left = left;
-        this.right = right;
-    }
-
-    public Object interpret(Map<String, Object> context) {
-        return (int) left.interpret(context) > (int) right.interpret(context);
-    }
-}
-
-
-class Equals implements Expression {
-    private final Expression left, right;
-
-    Equals(Expression left, Expression right) {
-        this.left = left;
-        this.right = right;
-    }
-
-    public Object interpret(Map<String, Object> context) {
-        return left.interpret(context).equals(right.interpret(context));
-    }
-}
-
-
-class And implements Expression {
-    private final Expression left, right;
-
-    And(Expression left, Expression right) {
-        this.left = left;
-        this.right = right;
-    }
-
-    public Object interpret(Map<String, Object> context) {
-        return (boolean) left.interpret(context) && (boolean) right.interpret(context);
-    }
-}
-
-
-// Client — build the AST for: age > 18 AND country == "US"
-public class Main {
-    public static void main(String[] args) {
-        Expression rule = new And(
-                new GreaterThan(new Variable("age"), new Literal(18)),
-                new Equals(new Variable("country"), new Literal("US")));
-
-        // The SAME rule tree is reused across many contexts (inputs)
-        System.out.println(rule.interpret(Map.of("age", 25, "country", "US")));  // true
-        System.out.println(rule.interpret(Map.of("age", 15, "country", "US")));  // false (age fails)
-        System.out.println(rule.interpret(Map.of("age", 30, "country", "IN")));  // false (country fails)
-    }
-}
-```
-
-> Note: building the AST from raw text (`"age > 18 AND ..."`) is the job of a **parser**, which is a separate concern. The Interpreter pattern is about *representing and evaluating* the grammar, not tokenizing it. In practice you write a small parser (or use ANTLR) that outputs this expression tree.
-
-### Class Diagram
-
 ```mermaid
 classDiagram
     class Expression {
         <<interface>>
-        +interpret(context) Any
+        +interpret(Map context) Object
     }
-
     class Literal {
-        -value
-        +interpret(context)
+        -Object value
+        +interpret(Map context) Object
     }
-
     class Variable {
-        -name
-        +interpret(context)
+        -String name
+        +interpret(Map context) Object
     }
-
     class GreaterThan {
         -Expression left
         -Expression right
-        +interpret(context)
+        +interpret(Map context) Object
     }
-
+    class Equals {
+        -Expression left
+        -Expression right
+        +interpret(Map context) Object
+    }
     class And {
         -Expression left
         -Expression right
-        +interpret(context)
+        +interpret(Map context) Object
     }
-
-    class Client {
-        +main()
-    }
-
     Expression <|.. Literal
     Expression <|.. Variable
     Expression <|.. GreaterThan
+    Expression <|.. Equals
     Expression <|.. And
-    GreaterThan o-- Expression : left/right
-    And o-- Expression : left/right
-    Client ..> Expression : builds AST & interprets
+    GreaterThan o-- Expression : "left & right"
+    Equals o-- Expression : "left & right"
+    And o-- Expression : "left & right"
 ```
 
----
+## 1. The Problem & Intuition
 
-## How Interpreter Pattern Resolves the Issues
+You are building a rules engine where product managers define filters like `age > 18 AND country == "US"` and evaluate them across millions of user records. Hardcoding the rule in application code requires a deploy for every filter change. The quick dynamic fix is a monolithic recursive evaluator switching on operator strings inside untyped maps:
 
-| Issue | Solution |
-|---|---|
-| **Giant switch on operator** | Each operator is its own expression class with its own `interpret()`. No central switch. |
-| **Adding an operator edits everything** | Add a new expression class (`Or`, `Contains`). Existing classes untouched (OCP). |
-| **Rules untestable in isolation** | Each expression class can be unit-tested standalone. |
-| **Structure not reusable** | The AST is a first-class object tree — reusable for evaluation, pretty-printing, or optimization. |
+```java
+Object evaluate(Map<String, Object> expr, Map<String, Object> context) {
+    String op = (String) expr.get("op");
+    if (op.equals("num")) return expr.get("value");
+    if (op.equals("var")) return context.get(expr.get("name"));
+    if (op.equals("gt"))  return (int) evaluate(left(expr), context) > (int) evaluate(right(expr), context);
+    if (op.equals("and")) return (boolean) evaluate(left(expr), context) && (boolean) evaluate(right(expr), context);
+    // every new operator (OR, IN, CONTAINS) edits this mega-function
+    throw new IllegalArgumentException("Unknown op: " + op);
+}
+```
 
----
+Four things break as the DSL grows. Adding a new operator (`OR`, `IN`, `<=`) edits the central `evaluate` method, violating the Open/Closed Principle. The grammar is implicit in ad-hoc map keys rather than an explicit object model. You cannot unit-test `And` or `GreaterThan` without invoking the whole switch. And if you later need to pretty-print, type-check, or compile the rule to SQL, you must write another giant parallel switch.
 
-## Interpreter vs. a Parser Generator (ANTLR)
+The constraint is that **each grammar rule should be an independent class so a parsed sentence forms a reusable Abstract Syntax Tree (AST)**. The **Interpreter** pattern defines a representation for a language's grammar alongside an `interpret(context)` operation over that tree. Mental model: evaluating `3 + 4 * 2`. Multiplication binds tighter than addition, forming a tree `Add(3, Mul(4, 2))`; each node evaluates its children and combines their values upward.
 
-| Aspect | Interpreter Pattern | ANTLR / parser generator |
+## 2. First-Principles Mechanics
+
+Interpreter structures a grammar as a [Composite](../02-structural/composite-pattern.md) tree with four roles:
+
+| Participant | Role | Example |
 |---|---|---|
-| **Grammar size** | Small, stable grammars. | Large, complex, evolving grammars. |
-| **How you build it** | Hand-write a class per rule. | Declare a grammar file; tool generates the parser. |
-| **Scaling** | Class explosion as the grammar grows. | Handles full programming languages. |
-| **Best for** | Rules engines, filter DSLs, calculators. | SQL parsers, config languages, compilers. |
+| **AbstractExpression** | Declares `interpret(context)` | `Expression` |
+| **TerminalExpression** | Leaf node with no child expressions | `Literal`, `Variable` |
+| **NonTerminalExpression** | Composes child `Expression` nodes for one grammar rule | `GreaterThan`, `Equals`, `And`, `Or` |
+| **Context** | Variable bindings / runtime input evaluated against the AST | `Map<String, Object>` (user record) |
 
-The senior signal: know that Interpreter is deliberately for *simple* grammars, and name ANTLR/a proper parser as the answer once the grammar gets real.
+Notice what the pattern does **not** cover: tokenizing and parsing raw text (`"age > 18 AND ..."`) into the AST is the job of a separate **parser**. You parse the rule text once into an immutable AST, cache it, and call `rule.interpret(context)` repeatedly across records.
 
----
+In Java, `java.util.regex.Pattern` and `java.text.Format` are standard-library examples of compiled expression/grammar interpreters (and Spring's SpEL / Google's CEL serve production rule needs). Interpreter is the least-used GoF pattern because **each grammar rule becomes a class**: great for 5-15 stable rules, catastrophic for a full programming language.
 
-## When NOT to Use
+### Interpreter versus its neighbours
 
-- The grammar is **complex or grows often** — you get an unmanageable explosion of classes. Reach for a parser generator.
-- The language is a **full programming language** — Interpreter is for tiny DSLs, not general-purpose languages.
-- Parsing is **performance-critical over huge inputs** — a hand-rolled recursive interpreter may be too slow; compile to bytecode or use an optimized engine.
+| Approach / Pattern | Best for | Scaling with grammar size | How operations are added |
+|---|---|---|---|
+| **Interpreter** | Small, stable DSLs (feature flags, filters, calculators) | Poor ($O(R)$ classes for $R$ rules; class explosion) | New method on AST or pair with [Visitor](visitor-pattern.md) |
+| **Parser Generator (ANTLR)** | SQL, config languages, complex evolving grammars | Excellent (declarative `.g4` grammar generates lexer + parser) | Generate AST/listener/visitor from grammar |
+| **[Composite](../02-structural/composite-pattern.md)** | Structural part-whole trees without language semantics | Shares identical tree shape | Uniform `operation()` across tree |
+| **[Visitor](visitor-pattern.md)** | Adding new tree passes (`eval`, `prettyPrint`, `toSql`) | Keeps AST node classes untouched | One new `Visitor` class |
+| **[Strategy](strategy-pattern.md)** | Single flat algorithm swap | Not recursive over grammar rules | One new strategy class |
 
----
+The senior engineering signal: explicitly call out **ANTLR** (or an embedded expression engine like CEL/SpEL) as soon as the grammar grows beyond simple boolean/arithmetic rules, and pair the AST with [Visitor](visitor-pattern.md) if you need multiple traversals (validate, optimize, print, evaluate).
 
-## Pros & Cons
+## 3. Worked Numerical / Trace Example
 
-**Pros**
-- Each grammar rule is a small, focused, independently testable class.
-- Adding a new operation/rule is a new class — existing rules don't change (Open/Closed).
-- The parsed expression is a reusable AST you can evaluate, print, or transform.
+Consider the parsed AST for `age > 18 AND country == "US"` (`And(GreaterThan(Variable("age"), Literal(18)), Equals(Variable("country"), Literal("US")))`). The AST has **7 nodes** (4 terminals, 3 non-terminals).
 
-**Cons**
-- **Class explosion**: even a modest grammar produces many classes; complex grammars become unmaintainable.
-- Doesn't cover parsing (tokenizing text → AST) — that's a separate, often harder problem.
-- Recursive interpretation can be slow for large expressions or high-volume evaluation.
+| Record | `GreaterThan` result | Short-circuit skips right? | `Equals` result | `And` result | Nodes evaluated |
+|---|---|---|---|---|---|
+| `{age: 25, country: "US"}` | `25 > 18` -> `true` | No | `"US" == "US"` -> `true` | `true` | 7 / 7 |
+| `{age: 15, country: "US"}` | `15 > 18` -> `false` | **Yes** (Java `&&` / Python `and`) | skipped | `false` | 4 / 7 (~43% saved) |
+| `{age: 30, country: "IN"}` | `30 > 18` -> `true` | No | `"IN" == "US"` -> `false` | `false` | 7 / 7 |
 
----
+Evaluating 1,000,000 records against the **cached AST** performs zero string parsing overhead. By contrast, re-parsing the rule string per record at even `5 microseconds` per parse wastes `5 seconds` of pure CPU per million evaluations before evaluating a single predicate.
 
-## Applied In
+## 4. Minimal Code / Config / Execution Pattern
 
-This concept is used by problems involving expression evaluation and rules:
+Java AST expression evaluator with short-circuit boolean logic:
 
-**Low-Level Design**
+```java
+import java.util.*;
 
-- [Design a Coupon System](../../06-problems/02-frequent-problems/17-design-coupon-system.md)
-- [Design a Search Engine](../../06-problems/04-advanced-niche/27-design-search-engine.md)
-- [Design a Logger Library](../../06-problems/03-domain-specific/19-design-logger-library.md)
+interface Expression {
+    Object interpret(Map<String, Object> context);
+}
+
+class Literal implements Expression {
+    private final Object value;
+    Literal(Object value) { this.value = value; }
+    public Object interpret(Map<String, Object> context) { return value; }
+}
+
+class Variable implements Expression {
+    private final String name;
+    Variable(String name) { this.name = name; }
+    public Object interpret(Map<String, Object> context) {
+        if (!context.containsKey(name)) {
+            throw new IllegalArgumentException("Missing variable: " + name);
+        }
+        return context.get(name);
+    }
+}
+
+class GreaterThan implements Expression {
+    private final Expression left, right;
+    GreaterThan(Expression left, Expression right) { this.left = left; this.right = right; }
+    public Object interpret(Map<String, Object> context) {
+        return ((Number) left.interpret(context)).doubleValue()
+             > ((Number) right.interpret(context)).doubleValue();
+    }
+}
+
+class Equals implements Expression {
+    private final Expression left, right;
+    Equals(Expression left, Expression right) { this.left = left; this.right = right; }
+    public Object interpret(Map<String, Object> context) {
+        return Objects.equals(left.interpret(context), right.interpret(context));
+    }
+}
+
+class And implements Expression {
+    private final Expression left, right;
+    And(Expression left, Expression right) { this.left = left; this.right = right; }
+    public Object interpret(Map<String, Object> context) {
+        return (boolean) left.interpret(context) && (boolean) right.interpret(context);
+    }
+}
+
+class Or implements Expression {
+    private final Expression left, right;
+    Or(Expression left, Expression right) { this.left = left; this.right = right; }
+    public Object interpret(Map<String, Object> context) {
+        return (boolean) left.interpret(context) || (boolean) right.interpret(context);
+    }
+}
+
+public class Main {
+    public static void main(String[] args) {
+        // Parse once -> reuse AST across all records
+        Expression rule = new And(
+            new GreaterThan(new Variable("age"), new Literal(18)),
+            new Equals(new Variable("country"), new Literal("US"))
+        );
+
+        System.out.println(rule.interpret(Map.of("age", 25, "country", "US"))); // true
+        System.out.println(rule.interpret(Map.of("age", 15, "country", "US"))); // false
+        System.out.println(rule.interpret(Map.of("age", 30, "country", "IN"))); // false
+    }
+}
+```
+
+Python equivalent including a tiny postfix/RPN parser so raw rule tokens produce an AST cleanly:
+
+```python
+from typing import Any, Protocol
+
+
+class Expr(Protocol):
+    def interpret(self, ctx: dict[str, Any]) -> Any: ...
+
+
+class Literal:
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+    def interpret(self, ctx: dict[str, Any]) -> Any:
+        return self.value
+
+
+class Var:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def interpret(self, ctx: dict[str, Any]) -> Any:
+        if self.name not in ctx:
+            raise KeyError(f"Undefined variable: {self.name}")
+        return ctx[self.name]
+
+
+class Gt:
+    def __init__(self, left: Expr, right: Expr) -> None:
+        self.left, self.right = left, right
+
+    def interpret(self, ctx: dict[str, Any]) -> bool:
+        return self.left.interpret(ctx) > self.right.interpret(ctx)
+
+
+class Eq:
+    def __init__(self, left: Expr, right: Expr) -> None:
+        self.left, self.right = left, right
+
+    def interpret(self, ctx: dict[str, Any]) -> bool:
+        return self.left.interpret(ctx) == self.right.interpret(ctx)
+
+
+class And:
+    def __init__(self, left: Expr, right: Expr) -> None:
+        self.left, self.right = left, right
+
+    def interpret(self, ctx: dict[str, Any]) -> bool:
+        return bool(self.left.interpret(ctx)) and bool(self.right.interpret(ctx))
+
+
+def parse_rpn(tokens: list[str]) -> Expr:
+    """Builds an AST from postfix tokens: ['age', '18', '>', 'country', '\"US\"', '==', 'AND']."""
+    ops = {">": Gt, "==": Eq, "AND": And}
+    stack: list[Expr] = []
+    for tok in tokens:
+        if tok in ops:
+            right, left = stack.pop(), stack.pop()
+            stack.append(ops[tok](left, right))
+        elif tok.isdigit():
+            stack.append(Literal(int(tok)))
+        elif tok.startswith('"') and tok.endswith('"'):
+            stack.append(Literal(tok[1:-1]))
+        else:
+            stack.append(Var(tok))
+    if len(stack) != 1:
+        raise ValueError("Malformed expression")
+    return stack[0]
+
+
+ast = parse_rpn(["age", "18", ">", "country", '"US"', "==", "AND"])
+print(ast.interpret({"age": 25, "country": "US"}))  # True
+print(ast.interpret({"age": 15, "country": "US"}))  # False
+```
+
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Class explosion** | 40+ tiny expression classes; unreadable codebase | Grammar grew beyond simple predicates | Switch to ANTLR / parser generator or an embedded DSL (CEL, SpEL) |
+| **Re-parsing on hot path** | High CPU & GC pressure per request | Calling parser on every record instead of caching AST | Parse once on rule save, cache immutable thread-safe AST |
+| **Deep recursion crash** | `StackOverflowError` / `RecursionError` on nested rules | Adversarial or generated expression nested 10,000 levels deep | Enforce `maxDepth` in parser or evaluate with an explicit stack |
+| **Runtime type / null errors** | `ClassCastException` or `NullPointerException` during evaluation | Untyped `Object interpret(...)` evaluated against missing fields | Add a static type-check pass (via [Visitor](visitor-pattern.md)) at parse time |
+| **Untrusted DSL injection / DoS** | User rules trigger slow regexes or infinite work | Unrestricted operators or regex backtracking | Whitelist operators, bound AST size, avoid `eval()` |
+
+**What breaks first in practice:** teams underestimate grammar growth—what starts as `AND`/`OR`/`>` quickly gains `IN`, `NOT`, parentheses, arithmetic, date functions, and type coercion, turning a hand-rolled Interpreter into a brittle half-compiler.
+
+## 6. Interview Angles
+
+**[Easy] What is the Interpreter pattern and when should you NOT use it?**
+It models each grammar rule as a class (terminal leaves and non-terminal composites) so sentences parse into an AST evaluated recursively via `interpret(context)`. Do not use it for complex or rapidly changing grammars—class explosion makes it unmaintainable, and a parser generator like ANTLR or an existing expression engine (CEL, SpEL) is the right tool.
+**Cross-questions:** What is the difference between a terminal and non-terminal expression? Does Interpreter cover tokenization/parsing?
+**Trap:** Writing `eval()` or a parser inside `interpret()`, mixing parsing concerns with AST evaluation.
+
+**[Medium] How do Interpreter, Composite, and Visitor work together?**
+Interpreter's AST *is* a [Composite](../02-structural/composite-pattern.md) tree of expressions. If you put `interpret()`, `prettyPrint()`, and `typeCheck()` directly on every expression class, adding a new tree pass edits every node. Pairing the AST with [Visitor](visitor-pattern.md) lets you add new passes (`EvalVisitor`, `SqlPushdownVisitor`, `TypeCheckVisitor`) as separate classes without touching the AST nodes.
+**Cross-questions:** When would you compile the AST to bytecode instead of interpreting recursively? How do you handle operator precedence?
+**Trap:** Conflating Composite (any tree structure) with Interpreter (a grammar-driven AST evaluating sentences against a context).
+
+**[Hard] Design a feature-flag / promotion rule engine evaluating 100,000 requests per second with dynamic rules like `(tier == "GOLD" OR spend > 500) AND region IN ["US", "CA"]`.**
+Parse rules once at publish time (using ANTLR or a small recursive-descent parser) into a validated, immutable AST; reject malformed types or excessive depth before publishing. Cache compiled ASTs in memory per service instance (versioned by rule ID). Evaluate with short-circuiting (`And`/`Or`), pre-hashed `Set` lookups for `IN` lists, and zero allocations per request. If rules only touch indexed attributes and run over stored datasets, add a `SqlVisitor` or inverted-index compiler to push predicates down rather than scanning records in memory.
+**Cross-questions:** How do you validate rules before rollout? How do you debug why a specific user failed a rule? How do you roll back a bad rule?
+**Trap:** Parsing JSON/string rules inside the 100k QPS hot path instead of pre-compiling and caching immutable ASTs.
+
+## 7. Takeaways & Connections
+
+- Interpreter represents a small, stable grammar as a Composite AST where terminals are leaves and non-terminals combine sub-expressions.
+- Always separate **parsing** (build AST once) from **interpreting** (evaluate cached AST across many contexts).
+- Name **ANTLR** (or CEL/SpEL) as the boundary: Interpreter is for tiny DSLs, never full programming languages.
+- Pair with [Composite](../02-structural/composite-pattern.md) (tree shape) and [Visitor](visitor-pattern.md) (multiple passes like `eval`, `validate`, `toSql`).
+- Sibling behavioral patterns: [Strategy](strategy-pattern.md), [Command](command-pattern.md), [Chain of Responsibility](chain-of-responsibility.md), [State](state-pattern.md), [Observer](observer-pattern.md), [Mediator](mediator-pattern.md), [Iterator](iterator-pattern.md), [Memento](memento-pattern.md), [Template Method](template-method-pattern.md).
+- Principles: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Applied in: [Design a Coupon System](../../06-problems/02-frequent-problems/17-design-coupon-system.md), [Design a Search Engine](../../06-problems/04-advanced-niche/27-design-search-engine.md), [Design a Logger Library](../../06-problems/03-domain-specific/19-design-logger-library.md).

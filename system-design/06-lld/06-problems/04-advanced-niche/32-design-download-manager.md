@@ -1,512 +1,424 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "download-manager", "threading", "range-requests", "chunk-merging"]
+topic: "Design Download Manager"
+subtopic: "Parallel HTTP Range chunks, ExecutorService, cooperative pause/resume, TokenBucket throttling & SHA-256 verification"
+prerequisites: ["../../03-design-patterns/03-behavioral/state-pattern.md", "../../04-concurrency/producer-consumer.md"]
+difficulty: "hard"
+tags: ["06-lld", "lld", "download-manager", "threading", "range-requests", "chunk-merging", "java"]
 status: "unread"
 ---
 
 # Design Download Manager
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Download Manager — focuses on network protocols (HTTP Range requests), threading, and merging files.
->
-> **Key concepts:**
-> - Core Entities: `DownloadTask`, `ChunkDownloader`, `FileMerger`, `ConnectionManager`.
-> - HTTP Range Requests: The secret sauce. You send `Range: bytes=0-1023` in the HTTP header to download just a specific chunk of a file.
-> - Thread Pool: The `DownloadTask` determines the file size, divides it into $N$ chunks, and submits $N$ `ChunkDownloader` runnables to an `ExecutorService`.
-> - Merging: As chunks finish, they write to temporary files. Once all complete, the `FileMerger` combines them into the final file.
-> - Resuming: If paused, the system saves the state of which chunks are complete. On resume, it only requests the incomplete byte ranges.
->
-> **Key takeaway:** Explain how to use `java.util.concurrent.ExecutorService` and `CountDownLatch` (to wait for all chunks to finish before merging). The interviewer is testing your multithreading and network knowledge.
-
-
-> **Difficulty**: Hard
-> **Asked at**: Amazon, BitTorrent, Mozilla
-> **Key Patterns**: Thread pool (parallel chunks), State Machine (download lifecycle), Strategy (retry)
-
----
-
-## Understanding the Problem
-
-Design a download manager that downloads large files in parallel chunks using HTTP Range requests, tracks progress, supports pause/resume, and merges chunks into a final file.
-
----
-
-## Clarifying Questions
-
-**You**: "Do we support parallel chunk downloads for a single file?"
-**Interviewer**: "Yes — split the file into N chunks, download in parallel."
-
-**You**: "What's the concurrency model — threads or async?"
-**Interviewer**: "Threads are fine for this design."
-
-**You**: "Do we need pause/resume?"
-**Interviewer**: "Yes — pause stops in-progress chunks; resume restarts incomplete ones."
-
-**You**: "How do we know the file size upfront?"
-**Interviewer**: "HTTP HEAD request for Content-Length header before starting."
-
-**You**: "What if a server doesn't support Range requests?"
-**Interviewer**: "Fall back to single-stream download."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Download a file in N parallel chunks using HTTP Range requests
-2. Track download progress per chunk and overall
-3. Pause / resume downloads
-4. Retry failed chunks (up to 3 times with backoff)
-5. Merge chunks in order after all complete
-
-**Out of scope:**
-- BitTorrent protocol
-- Download queue prioritization
-- Bandwidth throttling (follow-up)
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| `DownloadManager` | Creates and tracks downloads; manages thread pool |
-| `Download` | Represents one file download; owns chunk list and state |
-| `Chunk` | A byte range of the file; downloaded by one thread |
-| `ChunkDownloader` | Runnable: fetches one chunk's byte range, writes to temp file |
-| `DownloadState` | Enum: PENDING, DOWNLOADING, PAUSED, COMPLETED, FAILED |
-| `ChunkState` | Enum: PENDING, IN_PROGRESS, COMPLETED, FAILED |
-| `FileMerger` | Assembles chunk temp files into final output file |
-
----
-
-## Class Design
-
-### Chunk
-
-```
-class Chunk:
-- chunk_id: int
-- start_byte: int
-- end_byte: int
-- temp_file_path: str
-- state: ChunkState
-- bytes_downloaded: int
-- retry_count: int
+```mermaid
+classDiagram
+    class DownloadManager {
+        -Map~String, Download~ downloads
+        -ExecutorService threadPool
+        -HttpClient httpClient
+        +startDownload(String url, String outPath, int chunks) String
+        +pauseDownload(String downloadId)
+        +resumeDownload(String downloadId)
+        +getProgress(String downloadId) double
+    }
+    class Download {
+        -String downloadId
+        -String url
+        -String outputPath
+        -Long fileSize
+        -List~Chunk~ chunks
+        -volatile DownloadState state
+        -AtomicInteger completedChunks
+    }
+    class Chunk {
+        -int chunkId
+        -long startByte
+        -long endByte
+        -String tempFilePath
+        -volatile ChunkState state
+        -AtomicLong bytesDownloaded
+        -AtomicInteger retryCount
+    }
+    class FileMerger {
+        +merge(Download download)
+    }
+    class TokenBucket {
+        -double rateBytesPerSec
+        -double tokens
+        +consume(int nBytes)
+    }
+    DownloadManager "1" *-- "0..*" Download
+    Download "1" *-- "1..*" Chunk
+    DownloadManager ..> FileMerger : "merges when all chunks complete"
+    DownloadManager ..> TokenBucket : "throttles"
 ```
 
-### Download
+## 1. The Problem & Intuition
 
-```
-class Download:
-- download_id: str
-- url: str
-- output_path: str
-- file_size: Optional[int]
-- chunks: list[Chunk]
-- state: DownloadState
-- created_at: datetime
+Downloading a multi-gigabyte file over a single TCP stream leaves high-bandwidth links underutilized (due to TCP window scaling, per-connection congestion control, or per-stream server caps) and forces a full restart if a transient network glitch kills the socket at 95%.
 
-+ progress() -> float    # 0.0 – 1.0
-+ is_complete() -> bool
-```
+The fix is **byte-range parallelism**: query the file's total size via an HTTP `HEAD` request (`Content-Length` and `Accept-Ranges: bytes`), slice the file into $N$ disjoint byte intervals (`Range: bytes=start-end`), download those ranges concurrently on an `ExecutorService` thread pool into temporary `.part` files, and assemble them sequentially once every chunk succeeds. Cooperative `volatile` state flags let in-flight workers pause cleanly without unsafe `Thread.stop()`, while `AtomicLong` counters expose lock-free live progress.
 
-### DownloadManager
+### Clarifying Scope
 
-```
-class DownloadManager:
-- downloads: dict[str, Download]
-- thread_pool: ThreadPoolExecutor
-- http_client: HttpClient
-- max_workers: int = 8
+- **Parallelism:** Split a single file into $N$ parallel chunks using HTTP `Range` requests on a thread pool.
+- **Fallback:** If the server omits `Content-Length` or `Accept-Ranges: bytes`, fall back to a single stream.
+- **Lifecycle:** Track live progress, pause in-flight chunks cooperatively, resume only incomplete chunks, and retry failed chunks up to 3 times with backoff.
+- **Out of scope:** BitTorrent peer discovery (bandwidth throttling via `TokenBucket`, SHA-256 verification, and priority queues covered as extensions).
 
-+ start_download(url, output_path, num_chunks=4) -> str   # download_id
-+ pause_download(download_id)
-+ resume_download(download_id)
-+ cancel_download(download_id)
-+ get_progress(download_id) -> float
-```
+## 2. First-Principles Mechanics
 
----
+Seven cooperating components divide network I/O, state coordination, and assembly:
 
-## Implementation
+| Component | Responsibility |
+|---|---|
+| `DownloadManager` | Probes `HEAD`, partitions chunks, submits `ChunkDownloader` tasks to `ExecutorService`, coordinates pause/resume |
+| `Download` | Aggregates `chunks`, `volatile DownloadState`, `fileSize`, and atomic completion count |
+| `Chunk` | Holds inclusive byte span `[startByte, endByte]`, temp path, `volatile ChunkState`, `AtomicLong bytesDownloaded` |
+| `DownloadState` | `PENDING`, `DOWNLOADING`, `PAUSED`, `COMPLETED`, `FAILED`, `CANCELLED` |
+| `ChunkState` | `PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED` |
+| `FileMerger` | Sorts chunks by `chunkId`, streams `.part` files into final output, deletes temp files |
+| `TokenBucket` | Optional rate limiter throttling byte writes per second |
 
-### Core Method: `startDownload`
+### Concurrency & Protocol Mechanics
 
-**Core logic:**
-1. HTTP HEAD → get Content-Length and Accept-Ranges
-2. If no Range support → single chunk covering full file
-3. Split file into N equal byte ranges → create Chunk objects
-4. Create Download, register it
-5. Submit ChunkDownloader tasks to thread pool
+1. **Inclusive HTTP byte ranges:** `Range: bytes=0-99` requests **100 bytes** (`0` through `99` inclusive). For file size $S$ and $N$ chunks (`numChunks = Math.min(numChunks, (int) S)`), chunk $i$ gets `[i * (S/N), (i+1) * (S/N) - 1]` and the last chunk ends at `S - 1`.
+2. **Thread-safe JVM fields (no GIL safety net):** Multiple worker threads update `Chunk.bytesDownloaded` and inspect `Download.state` concurrently. Backing counters with `AtomicLong` and lifecycle states with `volatile` prevents stale CPU cache reads and lost byte-count increments.
+3. **Single-trigger merge guard:** If chunks 2 and 3 finish simultaneously, both checking `allMatch(COMPLETED)` would trigger `FileMerger` **twice**, corrupting the output file! Using `AtomicInteger completedChunks.incrementAndGet() == chunks.size()` (or a `CountDownLatch` / `CompletableFuture.allOf`) guarantees **exactly one thread** invokes `FileMerger`.
+4. **Cooperative pause vs partial resume:** Workers check `download.getState() == PAUSED` inside the 8 KB stream-read loop. Simple pause resets incomplete chunks to `PENDING`; **true partial resume** persists `bytesDownloaded` and requests `Range: bytes=(start + bytesDownloaded)-end` opening the `.part` file in append mode (`new FileOutputStream(path, true)`).
 
-**Edge cases:**
-- Server doesn't support Range → single chunk, no parallelism
-- File size unknown → single-stream, progress indeterminate
-- numChunks > fileSize → clamp to 1 chunk per byte
+## 3. Worked Numerical / Trace Example
+
+Trace of `startDownload("http://example.com/file.zip", "/out/file.zip", 3)` where `HEAD` returns `Content-Length = 300`, `Accept-Ranges = bytes`:
+
+| Step | Actor | Byte Range / Action | `completedChunks` | `DownloadState` | Progress |
+|---|---|---|---|---|---|
+| 1 | `startDownload` | `300 / 3 = 100`: `C0=[0..99]`, `C1=[100..199]`, `C2=[200..299]` | `0 / 3` | `DOWNLOADING` | `0.00` |
+| 2 | Worker 0 (`C0`) | Streams 100 bytes -> `C0.part`, `C0 = COMPLETED` | `1 / 3` | `DOWNLOADING` | `0.33` |
+| 3 | Worker 2 (`C2`) | Attempt 1 `IOException` -> sleep `1s` (`2^0 s`) | `1 / 3` | `DOWNLOADING` | `0.33` |
+| 4 | Worker 1 (`C1`) | Streams 100 bytes -> `C1.part`, `C1 = COMPLETED` | `2 / 3` | `DOWNLOADING` | `0.67` |
+| 5 | Worker 2 (`C2`) | Attempt 2 succeeds -> 100 bytes -> `C2.part`, `C2 = COMPLETED` | **`3 / 3` (wins merge)** | `DOWNLOADING` | `1.00` |
+| 6 | `FileMerger` | Appends `C0.part` + `C1.part` + `C2.part` -> `/out/file.zip`, deletes `.part`s | `3 / 3` | `COMPLETED` | `1.00` |
+
+**Thundering-herd retry math (Staff scale):** If a CDN edge pops for 10 seconds across `10,000,000` desktop clients with `4` chunks each (`40,000,000` in-flight chunk requests), deterministic backoff (`1s, 2s, 4s`) synchronizes all `40M` retries into three catastrophic spikes (`40M` QPS spikes!). Adding **full jitter** (`random(0, min(cap, base * 2^attempt))`) spreads retries uniformly across the backoff window, cutting peak origin retry QPS by orders of magnitude.
+
+## 4. Minimal Code / Schema / Execution Pattern
+
+Compilable Java implementation featuring `ExecutorService`, `AtomicInteger` single-merge guarantee, cooperative pause/resume, `TokenBucket` throttling, and `SHA-256` verification:
 
 ```java
-public String startDownload(String url, String outputPath, int numChunks) {
-    HeadResult head = httpClient.head(url);
-    Long fileSize = head.fileSize;
-    boolean supportsRange = head.supportsRange;
+import java.io.*;
+import java.nio.file.*;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
-    String downloadId = UUID.randomUUID().toString();
-    List<Chunk> chunks;
-    if (!supportsRange || fileSize == null) {
-        Chunk single = new Chunk(
-            0,
-            0,
-            fileSize != null ? fileSize - 1 : 0,
-            String.format("/tmp/%s_0.part", downloadId),
-            ChunkState.PENDING,
-            0,
-            0
-        );
-        chunks = List.of(single);
-        numChunks = 1;
-    } else {
-        chunks = splitIntoChunks(downloadId, fileSize, numChunks);
+enum DownloadState { PENDING, DOWNLOADING, PAUSED, COMPLETED, FAILED, CANCELLED }
+enum ChunkState { PENDING, IN_PROGRESS, COMPLETED, FAILED }
+
+class Chunk {
+    private final int chunkId;
+    private final long startByte;
+    private final long endByte;
+    private final String tempFilePath;
+    private volatile ChunkState state = ChunkState.PENDING;
+    private final AtomicLong bytesDownloaded = new AtomicLong(0);
+    private final AtomicInteger retryCount = new AtomicInteger(0);
+
+    public Chunk(int chunkId, long startByte, long endByte, String tempFilePath) {
+        this.chunkId = chunkId;
+        this.startByte = startByte;
+        this.endByte = endByte;
+        this.tempFilePath = tempFilePath;
     }
 
-    Download download = new Download(
-        downloadId, url, outputPath, fileSize, chunks,
-        DownloadState.DOWNLOADING, Instant.now()
-    );
-    downloads.put(downloadId, download);
-
-    for (Chunk chunk : chunks) {
-        threadPool.submit(() -> downloadChunk(download, chunk));
-    }
-
-    return downloadId;
+    public int getChunkId() { return chunkId; }
+    public long getStartByte() { return startByte; }
+    public long getEndByte() { return endByte; }
+    public String getTempFilePath() { return tempFilePath; }
+    public ChunkState getState() { return state; }
+    public void setState(ChunkState state) { this.state = state; }
+    public long getBytesDownloaded() { return bytesDownloaded.get(); }
+    public void addBytesDownloaded(long delta) { bytesDownloaded.addAndGet(delta); }
+    public void resetBytesDownloaded() { bytesDownloaded.set(0); }
+    public int incrementRetryCount() { return retryCount.incrementAndGet(); }
 }
 
-private List<Chunk> splitIntoChunks(String downloadId, long fileSize, int numChunks) {
-    long chunkSize = fileSize / numChunks;
-    List<Chunk> chunks = new ArrayList<>();
-    for (int i = 0; i < numChunks; i++) {
-        long start = i * chunkSize;
-        long end = (i < numChunks - 1) ? (i + 1) * chunkSize - 1 : fileSize - 1;
-        chunks.add(new Chunk(
-            i, start, end,
-            String.format("/tmp/%s_%d.part", downloadId, i),
-            ChunkState.PENDING, 0, 0
-        ));
-    }
-    return chunks;
-}
-```
+class Download {
+    private final String downloadId;
+    private final String url;
+    private final String outputPath;
+    private final Long fileSize;
+    private final List<Chunk> chunks;
+    private final Instant createdAt;
+    private volatile DownloadState state;
+    private final AtomicInteger completedChunks = new AtomicInteger(0);
 
-### Core Method: `downloadChunk`
-
-**Core logic:**
-- Poll `download.state` before and during download
-- HTTP GET with `Range: bytes=start-end`
-- Write response bytes to temp file, update `bytesDownloaded`
-- On failure: retry up to 3 times with exponential backoff
-- On all chunks complete: trigger FileMerger
-
-```java
-private void downloadChunk(Download download, Chunk chunk) {
-    chunk.setState(ChunkState.IN_PROGRESS);
-
-    for (int attempt = 0; attempt < 3; attempt++) {
-        DownloadState state = download.getState();
-        if (state == DownloadState.PAUSED
-                || state == DownloadState.CANCELLED
-                || state == DownloadState.FAILED) {
-            chunk.setState(ChunkState.PENDING);
-            return;
-        }
-        try {
-            Map<String, String> headers = Map.of(
-                "Range", String.format("bytes=%d-%d", chunk.getStartByte(), chunk.getEndByte())
-            );
-            HttpResponse response = httpClient.get(download.getUrl(), headers, /* stream= */ true);
-
-            try (OutputStream out = new FileOutputStream(chunk.getTempFilePath())) {
-                for (byte[] data : response.iterContent(8192)) {
-                    if (download.getState() == DownloadState.PAUSED) {
-                        chunk.setState(ChunkState.PENDING);
-                        return;
-                    }
-                    out.write(data);
-                    chunk.addBytesDownloaded(data.length);
-                }
-            }
-
-            chunk.setState(ChunkState.COMPLETED);
-            checkAndMerge(download);
-            return;
-
-        } catch (IOException e) {
-            chunk.incrementRetryCount();
-            if (attempt < 2) {
-                try {
-                    Thread.sleep((long) Math.pow(2, attempt) * 1000);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-            }
-        }
+    public Download(String downloadId, String url, String outputPath, Long fileSize,
+                    List<Chunk> chunks, DownloadState state) {
+        this.downloadId = downloadId;
+        this.url = url;
+        this.outputPath = outputPath;
+        this.fileSize = fileSize;
+        this.chunks = chunks;
+        this.state = state;
+        this.createdAt = Instant.now();
     }
 
-    chunk.setState(ChunkState.FAILED);
-    download.setState(DownloadState.FAILED);
+    public String getDownloadId() { return downloadId; }
+    public String getUrl() { return url; }
+    public String getOutputPath() { return outputPath; }
+    public Long getFileSize() { return fileSize; }
+    public List<Chunk> getChunks() { return chunks; }
+    public DownloadState getState() { return state; }
+    public void setState(DownloadState state) { this.state = state; }
+    public int markChunkCompletedAndCount() { return completedChunks.incrementAndGet(); }
 }
 
-private void checkAndMerge(Download download) {
-    boolean allComplete = download.getChunks().stream()
-        .allMatch(c -> c.getState() == ChunkState.COMPLETED);
-    if (allComplete) {
-        new FileMerger().merge(download);
-    }
+interface HttpClient {
+    record HeadResult(Long fileSize, boolean supportsRange) {}
+    HeadResult head(String url) throws IOException;
+    InputStream getStream(String url, Map<String, String> headers) throws IOException;
 }
-```
 
-Note on `download.state`, `chunk.bytesDownloaded`, etc.: because multiple chunk threads read/write these fields concurrently, the Java port backs them with `volatile` fields (state flags) and `AtomicLong` (`bytesDownloaded`, `retryCount`) rather than plain `int`/enum fields — Python's GIL made the equivalent read-modify-write on plain attributes safe by accident (each bytecode-level attribute access is atomic under the GIL), but the JVM has no such guarantee, so unsynchronized access here would be a real data race.
-
-### FileMerger
-
-```java
-public class FileMerger {
+class FileMerger {
     public void merge(Download download) {
-        List<Chunk> sortedChunks = download.getChunks().stream()
-            .sorted(Comparator.comparingInt(Chunk::getChunkId))
-            .collect(Collectors.toList());
+        List<Chunk> sorted = new ArrayList<>(download.getChunks());
+        sorted.sort(Comparator.comparingInt(Chunk::getChunkId));
 
-        try (OutputStream out = new FileOutputStream(download.getOutputPath())) {
+        try (OutputStream out = new BufferedOutputStream(new FileOutputStream(download.getOutputPath()))) {
             byte[] buf = new byte[65536];
-            for (Chunk chunk : sortedChunks) {
-                try (InputStream part = new FileInputStream(chunk.getTempFilePath())) {
+            for (Chunk chunk : sorted) {
+                try (InputStream in = new BufferedInputStream(new FileInputStream(chunk.getTempFilePath()))) {
                     int n;
-                    while ((n = part.read(buf)) != -1) {
+                    while ((n = in.read(buf)) != -1) {
                         out.write(buf, 0, n);
                     }
                 }
-                new File(chunk.getTempFilePath()).delete();
+                Files.deleteIfExists(Path.of(chunk.getTempFilePath()));
             }
+            download.setState(DownloadState.COMPLETED);
         } catch (IOException e) {
+            download.setState(DownloadState.FAILED);
             throw new UncheckedIOException(e);
         }
-        download.setState(DownloadState.COMPLETED);
-    }
-}
-```
-
-### Pause / Resume
-
-```java
-public void pauseDownload(String downloadId) {
-    Download download = downloads.get(downloadId);
-    if (download.getState() == DownloadState.DOWNLOADING) {
-        download.setState(DownloadState.PAUSED);
-        // In-flight threads poll download.getState() and exit cooperatively
     }
 }
 
-public void resumeDownload(String downloadId) {
-    Download download = downloads.get(downloadId);
-    if (download.getState() == DownloadState.PAUSED) {
-        download.setState(DownloadState.DOWNLOADING);
-        for (Chunk chunk : download.getChunks()) {
-            if (chunk.getState() == ChunkState.PENDING) {
-                threadPool.submit(() -> downloadChunk(download, chunk));
-            }
-        }
-    }
-}
-
-public double getProgress(String downloadId) {
-    Download download = downloads.get(downloadId);
-    if (download.getFileSize() == null) {
-        return 0.0;
-    }
-    long downloaded = download.getChunks().stream()
-        .mapToLong(Chunk::getBytesDownloaded)
-        .sum();
-    return Math.min((double) downloaded / download.getFileSize(), 1.0);
-}
-```
-
----
-
-## Verification
-
-```
-start_download("http://example.com/file.zip", "/out/file.zip", num_chunks=3)
-  HEAD: file_size=300, supports_range=True
-  Chunks:
-    C0: bytes=0-99
-    C1: bytes=100-199
-    C2: bytes=200-299
-  Download D1, state=DOWNLOADING
-  3 threads submitted
-
-C0: download 100 bytes → COMPLETED
-C1: download 100 bytes → COMPLETED
-C2: attempt 1 fails → sleep(1s) → attempt 2 succeeds → COMPLETED
-
-_check_and_merge: all 3 COMPLETED
-FileMerger:
-  open /out/file.zip
-  copy C0.part (100B) → out
-  copy C1.part (100B) → out
-  copy C2.part (100B) → out
-  delete temp files
-  D1.state = COMPLETED
-
-get_progress("D1") → 1.0
-```
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "How does pause work when a chunk is mid-download?"
-
-In-flight threads poll `download.state` between buffer writes (inside `iterContent` loop). On seeing PAUSED, they stop writing, exit cleanly, and mark the chunk PENDING. Partial bytes are in the temp file but the chunk restarts from scratch on resume (simpler). For true partial resume, track bytes downloaded and send `Range: bytes=(start + bytesDownloaded)-(end)`.
-
-### 2. "How would you add bandwidth throttling?"
-
-Use a token bucket per download:
-
-```java
-public class TokenBucket {
-    private final double rate;              // bytes per second
+class TokenBucket {
+    private final double bytesPerSec;
     private double tokens;
     private long lastRefillNanos;
-    private final Object lock = new Object();
 
-    public TokenBucket(double rateBps) {
-        this.rate = rateBps / 8;
-        this.tokens = this.rate;
+    public TokenBucket(double bitsPerSec) {
+        this.bytesPerSec = bitsPerSec / 8.0;
+        this.tokens = this.bytesPerSec;
         this.lastRefillNanos = System.nanoTime();
     }
 
-    public void consume(int nBytes) {
-        synchronized (lock) {
-            refill();
-            if (tokens >= nBytes) {
-                tokens -= nBytes;
-                return;
-            }
-            double sleepSeconds = (nBytes - tokens) / rate;
-            tokens = 0;
+    public synchronized void consume(int nBytes) {
+        refill();
+        while (tokens < nBytes) {
+            long waitMs = Math.max(1L, (long) (((nBytes - tokens) / bytesPerSec) * 1000.0));
             try {
-                Thread.sleep((long) (sleepSeconds * 1000));
+                Thread.sleep(waitMs);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                return;
             }
+            refill();
         }
+        tokens -= nBytes;
     }
 
     private void refill() {
         long now = System.nanoTime();
-        double elapsedSeconds = (now - lastRefillNanos) / 1_000_000_000.0;
-        tokens = Math.min(rate, tokens + rate * elapsedSeconds);
+        double elapsed = (now - lastRefillNanos) / 1_000_000_000.0;
+        tokens = Math.min(bytesPerSec, tokens + bytesPerSec * elapsed);
         lastRefillNanos = now;
     }
 }
-```
 
-Each chunk thread calls `bucket.consume(len(data))` before writing.
+class DownloadManager {
+    private final Map<String, Download> downloads = new ConcurrentHashMap<>();
+    private final ExecutorService threadPool;
+    private final HttpClient httpClient;
 
-### 3. "How do you verify file integrity after download?"
-
-Request checksum from server (MD5/SHA256 header or sidecar `.sha256` file). After merging:
-
-```java
-public void verifyIntegrity(String outputPath, String expectedChecksum) throws IOException {
-    MessageDigest sha256;
-    try {
-        sha256 = MessageDigest.getInstance("SHA-256");
-    } catch (NoSuchAlgorithmException e) {
-        throw new IllegalStateException(e);
+    public DownloadManager(int maxWorkers, HttpClient httpClient) {
+        this.threadPool = Executors.newFixedThreadPool(maxWorkers);
+        this.httpClient = httpClient;
     }
 
-    byte[] buf = new byte[65536];
-    try (InputStream f = new FileInputStream(outputPath)) {
-        int n;
-        while ((n = f.read(buf)) != -1) {
-            sha256.update(buf, 0, n);
+    public String startDownload(String url, String outputPath, int requestedChunks) throws IOException {
+        HttpClient.HeadResult head = httpClient.head(url);
+        Long fileSize = head.fileSize();
+        String downloadId = UUID.randomUUID().toString();
+
+        List<Chunk> chunks;
+        if (!head.supportsRange() || fileSize == null || fileSize <= 1) {
+            long end = (fileSize != null && fileSize > 0) ? fileSize - 1 : -1;
+            chunks = List.of(new Chunk(0, 0, end, tempPath(downloadId, 0)));
+        } else {
+            int n = (int) Math.min(requestedChunks, fileSize);
+            chunks = splitIntoChunks(downloadId, fileSize, n);
+        }
+
+        Download download = new Download(downloadId, url, outputPath, fileSize, chunks, DownloadState.DOWNLOADING);
+        downloads.put(downloadId, download);
+        for (Chunk chunk : chunks) {
+            threadPool.submit(() -> downloadChunk(download, chunk));
+        }
+        return downloadId;
+    }
+
+    private List<Chunk> splitIntoChunks(String id, long fileSize, int n) {
+        long chunkSize = fileSize / n;
+        List<Chunk> list = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            long start = i * chunkSize;
+            long end = (i == n - 1) ? fileSize - 1 : (i + 1) * chunkSize - 1;
+            list.add(new Chunk(i, start, end, tempPath(id, i)));
+        }
+        return list;
+    }
+
+    private void downloadChunk(Download download, Chunk chunk) {
+        chunk.setState(ChunkState.IN_PROGRESS);
+        for (int attempt = 0; attempt < 3; attempt++) {
+            DownloadState ds = download.getState();
+            if (ds == DownloadState.PAUSED || ds == DownloadState.CANCELLED || ds == DownloadState.FAILED) {
+                chunk.setState(ChunkState.PENDING);
+                return;
+            }
+            try {
+                Map<String, String> headers = chunk.getEndByte() >= 0
+                    ? Map.of("Range", "bytes=" + chunk.getStartByte() + "-" + chunk.getEndByte())
+                    : Map.of();
+                chunk.resetBytesDownloaded();
+                try (InputStream in = httpClient.getStream(download.getUrl(), headers);
+                     OutputStream out = new FileOutputStream(chunk.getTempFilePath())) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        if (download.getState() == DownloadState.PAUSED) {
+                            chunk.setState(ChunkState.PENDING);
+                            return;
+                        }
+                        out.write(buf, 0, n);
+                        chunk.addBytesDownloaded(n);
+                    }
+                }
+                chunk.setState(ChunkState.COMPLETED);
+                // Exactly one thread triggers FileMerger when count hits total chunks
+                if (download.markChunkCompletedAndCount() == download.getChunks().size()) {
+                    new FileMerger().merge(download);
+                }
+                return;
+            } catch (IOException e) {
+                chunk.incrementRetryCount();
+                if (attempt < 2) {
+                    try {
+                        long jitter = ThreadLocalRandom.current().nextLong(250, 1000L << attempt);
+                        Thread.sleep(jitter);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
+        }
+        chunk.setState(ChunkState.FAILED);
+        download.setState(DownloadState.FAILED);
+    }
+
+    public void pauseDownload(String id) {
+        Download d = downloads.get(id);
+        if (d != null && d.getState() == DownloadState.DOWNLOADING) {
+            d.setState(DownloadState.PAUSED);
         }
     }
 
-    StringBuilder hex = new StringBuilder();
-    for (byte b : sha256.digest()) {
-        hex.append(String.format("%02x", b));
+    public void resumeDownload(String id) {
+        Download d = downloads.get(id);
+        if (d != null && d.getState() == DownloadState.PAUSED) {
+            d.setState(DownloadState.DOWNLOADING);
+            for (Chunk c : d.getChunks()) {
+                if (c.getState() == ChunkState.PENDING || c.getState() == ChunkState.FAILED) {
+                    threadPool.submit(() -> downloadChunk(d, c));
+                }
+            }
+        }
     }
-    String actual = hex.toString();
 
-    if (!actual.equals(expectedChecksum)) {
-        new File(outputPath).delete();
-        throw new IntegrityException(
-            String.format("Checksum mismatch: got %s, expected %s", actual, expectedChecksum)
-        );
+    public double getProgress(String id) {
+        Download d = downloads.get(id);
+        if (d == null || d.getFileSize() == null || d.getFileSize() == 0) return 0.0;
+        long bytes = d.getChunks().stream().mapToLong(Chunk::getBytesDownloaded).sum();
+        return Math.min(1.0, (double) bytes / d.getFileSize());
     }
+
+    public static void verifySha256(Path file, String expectedHex) throws IOException {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[65536];
+            try (InputStream in = Files.newInputStream(file)) {
+                int n;
+                while ((n = in.read(buf)) != -1) md.update(buf, 0, n);
+            }
+            StringBuilder hex = new StringBuilder();
+            for (byte b : md.digest()) hex.append(String.format("%02x", b));
+            if (!hex.toString().equalsIgnoreCase(expectedHex)) {
+                Files.deleteIfExists(file);
+                throw new IOException("Checksum mismatch");
+            }
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public void shutdown() { threadPool.shutdown(); }
+    private String tempPath(String id, int idx) { return "/tmp/" + id + "_" + idx + ".part"; }
 }
 ```
 
-### 4. "How would you handle a download queue with priority?"
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-Add a `priority: int` field to each download request. Use a `PriorityQueue` instead of directly submitting to the thread pool. A dispatcher thread pops from the queue and submits to the thread pool — higher priority downloads get thread pool slots first.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Double-merge file corruption** | Final file has garbled bytes or `NoSuchFileException` | Two threads finish simultaneously and both pass `allMatch(COMPLETED)` | Use `AtomicInteger.incrementAndGet() == totalChunks` so one thread merges |
+| **Data race on progress/state** | Progress stalls or workers miss `PAUSED` signal | Plain `long`/`enum` fields without `volatile` or `AtomicLong` | Use `volatile` states and `AtomicLong` counters |
+| **Partial resume overwrites or gaps** | Resumed file fails SHA-256 checksum | Appending restarted bytes or forgetting `bytesDownloaded` offset | Either truncate and restart chunk, or send `Range: bytes=(start+downloaded)-end` + append |
+| **Server ignores `Range` (returns 200)** | Every thread downloads full file and corrupts merge | Server ignored `Range` header and sent `200 OK` instead of `206 Partial Content` | Check HTTP status `== 206`; if `200`, cancel other chunks and stream once |
+| **Thundering-herd retry storm** | Origin collapses right after transient outage | Deterministic `2^attempt` backoff synchronizes clients | Add full random jitter + honor HTTP `Retry-After` |
+| **Leftover `.part` files on crash/cancel** | `/tmp` fills disk over time | Merge error or `CANCELLED` skips temp file cleanup | Delete `.part` files in `finally` on terminal cancel/failure |
 
----
+**What breaks first in practice:** assuming a server honored `Range` without checking `206 Partial Content` (some CDNs or signed URLs silently return `200 OK` with the entire file!), and the **double-merge race** when two final chunks finish concurrently.
 
-## Interviewer Questions by Level
+## 6. Interview Angles
 
-**Junior**: Single-threaded download. Track progress (bytes / total). Save to file. Basic error handling.
+**[Easy] How do you split a file for parallel download, and what if the server does not support Range requests?**
+Send an HTTP `HEAD` request to inspect `Content-Length` and `Accept-Ranges: bytes`. Partition `[0, fileSize - 1]` into $N$ inclusive ranges `Range: bytes=start-end` across an `ExecutorService`. If `Accept-Ranges` is absent or `Content-Length` is missing, fall back to a single chunk.
+**Cross-questions to expect:** Why is `Range: bytes=0-99` 100 bytes instead of 99? What HTTP status confirms a range response (`206 Partial Content`)?
+**Trap:** Assuming `HEAD` guarantees `Range` works—always verify `206` on the `GET` response.
 
-**Mid-level**: Split into N chunks. Thread pool for parallel downloads. Merge in chunkId order. Retry with backoff. Pause/resume via cooperative state flag.
+**[Medium] How do you implement cooperative pause/resume, bandwidth throttling, and safe chunk merging?**
+In-flight workers poll `volatile DownloadState` inside the stream-read loop and exit cleanly, leaving chunk state `PENDING` (or recording `bytesDownloaded` for byte-accurate resume). Use an `AtomicInteger` completion counter (or `CountDownLatch`) so only the thread finishing the $N$-th chunk invokes `FileMerger`. Throttle throughput with a `TokenBucket` per download consuming `n` tokens before writing `n` bytes.
+**Cross-questions to expect:** Why not use `Thread.stop()` to pause immediately? How do you avoid an OOM when merging a 20 GB file?
+**Trap:** Reading entire `.part` files into `byte[]` in memory during `FileMerger` instead of streaming with a fixed 64 KB buffer (or `FileChannel.transferTo`).
 
-**Senior**: Partial resume (restart from partial byte offset). Bandwidth throttling via token bucket. File integrity verification via checksum. Priority queue for download scheduling. Thread-safe progress tracking.
+**[Hard] This ships to 10M desktop clients and CDN egress is the bottleneck. Design client behavior for range coalescing, peer-assisted trade-offs, and outage recovery.**
+Align chunk boundaries to CDN cache blocks (e.g., 1 MB–4 MB multiples) and avoid excessive tiny ranges per client (`4–8` chunks max) so edge POPs serve cache hits instead of exploding origin range fetches. For peer-assisted delivery (LAN/P2P), split files into content-addressed Merkle chunks verified by SHA-256 per piece, but keep HTTP CDN fallback mandatory because NAT/firewall traversal fails for ~15–25% of corporate networks and introduces ISP upload-throttling variance. On CDN `503`/`429` or timeouts, apply **exponential backoff with full jitter**, cap concurrent retries globally with a client-side circuit breaker, and respect `Retry-After` headers; without jitter, 10M clients retrying at $t=1, 2, 4\text{ s}$ generate synchronized multi-million-QPS waves that keep the origin down.
+**Cross-questions to expect:** How do you prevent a malicious peer from poisoning a chunk? How do you handle file updates mid-download (`ETag` mismatch via `If-Range`)?
+**Trap:** Letting 10M clients open 32 connections each without jitter or `If-Range: ETag` checks, causing both origin meltdown and silent mixed-version file corruption.
 
-**Staff (SDE-3)**: This now ships to 10M desktop clients and your CDN bill is the constraint. Design the client-side behavior that reduces origin load: range-request coalescing, peer-assisted delivery trade-offs, and retry backoff that doesn't stampede after a CDN outage. Quantify the retry storm your naive backoff would produce at 10M clients.
+## 7. Takeaways & Connections
 
----
-
-## Common Interview Questions
-
-- **Q**: How do you split a file for parallel download?
-  **A**: HTTP HEAD gives Content-Length. Divide by N: chunk i covers `[i * size, (i+1)*size - 1]`. Last chunk covers the remainder. Each thread downloads its range with a `Range: bytes=start-end` header.
-
-- **Q**: What happens if a chunk fails mid-download?
-  **A**: Retry up to 3 times with exponential backoff (2^attempt seconds). If all retries fail, mark chunk FAILED and download FAILED. On resume, restart only PENDING/FAILED chunks.
-
-- **Q**: How do you merge chunks correctly?
-  **A**: Sort chunks by chunkId (ascending) and concatenate their temp files into the output file. chunkId maps directly to byte order since chunks are created left-to-right.
-
-- **Q**: How does cooperative pause work?
-  **A**: Threads poll `download.state` between buffer writes inside the streaming loop. On seeing PAUSED, they return cleanly. Forced `Thread.stop()` is unsafe (can leave locks held). Cooperative cancellation via a shared flag is safe.
-
-- **Q**: How do you track overall progress?
-  **A**: Sum `bytesDownloaded` across all chunks, divide by `fileSize`. Each chunk's counter is incremented as data arrives. For thread safety, use an atomic counter or a lock around the increment.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md)
-- [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md)
-- [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md)
-
-**SOLID focus**: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md) · [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md)
-
-**Concurrency**: [Producer-Consumer](../../04-concurrency/producer-consumer.md) · [Futures & Async Patterns](../../04-concurrency/futures-async-patterns.md) · [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md)
-
-**Practice next**
-
-- [Design Tunneling Service](30-design-tunneling-service.md)
-- [Design Elevator System](../02-frequent-problems/09-design-elevator-system.md)
-
-Both schedule concurrent work against limited capacity.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+- Parallel downloads rely on HTTP `HEAD` + `Range` (`206 Partial Content`), `ExecutorService`, cooperative `volatile` state polling, and an atomic single-trigger `FileMerger`.
+- Always stream merge via bounded buffers (or zero-copy `FileChannel.transferTo`), verify `SHA-256`, and add jitter to exponential retries.
+- Patterns applied: [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md).
+- Concurrency & SOLID: [Producer-Consumer](../../04-concurrency/producer-consumer.md), [Futures & Async Patterns](../../04-concurrency/futures-async-patterns.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md).
+- Practice next & frameworks: [Design Tunneling Service](30-design-tunneling-service.md), [Design Elevator System](../02-frequent-problems/09-design-elevator-system.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md), [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md).

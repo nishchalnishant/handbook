@@ -1,440 +1,298 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Design Patterns"
-subtopic: "Behavioral"
-tags: ["06-lld", "system-design", "design-patterns"]
+topic: "Template Method Pattern"
+subtopic: "Fixed algorithm skeleton in a base class with abstract steps and optional hooks; Hollywood Principle"
+prerequisites: ["../../02-solid-principles/02-open-closed.md", "../../02-solid-principles/03-liskov-substitution.md"]
+difficulty: "beginner"
+tags: ["lld", "design-patterns", "behavioral", "template-method", "inheritance", "java"]
 status: "unread"
 ---
 
 # Template Method Pattern
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Template Method Pattern — defines the skeleton of an algorithm in the superclass but lets subclasses override specific steps of the algorithm without changing its structure.
->
-> **Key concepts:**
-> - The problem: multiple classes have identical overall workflows, but the implementation of specific steps differs. (e.g., `DataMiner` for PDF vs CSV — open file, extract data, parse data, close file).
-> - The fix: create an abstract base class.
-> - The Template Method: a `final` method (e.g., `mineData()`) that dictates the exact sequence of steps.
-> - The Steps: some steps are implemented in the base class (shared code). Other steps are declared `abstract` (forcing subclasses to implement them).
-> - Hooks: optional steps with empty default implementations that subclasses *can* override if needed.
-> - Difference from Strategy: Strategy uses composition (delegates the whole algorithm). Template uses inheritance (base class controls the algorithm, subclass fills in the blanks).
->
-> **Key takeaway:** Template Method is the foundation of almost all object-oriented frameworks (like Spring or React lifecycle methods), where the framework dictates the flow, and you just fill in the specific step implementations.
-
-
-> 🔵 **Java idiom:** An `abstract` class defines the invariant algorithm skeleton in a **`final` method** (so subclasses can't override the sequence) that calls `abstract` primitive steps plus optional `protected` **hooks** subclasses fill in. **JDK equivalent:** `AbstractList`/`AbstractMap` (you implement `get`/`size`, get the rest free), `java.io.InputStream.read(byte[])` calling `read()`, `HttpServlet.service()` dispatching to `doGet`/`doPost`, Spring's `JdbcTemplate`. **Interview gotcha:** it's the **Hollywood Principle** — "don't call us, we'll call you" (framework owns control flow, calls your overrides). Contrast with Strategy: Template Method varies steps via *inheritance* at compile time (one algorithm, pluggable steps); Strategy varies the *whole* algorithm via *composition* at runtime. Keep the template method `final`.
-
-## Question
-
-You are building an order processing system. Every order goes through: validate → calculate price → notify customer. Email orders validate differently from SMS orders. The notification medium differs too. But the sequence never changes. Write `processOrder()` for both `EmailOrder` and `SMSOrder`.
-
-Try it before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Template Method Pattern]
-├── Core Concept
-│   ├── What → Define the skeleton of an algorithm in a base class; subclasses fill in steps
-│   └── Why → Enforces a fixed sequence while allowing step-level variation without code duplication
-├── Key Components
-│   ├── Abstract base class → processOrder() calls validate(), calculatePrice(), notify() in order
-│   ├── Template method → final; cannot be overridden — sequence is locked
-│   ├── Abstract steps → validate(), notify() — must be overridden by subclass
-│   └── Hook methods → optional; base class provides default, subclass may override
-├── When to Use
-│   ├── ✓ Multiple classes share the same algorithm sequence but differ in steps
-│   ├── ✓ Prevent subclasses from changing the overall flow (mark template method final)
-│   └── ✓ Frameworks/libraries where callers extend and fill in hooks
-├── When NOT to Use
-│   ├── ✗ Steps vary so much that the shared skeleton is meaningless — use Strategy
-│   └── ✗ Composition preferred over inheritance — Strategy + delegation is more flexible
-├── Trade-offs
-│   ├── Pro: Eliminates duplication of algorithm skeleton; sequence enforced centrally
-│   └── Con: Inheritance coupling — subclass tied to base class; hard to change template later
-├── Real-World Examples
-│   ├── Java Collections.sort() → algorithm fixed; compareTo() is the customizable step
-│   └── Spring AbstractController → handleRequest() is the template; handleRequestInternal() is the hook
-└── Interview Angles
-    ├── vs Strategy → Strategy changes the whole algorithm at runtime; Template fixes sequence, varies steps
-    ├── Hollywood Principle → "Don't call us, we'll call you" — base class calls subclass methods
-    └── Code challenge: implement data parser with fixed parse() → open → extract → close steps
+```mermaid
+classDiagram
+    class NotificationSender {
+        <<abstract>>
+        +send(String to, String rawMessage) void
+        #rateLimitCheck(String to) void
+        #validateRecipient(String to) void
+        #formatMessage(String message) String
+        #composeMessage(String formatted)* String
+        #sendMessage(String to, String message)* void
+        #postSendAnalytics(String to) void
+    }
+    class EmailNotification {
+        #composeMessage(String formatted) String
+        #sendMessage(String to, String message) void
+    }
+    class SMSNotification {
+        #composeMessage(String formatted) String
+        #sendMessage(String to, String message) void
+        #postSendAnalytics(String to) void
+    }
+    NotificationSender <|-- EmailNotification
+    NotificationSender <|-- SMSNotification
 ```
 
----
+## 1. The Problem & Intuition
 
-## Problem Without the Pattern
+You are building a notification service supporting Email and SMS. Every send follows the exact same workflow: check rate limit -> validate recipient -> trim/format message -> write audit log -> compose payload -> dispatch -> record analytics. Only payload composition, delivery transport, and optional custom analytics differ. The copy-paste implementation duplicates the workflow in every sender class:
 
 ```java
-class EmailOrderProcessor {
-    void processOrder(Order o) {
-        // Step 1: validate
-        if (o.getEmail() == null) {
-            throw new IllegalArgumentException("No email");
-        }
-        // Step 2: calculate
-        double price = o.getBasePrice() * 1.1;  // email surcharge
-        // Step 3: notify
-        emailService.send(o.getEmail(), "Your order: $" + price);
-    }
-}
-
-
-class SMSOrderProcessor {
-    void processOrder(Order o) {
-        // Step 1: validate
-        if (o.getPhone() == null) {
-            throw new IllegalArgumentException("No phone");
-        }
-        // Step 2: calculate
-        double price = o.getBasePrice();  // no surcharge
-        // Step 3: notify
-        smsService.send(o.getPhone(), "Order: $" + price);
-    }
-}
-```
-
-**What breaks**:
-1. **Duplicated structure**: Both classes have an identical three-step sequence — validate → calculate → notify. The order is repeated, not shared.
-2. **SRP violation**: If the sequence gains a 4th step (e.g., log audit trail), it must be added to every processor class.
-3. **Risk of divergence**: A developer adds "log audit" to `EmailOrderProcessor` but forgets `SMSOrderProcessor`. Silent inconsistency.
-
----
-
-## Derive the Minimal Fix
-
-The constraint: **the algorithm's sequence lives in one place; only the varying steps are overridable**.
-
-Step 1 — move the sequence into a base class as a `final` method (the "template"):
-```java
-abstract class OrderProcessor {
-    // Template method — sequence is fixed
-    final void processOrder(Order o) {
-        validate(o);
-        double price = calculatePrice(o);
-        notify(o, price);
-    }
-
-    abstract void validate(Order o);
-    abstract double calculatePrice(Order o);
-    abstract void notify(Order o, double price);
-}
-```
-
-Step 2 — subclasses only provide the varying steps:
-```java
-class EmailOrderProcessor extends OrderProcessor {
-    void validate(Order o) {
-        if (o.getEmail() == null) {
-            throw new IllegalArgumentException("No email");
-        }
-    }
-
-    double calculatePrice(Order o) {
-        return o.getBasePrice() * 1.1;
-    }
-
-    void notify(Order o, double price) {
-        emailService.send(o.getEmail(), "Your order: $" + price);
-    }
-}
-```
-
-Adding a new channel (`PushNotification`) is one new subclass — the sequence in `processOrder()` is untouched.
-
----
-
-> **Category**: Behavioral Pattern
-> **Purpose**: Define the skeleton of an algorithm in the base class, deferring some steps to subclasses. Subclasses can override specific steps without changing the algorithm's structure.
-
-## Real-Life Analogy
-
-**A recipe.**
-
-When you bake a cake, the overall process is fixed:
-1. Preheat oven
-2. Mix ingredients
-3. Bake
-4. Cool and plate
-
-These steps always happen in this order — that's the **template**. But the *details* vary:
-- Chocolate cake: mix cocoa powder and dark sugar.
-- Vanilla cake: mix vanilla extract and white sugar.
-- Red velvet: mix red dye, cocoa, and buttermilk.
-
-The recipe (base class) owns the sequence. The specific ingredient choices (abstract methods) are filled in by each cake type (subclass). You can't reorder the steps — you can't plate before baking — but you can customize what happens *within* each step.
-
-**Without Template Method**: `ChocolateCake` and `VanillaCake` each repeat the full baking flow (preheat, mix, bake, cool) with tiny differences — massive code duplication. Any change to the common logic (e.g., change oven temperature) requires modifying every class.
-
----
-
-## Formal Definition
-
-The Template Method Pattern provides a blueprint for executing an algorithm. It allows subclasses to override specific steps of the algorithm, but the overall structure remains the same. The invariant parts are never changed; only the variant parts are customizable.
-
-**Four Key Steps**:
-
-| Step | Type | Description |
-|---|---|---|
-| **Template Method** | Non-overridable in base class | Defines the skeleton. Calls other steps in order. Cannot be overridden. |
-| **Primitive Operations** | `abstract` | Variable steps that subclasses MUST implement. |
-| **Concrete Operations** | Regular methods in base class | Shared behavior. Subclasses inherit unchanged. |
-| **Hooks** | Optional methods with default behavior | Subclasses CAN override, but don't have to. |
-
----
-
-## Understanding the Problem
-
-Without Template Method, common logic is duplicated across classes:
-
-```java
-// EmailNotification handles sending emails
 class EmailNotification {
-    void send(String to, String message) {
-        System.out.println("Checking rate limits for: " + to);
-        System.out.println("Validating email recipient: " + to);
-        String formatted = message.strip();
-        System.out.println("Logging before send: " + formatted + " to " + to);
-
-        // Compose Email
-        String composedMessage = "<html><body><p>" + formatted + "</p></body></html>";
-
-        // Send Email
-        System.out.println("Sending EMAIL to " + to + " with content:\n" + composedMessage);
-
-        // Analytics
-        System.out.println("Analytics updated for: " + to);
+    void send(String to, String raw) {
+        rateLimitCheck(to);
+        validate(to);
+        String formatted = raw.strip();
+        auditLog(to, formatted);
+        String body = "<html><body>" + formatted + "</body></html>"; // differs
+        smtpSend(to, body);                                          // differs
+        defaultAnalytics(to);
     }
 }
 
-
-// SMSNotification handles sending SMS messages
 class SMSNotification {
-    void send(String to, String message) {
-        System.out.println("Checking rate limits for: " + to);
-        System.out.println("Validating phone number: " + to);
-        String formatted = message.strip();
-        System.out.println("Logging before send: " + formatted + " to " + to);
-
-        // Compose SMS
-        String composedMessage = "[SMS] " + formatted;
-
-        // Send SMS
-        System.out.println("Sending SMS to " + to + " with message: " + composedMessage);
-
-        // Analytics (custom)
-        System.out.println("Custom SMS analytics for: " + to);
-    }
-}
-
-
-// Main function to test sending notifications
-public class Main {
-    public static void main(String[] args) {
-        EmailNotification emailNotification = new EmailNotification();
-        SMSNotification smsNotification = new SMSNotification();
-
-        emailNotification.send("example@example.com", "Your order has been placed!");
-
-        System.out.println();
-
-        smsNotification.send("1234567890", "Your OTP is 1234.");
+    void send(String to, String raw) {
+        rateLimitCheck(to);
+        validate(to);
+        String formatted = raw.strip();
+        auditLog(to, formatted);
+        String body = "[SMS] " + formatted;                         // differs
+        twilioSend(to, body);                                        // differs
+        customSmsAnalytics(to);                                      // optional hook
     }
 }
 ```
 
-**Issues**:
-- **Code Duplication**: Rate limit check, formatting, logging, and analytics are copied verbatim across both classes. Violates DRY.
-- **Hardcoded Behavior**: Adding a PushNotification requires duplicating the entire `send()` skeleton again.
-- **Maintenance Overhead**: Changing the rate limit logic requires updating every notification class.
-- **Lack of Extensibility**: New notification types are expensive to add and risky to maintain.
+Three things break as channels (`Push`, `Slack`, `WhatsApp`) are added. Shared boilerplate (rate limiting, formatting, audit logging) is duplicated across every class (DRY violation). Adding a mandatory security check requires editing every sender class, violating Open/Closed. Worst of all, **silent workflow drift** happens: a developer adds a compliance audit step to `EmailNotification` and forgets `SMSNotification`, causing inconsistent behavior in production.
 
----
+The constraint is that **the sequence of steps must be locked in one place while letting subclasses customize specific steps**. The **Template Method** pattern defines the invariant algorithm skeleton in a `final` base-class method, delegating variable steps to `abstract` primitives and optional `protected` hooks. Mental model: a baking recipe. Preheat -> mix -> bake -> cool never reorders; Chocolate and Vanilla subclasses only change what goes into the mixing step.
 
-## Solution: Template Method Pattern
+## 2. First-Principles Mechanics
+
+Four kinds of methods live in the abstract base class:
+
+| Method Type | Modifier | Purpose | Example |
+|---|---|---|---|
+| **Template Method** | `final` (non-overridable) | Locks the invariant step sequence | `final void send(to, raw)` |
+| **Concrete Operation** | `protected` / `private` | Shared fixed steps inherited unchanged | `rateLimitCheck()`, `preSendAuditLog()` |
+| **Primitive Operation** | `abstract` | Required varying steps subclasses *must* implement | `composeMessage()`, `sendMessage()` |
+| **Hook** | `protected` (default body / no-op) | Optional extension points subclasses *may* override | `postSendAnalytics()` |
+
+This embodies the **Hollywood Principle** (*"Don't call us, we'll call you"*): the framework/superclass owns control flow and invokes subclass hooks at defined points, rather than subclasses orchestrating calls upward. Standard JDK and framework examples include `AbstractList` / `AbstractMap` (implement `get`/`size`, get `iterator`/`contains` free), `java.io.InputStream.read(byte[])` delegating to abstract `read()`, `HttpServlet.service()` dispatching to `doGet`/`doPost`, and Spring's `JdbcTemplate` (which modernizes the pattern using functional callbacks instead of subclassing).
+
+### Template Method versus its neighbours
+
+| Pattern | Mechanism | Granularity of change | Runtime swappable? | Best when |
+|---|---|---|---|---|
+| **Template Method** | Inheritance (`abstract` base + subclasses) | Specific steps inside a fixed skeleton | No (bound at compile time) | Workflow sequence is invariant and shared steps dominate |
+| **[Strategy](strategy-pattern.md)** | Composition (injected interface/lambda) | Entire algorithm (or plugged callbacks) | Yes | Algorithm must swap at runtime or multiple steps vary independently |
+| **[Factory Method](../01-creational/factory-pattern.md)** | Inheritance | Single object-creation step inside a template | No | Base workflow needs subclasses to instantiate a product |
+| **[Builder](../01-creational/builder-pattern.md)** | Composition (Director + Builder) | Step-by-step construction of complex objects | Yes (swap builder) | Constructing multi-part immutable objects |
+
+Note the modern Java/Python evolution: **callback-based Template Method** (like Spring `JdbcTemplate.execute(sql, rowMapper)`). The outer resource-acquire -> execute -> close skeleton stays fixed in one class, while the varying step arrives as a lambda/[Strategy](strategy-pattern.md) instead of requiring a new subclass.
+
+## 3. Worked Numerical / Trace Example
+
+Step-by-step execution trace of `emailSender.send("john@example.com", "  Welcome!  ")` vs `smsSender.send("9876543210", "  OTP 4567  ")`:
+
+| Step | Method called | Email execution owner | SMS execution owner | Output / Effect |
+|---|---|---|---|---|
+| 1 | `rateLimitCheck(to)` | `NotificationSender` (base) | `NotificationSender` (base) | Shared check runs identically |
+| 2 | `validateRecipient(to)` | `NotificationSender` (base) | `NotificationSender` (base) | Shared validation runs |
+| 3 | `formatMessage(raw)` | `NotificationSender` (base) | `NotificationSender` (base) | Trimmed to `"Welcome!"` / `"OTP 4567"` |
+| 4 | `preSendAuditLog(...)` | `NotificationSender` (base) | `NotificationSender` (base) | Audit written before send |
+| 5 | `composeMessage(fmt)` | `EmailNotification` (override) | `SMSNotification` (override) | HTML vs `[SMS] OTP 4567` |
+| 6 | `sendMessage(to, msg)` | `EmailNotification` (override) | `SMSNotification` (override) | SMTP vs SMS dispatch |
+| 7 | `postSendAnalytics(to)` | `NotificationSender` (default hook) | `SMSNotification` (hook override) | Default vs custom SMS metrics |
+
+**Duplication math:** If the shared skeleton (steps 1-4 + 7) takes `80` lines and each channel's specific logic (steps 5-6) takes `20` lines, supporting `6` channels via copy-paste requires `6 * (80 + 20) = 600` lines, and every shared change touches `6` files. Template Method reduces this to `80 + (6 * 20) = 200` lines—a **67% reduction** with a single source of truth for step ordering.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Java implementation showing `final` template method, shared steps, `abstract` primitive steps, and an optional hook—plus a brief `JdbcTemplate`-style callback alternative:
 
 ```java
-// Abstract class defining the template method and common steps
 abstract class NotificationSender {
-    // Template method (final — not meant to be overridden)
-    final void send(String to, String rawMessage) {
-        // Common Logic
+    // Template method: final locks the workflow sequence
+    public final void send(String to, String rawMessage) {
         rateLimitCheck(to);
         validateRecipient(to);
         String formatted = formatMessage(rawMessage);
         preSendAuditLog(to, formatted);
 
-        // Specific Logic: defined by subclasses
-        String composedMessage = composeMessage(formatted);
-        sendMessage(to, composedMessage);
+        String composed = composeMessage(formatted);
+        sendMessage(to, composed);
 
-        // Optional Hook
         postSendAnalytics(to);
     }
 
-    // Common step 1: Check rate limits
-    void rateLimitCheck(String to) {
+    protected void rateLimitCheck(String to) {
         System.out.println("Checking rate limits for: " + to);
     }
 
-    // Common step 2: Validate recipient
-    void validateRecipient(String to) {
-        System.out.println("Validating recipient: " + to);
+    protected void validateRecipient(String to) {
+        if (to == null || to.isBlank()) {
+            throw new IllegalArgumentException("Recipient cannot be blank");
+        }
     }
 
-    // Common step 3: Format the message (can be customized)
-    String formatMessage(String message) {
-        return message.strip();  // Trim spaces
+    protected String formatMessage(String message) {
+        return message.strip();
     }
 
-    // Common step 4: Pre-send audit log
-    void preSendAuditLog(String to, String formatted) {
-        System.out.println("Logging before send: " + formatted + " to " + to);
+    protected void preSendAuditLog(String to, String formatted) {
+        System.out.println("Audit log: sending to " + to);
     }
 
-    // Abstract: Subclasses must implement custom message composition
-    abstract String composeMessage(String formattedMessage);
+    protected abstract String composeMessage(String formattedMessage);
+    protected abstract void sendMessage(String to, String message);
 
-    // Abstract: Subclasses must implement custom message sending
-    abstract void sendMessage(String to, String message);
-
-    // Optional hook for analytics (can be overridden)
-    void postSendAnalytics(String to) {
-        System.out.println("Analytics updated for: " + to);
+    // Optional hook with default behavior
+    protected void postSendAnalytics(String to) {
+        System.out.println("Default analytics recorded for: " + to);
     }
 }
 
-
-// Concrete class for email notifications
 class EmailNotification extends NotificationSender {
-    // Implement message composition for email
-    String composeMessage(String formattedMessage) {
-        return "<html><body><p>" + formattedMessage + "</p></body></html>";
-    }
-
-    // Implement email sending logic
-    void sendMessage(String to, String message) {
-        System.out.println("Sending EMAIL to " + to + " with content:\n" + message);
-    }
-}
-
-
-// Concrete class for SMS notifications
-class SMSNotification extends NotificationSender {
-    // Implement message composition for SMS
-    String composeMessage(String formattedMessage) {
-        return "[SMS] " + formattedMessage;
-    }
-
-    // Implement SMS sending logic
-    void sendMessage(String to, String message) {
-        System.out.println("Sending SMS to " + to + " with message: " + message);
-    }
-
-    // Override optional hook for custom SMS analytics
     @Override
-    void postSendAnalytics(String to) {
-        System.out.println("Custom SMS analytics for: " + to);
+    protected String composeMessage(String formatted) {
+        return "<html><body><p>" + formatted + "</p></body></html>";
+    }
+
+    @Override
+    protected void sendMessage(String to, String message) {
+        System.out.println("Sending EMAIL to " + to + ": " + message);
     }
 }
 
+class SMSNotification extends NotificationSender {
+    @Override
+    protected String composeMessage(String formatted) {
+        return "[SMS] " + formatted;
+    }
 
-// Client code
+    @Override
+    protected void sendMessage(String to, String message) {
+        System.out.println("Sending SMS to " + to + ": " + message);
+    }
+
+    @Override
+    protected void postSendAnalytics(String to) {
+        System.out.println("Custom SMS delivery analytics for: " + to);
+    }
+}
+
 public class Main {
     public static void main(String[] args) {
-        EmailNotification emailSender = new EmailNotification();
-        emailSender.send("john@example.com", "Welcome to TUF+!");
+        NotificationSender email = new EmailNotification();
+        email.send("john@example.com", "  Welcome aboard!  ");
 
         System.out.println();
 
-        SMSNotification smsSender = new SMSNotification();
-        smsSender.send("9876543210", "Your OTP is 4567.");
+        NotificationSender sms = new SMSNotification();
+        sms.send("9876543210", "  Your OTP is 4567.  ");
     }
 }
 ```
 
-### Class Diagram
+Python equivalent using `abc.ABC`, `@abstractmethod`, and `typing.final` to signal that `send()` is the locked template method:
 
-```mermaid
-classDiagram
-    class NotificationSender {
-        <<abstract>>
-        +send(String to, String rawMessage)
-        #rateLimitCheck(String to)
-        #validateRecipient(String to)
-        #formatMessage(String message) String
-        #preSendAuditLog(String to, String formatted)
-        #composeMessage(String formattedMessage)* String
-        #sendMessage(String to, String message)*
-        #postSendAnalytics(String to)
-    }
+```python
+from abc import ABC, abstractmethod
+from typing import final
 
-    class EmailNotification {
-        #composeMessage(String formattedMessage) String
-        #sendMessage(String to, String message)
-    }
 
-    class SMSNotification {
-        #composeMessage(String formattedMessage) String
-        #sendMessage(String to, String message)
-        #postSendAnalytics(String to)
-    }
+class NotificationSender(ABC):
+    @final
+    def send(self, recipient: str, raw_message: str) -> str:
+        self._rate_limit_check(recipient)
+        self._validate(recipient)
+        formatted = self._format(raw_message)
+        composed = self.compose_message(formatted)
+        delivery = self.send_message(recipient, composed)
+        self.post_send_analytics(recipient)
+        return delivery
 
-    class Main {
-        +main(String[] args)
-    }
+    def _rate_limit_check(self, recipient: str) -> None:
+        if not recipient:
+            raise ValueError("Empty recipient")
 
-    NotificationSender <|-- EmailNotification
-    NotificationSender <|-- SMSNotification
-    Main ..> NotificationSender : uses
+    def _validate(self, recipient: str) -> None:
+        if len(recipient) < 3:
+            raise ValueError(f"Invalid recipient: {recipient}")
+
+    def _format(self, message: str) -> str:
+        return message.strip()
+
+    @abstractmethod
+    def compose_message(self, formatted: str) -> str: ...
+
+    @abstractmethod
+    def send_message(self, recipient: str, payload: str) -> str: ...
+
+    def post_send_analytics(self, recipient: str) -> None:
+        pass  # optional hook
+
+
+class EmailNotification(NotificationSender):
+    def compose_message(self, formatted: str) -> str:
+        return f"<p>{formatted}</p>"
+
+    def send_message(self, recipient: str, payload: str) -> str:
+        return f"EMAIL->{recipient}: {payload}"
+
+
+class SMSNotification(NotificationSender):
+    def compose_message(self, formatted: str) -> str:
+        return f"[SMS] {formatted}"
+
+    def send_message(self, recipient: str, payload: str) -> str:
+        return f"SMS->{recipient}: {payload}"
+
+    def post_send_analytics(self, recipient: str) -> None:
+        print(f"SMS analytics recorded for {recipient}")
+
+
+print(EmailNotification().send("john@example.com", "  Welcome!  "))
+print(SMSNotification().send("9876543210", "  OTP 4567  "))
 ```
 
----
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-## How Template Method Resolves the Issues
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Non-`final` template method** | Subclass overrides `send()` and skips `rateLimitCheck()` | Template method lacked `final`, letting children alter step order | Mark template method `final` (`@final` + type checker in Python) |
+| **Liskov Substitution violation** | Subclass throws `UnsupportedOperationException` on an abstract step | Base class forced a step not applicable to all subclasses | Convert non-universal steps into optional hooks or split via [Strategy](strategy-pattern.md); see [LSP](../../02-solid-principles/03-liskov-substitution.md) |
+| **Combinatorial subclass explosion** | 3 varying steps $\times$ 3 variants = 27 subclasses | Using inheritance across orthogonal axes | Replace subclass overrides with injected Strategy/callback parameters |
+| **Fragile base class** | Adding a new `abstract` method breaks every existing subclass | Rigid compile-time inheritance coupling | Add new extension points as non-abstract hooks with safe defaults |
+| **Overridable call in constructor** | `NullPointerException` when base constructor calls an `abstract` hook | Subclass fields are not initialized yet during `super()` | Never invoke overridable methods inside a base constructor |
 
-| Issue | Solution |
-|---|---|
-| **Code Duplication** | Rate limit check, validation, logging, and analytics are centralized in the base class. Written once, inherited by all. |
-| **Hardcoded Behavior** | Email vs. SMS specifics handled by subclasses implementing `compose_message()` and `send_message()`. |
-| **Lack of Extensibility** | Add `PushNotification` by extending `NotificationSender` and implementing the two abstract methods. Zero changes to existing classes. |
-| **Maintenance Overhead** | Update rate limit logic in one place (`NotificationSender`). All subclasses inherit the fix automatically. |
+**What breaks first in practice:** **subclass explosion** when multiple independent dimensions vary (for example, `Format` $\times$ `Transport` $\times$ `RetryPolicy`) and **forgetting `final`** on the template method, allowing a subclass to quietly bypass validation or audit steps.
 
----
+## 6. Interview Angles
 
-## Template Method vs. Strategy
+**[Easy] What is the Template Method pattern, and why should the template method be `final`?**
+It defines the invariant skeleton of an algorithm in an abstract base class while letting subclasses override specific abstract steps or optional hooks. Marking the template method `final` prevents subclasses from overriding and reordering or bypassing mandatory steps like rate limiting, validation, or resource cleanup.
+**Cross-questions:** What is the difference between an abstract primitive step and a hook? Name two JDK examples.
+**Trap:** Explaining inheritance in general without highlighting that the *superclass controls execution order* (Hollywood Principle).
 
-| Aspect | Template Method | Strategy |
-|---|---|---|
-| **Mechanism** | Inheritance. Subclasses fill in abstract steps. | Composition. Context delegates to an injected strategy object. |
-| **Runtime swap?** | No — algorithm is fixed at compile time via class hierarchy. | Yes — strategy can be swapped at runtime. |
-| **Use when** | The overall skeleton is fixed; only specific steps vary. | The entire algorithm varies and needs to be swappable. |
+**[Medium] Template Method vs Strategy: when do you switch from one to the other?**
+Template Method uses **inheritance** at compile time to vary *steps* inside one fixed skeleton. Strategy uses **composition** at runtime to swap an *entire algorithm* (or individual plugged callbacks). Switch from Template Method to Strategy as soon as you need runtime switching, or when multiple steps vary independently so subclassing would create a combinatorial explosion.
+**Cross-questions:** How does Spring's `JdbcTemplate` combine Template Method and Strategy? What is the Hollywood Principle?
+**Trap:** Claiming Template Method is obsolete because of "composition over inheritance"—a `final` template method using injected functional callbacks gives you locked sequencing *and* compositional flexibility.
 
----
+**[Hard] You inherited a `DataImporter` abstract class with 18 subclasses (`CsvS3Importer`, `JsonGcsImporter`, `CsvLocalImporter`...). Adding a new format or storage source multiplies classes. Refactor it without breaking the guaranteed `open -> validate -> parse -> persist -> close` pipeline.**
+Separate the invariant workflow from the orthogonal axes using a **Strategy-backed Template**: keep `DataImporter.importData()` as a `final` concrete pipeline orchestrator that composes a `SourceReader` strategy (S3, GCS, Local), a `FormatParser` strategy (CSV, JSON, Parquet), and an optional `ImportListener` hook for metrics—guaranteeing `try/finally` resource cleanup in one place while collapsing $M \times N$ subclasses into $M + N$ composable components. Keep old subclass names as thin deprecated adapters if external callers still extend them.
+**Cross-questions:** How do you preserve backward compatibility during migration? Where do `try-with-resources` and retries live in the refactored pipeline?
+**Trap:** Replacing the base class with 18 independent Strategy classes that each re-implement `open -> validate -> close`, which reintroduces the original workflow duplication.
 
-## When to Use
+## 7. Takeaways & Connections
 
-- Multiple classes follow the **same algorithm structure** but differ in specific steps.
-- You want to **avoid code duplication** of common steps across similar classes.
-- You need to **enforce a fixed order of steps** — subclasses should not reorder the algorithm.
-- You want to provide **optional hooks** — override to customize, skip to get default behavior.
-
----
-
-## Pros & Cons
-
-**Pros**
-- Promotes code reusability — shared steps written once in base class.
-- Supports OCP — new behaviors added by subclassing, not modifying.
-- Enforces consistent flow — the algorithm sequence is guaranteed by the template method.
-- Hooks allow optional customization without forcing implementation.
-
-**Cons**
-- Inheritance-based — reduces flexibility; behavior is tightly coupled to base class.
-- Changes in base class affect all subclasses — be careful with inheritance hierarchies.
-- Can lead to too many subclasses if many step combinations are needed (consider Strategy instead).
-- Not ideal if the algorithm varies significantly between implementations — use Strategy in that case.
+- Template Method locks an invariant workflow in a `final` base method while delegating variable steps to `abstract` primitives and optional `protected` hooks.
+- Remember the **Hollywood Principle** (*"Don't call us, we'll call you"*) and always keep overridable calls out of constructors.
+- When multiple steps vary independently or need runtime swapping, inject callbacks/[Strategy](strategy-pattern.md) objects into the template rather than multiplying subclasses.
+- Sibling behavioral patterns: [Strategy](strategy-pattern.md), [State](state-pattern.md), [Command](command-pattern.md), [Chain of Responsibility](chain-of-responsibility.md), [Observer](observer-pattern.md), [Mediator](mediator-pattern.md), [Iterator](iterator-pattern.md), [Memento](memento-pattern.md), [Visitor](visitor-pattern.md), [Interpreter](interpreter-pattern.md).
+- Creational cousin: [Factory Method](../01-creational/factory-pattern.md) (specialization of Template Method), [Builder](../01-creational/builder-pattern.md).
+- Principles: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Liskov Substitution](../../02-solid-principles/03-liskov-substitution.md); method & framework: [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

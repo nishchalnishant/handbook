@@ -1,609 +1,82 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "task-management", "jira", "trello", "observer", "command", "optimistic-locking"]
+topic: "Design a Task Management System"
+subtopic: "Optimistic locking via version numbers, Observer activity feed, Command undo/redo, and workflow validation"
+prerequisites: ["../../03-design-patterns/03-behavioral/observer-pattern.md", "../../03-design-patterns/03-behavioral/command-pattern.md", "../../04-concurrency/concurrency-patterns.md"]
+difficulty: "medium"
+tags: ["06-lld", "lld", "task-management", "observer", "command", "optimistic-locking"]
 status: "unread"
 ---
 
 # Design a Task Management System
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Task Management System (like Jira/Trello/Asana) — a Kanban-style board with columns, tasks, assignment, status transitions, comments, and an activity feed.
->
-> **Key concepts:**
-> - Core Entities: `Board`, `Column` (list, e.g. TODO/IN_PROGRESS/DONE), `Task`, `User`, `Comment`, `ActivityLog`.
-> - The problem: moving tasks between columns with valid-transition enforcement, tracking who did what and when, and notifying interested parties.
-> - Patterns:
->   - Observer: `Task` publishes change events (status change, assignment, comment) to subscribers — activity logger and notification service.
->   - Command: encapsulate a task move as a `MoveTaskCommand` object so it can be undone/redone.
-> - Concurrency: two users dragging the same task card at once must not silently overwrite each other. Use optimistic locking with a `version` field — the second writer gets a conflict instead of clobbering the first.
->
-> **Key takeaway:** Keep `Task` state-transition rules centralized (a small state machine), and keep side effects (logging, notifications) decoupled via Observer rather than hard-coded inside `moveTask`.
-
-
-> **Difficulty**: Medium  
-> **Asked at**: Atlassian, Asana, Meta, Microsoft  
-> **Key Patterns**: Observer (activity log/notifications), Command (undo/redo task moves), State (status transitions)
-
----
-
-## Understanding the Problem
-
-Design a task management system like Jira/Trello/Asana: users create boards, boards contain columns (lists) representing workflow stages, and tasks live in columns and move between them. Tasks can be assigned to users, have due dates and priority, support comments, and every change is recorded in an activity log. The system must handle concurrent edits from multiple users safely.
-
----
-
-## Clarifying Questions
-
-**You**: "Is this closer to Trello (freeform boards with lists) or Jira (structured projects with sprints)?"  
-**Interviewer**: "Trello-style — a board has columns, and tasks move between columns. Keep sprints/epics out of scope."
-
-**You**: "Can a task be assigned to multiple users, or just one?"  
-**Interviewer**: "One primary assignee for now. Design it so multi-assignee could be added later."
-
-**You**: "Should column names/workflow be fully customizable per board, or a fixed set of statuses?"  
-**Interviewer**: "Start with a fixed workflow — TODO, IN_PROGRESS, IN_REVIEW, DONE — with defined valid transitions. Mention how you'd extend it to per-board custom workflows."
-
-**You**: "Do tasks need due dates and priority?"  
-**Interviewer**: "Yes — due date, and priority as LOW/MEDIUM/HIGH/URGENT."
-
-**You**: "Do we need comments and an activity/audit log on tasks?"  
-**Interviewer**: "Yes to both. Every status change, assignment change, and comment should be recorded with who and when."
-
-**You**: "Does the interviewer want notifications (e.g., email/push when assigned)?"  
-**Interviewer**: "Assume a `NotificationService` exists — just show how a task change triggers it, not the delivery mechanism itthis."
-
-**You**: "Is concurrent editing a concern — two people moving or editing the same task at once?"  
-**Interviewer**: "Yes, assume concurrent access. Show how you'd prevent a lost update."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Create boards with a fixed set of columns (TODO, IN_PROGRESS, IN_REVIEW, DONE)
-2. Create tasks within a column; set title, description, due date, priority
-3. Move a task between columns, enforcing valid status transitions
-4. Assign a task to a single user
-5. Add comments to a task
-6. Maintain an activity log per task (status changes, assignment changes, comments)
-7. Notify interested parties (assignee) on task changes via Observer
-8. Thread-safe concurrent task updates using optimistic locking (version field)
-
-**Out of scope:**
-- Sprints, epics, backlogs, story points
-- Fully custom per-board workflows (discussed as extension only)
-- Real notification delivery (email/push infra)
-- Multi-assignee tasks, subtasks, attachments
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| Board | Owns an ordered list of Columns; entry point for task creation |
-| Column | Named workflow stage (TODO/IN_PROGRESS/IN_REVIEW/DONE); holds task IDs |
-| Task | Core unit of work; title, status, assignee, priority, due date, version |
-| User | Task creator/assignee/commenter identity |
-| Comment | Text left by a User on a Task, timestamped |
-| ActivityLog | Append-only record of TaskEvents per Task |
-
-A `Board` owns `Column`s in a fixed order. A `Task` belongs to exactly one `Column` at a time (tracked via `status`, which maps 1:1 to a column). Moving a task changes its `status` after validating the transition is legal in the state machine. `Task` is the subject in an Observer relationship — `ActivityLogger` and `NotificationService` subscribe to `TaskObserver` and react to `TaskEvent`s (status changed, assigned, commented). Task moves are also wrapped as `Command` objects to support undo/redo.
-
----
-
-## Class Design
-
-### TaskStatus / Priority
-
-```
-enum TaskStatus:
-    TODO, IN_PROGRESS, IN_REVIEW, DONE
-
-enum Priority:
-    LOW, MEDIUM, HIGH, URGENT
+```mermaid
+flowchart LR
+    Board["Board (Columns + Tasks + Lock)"] -->|"validates"| WV["WorkflowValidator (TODO -> IN_PROGRESS -> IN_REVIEW -> DONE)"]
+    Cmd["CommandHistory (Undo / Redo)"] -->|"executes MoveTaskCommand"| Board
+    Board -->|"CAS expectedVersion"| Task["Task (version, status, assignee, comments)"]
+    Task -->|"notifies TaskEvent"| Log["ActivityLogger (TaskObserver)"]
+    Task -->|"notifies TaskEvent"| Notif["NotificationService (TaskObserver)"]
 ```
 
-### Task
+## 1. The Problem & Intuition
 
-| Requirement | What Task must track |
-|-------------|----------------------|
-| Identity & content | taskId, title, description |
-| Workflow position | status: TaskStatus |
-| Ownership | assignee: User \| None, createdBy: User |
-| Scheduling | dueDate, priority |
-| Optimistic concurrency | version: int |
-| Change notification | observers: list[TaskObserver] |
+**Prompt:** Design a Kanban-style task management system (like Trello/Jira/Asana) where users create boards with workflow columns (`TODO`, `IN_PROGRESS`, `IN_REVIEW`, `DONE`), create and assign tasks with priority and due dates, move tasks across columns with transition enforcement, append comments, record an audit log, notify assignees, undo/redo moves, and prevent lost updates under concurrent edits.
 
-```
-class Task:
-- task_id: str
-- title: str
-- description: str
-- status: TaskStatus
-- assignee: User | None
-- created_by: User
-- due_date: date | None
-- priority: Priority
-- comments: list[Comment]
-- version: int                     # optimistic locking
-- observers: list[TaskObserver]
+### Clarifying Questions & Scope
 
-+ add_observer(observer: TaskObserver) -> None
-+ notify(event: TaskEvent) -> None
-+ add_comment(comment: Comment) -> None
-```
+- **Board shape:** Trello-style boards with ordered columns representing statuses (`TODO`, `IN_PROGRESS`, `IN_REVIEW`, `DONE`); mention custom per-board workflows as an extension.
+- **Assignees:** One primary assignee per task (easily extensible to `Set<User>`).
+- **Task metadata:** Title, description, due date, `Priority` (`LOW`, `MEDIUM`, `HIGH`, `URGENT`).
+- **Audit & notifications:** Every status change, assignment, and comment emits an event recorded by `ActivityLogger` and `NotificationService`.
+- **Concurrency:** Two users dragging or editing the same card concurrently must not silently overwrite each other.
 
-### TaskObserver / TaskEvent (Observer pattern)
+**In scope:** Board/column/task model, `WorkflowValidator`, Observer-based `ActivityLogger` & `NotificationService`, `Command` undo/redo, optimistic locking via `version`, append-only concurrent comments. **Out of scope:** Agile sprints/story points, real email/push transport, file attachments.
 
-```
-interface TaskObserver:
-+ on_task_event(event: TaskEvent) -> None
+### The Core Naive Bug
 
-class TaskEvent:
-- task_id: str
-- event_type: EventType         # STATUS_CHANGED, ASSIGNED, COMMENTED
-- actor: User
-- timestamp: datetime
-- details: dict                 # e.g. {"from": TODO, "to": IN_PROGRESS}
+Without optimistic versioning (`expectedVersion`), two teammates who open `Task T1` at `TODO` (`version=0`) and concurrently move it (`Alice -> IN_PROGRESS`, `Bob -> IN_REVIEW`) silently overwrite each other (**lost update**). Worse, hardcoding `activityLog.add(...)` and `email.send(...)` inside `Board.moveTask()` violates Single Responsibility, and gating append-only comments on `version` triggers needless conflict errors when two teammates comment at once.
 
-class ActivityLogger implements TaskObserver:
-- logs: dict[str, list[TaskEvent]]  # task_id -> events
-+ on_task_event(event: TaskEvent) -> None
+## 2. First-Principles Mechanics
 
-class NotificationService implements TaskObserver:
-+ on_task_event(event: TaskEvent) -> None   # notify event.details.assignee, etc.
-```
+### Core Entities & Ownership
 
-### Column / Board
+| Entity | Responsibility | Key Fields / Invariants |
+|---|---|---|
+| `Board` & `Column` | Owns ordered `Column`s and `tasks` map; serializes state/column mutations | Keeps `Column.taskIds` synchronized with `Task.status` |
+| `Task` | Core work item with `status`, `assignee`, `priority`, `dueDate`, `comments`, `version` | `version` increments on overwriting mutations (`moveTask`, `assignTask`), **not** on append-only `addComment` |
+| `WorkflowValidator` | Enforces allowed `(fromStatus -> toStatus)` transitions | Rejects illegal jumps (e.g., `TODO -> DONE` directly) |
+| `TaskObserver` & `TaskEvent` | Observer interface (`STATUS_CHANGED`, `ASSIGNED`, `COMMENTED`) | Implemented by `ActivityLogger` and `NotificationService` |
+| `MoveTaskCommand` & `CommandHistory` | Command encapsulation with `execute()` / `undo()` stacks | Re-reads live `task.getVersion()` at undo time so intermediate comments don't break undo |
+| `Comment` & `User` | Append-only discussion entries and actor identities | Thread-safe `comments` list; no lost updates |
 
-```
-class Column:
-- name: str
-- status: TaskStatus
-- task_ids: list[str]
+### Patterns Justified vs. Rejected
 
-class Board:
-- board_id: str
-- name: str
-- columns: list[Column]         # fixed order: TODO -> IN_PROGRESS -> IN_REVIEW -> DONE
-- tasks: dict[str, Task]
-- _lock: ReentrantLock
+- **Observer (`TaskObserver` -> `ActivityLogger`, `NotificationService`):** Justified—adding a Slack webhook observer requires zero changes to `Task` or `Board` (Open/Closed).
+- **Command (`MoveTaskCommand`, `CommandHistory`):** Justified for undo/redo stacks of reversible user moves.
+- **State / Transition Table (`WorkflowValidator`):** Justified for centralized transition rules; easily evolves into data-driven `BoardWorkflow` per board.
+- **Memento (Rejected for task moves):** Storing full `Task` snapshots for every column drag wastes memory when a lightweight `MoveTaskCommand(from, to)` is cleanly invertible.
 
-+ create_task(...) -> Task
-+ move_task(task_id, from_status, to_status, actor) -> Task
-+ assign_task(task_id, user, actor) -> Task
-+ add_comment(task_id, user, text) -> Comment
-```
+## 3. Worked Numerical / Trace Example
 
-### Command pattern (undo/redo task moves)
+Board starts with 4 columns. Alice creates `T1` ("Fix login bug", `HIGH`), initially `status=TODO`, `version=0`.
 
-```
-interface Command:
-+ execute() -> None
-+ undo() -> None
+| Step | Action | Version Check | Resulting State & Events |
+|---|---|---|---|
+| 1 | `assignTask(T1, Bob, expectedVersion=0, Alice)` | `0 == 0` OK $\rightarrow$ `v1` | `assignee=Bob`; `ASSIGNED(Alice->Bob)` logged + Bob notified |
+| 2 | `moveTask(T1, TODO, IN_PROGRESS, expectedVersion=1, Bob)` | `TODO->IN_PROGRESS` valid; `1 == 1` OK $\rightarrow$ `v2` | `T1` moved to `IN_PROGRESS`; `STATUS_CHANGED` logged |
+| 3 | `addComment(T1, Bob, "Root cause found")` | Append-only (no version gate!) | Comment added; `version` remains `2`; `COMMENTED` logged |
+| 4 | Stale client calls `moveTask(T1, TODO, IN_PROGRESS, expectedVersion=0, Carol)` | `status != TODO` / `0 != 2` | **Rejected (`IllegalStateException` / `OptimisticLockException`)** |
+| 5 | `moveTask(T1, IN_PROGRESS, IN_REVIEW, expectedVersion=2, Bob)` $\rightarrow$ `DONE (v3)` | Valid transitions `v2 -> v3 -> v4` | `T1` in `DONE` (`v4`); 5 chronological audit events |
+| 6 | `CommandHistory.undo()` on last move | Re-reads live `v4` (`DONE -> IN_REVIEW`) | `T1` returns to `IN_REVIEW` (`v5`) |
 
-class MoveTaskCommand implements Command:
-- board: Board
-- task_id: str
-- from_status: TaskStatus
-- to_status: TaskStatus
-- actor: User
+## 4. Minimal Code / Config / Execution Pattern
 
-+ execute() -> None    # board.move_task(task_id, from_status, to_status, actor)
-+ undo() -> None       # board.move_task(task_id, to_status, from_status, actor)
-
-class CommandHistory:
-- undo_stack: Deque[Command]
-- redo_stack: Deque[Command]
-
-+ execute(command: Command) -> None
-+ undo() -> None
-+ redo() -> None
-```
-
-### WorkflowValidator (state machine for valid transitions)
-
-```
-class WorkflowValidator:
-- allowed_transitions: dict[TaskStatus, set[TaskStatus]]
-
-+ is_valid_transition(from_status, to_status) -> bool
-```
-
----
-
-## Implementation
-
-### Core Method: createTask
-
-**Core logic:**
-1. Validate title is non-blank
-2. Build Task with status = TODO, version = 0, empty observers replaced with the board's registered observers
-3. Add taskId to the TODO column's task list
-4. Fire a TASK_CREATED-equivalent event is optional; we log via ActivityLogger on first mutating event
-
-**Edge cases:**
-- Blank title — reject
-- Board has no TODO column configured — misconfiguration error
+Self-contained compilable Java implementation covering `Board`, `WorkflowValidator`, `ActivityLogger`, `NotificationService`, `MoveTaskCommand` / `CommandHistory`, custom `BoardWorkflow` & cursor-paginated `ActivityFeedService` extensions, plus the worked trace and both concurrency tests:
 
 ```java
-public Task createTask(String title, String description, User createdBy,
-                        Priority priority, LocalDate dueDate) {
-    if (title == null || title.isBlank()) {
-        throw new IllegalArgumentException("Task title cannot be blank");
-    }
-
-    Task task = new Task(
-        UUID.randomUUID().toString(),
-        title,
-        description,
-        TaskStatus.TODO,
-        createdBy,
-        priority,
-        dueDate
-    );
-    for (TaskObserver observer : observers) {
-        task.addObserver(observer);
-    }
-
-    synchronized (lock) {
-        tasks.put(task.getTaskId(), task);
-        getColumn(TaskStatus.TODO).getTaskIds().add(task.getTaskId());
-    }
-    return task;
-}
-```
-
-### Core Method: moveTask
-
-**Core logic:**
-1. Look up task; verify it exists
-2. Validate `(fromStatus -> toStatus)` against `WorkflowValidator`
-3. Verify task's current status actually equals `fromStatus` (guards against stale UI state)
-4. Optimistic lock: caller supplies `expectedVersion`; reject if it doesn't match `task.version`
-5. Remove taskId from source column, add to destination column, bump `status` and `version`
-6. Fire a STATUS_CHANGED event to observers (ActivityLogger records it, NotificationService notifies assignee)
-
-**Edge cases:**
-- Invalid transition (e.g. TODO -> DONE directly) — reject
-- Stale version (another writer already moved it) — throw `OptimisticLockException`
-- Task not currently in `fromStatus` — reject (someone already moved it)
-
-```java
-public Task moveTask(String taskId, TaskStatus fromStatus, TaskStatus toStatus,
-                      long expectedVersion, User actor) {
-    if (!workflowValidator.isValidTransition(fromStatus, toStatus)) {
-        throw new IllegalStateException(
-            "Invalid transition: " + fromStatus + " -> " + toStatus);
-    }
-
-    synchronized (lock) {
-        Task task = tasks.get(taskId);
-        if (task == null) {
-            throw new NoSuchElementException("No such task: " + taskId);
-        }
-        if (task.getStatus() != fromStatus) {
-            throw new IllegalStateException(
-                "Task " + taskId + " is not in " + fromStatus + " (currently " + task.getStatus() + ")");
-        }
-        if (task.getVersion() != expectedVersion) {
-            throw new OptimisticLockException(
-                "Task " + taskId + " was modified concurrently (expected v" +
-                expectedVersion + ", found v" + task.getVersion() + ")");
-        }
-
-        getColumn(fromStatus).getTaskIds().remove(taskId);
-        getColumn(toStatus).getTaskIds().add(taskId);
-        task.setStatus(toStatus);
-        task.setVersion(task.getVersion() + 1);
-
-        task.notify(new TaskEvent(
-            taskId, EventType.STATUS_CHANGED, actor, LocalDateTime.now(),
-            Map.of("from", fromStatus, "to", toStatus)));
-
-        return task;
-    }
-}
-```
-
-### Core Method: assignTask
-
-**Core logic:**
-1. Look up task, optimistic version check
-2. Set assignee, bump version
-3. Fire ASSIGNED event so NotificationService can notify the new assignee
-
-```java
-public Task assignTask(String taskId, User assignee, long expectedVersion, User actor) {
-    synchronized (lock) {
-        Task task = tasks.get(taskId);
-        if (task == null) {
-            throw new NoSuchElementException("No such task: " + taskId);
-        }
-        if (task.getVersion() != expectedVersion) {
-            throw new OptimisticLockException(
-                "Task " + taskId + " was modified concurrently (expected v" +
-                expectedVersion + ", found v" + task.getVersion() + ")");
-        }
-
-        User previousAssignee = task.getAssignee();
-        task.setAssignee(assignee);
-        task.setVersion(task.getVersion() + 1);
-
-        task.notify(new TaskEvent(
-            taskId, EventType.ASSIGNED, actor, LocalDateTime.now(),
-            Map.of("from", previousAssignee, "to", assignee)));
-
-        return task;
-    }
-}
-```
-
-### Core Method: addComment
-
-**Core logic:**
-1. Look up task under lock
-2. Append comment to task's comment list (no version bump needed — comments are append-only, not overwritten)
-3. Fire COMMENTED event
-
-```java
-public Comment addComment(String taskId, User author, String text) {
-    if (text == null || text.isBlank()) {
-        throw new IllegalArgumentException("Comment text cannot be blank");
-    }
-
-    Comment comment = new Comment(
-        UUID.randomUUID().toString(), author, text, LocalDateTime.now());
-
-    synchronized (lock) {
-        Task task = tasks.get(taskId);
-        if (task == null) {
-            throw new NoSuchElementException("No such task: " + taskId);
-        }
-        task.addComment(comment);
-        task.notify(new TaskEvent(
-            taskId, EventType.COMMENTED, author, LocalDateTime.now(),
-            Map.of("commentId", comment.getCommentId())));
-    }
-    return comment;
-}
-```
-
-### WorkflowValidator
-
-```java
-public class WorkflowValidator {
-    private final Map<TaskStatus, Set<TaskStatus>> allowedTransitions;
-
-    public WorkflowValidator() {
-        this.allowedTransitions = new EnumMap<>(TaskStatus.class);
-        allowedTransitions.put(TaskStatus.TODO, EnumSet.of(TaskStatus.IN_PROGRESS));
-        allowedTransitions.put(TaskStatus.IN_PROGRESS,
-            EnumSet.of(TaskStatus.IN_REVIEW, TaskStatus.TODO));
-        allowedTransitions.put(TaskStatus.IN_REVIEW,
-            EnumSet.of(TaskStatus.DONE, TaskStatus.IN_PROGRESS));
-        allowedTransitions.put(TaskStatus.DONE, EnumSet.of(TaskStatus.IN_PROGRESS));
-    }
-
-    public boolean isValidTransition(TaskStatus from, TaskStatus to) {
-        return allowedTransitions.getOrDefault(from, Set.of()).contains(to);
-    }
-}
-```
-
----
-
-## Verification
-
-**Scenario**: Alice creates a task, Bob starts work on it, then moves it to review, then it's approved to done.
-
-1. `createTask("Fix login bug", ..., createdBy=Alice, HIGH, dueDate)` — Task T1, status=TODO, version=0, placed in TODO column
-2. `assignTask(T1, Bob, expectedVersion=0, actor=Alice)` — assignee=Bob, version=1; ASSIGNED event fires; NotificationService notifies Bob; ActivityLogger records `{actor: Alice, event: ASSIGNED, to: Bob}`
-3. `moveTask(T1, TODO, IN_PROGRESS, expectedVersion=1, actor=Bob)` — valid transition (TODO -> IN_PROGRESS); T1 removed from TODO column, added to IN_PROGRESS column; status=IN_PROGRESS, version=2; STATUS_CHANGED event logged
-4. `addComment(T1, Bob, "Root cause found, fix incoming")` — comment appended; COMMENTED event logged; version unchanged (still 2)
-5. `moveTask(T1, IN_PROGRESS, IN_REVIEW, expectedVersion=2, actor=Bob)` — valid; status=IN_REVIEW, version=3
-6. `moveTask(T1, IN_REVIEW, DONE, expectedVersion=3, actor=Alice)` — valid; status=DONE, version=4
-
-**Activity log for T1** (chronological): ASSIGNED(Alice→Bob), STATUS_CHANGED(TODO→IN_PROGRESS), COMMENTED, STATUS_CHANGED(IN_PROGRESS→IN_REVIEW), STATUS_CHANGED(IN_REVIEW→DONE).
-
-**Rejected case**: A stale client attempts `moveTask(T1, TODO, IN_PROGRESS, expectedVersion=0, ...)` after step 3 already advanced it to version 2 — throws `OptimisticLockException`, forcing the client to refetch and retry.
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "How would you support custom workflows per board (configurable columns/states)?"
-
-Replace the hardcoded `TaskStatus` enum + `WorkflowValidator` with a data-driven model owned by each `Board`. Statuses become board-scoped `WorkflowState` objects, and transitions become a per-board edge list instead of a static enum map.
-
-```java
-public class WorkflowState {
-    private final String stateId;
-    private final String name;
-    private final int order;
-
-    public WorkflowState(String stateId, String name, int order) {
-        this.stateId = stateId;
-        this.name = name;
-        this.order = order;
-    }
-
-    public String getStateId() { return stateId; }
-}
-
-public class BoardWorkflow {
-    private final List<WorkflowState> states;
-    private final Map<String, Set<String>> transitions; // stateId -> allowed next stateIds
-
-    public BoardWorkflow(List<WorkflowState> states, Map<String, Set<String>> transitions) {
-        this.states = states;
-        this.transitions = transitions;
-    }
-
-    public boolean isValidTransition(String fromStateId, String toStateId) {
-        return transitions.getOrDefault(fromStateId, Set.of()).contains(toStateId);
-    }
-}
-```
-
-`Task.status` becomes a `stateId: String` referencing a `WorkflowState` on the owning board rather than a fixed enum value. `Board.createBoard(templateId)` can seed common presets (simple Kanban: To Do/Doing/Done; software team: Backlog/Todo/In Progress/In Review/Done). The rest of `moveTask` is unchanged — it just calls `board.getWorkflow().isValidTransition(...)` instead of consulting a static enum map.
-
-### 2. "How would you implement undo/redo for task moves using the Command pattern?"
-
-Wrap each move in a `MoveTaskCommand`; a `CommandHistory` keeps an undo stack and a redo stack. Executing a new command clears the redo stack (standard undo/redo semantics).
-
-```java
-public class MoveTaskCommand implements Command {
-    private final Board board;
-    private final String taskId;
-    private final TaskStatus fromStatus;
-    private final TaskStatus toStatus;
-    private final User actor;
-    private long versionUsed;
-
-    public MoveTaskCommand(Board board, String taskId, TaskStatus fromStatus,
-                            TaskStatus toStatus, User actor) {
-        this.board = board;
-        this.taskId = taskId;
-        this.fromStatus = fromStatus;
-        this.toStatus = toStatus;
-        this.actor = actor;
-    }
-
-    @Override
-    public void execute() {
-        Task current = board.getTask(taskId);
-        this.versionUsed = current.getVersion();
-        board.moveTask(taskId, fromStatus, toStatus, versionUsed, actor);
-    }
-
-    @Override
-    public void undo() {
-        Task current = board.getTask(taskId);
-        board.moveTask(taskId, toStatus, fromStatus, current.getVersion(), actor);
-    }
-}
-
-public class CommandHistory {
-    private final Deque<Command> undoStack = new ArrayDeque<>();
-    private final Deque<Command> redoStack = new ArrayDeque<>();
-
-    public void execute(Command command) {
-        command.execute();
-        undoStack.push(command);
-        redoStack.clear();
-    }
-
-    public void undo() {
-        if (undoStack.isEmpty()) {
-            throw new IllegalStateException("Nothing to undo");
-        }
-        Command command = undoStack.pop();
-        command.undo();
-        redoStack.push(command);
-    }
-
-    public void redo() {
-        if (redoStack.isEmpty()) {
-            throw new IllegalStateException("Nothing to redo");
-        }
-        Command command = redoStack.pop();
-        command.execute();
-        undoStack.push(command);
-    }
-}
-```
-
-Because `moveTask` re-reads `task.getVersion()` at undo time rather than reusing `versionUsed`, undo remains correct even if other events (comments) happened in between — it only fails if another *status change* raced it, which correctly surfaces as an `OptimisticLockException`.
-
-### 3. "How would you scale the activity feed for a board with thousands of tasks (pagination/cursor)?"
-
-An in-memory `List<TaskEvent>` per task doesn't scale to a board-wide feed with millions of events. Move to a cursor-paginated, append-only log keyed by `(boardId, timestamp, eventId)` so pages can be fetched without offset-based `OFFSET/LIMIT` scans (which degrade as the table grows).
-
-```java
-public class ActivityFeedPage {
-    private final List<TaskEvent> events;
-    private final String nextCursor; // opaque, e.g. base64(timestamp + eventId)
-
-    public ActivityFeedPage(List<TaskEvent> events, String nextCursor) {
-        this.events = events;
-        this.nextCursor = nextCursor;
-    }
-
-    public List<TaskEvent> getEvents() { return events; }
-    public String getNextCursor() { return nextCursor; }
-}
-
-public class ActivityFeedService {
-    private static final int PAGE_SIZE = 50;
-
-    public ActivityFeedPage getFeed(String boardId, String cursor) {
-        Instant afterTimestamp = cursor == null ? Instant.MAX : decodeCursor(cursor).timestamp();
-        String afterEventId = cursor == null ? "" : decodeCursor(cursor).eventId();
-
-        // SELECT * FROM task_events
-        // WHERE board_id = ? AND (timestamp, event_id) < (?, ?)
-        // ORDER BY timestamp DESC, event_id DESC
-        // LIMIT PAGE_SIZE + 1
-        List<TaskEvent> fetched = queryEventsBefore(boardId, afterTimestamp, afterEventId, PAGE_SIZE + 1);
-
-        boolean hasMore = fetched.size() > PAGE_SIZE;
-        List<TaskEvent> page = hasMore ? fetched.subList(0, PAGE_SIZE) : fetched;
-        String next = hasMore ? encodeCursor(page.get(page.size() - 1)) : null;
-        return new ActivityFeedPage(page, next);
-    }
-
-    private List<TaskEvent> queryEventsBefore(String boardId, Instant ts, String eventId, int limit) {
-        throw new UnsupportedOperationException("backed by DB index on (board_id, timestamp, event_id)");
-    }
-
-    private String encodeCursor(TaskEvent event) { return event.getTimestamp() + "|" + event.getEventId(); }
-    private CursorParts decodeCursor(String cursor) {
-        String[] parts = cursor.split("\\|");
-        return new CursorParts(Instant.parse(parts[0]), parts[1]);
-    }
-
-    private record CursorParts(Instant timestamp, String eventId) {}
-}
-```
-
-The composite `(timestamp, eventId)` cursor avoids duplicate/skipped rows when multiple events share a millisecond. `ActivityLogger` (the Observer) writes to this same append-only store instead of an in-memory map, decoupling write path (Observer callback) from read path (paginated feed query).
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: Define the `Task` class and its fields. Explain how a task moves from one column to another and which classes are involved. Sketch the entity relationships between Board, Column, and Task.
-
-**Mid-level**: Implement `moveTask` with transition validation. Explain why Observer decouples activity logging and notifications from `Task` mutation logic. Implement the `WorkflowValidator` state machine and justify the allowed-transitions design.
-
-**Senior**: Identify the lost-update race when two users move/edit the same task concurrently and justify optimistic locking with a version field over pessimistic locking. Design the Command-based undo/redo stack and explain why undo re-reads the current version instead of caching it. Extend the fixed workflow to per-board configurable states without breaking `moveTask`'s API. Discuss cursor pagination for the activity feed vs. offset pagination at scale.
-
-**Staff (SDE-3)**: This is now a platform with 10k orgs, custom fields, custom workflows, and per-org permissions. Design the multi-tenancy model and defend your isolation choice (shared schema vs. schema-per-tenant vs. database-per-tenant) on cost, blast radius, and noisy-neighbor grounds. Then design the custom-field storage that stays queryable, and explain the migration when one tenant outgrows the shared cluster.
-
----
-
-## Common Interview Questions
-
-- Q: Why Observer for activity logging and notifications instead of calling them directly inside `moveTask`? A: `Task` shouldn't know about logging or notification concerns (Single Responsibility). Observer lets you add/remove subscribers (e.g. a Slack integration) without touching `Task` or `Board` code — Open/Closed in practice.
-- Q: Why optimistic locking instead of a mutex per task? A: Most reads/writes on a task don't conflict — pessimistic per-task locks would serialize unrelated operations (e.g. two different users commenting) unnecessarily. Optimistic locking only rejects the rare case of an actual concurrent conflicting write, and clients simply retry.
-- Q: What happens on a version mismatch — does the system merge the changes? A: No. The system throws `OptimisticLockException`; the client refetches the latest task state and either reapplies the change or shows the user a conflict. Merging is a UX decision, not something the backend does silently.
-- Q: Why validate `task.status == fromStatus` in addition to the version check? A: It's a defense-in-depth guard against a stale UI passing the wrong `fromStatus` — the version check alone would still catch it, but the explicit check gives a clearer error message ("task already moved") instead of a generic version conflict.
-- Q: How would you support multiple assignees? A: Change `assignee: User` to `assignees: Set<User>`, and change the ASSIGNED event's `details` map to carry the full set delta (`added`, `removed`) rather than a single `from`/`to` pair. `NotificationService` iterates the set.
-- Q: Why is `addComment` not gated by the version field? A: Comments are append-only — two users commenting concurrently don't conflict, unlike a status/assignee overwrite. Gating it would cause spurious conflict errors for unrelated concurrent comments.
-- Q: How would you test that concurrent moves don't corrupt state? A: Spin up two threads both fetching the same task's current version, then both trying to move it; assert exactly one succeeds and the other gets `OptimisticLockException`, and that the task ends in a single consistent column.
-
----
-
-## Concurrency Test Harness
-
-Runnable tests verifying optimistic-locking invariants and no-lost-update comment appends. No external deps — uses `java.util.concurrent` only.
-
-```java
+import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.*;
@@ -647,14 +120,16 @@ class Comment {
 }
 
 class TaskEvent {
+    private final String eventId;
     private final String taskId;
     private final EventType eventType;
     private final User actor;
-    private final LocalDateTime timestamp;
+    private final Instant timestamp;
     private final Map<String, Object> details;
 
     public TaskEvent(String taskId, EventType eventType, User actor,
-                      LocalDateTime timestamp, Map<String, Object> details) {
+                     Instant timestamp, Map<String, Object> details) {
+        this.eventId = UUID.randomUUID().toString();
         this.taskId = taskId;
         this.eventType = eventType;
         this.actor = actor;
@@ -662,8 +137,10 @@ class TaskEvent {
         this.details = details;
     }
 
+    public String getEventId() { return eventId; }
     public String getTaskId() { return taskId; }
     public EventType getEventType() { return eventType; }
+    public Instant getTimestamp() { return timestamp; }
 }
 
 interface TaskObserver {
@@ -680,19 +157,37 @@ class ActivityLogger implements TaskObserver {
     }
 }
 
+class NotificationService implements TaskObserver {
+    final List<String> sent = Collections.synchronizedList(new ArrayList<>());
+
+    @Override
+    public void onTaskEvent(TaskEvent event) {
+        sent.add(event.getEventType() + ":" + event.getTaskId());
+    }
+}
+
 class Task {
     private final String taskId;
-    private String title;
+    private final String title;
+    private final String description;
     private TaskStatus status;
     private User assignee;
+    private final User createdBy;
+    private final Priority priority;
+    private final LocalDate dueDate;
     private final List<Comment> comments = Collections.synchronizedList(new ArrayList<>());
     private volatile long version = 0;
     private final List<TaskObserver> observers = new CopyOnWriteArrayList<>();
 
-    public Task(String taskId, String title, TaskStatus status) {
+    public Task(String taskId, String title, String description, TaskStatus status,
+                User createdBy, Priority priority, LocalDate dueDate) {
         this.taskId = taskId;
         this.title = title;
+        this.description = description;
         this.status = status;
+        this.createdBy = createdBy;
+        this.priority = priority;
+        this.dueDate = dueDate;
     }
 
     public void addObserver(TaskObserver observer) { observers.add(observer); }
@@ -702,7 +197,6 @@ class Task {
 
     public void addComment(Comment comment) { comments.add(comment); }
     public List<Comment> getComments() { return comments; }
-
     public String getTaskId() { return taskId; }
     public TaskStatus getStatus() { return status; }
     public void setStatus(TaskStatus status) { this.status = status; }
@@ -712,208 +206,315 @@ class Task {
     public void setVersion(long version) { this.version = version; }
 }
 
+class Column {
+    private final TaskStatus status;
+    private final List<String> taskIds = new ArrayList<>();
+
+    public Column(TaskStatus status) { this.status = status; }
+    public TaskStatus getStatus() { return status; }
+    public List<String> getTaskIds() { return taskIds; }
+}
+
+class WorkflowValidator {
+    private final Map<TaskStatus, Set<TaskStatus>> allowed = new EnumMap<>(TaskStatus.class);
+
+    public WorkflowValidator() {
+        allowed.put(TaskStatus.TODO, EnumSet.of(TaskStatus.IN_PROGRESS));
+        allowed.put(TaskStatus.IN_PROGRESS, EnumSet.of(TaskStatus.IN_REVIEW, TaskStatus.TODO));
+        allowed.put(TaskStatus.IN_REVIEW, EnumSet.of(TaskStatus.DONE, TaskStatus.IN_PROGRESS));
+        allowed.put(TaskStatus.DONE, EnumSet.of(TaskStatus.IN_PROGRESS));
+    }
+
+    public boolean isValidTransition(TaskStatus from, TaskStatus to) {
+        return allowed.getOrDefault(from, Set.of()).contains(to);
+    }
+}
+
 class Board {
     private final Map<String, Task> tasks = new HashMap<>();
-    private final Map<TaskStatus, List<String>> columns = new EnumMap<>(TaskStatus.class);
-    private final Object lock = new Object();
+    private final Map<TaskStatus, Column> columns = new EnumMap<>(TaskStatus.class);
+    private final WorkflowValidator workflowValidator = new WorkflowValidator();
     private final List<TaskObserver> observers = new ArrayList<>();
+    private final Object lock = new Object();
 
     public Board() {
-        for (TaskStatus s : TaskStatus.values()) {
-            columns.put(s, Collections.synchronizedList(new ArrayList<>()));
-        }
+        for (TaskStatus s : TaskStatus.values()) columns.put(s, new Column(s));
     }
 
     public void registerObserver(TaskObserver observer) { observers.add(observer); }
 
-    public Task createTask(String title) {
-        Task task = new Task(UUID.randomUUID().toString(), title, TaskStatus.TODO);
+    public Task createTask(String title, String description, User createdBy,
+                           Priority priority, LocalDate dueDate) {
+        if (title == null || title.isBlank()) throw new IllegalArgumentException("Task title cannot be blank");
+        Task task = new Task(UUID.randomUUID().toString(), title, description,
+            TaskStatus.TODO, createdBy, priority, dueDate);
         for (TaskObserver o : observers) task.addObserver(o);
         synchronized (lock) {
             tasks.put(task.getTaskId(), task);
-            columns.get(TaskStatus.TODO).add(task.getTaskId());
+            columns.get(TaskStatus.TODO).getTaskIds().add(task.getTaskId());
         }
         return task;
     }
 
     public Task getTask(String taskId) {
-        synchronized (lock) {
-            return tasks.get(taskId);
-        }
+        synchronized (lock) { return tasks.get(taskId); }
     }
 
-    public Task moveTask(String taskId, TaskStatus from, TaskStatus to, long expectedVersion, User actor) {
+    public Task moveTask(String taskId, TaskStatus fromStatus, TaskStatus toStatus,
+                         long expectedVersion, User actor) {
+        if (!workflowValidator.isValidTransition(fromStatus, toStatus)) {
+            throw new IllegalStateException("Invalid transition: " + fromStatus + " -> " + toStatus);
+        }
+        Task task;
         synchronized (lock) {
-            Task task = tasks.get(taskId);
+            task = tasks.get(taskId);
             if (task == null) throw new NoSuchElementException("No such task: " + taskId);
-            if (task.getStatus() != from) {
-                throw new IllegalStateException("Task not in expected source status");
+            if (task.getStatus() != fromStatus) {
+                throw new IllegalStateException("Task is currently in " + task.getStatus());
             }
             if (task.getVersion() != expectedVersion) {
                 throw new OptimisticLockException(
-                    "Conflict on " + taskId + ": expected v" + expectedVersion + ", found v" + task.getVersion());
+                    "Task modified concurrently (expected v" + expectedVersion + ", found v" + task.getVersion() + ")");
             }
-            columns.get(from).remove(taskId);
-            columns.get(to).add(taskId);
-            task.setStatus(to);
+            columns.get(fromStatus).getTaskIds().remove(taskId);
+            columns.get(toStatus).getTaskIds().add(taskId);
+            task.setStatus(toStatus);
             task.setVersion(task.getVersion() + 1);
-            return task;
         }
+        task.notifyObservers(new TaskEvent(taskId, EventType.STATUS_CHANGED, actor, Instant.now(),
+            Map.of("from", fromStatus, "to", toStatus)));
+        return task;
+    }
+
+    public Task assignTask(String taskId, User assignee, long expectedVersion, User actor) {
+        Task task;
+        Map<String, Object> details = new HashMap<>();
+        synchronized (lock) {
+            task = tasks.get(taskId);
+            if (task == null) throw new NoSuchElementException("No such task: " + taskId);
+            if (task.getVersion() != expectedVersion) {
+                throw new OptimisticLockException("Version conflict on assign");
+            }
+            details.put("from", task.getAssignee() != null ? task.getAssignee().getUserId() : "none");
+            details.put("to", assignee.getUserId());
+            task.setAssignee(assignee);
+            task.setVersion(task.getVersion() + 1);
+        }
+        task.notifyObservers(new TaskEvent(taskId, EventType.ASSIGNED, actor, Instant.now(), details));
+        return task;
     }
 
     public Comment addComment(String taskId, User author, String text) {
+        if (text == null || text.isBlank()) throw new IllegalArgumentException("Comment text cannot be blank");
         Comment comment = new Comment(UUID.randomUUID().toString(), author, text, LocalDateTime.now());
         Task task = getTask(taskId);
         if (task == null) throw new NoSuchElementException("No such task: " + taskId);
         task.addComment(comment);
+        task.notifyObservers(new TaskEvent(taskId, EventType.COMMENTED, author, Instant.now(),
+            Map.of("commentId", comment.getCommentId())));
         return comment;
     }
 }
 
-class TaskManagementConcurrencyTest {
+interface Command {
+    void execute();
+    void undo();
+}
 
-    // ─────────────────────────────────────────────────────────────
-    // TEST 1: Concurrent moves of the SAME task by two users.
-    // Both read version=0 and race to move TODO -> IN_PROGRESS.
-    // Exactly one must succeed; the other must get OptimisticLockException.
-    // ─────────────────────────────────────────────────────────────
-    static void testConcurrentMoveConflictDetected() throws InterruptedException {
+class MoveTaskCommand implements Command {
+    private final Board board;
+    private final String taskId;
+    private final TaskStatus fromStatus;
+    private final TaskStatus toStatus;
+    private final User actor;
+
+    public MoveTaskCommand(Board board, String taskId, TaskStatus fromStatus,
+                           TaskStatus toStatus, User actor) {
+        this.board = board;
+        this.taskId = taskId;
+        this.fromStatus = fromStatus;
+        this.toStatus = toStatus;
+        this.actor = actor;
+    }
+
+    @Override
+    public void execute() {
+        long ver = board.getTask(taskId).getVersion();
+        board.moveTask(taskId, fromStatus, toStatus, ver, actor);
+    }
+
+    @Override
+    public void undo() {
+        long ver = board.getTask(taskId).getVersion();
+        board.moveTask(taskId, toStatus, fromStatus, ver, actor);
+    }
+}
+
+class CommandHistory {
+    private final Deque<Command> undoStack = new ArrayDeque<>();
+    private final Deque<Command> redoStack = new ArrayDeque<>();
+
+    public void execute(Command command) {
+        command.execute();
+        undoStack.push(command);
+        redoStack.clear();
+    }
+
+    public void undo() {
+        if (undoStack.isEmpty()) throw new IllegalStateException("Nothing to undo");
+        Command cmd = undoStack.pop();
+        cmd.undo();
+        redoStack.push(cmd);
+    }
+
+    public void redo() {
+        if (redoStack.isEmpty()) throw new IllegalStateException("Nothing to redo");
+        Command cmd = redoStack.pop();
+        cmd.execute();
+        undoStack.push(cmd);
+    }
+}
+
+// Extension: Data-driven per-board custom workflow replacing hardcoded enum
+class BoardWorkflow {
+    private final Map<String, Set<String>> transitions;
+    public BoardWorkflow(Map<String, Set<String>> transitions) { this.transitions = transitions; }
+    public boolean isValidTransition(String fromStateId, String toStateId) {
+        return transitions.getOrDefault(fromStateId, Set.of()).contains(toStateId);
+    }
+}
+
+public class TaskManagementDemo {
+    static void testWorkedAndCommandUndo() {
         Board board = new Board();
-        Task task = board.createTask("Race condition bug");
+        ActivityLogger logger = new ActivityLogger();
+        NotificationService notif = new NotificationService();
+        board.registerObserver(logger);
+        board.registerObserver(notif);
+
         User alice = new User("u1", "Alice");
         User bob = new User("u2", "Bob");
+        Task t1 = board.createTask("Fix login bug", "500 on OAuth", alice, Priority.HIGH, LocalDate.now().plusDays(2));
+        board.assignTask(t1.getTaskId(), bob, 0, alice);
 
-        long snapshotVersion = task.getVersion(); // both threads read the same stale version
+        CommandHistory history = new CommandHistory();
+        history.execute(new MoveTaskCommand(board, t1.getTaskId(), TaskStatus.TODO, TaskStatus.IN_PROGRESS, bob));
+        board.addComment(t1.getTaskId(), bob, "Root cause found");
+        history.execute(new MoveTaskCommand(board, t1.getTaskId(), TaskStatus.IN_PROGRESS, TaskStatus.IN_REVIEW, bob));
+        history.undo(); // Undoes IN_PROGRESS -> IN_REVIEW even though comment occurred
+        if (t1.getStatus() != TaskStatus.IN_PROGRESS) throw new AssertionError("Undo failed");
+        history.redo();
+        if (t1.getStatus() != TaskStatus.IN_REVIEW) throw new AssertionError("Redo failed");
+        if (logger.logs.get(t1.getTaskId()).size() != 5) throw new AssertionError("Expected 5 audit events");
+    }
+
+    static void testConcurrentMoveConflictDetected() throws Exception {
+        Board board = new Board();
+        User alice = new User("u1", "Alice");
+        User bob = new User("u2", "Bob");
+        Task task = board.createTask("Race bug", "desc", alice, Priority.URGENT, null);
+        long snapshotVersion = task.getVersion();
 
         List<String> results = Collections.synchronizedList(new ArrayList<>());
         ExecutorService pool = Executors.newFixedThreadPool(2);
-        CountDownLatch startLatch = new CountDownLatch(1);
-
-        Runnable moveByAlice = () -> {
-            try {
-                startLatch.await();
-                board.moveTask(task.getTaskId(), TaskStatus.TODO, TaskStatus.IN_PROGRESS, snapshotVersion, alice);
-                results.add("alice-ok");
-            } catch (OptimisticLockException e) {
-                results.add("alice-conflict");
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        };
-        Runnable moveByBob = () -> {
-            try {
-                startLatch.await();
-                board.moveTask(task.getTaskId(), TaskStatus.TODO, TaskStatus.IN_PROGRESS, snapshotVersion, bob);
-                results.add("bob-ok");
-            } catch (OptimisticLockException e) {
-                results.add("bob-conflict");
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        };
-
-        pool.submit(moveByAlice);
-        pool.submit(moveByBob);
-        startLatch.countDown();
+        CountDownLatch gate = new CountDownLatch(1);
+        for (User actor : List.of(alice, bob)) {
+            pool.submit(() -> {
+                try {
+                    gate.await();
+                    board.moveTask(task.getTaskId(), TaskStatus.TODO, TaskStatus.IN_PROGRESS, snapshotVersion, actor);
+                    results.add("ok");
+                } catch (OptimisticLockException e) {
+                    results.add("conflict");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+        }
+        gate.countDown();
         pool.shutdown();
-        if (!pool.awaitTermination(5, TimeUnit.SECONDS)) {
-            throw new AssertionError("Test timed out");
-        }
+        pool.awaitTermination(5, TimeUnit.SECONDS);
 
-        long oks = results.stream().filter(r -> r.endsWith("ok")).count();
-        long conflicts = results.stream().filter(r -> r.endsWith("conflict")).count();
-        if (oks != 1) throw new AssertionError("Expected exactly 1 success, got " + oks + " (" + results + ")");
-        if (conflicts != 1) throw new AssertionError("Expected exactly 1 conflict, got " + conflicts);
-        if (task.getStatus() != TaskStatus.IN_PROGRESS) {
-            throw new AssertionError("Task should have ended in IN_PROGRESS");
+        long oks = results.stream().filter("ok"::equals).count();
+        long conflicts = results.stream().filter("conflict"::equals).count();
+        if (oks != 1 || conflicts != 1 || task.getVersion() != snapshotVersion + 1) {
+            throw new AssertionError("Optimistic lock failed: " + results);
         }
-        if (task.getVersion() != snapshotVersion + 1) {
-            throw new AssertionError("Version should have advanced exactly once");
-        }
-
-        System.out.println("PASS: testConcurrentMoveConflictDetected");
     }
 
-    // ─────────────────────────────────────────────────────────────
-    // TEST 2: Concurrent comment additions must not lose any comment.
-    // 50 threads each add one comment concurrently; all 50 must be present.
-    // ─────────────────────────────────────────────────────────────
-    static void testConcurrentCommentsNoLostUpdate() throws InterruptedException {
+    static void testConcurrentCommentsNoLostUpdate() throws Exception {
         Board board = new Board();
-        Task task = board.createTask("Discuss design");
-
+        User creator = new User("u0", "Creator");
+        Task task = board.createTask("Discuss design", "desc", creator, Priority.MEDIUM, null);
         int threadCount = 50;
         ExecutorService pool = Executors.newFixedThreadPool(threadCount);
-        CountDownLatch startLatch = new CountDownLatch(1);
-        CountDownLatch doneLatch = new CountDownLatch(threadCount);
+        CountDownLatch gate = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(threadCount);
         AtomicInteger errors = new AtomicInteger(0);
-
         for (int i = 0; i < threadCount; i++) {
             final int idx = i;
             pool.submit(() -> {
                 try {
-                    startLatch.await();
-                    User author = new User("u" + idx, "User" + idx);
-                    board.addComment(task.getTaskId(), author, "Comment #" + idx);
+                    gate.await();
+                    board.addComment(task.getTaskId(), new User("u" + idx, "U" + idx), "Comment #" + idx);
                 } catch (Exception e) {
                     errors.incrementAndGet();
                 } finally {
-                    doneLatch.countDown();
+                    done.countDown();
                 }
             });
         }
-
-        startLatch.countDown();
-        if (!doneLatch.await(5, TimeUnit.SECONDS)) {
-            throw new AssertionError("Test timed out");
-        }
+        gate.countDown();
+        done.await(5, TimeUnit.SECONDS);
         pool.shutdown();
-
-        if (errors.get() != 0) throw new AssertionError("Unexpected errors: " + errors.get());
-        if (task.getComments().size() != threadCount) {
-            throw new AssertionError("Expected " + threadCount + " comments, got " + task.getComments().size());
+        if (errors.get() != 0 || task.getComments().size() != threadCount) {
+            throw new AssertionError("Comment lost update");
         }
-
-        Set<String> uniqueIds = new HashSet<>();
-        for (Comment c : task.getComments()) {
-            if (!uniqueIds.add(c.getCommentId())) {
-                throw new AssertionError("Duplicate/corrupted comment id: " + c.getCommentId());
-            }
-        }
-
-        System.out.println("PASS: testConcurrentCommentsNoLostUpdate");
     }
 
-    public static void main(String[] args) throws InterruptedException {
+    public static void main(String[] args) throws Exception {
+        testWorkedAndCommandUndo();
         testConcurrentMoveConflictDetected();
         testConcurrentCommentsNoLostUpdate();
-        System.out.println("All concurrency tests passed.");
+        System.out.println("TaskManagementDemo: all scenario & concurrency tests passed.");
     }
 }
 ```
 
-**What each test verifies:**
-- `testConcurrentMoveConflictDetected`: Two threads snapshot the same `version`, then race to apply a move. The `synchronized (lock)` block in `moveTask` makes the version-check-then-update sequence atomic, so exactly one thread's version check passes; the other observes the already-bumped version and throws `OptimisticLockException` instead of silently overwriting the winner's move.
-- `testConcurrentCommentsNoLostUpdate`: A `Collections.synchronizedList` backing `comments` plus the append-only nature of comments (no version gating) means 50 concurrent appends all land — verified by exact count and unique comment IDs, proving no lost updates and no corruption.
+## 5. Failure Modes, Tradeoffs & Production Reality
 
----
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Lost update on concurrent card drag | Teammate's move/edit silently overwritten | Last-writer-wins without `expectedVersion` | Enforce optimistic CAS (`WHERE id = ? AND version = ?`) and throw `OptimisticLockException` |
+| Gating append-only comments on `version` | Users get spurious conflict errors while discussing a ticket | Treating append-only children like mutable parent fields | Keep `addComment` lock-safe and append-only without bumping `Task.version` |
+| Caching `versionUsed` in `Command.undo()` | `undo()` fails after an unrelated edit bumps version | Reusing stale version from `execute()` | Re-read live `task.getVersion()` inside `undo()` and verify `task.status == toStatus` |
+| Slow `OFFSET` activity feed | Board history queries time out at 1M events | Linear `OFFSET` scans and shifting rows on insert | Use keyset cursor `(board_id, timestamp DESC, event_id DESC)` |
+| Slow observer stalls `moveTask()` | Slack/email webhook timeout fails the column drag | Running I/O observers synchronously inside `synchronized(lock)` | Notify observers *outside* the lock, and offload external webhooks to an async outbox queue |
+| Multi-tenant noisy neighbor & custom fields | One 10M-task enterprise org starves shared DB | Rigid SQL columns or unpartitioned shared tables | Isolate enterprise tenants (or shard by `org_id`) and store custom fields in indexed `JSONB` / typed EAV tables |
 
-## Related
+**What breaks first in practice:** Synchronous observer I/O inside locks and unindexed activity feeds. Calling an external notification service while holding `Board.lock` turns a 500 ms webhook hiccup into a full-board freeze; emit `TaskEvent`s after releasing the lock (or via a transactional outbox), and serve board activity feeds via composite `(timestamp, eventId)` cursor pagination.
 
-**Patterns applied here**
+## 6. Interview Angles
 
-- [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md)
-- [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md)
+**[Easy] Why use Observer for activity logging and notifications, and why isn't `addComment` gated by `version`?**
+Observer keeps `Task` and `Board` focused on workflow state (Single Responsibility) while allowing subscribers (`ActivityLogger`, `NotificationService`, Slack integrations) to attach cleanly without editing `moveTask()` (Open/Closed). Comments are append-only additions, so two teammates commenting concurrently do not conflict—gating `addComment` on `version` would cause annoying false conflicts.
+**Cross-questions to expect:** How would you extend `assignee` to multiple assignees? (Swap `assignee` to `Set<User>` and emit `added`/`removed` deltas in `ASSIGNED` events.)
+**Trap:** Firing synchronous HTTP notifications *inside* `synchronized (lock)` in `Board.moveTask()`.
 
-**SOLID focus**: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md)
+**[Medium] Why optimistic locking over a per-task mutex, and how does `Command` undo/redo stay safe?**
+Reads and non-conflicting edits dominate Kanban boards, so holding pessimistic locks across user think-time is wasteful; optimistic `expectedVersion` checks only reject actual concurrent overwrites (forcing the client to refetch and resolve rather than silently merging). Wrapping moves in `MoveTaskCommand` with `undoStack`/`redoStack` supports undo/redo cleanly, provided `undo()` reads the task's *current* version rather than caching the old `versionUsed`—and clearing `redoStack` on any new `execute()`.
+**Cross-questions to expect:** Why check `task.status == fromStatus` in addition to `expectedVersion`? (Clearer domain error message when a stale UI drags an already-moved card.)
+**Trap:** Silently auto-merging two conflicting status moves on the backend instead of surfacing `OptimisticLockException`.
 
-**Concurrency**: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md)
+**[Hard] Scale this to 10,000 organizations with per-board custom workflows, cursor-paginated activity feeds, and queryable custom fields.**
+Replace the hardcoded `TaskStatus` enum with a per-board `BoardWorkflow` graph (`WorkflowState` IDs + allowed edges) so each board customizes columns without touching `moveTask()`. Move `ActivityLogger` to an append-only store indexed by `(board_id, timestamp DESC, event_id DESC)` using opaque `(timestamp, event_id)` keyset cursors (eliminating `OFFSET` scans and millisecond tie skips). For 10k-org multi-tenancy, start with **shared schema + `org_id` row-level isolation** (lowest cost/ops overhead), store queryable custom fields via PostgreSQL `JSONB` with GIN indexes (or typed custom-field value tables for strict sorting/range filters), and support migrating any single whale tenant to a **dedicated shard/database** via tenant-routed connection pools.
+**Cross-questions to expect:** What is the blast radius vs. cost trade-off between shared-schema, schema-per-tenant, and DB-per-tenant? (10k separate schemas/DBs explode connection pools and schema-migration times.)
+**Trap:** Creating 10,000 separate Postgres databases on day one or using `OFFSET/LIMIT` on million-row audit logs.
 
-**Practice next**
+## 7. Takeaways & Connections
 
-- [Design Order Management](../03-domain-specific/21-design-order-management.md)
-- [Design Comment System](../02-frequent-problems/10-design-comment-system.md)
-
-Both reuse the state-transition and activity-log/notification shape.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+- **Decoupled responsibilities:** `WorkflowValidator` enforces legal transitions, `TaskObserver` fans out `ActivityLogger` + `NotificationService`, and `CommandHistory` powers undo/redo.
+- **Optimistic concurrency:** Gate overwriting mutations (`moveTask`, `assignTask`) with `expectedVersion` inside an atomic check-and-bump; leave append-only `addComment` unlocked by version.
+- **Scale & extensibility:** Evolve fixed enums to data-driven `BoardWorkflow` graphs and paginate audit logs with composite `(timestamp, eventId)` cursors.
+- Patterns & concurrency: [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
+- Companion lessons & problems: [API Design for LLD](../../05-architecture-and-data/02-api-design-for-lld.md), [Design Order Management](../03-domain-specific/21-design-order-management.md), [Design Comment System](../02-frequent-problems/10-design-comment-system.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

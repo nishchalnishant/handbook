@@ -1,344 +1,188 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Solid Principles"
-tags: ["06-lld", "system-design", "solid-principles"]
+topic: "Interface Segregation Principle (ISP)"
+subtopic: "Role interfaces, fat interfaces, client-centric contracts, LSP connection, Java & Python Protocol"
+prerequisites: ["01-single-responsibility.md", "03-liskov-substitution.md"]
+difficulty: "beginner"
+tags: ["lld", "solid", "isp", "interfaces", "coupling"]
 status: "unread"
 ---
 
 # Interface Segregation Principle (ISP)
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Interface Segregation Principle (ISP) — clients should not be forced to depend on methods they do not use.
->
-> **Key concepts:**
-> - The problem: "Fat" interfaces. A `Worker` interface with `work()`, `eat()`, and `sleep()`. A `Robot` class implements `Worker` but has to leave `eat()` and `sleep()` empty or throw exceptions.
-> - The symptom: classes implementing interfaces with dummy methods or returning `null` just to satisfy the compiler. This leads directly to LSP violations.
-> - The fix: split the fat interface into smaller, highly cohesive, role-specific interfaces (`Workable`, `Eatable`, `Sleepable`).
-> - The result: `Human` implements all three. `Robot` implements only `Workable`. Neither class is forced to implement methods it doesn't need.
-> - Client-centric design: interfaces should be designed based on what the *caller* needs, not what the *implementer* happens to do.
->
-> **Key takeaway:** ISP is SRP for interfaces. Instead of one massive `MultiFunctionPrinter` interface, create `Printer`, `Scanner`, and `Fax` interfaces. Classes can implement multiple interfaces if they support multiple roles.
-
-
-**Question**: You create a `Worker` interface with `work()`, `eat()`, and `sleep()`. A `Robot` class implements `Worker`. What does `robot.eat()` do?
-
-**Problem without ISP**: `Robot` is forced to implement `eat()` and `sleep()` even though robots neither eat nor sleep. The only options are: throw `UnsupportedOperationException` (breaking LSP), or return silently (a lie — the method looks callable but does nothing). Any class that holds a `Worker` reference now cannot trust that `eat()` actually works.
-
-**Minimal fix**: Split `Worker` into `Workable`, `Eatable`, and `Sleepable`. `Robot` implements `Workable` only. `HumanEmployee` implements all three. Each class depends only on what it uses.
-
-**Full principle**: ISP — a client should not be forced to depend on methods it does not use. Fat interfaces force implementers to stub out methods they cannot honor, producing the same kind of contract violation as LSP. Prefer many small, focused interfaces over one large general one.
-
-> **Analogy**: A TV remote with 200 buttons. You only use 10. Why do you have to implement 190 methods that throw `UnsupportedOperationException`? Give people only the buttons they need.
-
----
-
-## Topic Mindmap
-
-```
-[Interface Segregation Principle]
-├── Problem It Solves
-│   ├── Worker interface has work() + eat() + sleep()
-│   ├── Robot must implement eat() and sleep() — can't meaningfully do so
-│   └── Options: throw UnsupportedOperationException (breaks LSP) or lie silently
-├── Core Rule
-│   ├── Client should not be forced to depend on methods it does not use
-│   ├── Prefer many small focused interfaces over one large fat interface
-│   └── If implementing a method requires throwing — interface is too fat
-├── The Fix Pattern
-│   ├── Workable: work() — Robot + HumanEmployee implement
-│   ├── Eatable: eat() — HumanEmployee only
-│   ├── Sleepable: sleep() — HumanEmployee only
-│   └── Robot implements Workable only — no stubs, no lies
-├── Printer Example
-│   ├── MultiFunctionDevice: print() + scan() + fax()
-│   ├── BasicPrinter cannot scan or fax — forced to stub
-│   ├── Fix: Printable, Scannable, Faxable interfaces
-│   └── BasicPrinter: Printable only; EnterprisePrinter: all three
-├── Identifying Violations
-│   ├── Implementation throws UnsupportedOperationException
-│   ├── Implementation returns null/empty/no-op silently
-│   └── Callers must instanceof-check before calling interface methods
-├── ISP vs SRP
-│   ├── SRP: one class has one reason to change
-│   ├── ISP: one interface serves one client's need
-│   └── Both reduce coupling, but at different levels
-├── Trade-offs
-│   ├── Too many tiny interfaces: hard to discover and compose
-│   ├── Interface proliferation: compose interfaces with extends when needed
-│   └── Balance: split when two implementers diverge in what they can do
-└── Interview Angles
-    ├── How does ISP prevent LSP violations?
-    ├── What is a "fat" interface and how do you detect one?
-    └── How do you avoid interface explosion while applying ISP?
+```mermaid
+flowchart LR
+    A["Worker (fat: work, eat, sleep)"] -->|"forces stub"| B["Robot (throws on eat/sleep)"]
+    C["Workable (work)"] --> D["Robot (implements Workable)"]
+    C --> E["HumanWorker"]
+    F["Eatable (eat)"] --> E
+    G["Sleepable (sleep)"] --> E
 ```
 
-## The Core Idea
+This lesson explains why bloated interfaces break substitution guarantees, how to split them around client roles, and how to avoid the opposite extreme of one-method interface explosion.
 
-Instead of one large, "fat" interface, break it into smaller, focused interfaces. Classes implement only what they actually need. This prevents classes from being burdened with methods they cannot meaningfully support.
+## 1. The Problem & Intuition
 
-**Simple test**: Does any class implement an interface method only to throw `UnsupportedOperationException` or leave it empty? That's ISP violation.
+Suppose you define a `Worker` interface with `work()`, `eat()`, and `sleep()`. Both `HumanWorker` and `Robot` implement `Worker`. What should `robot.eat()` do? Robots do not eat or sleep, so the author of `Robot` has only two bad options: throw `UnsupportedOperationException` (breaking Liskov Substitution for any caller holding a `Worker`) or return silently (telling a lie—the caller thinks `eat()` succeeded). Worse, whenever someone adds `takeBreak()` to `Worker`, `Robot` must be edited, recompiled, and retested even though `Robot` never uses that capability.
 
----
+Mental model: a TV remote with 200 buttons versus small remotes built for each viewer. Design interfaces from the **caller's** need ("what does the shift scheduler need?"), not from the **fattest implementer's** complete feature list ("everything a human or enterprise printer can do").
 
-## Bad Design (Violates ISP)
+## 2. First-Principles Mechanics
+
+**Statement.** *Clients should not be forced to depend on interfaces (methods) they do not use.*
+
+ISP solves two distinct problems:
+1. **Contract integrity (prevents LSP breaches):** A class forced to implement an irrelevant method resorts to `UnsupportedOperationException`, `return null`, or empty no-ops. Callers then resort to `instanceof` checks before calling methods, defeating polymorphism.
+2. **Change & compile isolation:** If Caller A uses `placeOrder()` and Caller B uses `exportToCsv()` on one giant `OrderService` interface, changing the CSV export signature forces Caller A to recompile and redeploy even though A never touches exports.
+
+### ISP vs SRP vs DIP
+
+| Principle | Operates On | Core Question | Effect |
+|---|---|---|---|
+| **SRP** | Classes / modules | Does this class serve more than one actor? | Cohesive implementations |
+| **ISP** | Interfaces / protocols | Does any client depend on methods it never calls? | Narrow, role-specific contracts |
+| **DIP** | Dependency direction | Do high-level policies depend on abstractions? | Pluggable details |
+
+### Avoiding interface explosion
+
+ISP does **not** mean "one method per interface" mechanically. Group methods that **always change together for the same client** (e.g., `Queue` keeps `enqueue()` and `dequeue()` together for a queue user, whereas a producer-only client might take a narrower `Enqueuer` interface). In Java, an interface can compose narrow roles via `interface ReadWriteStore extends Reader, Writer {}` when a caller genuinely needs both; in Python, `typing.Protocol` makes structural role segregation zero-boilerplate because a class never has to list ten base classes explicitly.
+
+## 3. Worked Numerical / Trace Example
+
+Trace a fat `OrderService` interface with **7 methods** (`placeOrder`, `cancelOrder`, `trackOrder`, `generateInvoice`, `applyDiscount`, `exportToCsv`, `sendEmail`) consumed by **4 callers** (`CheckoutAPI`, `SupportPortal`, `BillingWorker`, `AnalyticsJob`), each having a unit-test suite with a mock `OrderService`:
+
+| Metric | Before ISP (1 fat interface, 7 methods) | After ISP (4 role interfaces) |
+|---|---|---|
+| Methods exposed to `CheckoutAPI` | 7 (uses only `placeOrder`, `applyDiscount` = 2) | **2** (`OrderPlacement` = 2) |
+| Methods exposed to `AnalyticsJob` | 7 (uses only `exportToCsv` = 1) | **1** (`OrderExporter` = 1) |
+| Stub methods written across 4 test mocks | $4 \times 7 = 28$ stubs | $2 + 2 + 1 + 1 = 6$ stubs (**79% fewer**) |
+| Callers impacted if `exportToCsv` changes | **4** callers recompile/retest | **1** caller (`AnalyticsJob`) |
+
+Splitting by client role shrinks each caller's surface area from 7 methods to 1–2 methods and cuts the blast radius of a reporting change from 4 callers down to 1.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+### Java (Role Interfaces for Workers & Printers)
 
 ```java
-interface Worker {
-    void work();
-    void eat();
-    void sleep();
-}
-
-
-class HumanWorker implements Worker {
-    @Override
-    public void work() { System.out.println("Human working..."); }
-    @Override
-    public void eat() { System.out.println("Human eating..."); }
-    @Override
-    public void sleep() { System.out.println("Human sleeping..."); }
-}
-
-
-class Robot implements Worker {
-    @Override
-    public void work() {
-        System.out.println("Robot working...");
-    }
-
-    @Override
-    public void eat() {
-        throw new UnsupportedOperationException("Robots don't eat");
-        // Forced to implement something that doesn't apply
-    }
-
-    @Override
-    public void sleep() {
-        throw new UnsupportedOperationException("Robots don't sleep");
-        // Forced again
-    }
-}
-```
-
-**Problems:**
-- `Robot` is forced to implement `eat()` and `sleep()` even though robots do neither.
-- The interface is a lie — it claims all workers eat and sleep, but that's false.
-- Any code calling `worker.eat()` on a Robot gets a runtime exception — a silent contract breach.
-
----
-
-## Good Design (Follows ISP)
-
-```java
-// Segregated interfaces — each interface does ONE thing
+// Segregated role interfaces
 interface Workable {
     void work();
 }
-
 
 interface Eatable {
     void eat();
 }
 
-
 interface Sleepable {
     void sleep();
 }
 
-
-// Human needs all three
 class HumanWorker implements Workable, Eatable, Sleepable {
-    @Override
-    public void work() { System.out.println("Human working..."); }
-    @Override
-    public void eat() { System.out.println("Human eating..."); }
-    @Override
-    public void sleep() { System.out.println("Human sleeping..."); }
+    @Override public void work()  { System.out.println("Human working"); }
+    @Override public void eat()   { System.out.println("Human eating"); }
+    @Override public void sleep() { System.out.println("Human sleeping"); }
 }
 
-
-// Robot only implements what applies
-class Robot implements Workable {
-    @Override
-    public void work() {
-        System.out.println("Robot working...");
-    }
-    // No eat(), no sleep() — and that's correct
-}
-```
-
-Now `Robot` implements only what it actually supports. No fake methods, no runtime exceptions.
-
----
-
-## Real-World Example: Printer Interface
-
-```java
-// Bad: Fat interface
-interface MultiFunctionPrinter {
-    void print(Document document);
-    void scan(Document document);
-    void fax(Document document);
-    void staple(Document document);
+class RobotWorker implements Workable {
+    @Override public void work()  { System.out.println("Robot working"); }
+    // No eat() or sleep() stubs required
 }
 
+// Composed printer roles: BasicPrinter vs EnterprisePrinter
+interface Printable { void print(String doc); }
+interface Scannable { void scan(String doc); }
+interface Faxable   { void fax(String doc); }
 
-// A basic home printer has to implement fax and staple?
-class BasicPrinter implements MultiFunctionPrinter {
-    @Override
-    public void print(Document document) { /* OK */ }
-    @Override
-    public void scan(Document document) { /* OK */ }
-    @Override
-    public void fax(Document document) { throw new UnsupportedOperationException("No fax"); }
-    @Override
-    public void staple(Document document) { throw new UnsupportedOperationException("No stapler"); }
-}
-```
-
-```java
-// Good: Segregated interfaces
-interface Printable {
-    void print(Document document);
-}
-
-interface Scannable {
-    void scan(Document document);
-}
-
-interface Faxable {
-    void fax(Document document);
-}
-
-interface Stapleable {
-    void staple(Document document);
-}
-
-
-// Basic printer implements only what it supports
 class BasicPrinter implements Printable, Scannable {
-    @Override
-    public void print(Document document) { /* Print logic */ }
-    @Override
-    public void scan(Document document) { /* Scan logic */ }
+    @Override public void print(String doc) { System.out.println("Print: " + doc); }
+    @Override public void scan(String doc)  { System.out.println("Scan: " + doc); }
 }
 
-
-// Enterprise printer supports everything
-class EnterprisePrinter implements Printable, Scannable, Faxable, Stapleable {
-    @Override
-    public void print(Document document) { }
-    @Override
-    public void scan(Document document) { }
-    @Override
-    public void fax(Document document) { }
-    @Override
-    public void staple(Document document) { }
+class EnterprisePrinter implements Printable, Scannable, Faxable {
+    @Override public void print(String doc) { System.out.println("Print: " + doc); }
+    @Override public void scan(String doc)  { System.out.println("Scan: " + doc); }
+    @Override public void fax(String doc)   { System.out.println("Fax: " + doc); }
 }
 ```
 
----
+### Python (`typing.Protocol` Structural Segregation)
 
-## Real-World Example: Order Service
+```python
+from __future__ import annotations
 
-```java
-import java.util.List;
-
-// Bad: One giant interface
-interface OrderService {
-    void placeOrder(Order order);
-    void cancelOrder(String orderId);
-    void trackOrder(String orderId);
-    void generateInvoice(String orderId);
-    void applyDiscount(String orderId, double percent);
-    void exportToCsv(List<Order> orders);        // Report concern
-    void sendConfirmationEmail(Order order);      // Notification concern
-}
+from typing import Protocol
 
 
-// Good: Segregated by concern
-interface OrderPlacementService {
-    void placeOrder(Order order);
-}
+class Workable(Protocol):
+    def work(self) -> str: ...
 
-interface OrderCancellationService {
-    void cancelOrder(String orderId);
-}
 
-interface OrderTrackingService {
-    void trackOrder(String orderId);
-}
+class Eatable(Protocol):
+    def eat(self) -> str: ...
 
-interface InvoiceService {
-    void generateInvoice(String orderId);
-}
 
-interface NotificationService {
-    void sendConfirmationEmail(Order order);
-}
+class HumanWorker:
+    def work(self) -> str:
+        return "human:working"
 
-interface ReportService {
-    void exportToCsv(List<Order> orders);
-}
+    def eat(self) -> str:
+        return "human:eating"
+
+
+class RobotWorker:
+    def work(self) -> str:
+        return "robot:working"
+
+
+def run_shift(workers: list[Workable]) -> list[str]:
+    return [w.work() for w in workers]
+
+
+def serve_lunch(diners: list[Eatable]) -> list[str]:
+    return [d.eat() for d in diners]
+
+
+if __name__ == "__main__":
+    human = HumanWorker()
+    robot = RobotWorker()
+    assert run_shift([human, robot]) == ["human:working", "robot:working"]
+    assert serve_lunch([human]) == ["human:eating"]
 ```
 
-Each service class implements only the interface(s) relevant to it.
+## 5. Failure Modes, Tradeoffs & Production Reality
 
----
+| Failure Mode | Symptom | Root Cause | Production Fix |
+|---|---|---|---|
+| `UnsupportedOperationException` stubs | Runtime crash when calling an interface method | Fat interface forced unimplementable methods | Split interface by capability (`Workable` vs `Eatable`) |
+| Silent no-op implementation | Method succeeds with wrong/empty behavior | Subclass hides inability to fulfill contract | Extract optional capability into separate interface |
+| `instanceof` guard in callers | `if (p instanceof Faxable)` or `if (!(w instanceof Robot))` | Callers cannot trust the fat contract | Inject the narrow interface (`Faxable`) directly |
+| Single-method explosion | 40 tiny interfaces for one cohesive domain | Applying ISP mechanically without cohesion check | Keep methods together when the same clients always use them |
+| Fat `Repository<T>` | Read-only services can call `deleteAll()` | Read and write clients share one interface | Split into `ReadRepository<T>` and `WriteRepository<T>` (CQRS-lite) |
 
-## When to Use in Interviews
+What breaks first in practice: **shared "Manager" or `Repository` interfaces**. Every service starts wanting just `findById`, then someone adds `bulkDelete`, `exportCsv`, and `reindex`. Soon read-only analytics workers depend on a massive interface and require heavy mocks for trivial tests; splitting read vs write vs admin interfaces at the client boundary prevents this decay.
 
-- When designing service interfaces: "Rather than one `UserService` with 15 methods, I'd split by read vs write, or by domain concern — `UserQueryService`, `UserCommandService`, `UserNotificationService`."
-- When building plugin or extension systems: "I'd define narrow interfaces so each plugin only depends on the capabilities it actually needs."
-- When reviewing legacy code: "If I see `UnsupportedOperationException` in any interface implementation, that's an ISP violation I'd flag immediately."
+## 6. Interview Angles
 
----
+**[Easy] Give a concrete example of an ISP violation and how you fix it.**
+A `MultiFunctionPrinter` interface declaring `print()`, `scan()`, `fax()`, and `staple()` forces a `BasicPrinter` to throw `UnsupportedOperationException` on `fax()` and `staple()`. Fix it by splitting into `Printable`, `Scannable`, `Faxable`, and `Stapleable`: `BasicPrinter` implements only `Printable` and `Scannable`, while `EnterprisePrinter` implements all four.
+**Cross-questions:** How do you spot an ISP violation during code review? (Empty methods, `UnsupportedOperationException`, or `NotImplementedError`.)
+**Trap:** Leaving `fax()` on the base interface with a `default` no-op body in Java—that hides the violation instead of fixing the contract.
 
-## Common Violations
+**[Medium] How does violating ISP lead directly to violating Liskov Substitution (LSP)?**
+LSP requires every subtype to be safely substitutable wherever its supertype is expected without surprising callers. When a fat interface forces `Robot` to throw `UnsupportedOperationException` inside `eat()`, passing a `Robot` into a method expecting `Worker` breaks the caller's contract at runtime—a classic LSP violation caused directly by an unsegregated interface.
+**Cross-questions:** Can you fix that LSP breach without splitting `Worker`? (Only awkwardly, e.g., `canEat()` checks, which still leak subtype knowledge.)
+**Trap:** Treating SOLID letters in isolation instead of explaining how ISP enforces LSP and enables clean DIP.
 
-| Violation | Symptom | Fix |
-|---|---|---|
-| Fat interface | One interface with 10+ methods from different concerns | Split by responsibility |
-| `UnsupportedOperationException` | Implementing class throws for some methods | Segregate the interface |
-| Forced empty implementations | Methods with empty bodies that do nothing | Split; implement only relevant interface |
-| God interface in frameworks | One interface every service must implement | Use multiple focused interfaces or abstract base classes |
+**[Hard] Suppose a payment or storage abstraction grows to 12 methods across 3 teams. How do you refactor it without breaking existing callers?**
+Keep the legacy fat interface temporarily as a **composed bridge** (`interface LegacyStore extends Reader, Writer, AdminOperations {}`) so existing callers compile unchanged. Introduce narrow role interfaces (`Reader`, `Writer`) at new or refactored caller boundaries, migrate each client one PR at a time to accept the narrowest role it actually calls, and deprecate the fat composite interface once no caller references it.
+**Cross-questions:** How does Python's `typing.Protocol` simplify this migration compared to Java? (Existing concrete classes satisfy the new narrow `Protocol` immediately with zero edits to the implementers.)
+**Trap:** Splitting 12 methods into 12 one-method interfaces (`FindByIdable`, `Saveable`, etc.) when one client always calls 4 related methods together.
 
----
+## 7. Takeaways & Connections
 
-## ISP vs SRP
-
-These feel similar but operate at different levels:
-- **SRP** is about classes — a class should have one reason to change.
-- **ISP** is about interfaces — a client should not be forced to depend on methods it doesn't use.
-
-They complement each other: ISP keeps interfaces lean, SRP keeps classes focused.
-
----
-
-## Interview Tips
-
-**Q: "Give an example of ISP violation"**
-- "A `Worker` interface with `work()`, `eat()`, and `sleep()`. A `Robot` class forced to implement `eat()` and `sleep()` with `UnsupportedOperationException`. The fix is to split into `Workable`, `Eatable`, `Sleepable` interfaces."
-
-**Q: "How does ISP relate to the Dependency Inversion Principle?"**
-- "DIP says depend on abstractions. ISP says those abstractions should be narrow. Together, they keep your dependencies minimal — you depend only on the exact capabilities you need."
-
----
-
-## Applied In
-
-This concept is used by **8 problems** in this repo:
-
-**Low-Level Design**
-
-- [Design an LRU Cache](../06-problems/02-frequent-problems/13-design-lru-cache.md)
-- [Design a Pub-Sub Messaging System](../06-problems/03-domain-specific/23-design-pub-sub.md)
-- [Design S3 Object Storage / File System](../06-problems/04-advanced-niche/26-design-s3-object-storage.md)
-- [Design Search Engine (Inverted Index)](../06-problems/04-advanced-niche/27-design-search-engine.md)
-- [Design HTTP Tunneling Service](../06-problems/04-advanced-niche/30-design-tunneling-service.md)
-- [Design Lock-Free Queue](../06-problems/04-advanced-niche/34-design-lock-free-queue.md)
-- [Design Concurrent LRU Cache](../06-problems/04-advanced-niche/35-design-concurrent-lru-cache.md)
-- [Design High-Contention Counter](../06-problems/04-advanced-niche/36-design-high-contention-counter.md)
-
+- ISP means **client-centric contracts**: never force a caller or implementer to depend on methods it does not use.
+- `UnsupportedOperationException`, `NotImplementedError`, and silent no-op methods are the clearest smells of a fat interface.
+- Group methods that serve the same client role together so you get cohesive narrow interfaces without single-method clutter.
+- Adjacent SOLID lessons: [Single Responsibility](01-single-responsibility.md), [Liskov Substitution](03-liskov-substitution.md), [Dependency Inversion](05-dependency-inversion.md).
+- Methodology & problems: [Verbs to Methods and Interfaces](../00-methodology/04-verbs-to-methods-and-interfaces.md), [LRU Cache](../06-problems/02-frequent-problems/13-design-lru-cache.md), [Pub-Sub Messaging System](../06-problems/03-domain-specific/23-design-pub-sub.md).

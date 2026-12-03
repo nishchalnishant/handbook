@@ -1,521 +1,129 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "social-network", "observer", "strategy", "state", "concurrency"]
+topic: "Design a Social Network (LinkedIn / Facebook)"
+subtopic: "Canonical-pair locking for mutual connections, Connection state machine, k-way merge feed, and hybrid push/pull fan-out"
+prerequisites: ["../../03-design-patterns/03-behavioral/observer-pattern.md", "../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../04-concurrency/concurrency-patterns.md"]
+difficulty: "hard"
+tags: ["lld", "social-network", "observer", "strategy", "state", "feed-generation", "concurrency"]
 status: "unread"
 ---
 
 # Design a Social Network (LinkedIn / Facebook)
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Social Network like LinkedIn/Facebook — modeling mutual connections (friend requests), posts, and news feed generation.
->
-> **Key concepts:**
-> - Core Entities: `User`, `Connection` (state machine: PENDING → ACCEPTED/REJECTED), `Post`, `Like`, `Comment`, `FeedGenerator`.
-> - The problem: two users must both agree to connect (unlike one-way "follow"), and each user's feed must aggregate posts from all their connections, ordered chronologically or by engagement.
-> - Patterns:
->   - Observer: notify connections when a user creates a post (feed invalidation / notification fan-out).
->   - Strategy: pluggable feed ranking (chronological vs engagement-based).
->   - State: `Connection` request lifecycle (PENDING, ACCEPTED, REJECTED).
-> - Concurrency: Two simultaneous connection requests between the same pair of users must resolve to exactly one accepted connection — this is the classic "double friend request" race condition, solved with canonical ordering + locking or a unique-constraint upsert.
->
-> **Key takeaway:** The hard part isn't the data model — it's the feed generation tradeoff (fan-out-on-write vs fan-out-on-read) and correctly modeling connection state transitions to prevent duplicate/racing requests.
-
-
-> **Difficulty**: Hard  
-> **Asked at**: Meta, LinkedIn, Google, Amazon  
-> **Key Patterns**: Observer (feed/notification fan-out), Strategy (feed ranking), State (connection lifecycle)
-
----
-
-## Understanding the Problem
-
-Design a simplified social network where users send and accept mutual connection requests (like Facebook friends, not one-way Twitter/Instagram follows), create posts, and view a news feed aggregating posts from their connections. The system must handle the connection request lifecycle correctly and generate feeds efficiently as the connection graph grows.
-
----
-
-## Clarifying Questions
-
-**You**: "Should connections be mutual (both parties must accept, like Facebook) or one-way (follow, like Twitter/LinkedIn's 'follow' feature)?"  
-**Interviewer**: "Mutual — model it like Facebook friend requests. A sends a request to B; B must accept before they're connected."
-
-**You**: "How is the news feed generated — pulled on read, or pushed to each user's feed as posts are created?"  
-**Interviewer**: "Start with pull-based (fan-out-on-read): aggregate posts from all connections at read time. We'll discuss push-based fan-out as a scaling follow-up."
-
-**You**: "What post types do we support — text, images, video?"  
-**Interviewer**: "Keep it simple: text content plus an optional media URL. Don't model a full media pipeline."
-
-**You**: "Do posts have a visibility/privacy scope, like public vs connections-only?"  
-**Interviewer**: "Yes — a post is visible either to all connections of the author, or publicly. No per-post custom audience lists."
-
-**You**: "Should the feed be strictly reverse-chronological, or do you want engagement-based ranking?"  
-**Interviewer**: "Chronological for the base implementation. Make ranking pluggable so we can swap in an engagement-based strategy later."
-
-**You**: "Do we need to support likes and comments?"  
-**Interviewer**: "Yes, both — they matter for the engagement-ranking follow-up."
-
-**You**: "What about blocking, or un-friending?"  
-**Interviewer**: "Out of scope for the core design. Mention it as an extension if time allows."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Send, accept, and reject connection requests (mutual, state-machine driven)
-2. Prevent duplicate/spam connection requests between the same pair of users
-3. Create text/media posts with visibility scope (CONNECTIONS or PUBLIC)
-4. Like and comment on posts
-5. Generate a news feed for a user: posts from all accepted connections, chronologically ordered
-6. Pluggable feed ranking strategy (chronological now, engagement-based later)
-7. Thread-safe connection state transitions and feed reads under concurrent writes
-
-**Out of scope:**
-- Un-friending / blocking / privacy audience lists beyond CONNECTIONS vs PUBLIC
-- Messaging / chat
-- Media storage pipeline (URLs only, no upload/transcoding)
-- Full-text search, ads, groups/pages
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|----------------|
-| User | Identity; holds accepted connection set for fast feed lookups |
-| Connection | Mutual relationship request between two users; owns PENDING/ACCEPTED/REJECTED state |
-| Post | Author, content, media URL, timestamp, visibility |
-| Like | User + Post, unique per (user, post) pair |
-| Comment | User + Post + text + timestamp |
-| FeedGenerator | Aggregates posts from a user's connections and ranks them via a pluggable strategy |
-
-A `Connection` is requested by one `User` (requester) toward another (recipient) and transitions through states; only an `ACCEPTED` connection makes both users appear in each other's connection graph. `Post` belongs to exactly one `User` (author). `FeedGenerator` reads each connection's posts (fan-out-on-read) and merges them using a `FeedRankingStrategy`. `Like` and `Comment` reference a `Post` and contribute engagement signals consumed by ranking strategies.
-
----
-
-## Class Design
-
-### User
-
-```
-class User:
-- user_id: str
-- name: str
-- connections: set[str]          # accepted connection user_ids, for O(1) lookup
-- posts: list[Post]               # this user's own posts, newest first
-
-+ add_connection(other_user_id: str) -> None
-+ remove_connection(other_user_id: str) -> None
-+ is_connected_to(other_user_id: str) -> bool
+```mermaid
+classDiagram
+    class SocialNetwork {
+        -Map~String, User~ users
+        -Map~String, Connection~ connectionsByPair
+        -Map~String, Object~ pairLocks
+        -List~PostObserver~ postObservers
+        +sendConnectionRequest(reqId, recId) Connection
+        +acceptConnectionRequest(connId, userId)
+        +createPost(authorId, content, media, vis) Post
+    }
+    class Connection {
+        -String connectionId
+        -String requesterId
+        -String recipientId
+        -ConnectionStatus status
+        +accept()
+        +reject()
+    }
+    class User {
+        -String userId
+        -Set~String~ connections
+        -List~Post~ posts
+    }
+    class Post {
+        -String postId
+        -String authorId
+        -Visibility visibility
+        -Set~String~ likes
+        -List~Comment~ comments
+    }
+    class FeedGenerator {
+        -FeedRankingStrategy rankingStrategy
+        +generateFeed(userId, limit) List~Post~
+    }
+    class FeedRankingStrategy {
+        <<interface>>
+        +rank(List~Post~ posts) List~Post~
+    }
+    SocialNetwork *-- User : "manages"
+    SocialNetwork *-- Connection : "canonical pair key"
+    User *-- Post : "authors"
+    FeedGenerator --> SocialNetwork : "reads"
+    FeedGenerator --> FeedRankingStrategy : "ranks via"
 ```
 
-### Connection
+## 1. The Problem & Intuition
 
-```
-enum ConnectionStatus: PENDING, ACCEPTED, REJECTED
+**Prompt:** Design a social network like Facebook or LinkedIn supporting mutual friend/connection requests, creating posts with visibility scopes, likes and comments, and generating a ranked news feed efficiently.
 
-class Connection:
-- connection_id: str
-- requester_id: str
-- recipient_id: str
-- status: ConnectionStatus
-- created_at: datetime
-- resolved_at: datetime | None
+**Clarifying dialogue:**
 
-+ accept() -> None      # PENDING -> ACCEPTED, else throw IllegalStateException
-+ reject() -> None      # PENDING -> REJECTED, else throw IllegalStateException
-+ involves(user_id: str) -> bool
-+ other_party(user_id: str) -> str
-```
+- *Mutual connections or one-way follows?* Mutual—`A` sends a request to `B`, and `B` must accept before either enters the other's connection graph.
+- *Feed architecture?* Start with pull-based fan-out-on-read (k-way merge across connections); discuss push fan-out-on-write and hybrid celebrity thresholds as scaling follow-ups.
+- *Post format & visibility?* Text + optional media URL with `CONNECTIONS` or `PUBLIC` visibility.
+- *Ranking & engagement?* Chronological by default, pluggable via `FeedRankingStrategy` for engagement-weighted ranking using likes and comments.
 
-### Post
+**Scope:** **In scope:** state-driven `Connection` lifecycle (`PENDING -> ACCEPTED / REJECTED`), canonical pair locking preventing `A->B` vs `B->A` races, post creation with likes/comments, k-way merge feed generation, pluggable ranking, and hybrid push/pull fan-out. **Out of scope:** chat messaging, media transcoding pipelines, full-text search, ads.
 
-```
-enum Visibility: CONNECTIONS, PUBLIC
+**Why the naive design breaks.** Representing friendships as a simple boolean or separate per-user `request(A, B)` rows fails under the classic **double-friend-request race**: if Alice requests Bob at the exact millisecond Bob requests Alice, locking per-user can deadlock (`A` then `B` vs `B` then `A`), and un-canonicalized lookups create two contradictory `PENDING` connections. Meanwhile, naive `fan-out-on-write` melts down when a celebrity with 1M connections posts (`1M` writes), while pure `fan-out-on-read` slows down when a user follows 5,000 active authors.
 
-class Post:
-- post_id: str
-- author_id: str
-- content: str
-- media_url: str | None
-- visibility: Visibility
-- created_at: datetime
-- likes: set[str]                # user_ids who liked
-- comments: list[Comment]
+## 2. First-Principles Mechanics
 
-+ add_like(user_id: str) -> bool     # returns False if already liked
-+ add_comment(comment: Comment) -> None
-+ engagement_score() -> int          # likes + comments, weighted
-```
+### Core entities and ownership
 
-### FeedGenerator
+| Entity | Responsibility & Ownership |
+|---|---|
+| `User` | Identity, `Set<String> connections` (O(1) membership), and newest-first `List<Post>` |
+| `Connection` | Mutual request (`requesterId`, `recipientId`, `ConnectionStatus`: `PENDING`, `ACCEPTED`, `REJECTED`) enforcing valid transitions |
+| `Post` | `authorId`, `content`, `mediaUrl`, `Visibility` (`CONNECTIONS`/`PUBLIC`), `likes` set, `comments` list |
+| `FeedGenerator` | Pulls visible posts across viewer's connections, runs k-way heap merge, applies `FeedRankingStrategy` |
+| `FeedRankingStrategy` | Strategy interface (`ChronologicalRanking`, `EngagementRanking` with recency half-life) |
+| `PostObserver` | Observer hook (`FanOutOnWriteObserver`) reacting asynchronously to new posts |
+| `SocialNetwork` | Coordinator owning `canonicalPairKey(a, b)` locking and per-user post locks |
 
-```
-class FeedRankingStrategy:                 # abstract
-+ rank(posts: list[Post]) -> list[Post]
+### Canonical pair locking (deadlock-free mutual connections)
 
-class ChronologicalRanking(FeedRankingStrategy):
-+ rank(posts) -> list[Post]                # sort by created_at desc
+Compute `pairKey = (a.compareTo(b) < 0) ? a + "#" + b : b + "#" + a` for every connection operation (`send`, `accept`, `reject`, `unfriend`). Because `alice#bob` maps both `A->B` and `B->A` to the exact same lock object and map entry, simultaneous requests serialize cleanly: the first creates `PENDING`, the second reads `PENDING` and rejects cleanly—zero duplicate rows and zero circular-wait deadlocks.
 
-class EngagementRanking(FeedRankingStrategy):
-+ rank(posts) -> list[Post]                # sort by engagement_score desc, tiebreak recency
+### Hybrid feed fan-out (pull vs push)
 
-class FeedGenerator:
-- social_network: SocialNetwork
-- ranking_strategy: FeedRankingStrategy
+| Strategy | Write Cost | Read Cost | Weakness |
+|---|---|---|---|
+| **Fan-out-on-read (Pull)** | `O(1)` append to author | `O(totalPosts log N)` k-way merge | Slow for users with 5,000+ connections |
+| **Fan-out-on-write (Push)** | `O(degree)` inbox inserts | `O(1)` read precomputed inbox | Celebrity posting triggers 1M+ writes (write amplification) |
+| **Hybrid (Production)** | Push if `connections <= threshold` (e.g., `1,000`) | Merge cached inbox + live pull from high-degree accounts | Slightly more merge logic; best tail latency |
 
-+ generate_feed(user_id: str, limit: int) -> list[Post]
-```
+## 3. Worked Numerical / Trace Example
 
----
+Scenario: Alice (`alice`) and Bob (`bob`) race to connect, then Bob posts twice (`10:00`, `10:05`), and Alice + outsider Carol load feeds.
 
-## Implementation
+| Step | Action | Pair Lock / State | Feed / Graph Outcome |
+|---|---|---|---|
+| 1 | `A->B` and `B->A` race on `sendConnectionRequest` | Both map to `"alice#bob"` | Winner creates `C1 (PENDING)`; loser sees `PENDING` -> rejected |
+| 2 | `acceptConnectionRequest(C1, "bob")` | Under `"alice#bob"` lock | `C1 -> ACCEPTED`; `alice.connections={bob}`, `bob.connections={alice}` |
+| 3 | `createPost("bob", "P1", CONNECTIONS)` @ `10:00` | Under `bob` post lock | `bob.posts = [P1]` |
+| 4 | `createPost("bob", "P2", CONNECTIONS)` @ `10:05` | Under `bob` post lock | `bob.posts = [P2, P1]` (newest-first) |
+| 5 | `generateFeed("alice", 10)` | Pulls `bob.posts`, k-way merge | Returns `[P2 (10:05), P1 (10:00)]` |
+| 6 | `generateFeed("carol", 10)` | `carol.connections = {}` | Returns `[]` (`CONNECTIONS` posts hidden) |
 
-### Core Method: sendConnectionRequest
+## 4. Minimal Code / Schema / Execution Pattern
 
-**Core logic:**
-1. Reject self-requests
-2. Canonicalize the pair (sorted user-id pair) and lock on that key — prevents A→B and B→A races from creating two live requests
-3. Check for an existing non-REJECTED connection between the pair; if PENDING or ACCEPTED, reject as duplicate
-4. Create a new `Connection` in PENDING state
-
-**Edge cases:**
-- A already sent a request to B, A sends again — duplicate, reject
-- A sends to B while B is simultaneously sending to A — must collapse to one connection, not two
-- Users already connected — reject as duplicate
+Self-contained Java implementation covering `SocialNetwork`, `Connection` state machine, k-way merge `FeedGenerator`, `EngagementRanking`, `FanOutOnWriteObserver`, `RateLimitedConnectionService`, and the multi-threaded concurrency test harness:
 
 ```java
-public Connection sendConnectionRequest(String requesterId, String recipientId) {
-    if (requesterId.equals(recipientId)) {
-        throw new IllegalArgumentException("Cannot connect to self");
-    }
-
-    String pairKey = canonicalPairKey(requesterId, recipientId);
-    Object lock = pairLocks.computeIfAbsent(pairKey, k -> new Object());
-
-    synchronized (lock) {
-        Connection existing = findConnectionBetween(requesterId, recipientId);
-        if (existing != null && existing.getStatus() != ConnectionStatus.REJECTED) {
-            throw new IllegalStateException(
-                "Connection already " + existing.getStatus() + " between these users");
-        }
-
-        Connection connection = new Connection(
-            UUID.randomUUID().toString(),
-            requesterId,
-            recipientId,
-            ConnectionStatus.PENDING,
-            LocalDateTime.now()
-        );
-        connectionsByPair.put(pairKey, connection);
-        connectionsById.put(connection.getConnectionId(), connection);
-        return connection;
-    }
-}
-
-private String canonicalPairKey(String a, String b) {
-    return a.compareTo(b) < 0 ? a + "#" + b : b + "#" + a;
-}
-
-private Connection findConnectionBetween(String userA, String userB) {
-    return connectionsByPair.get(canonicalPairKey(userA, userB));
-}
-```
-
-### Core Method: acceptConnectionRequest
-
-**Core logic:**
-1. Look up the `Connection` by id
-2. Only the recipient may accept
-3. Lock on the pair key; verify status is still PENDING (guards against a concurrent reject/accept race)
-4. Transition to ACCEPTED, then update both `User.connections` sets
-
-**Edge cases:**
-- Non-existent connection id — throw new NoSuchElementException
-- Requester tries to accept their own outgoing request — reject
-- Double-accept (already ACCEPTED) — throw new IllegalStateException, no-op on user sets
-
-```java
-public void acceptConnectionRequest(String connectionId, String acceptingUserId) {
-    Connection connection = connectionsById.get(connectionId);
-    if (connection == null) {
-        throw new NoSuchElementException("No such connection request: " + connectionId);
-    }
-    if (!connection.getRecipientId().equals(acceptingUserId)) {
-        throw new IllegalArgumentException("Only the recipient can accept this request");
-    }
-
-    String pairKey = canonicalPairKey(connection.getRequesterId(), connection.getRecipientId());
-    Object lock = pairLocks.computeIfAbsent(pairKey, k -> new Object());
-
-    synchronized (lock) {
-        connection.accept();  // throws IllegalStateException if not PENDING
-
-        User requester = users.get(connection.getRequesterId());
-        User recipient = users.get(connection.getRecipientId());
-        requester.addConnection(recipient.getUserId());
-        recipient.addConnection(requester.getUserId());
-    }
-}
-```
-
-### Core Method: createPost
-
-**Core logic:**
-1. Validate author exists
-2. Construct `Post` with timestamp and default empty engagement sets
-3. Prepend to the author's post list (newest-first) under a per-user lock
-4. (Observer hook) notify feed/notification listeners — see Deep Dive
-
-```java
-public Post createPost(String authorId, String content, String mediaUrl, Visibility visibility) {
-    User author = users.get(authorId);
-    if (author == null) {
-        throw new NoSuchElementException("No such user: " + authorId);
-    }
-
-    Post post = new Post(
-        UUID.randomUUID().toString(),
-        authorId,
-        content,
-        mediaUrl,
-        visibility,
-        LocalDateTime.now()
-    );
-
-    Object userLock = userLocks.computeIfAbsent(authorId, k -> new Object());
-    synchronized (userLock) {
-        author.getPosts().add(0, post);
-    }
-    postsById.put(post.getPostId(), post);
-
-    for (PostObserver observer : postObservers) {
-        observer.onPostCreated(post);
-    }
-    return post;
-}
-```
-
-### Core Method: generateFeed (fan-out-on-read)
-
-**Core logic:**
-1. Resolve the viewer's accepted connection ids
-2. For each connection, pull their recent posts (public or connections-visible)
-3. Merge all candidate posts (k-way merge by timestamp, since each user's own post list is already sorted newest-first)
-4. Apply the ranking strategy, then truncate to `limit`
-
-**Edge cases:**
-- User with zero connections — empty feed
-- A connection's post list is empty — simply contributes nothing to the merge
-
-```java
-public List<Post> generateFeed(String userId, int limit) {
-    User viewer = users.get(userId);
-    if (viewer == null) {
-        throw new NoSuchElementException("No such user: " + userId);
-    }
-
-    List<List<Post>> sources = new ArrayList<>();
-    for (String connectionId : viewer.getConnections()) {
-        User connectedUser = users.get(connectionId);
-        if (connectedUser == null) continue;
-        List<Post> visible = new ArrayList<>();
-        for (Post post : connectedUser.getPosts()) {
-            if (post.getVisibility() == Visibility.PUBLIC
-                    || post.getVisibility() == Visibility.CONNECTIONS) {
-                visible.add(post);
-            }
-        }
-        sources.add(visible);  // already newest-first per user
-    }
-
-    List<Post> merged = kWayMergeByTimestampDesc(sources);
-    List<Post> ranked = rankingStrategy.rank(merged);
-    return ranked.size() > limit ? ranked.subList(0, limit) : ranked;
-}
-
-private List<Post> kWayMergeByTimestampDesc(List<List<Post>> sources) {
-    PriorityQueue<int[]> heap = new PriorityQueue<>(
-        (a, b) -> sources.get(b[0]).get(b[1]).getCreatedAt()
-                       .compareTo(sources.get(a[0]).get(a[1]).getCreatedAt()));
-    // heap holds [sourceIndex, itemIndex]; using a comparator over actual timestamps
-    List<Post> result = new ArrayList<>();
-    for (int i = 0; i < sources.size(); i++) {
-        if (!sources.get(i).isEmpty()) heap.add(new int[]{i, 0});
-    }
-    while (!heap.isEmpty()) {
-        int[] top = heap.poll();
-        result.add(sources.get(top[0]).get(top[1]));
-        int nextIdx = top[1] + 1;
-        if (nextIdx < sources.get(top[0]).size()) {
-            heap.add(new int[]{top[0], nextIdx});
-        }
-    }
-    return result;
-}
-```
-
----
-
-## Verification
-
-**Scenario**: Alice and Bob connect, then each posts; Carol views Alice's feed.
-
-1. `sendConnectionRequest("alice", "bob")` → Connection C1, status `PENDING`
-2. `acceptConnectionRequest(C1.id, "bob")` → C1 status `ACCEPTED`; `alice.connections = {bob}`, `bob.connections = {alice}`
-3. `createPost("bob", "Just shipped a feature!", null, CONNECTIONS)` at `10:00` → Post P1 prepended to bob's posts
-4. `createPost("bob", "Follow-up thoughts", null, CONNECTIONS)` at `10:05` → Post P2 prepended; `bob.posts = [P2, P1]`
-5. `generateFeed("alice", 10)`:
-   - `alice.connections = {bob}` → one source list: `[P2, P1]`
-   - k-way merge of a single source is itself: `[P2, P1]`
-   - `ChronologicalRanking.rank([P2, P1])` → already sorted desc by `createdAt` → `[P2, P1]`
-   - Returned feed: **[P2 (10:05), P1 (10:00)]**
-6. Carol, not connected to Alice or Bob, calls `generateFeed("carol", 10)` → `carol.connections = {}` → **empty feed**
-
-**Duplicate-request check**: Bob calls `sendConnectionRequest("bob", "alice")` again after the accept in step 2 → `findConnectionBetween` finds C1 with status `ACCEPTED` → `IllegalStateException("Connection already ACCEPTED between these users")`.
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "How would you scale feed generation for a user with 5000 connections?" (fan-out-on-write vs fan-out-on-read)
-
-**Fan-out-on-read (current design)**: cheap writes (a post is just appended to the author's list), but reads are expensive — a user with 5000 connections triggers 5000 lookups and a large merge on every feed load. This is what the pull-based implementation above does.
-
-**Fan-out-on-write**: at post-creation time, push the post into every connection's *precomputed feed* (a per-user feed inbox). Reads become O(1) — just read the precomputed list. Writes get expensive for high-degree nodes (a celebrity with 1M followers triggers 1M feed insertions per post).
-
-The standard production answer is a **hybrid**: fan-out-on-write for most users (bounded connection count), fan-out-on-read (merged at request time) for celebrity/high-degree accounts, to avoid the "thundering herd" write amplification. Implemented via a `Strategy`/`Observer` combo — `PostObserver` decides per-author whether to push or leave for pull:
-
-```java
-interface PostObserver {
-    void onPostCreated(Post post);
-}
-
-class FanOutOnWriteObserver implements PostObserver {
-    private static final int CELEBRITY_THRESHOLD = 1000;
-    private final Map<String, User> users;
-    private final Map<String, Deque<Post>> precomputedFeeds; // per-user feed inbox
-
-    @Override
-    public void onPostCreated(Post post) {
-        User author = users.get(post.getAuthorId());
-        if (author.getConnections().size() > CELEBRITY_THRESHOLD) {
-            return; // too many fan-out writes; let readers pull for this author
-        }
-        for (String connectionId : author.getConnections()) {
-            Deque<Post> feed = precomputedFeeds.computeIfAbsent(
-                connectionId, k -> new ArrayDeque<>());
-            synchronized (feed) {
-                feed.addFirst(post);
-                if (feed.size() > 1000) feed.removeLast(); // cap feed cache size
-            }
-        }
-    }
-}
-```
-
-At read time, `generateFeed` merges the precomputed inbox with a live pull from any "celebrity" connections that were skipped during fan-out — best of both.
-
-### 2. "How would you rank feed by engagement instead of chronological?"
-
-Swap the injected `FeedRankingStrategy` — no changes needed to `FeedGenerator` or the merge logic (classic Strategy pattern / Open-Closed).
-
-```java
-class EngagementRanking implements FeedRankingStrategy {
-    private static final double RECENCY_HALF_LIFE_HOURS = 24.0;
-
-    @Override
-    public List<Post> rank(List<Post> posts) {
-        List<Post> copy = new ArrayList<>(posts);
-        copy.sort((a, b) -> Double.compare(score(b), score(a)));
-        return copy;
-    }
-
-    private double score(Post post) {
-        long likeCount = post.getLikes().size();
-        long commentCount = post.getComments().size();
-        double engagement = likeCount * 1.0 + commentCount * 2.0; // comments weigh more
-        double hoursOld = Duration.between(post.getCreatedAt(), LocalDateTime.now()).toMinutes() / 60.0;
-        double recencyDecay = Math.pow(0.5, hoursOld / RECENCY_HALF_LIFE_HOURS);
-        return engagement * recencyDecay + 0.01; // small floor so brand-new posts aren't buried
-    }
-}
-```
-
-`FeedGenerator` is constructed with whichever strategy is active (`new FeedGenerator(network, new EngagementRanking())`); this can even be per-request (A/B testing ranking algorithms) rather than a fixed field.
-
-### 3. "How would you prevent duplicate/spam connection requests?"
-
-Three layers, already partly present in the implementation:
-
-1. **Canonical pair locking** — `sendConnectionRequest` locks on `canonicalPairKey(a, b)`, so A→B and B→A racing requests serialize on the same lock and the second one sees the first's PENDING/ACCEPTED connection.
-2. **State check before create** — any existing non-REJECTED connection blocks a new request (see `sendConnectionRequest` above).
-3. **Rate limiting for spam** — cap requests per user per time window, independent of the per-pair duplicate check:
-
-```java
-class RateLimitedConnectionService {
-    private static final int MAX_REQUESTS_PER_HOUR = 50;
-    private final Map<String, Deque<Instant>> requestTimestamps = new ConcurrentHashMap<>();
-    private final SocialNetwork network;
-
-    public Connection sendConnectionRequest(String requesterId, String recipientId) {
-        Deque<Instant> timestamps = requestTimestamps.computeIfAbsent(
-            requesterId, k -> new ArrayDeque<>());
-        synchronized (timestamps) {
-            Instant cutoff = Instant.now().minus(Duration.ofHours(1));
-            while (!timestamps.isEmpty() && timestamps.peekFirst().isBefore(cutoff)) {
-                timestamps.pollFirst();
-            }
-            if (timestamps.size() >= MAX_REQUESTS_PER_HOUR) {
-                throw new IllegalStateException("Rate limit exceeded for connection requests");
-            }
-            timestamps.addLast(Instant.now());
-        }
-        return network.sendConnectionRequest(requesterId, recipientId);
-    }
-}
-```
-
-A REJECTED connection intentionally still allows a fresh request (people reconsider), but repeated reject-then-reapply cycles are caught by the rate limiter rather than being permanently blocked.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: Define the `Connection` class and its states. Explain why a connection needs PENDING/ACCEPTED/REJECTED rather than a boolean. Sketch how `User.connections` is used to build a feed.
-
-**Mid-level**: Implement `sendConnectionRequest` and `acceptConnectionRequest` with correct state transitions. Explain why locking on a canonical pair key (not per-user) is necessary. Implement chronological feed generation via k-way merge.
-
-**Senior**: Discuss fan-out-on-write vs fan-out-on-read tradeoffs and design the hybrid approach for celebrity accounts. Explain how ranking strategy swaps without touching feed-generation code (Strategy + Open/Closed). Identify the double-friend-request race and prove the fix is correct under concurrency, not just "seems to work."
-
-**Staff (SDE-3)**: Your hybrid fan-out has a threshold for 'celebrity'. Defend that threshold with a cost model, and explain what happens to a user who crosses it mid-day — does their existing fan-out get reversed, and what does that cost? Then design the feed-ranking rollout across 500M users where a bad ranking model is a business emergency, including your automatic rollback signal.
-
----
-
-## Common Interview Questions
-
-- Q: Why can't `Connection` just be a boolean "isFriends" flag on each `User`? A: You lose the PENDING/REJECTED states and can't represent an outstanding request, or distinguish "never requested" from "rejected." A state machine makes invalid transitions (e.g., accepting an already-rejected request) explicit errors instead of silent bugs.
-- Q: Why lock on a canonical pair key instead of locking each `User` individually? A: Locking per-user risks deadlock if two threads lock A then B and B then A in opposite order. A single canonical key (e.g., sorted `"alice#bob"`) for the pair guarantees only one lock object per relationship, so there is nothing to deadlock on.
-- Q: What's the complexity of `generateFeed` for a user with N connections and M posts each? A: The k-way merge is O(totalPosts × log N) using a heap of size N. Without the heap (naive concatenate + sort) it's O(totalPosts × log(totalPosts)) — the heap approach is better only if you need early termination (e.g., top-K without materializing everything).
-- Q: How would you support un-friending? A: Add a `TERMINATED` (or reuse `REJECTED`) status reachable from `ACCEPTED`, remove both users from each other's `connections` set under the same pair lock used for accept, and consider whether historical interactions (likes/comments) should be retained.
-- Q: Why use the Observer pattern for post creation instead of calling fan-out logic directly in `createPost`? A: Decouples `SocialNetwork` from feed/notification concerns — new listeners (push notifications, analytics, search indexing) register without modifying `createPost`. This is Open/Closed applied to side effects of an event.
-- Q: How do you avoid returning private/blocked users' posts in a PUBLIC-visibility feed context? A: Visibility is enforced at read time in `generateFeed`/wherever posts are surfaced — CONNECTIONS-visibility posts are only pulled from the viewer's own connection list to begin with, and PUBLIC posts would additionally need a separate public-timeline path that doesn't rely on the connection graph at all.
-- Q: How would you test that accept is idempotent-safe under concurrency? A: Two threads both call `acceptConnectionRequest` for the same connection id concurrently; assert exactly one succeeds, the other raises `IllegalStateException` (already ACCEPTED), and both users' `connections` sets contain the other exactly once (not duplicated).
-
----
-
-## Concurrency Test Harness
-
-```java
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.*;
-
-// --- Minimal stubs to make the harness self-contained ---
+import java.util.concurrent.atomic.AtomicInteger;
 
 enum ConnectionStatus { PENDING, ACCEPTED, REJECTED }
+enum Visibility { CONNECTIONS, PUBLIC }
 
 class Connection {
     private final String connectionId;
@@ -523,9 +131,10 @@ class Connection {
     private final String recipientId;
     private volatile ConnectionStatus status;
     private final LocalDateTime createdAt;
+    private volatile LocalDateTime resolvedAt;
 
     public Connection(String connectionId, String requesterId, String recipientId,
-                       ConnectionStatus status, LocalDateTime createdAt) {
+                      ConnectionStatus status, LocalDateTime createdAt) {
         this.connectionId = connectionId;
         this.requesterId = requesterId;
         this.recipientId = recipientId;
@@ -538,6 +147,15 @@ class Connection {
             throw new IllegalStateException("Cannot accept a " + status + " connection");
         }
         status = ConnectionStatus.ACCEPTED;
+        resolvedAt = LocalDateTime.now();
+    }
+
+    public void reject() {
+        if (status != ConnectionStatus.PENDING) {
+            throw new IllegalStateException("Cannot reject a " + status + " connection");
+        }
+        status = ConnectionStatus.REJECTED;
+        resolvedAt = LocalDateTime.now();
     }
 
     public String getConnectionId() { return connectionId; }
@@ -546,33 +164,143 @@ class Connection {
     public ConnectionStatus getStatus() { return status; }
 }
 
+class PostComment {
+    private final String userId;
+    private final String text;
+    private final LocalDateTime createdAt;
+
+    public PostComment(String userId, String text) {
+        this.userId = userId;
+        this.text = text;
+        this.createdAt = LocalDateTime.now();
+    }
+    public String getText() { return text; }
+    public LocalDateTime getCreatedAt() { return createdAt; }
+}
+
+class Post {
+    private final String postId;
+    private final String authorId;
+    private final String content;
+    private final String mediaUrl;
+    private final Visibility visibility;
+    private final LocalDateTime createdAt;
+    private final Set<String> likes = ConcurrentHashMap.newKeySet();
+    private final List<PostComment> comments = Collections.synchronizedList(new ArrayList<>());
+
+    public Post(String postId, String authorId, String content, String mediaUrl,
+                Visibility visibility, LocalDateTime createdAt) {
+        this.postId = postId;
+        this.authorId = authorId;
+        this.content = content;
+        this.mediaUrl = mediaUrl;
+        this.visibility = visibility;
+        this.createdAt = createdAt;
+    }
+
+    public boolean addLike(String userId) { return likes.add(userId); }
+    public void addComment(PostComment c) { comments.add(c); }
+    public String getPostId() { return postId; }
+    public String getAuthorId() { return authorId; }
+    public String getContent() { return content; }
+    public Visibility getVisibility() { return visibility; }
+    public LocalDateTime getCreatedAt() { return createdAt; }
+    public Set<String> getLikes() { return likes; }
+    public List<PostComment> getComments() { return comments; }
+}
+
 class User {
     private final String userId;
     private final Set<String> connections = ConcurrentHashMap.newKeySet();
+    private final List<Post> posts = new ArrayList<>();
+    private final Object postsLock = new Object();
 
     public User(String userId) { this.userId = userId; }
 
-    public void addConnection(String otherUserId) { connections.add(otherUserId); }
+    public void addConnection(String otherId) { connections.add(otherId); }
+    public void removeConnection(String otherId) { connections.remove(otherId); }
+    public void prependPost(Post post) { synchronized (postsLock) { posts.add(0, post); } }
+    public List<Post> snapshotPosts() { synchronized (postsLock) { return new ArrayList<>(posts); } }
     public String getUserId() { return userId; }
     public Set<String> getConnections() { return connections; }
+}
+
+interface FeedRankingStrategy {
+    List<Post> rank(List<Post> posts);
+}
+
+class ChronologicalRanking implements FeedRankingStrategy {
+    @Override
+    public List<Post> rank(List<Post> posts) {
+        List<Post> copy = new ArrayList<>(posts);
+        copy.sort((a, b) -> b.getCreatedAt().compareTo(a.getCreatedAt()));
+        return copy;
+    }
+}
+
+class EngagementRanking implements FeedRankingStrategy {
+    private static final double HALF_LIFE_HOURS = 24.0;
+
+    @Override
+    public List<Post> rank(List<Post> posts) {
+        List<Post> copy = new ArrayList<>(posts);
+        copy.sort((a, b) -> Double.compare(score(b), score(a)));
+        return copy;
+    }
+
+    private double score(Post post) {
+        double engagement = post.getLikes().size() * 1.0 + post.getComments().size() * 2.0;
+        double hoursOld = Math.max(0.0, Duration.between(post.getCreatedAt(), LocalDateTime.now()).toMinutes() / 60.0);
+        double decay = Math.pow(0.5, hoursOld / HALF_LIFE_HOURS);
+        return engagement * decay + 0.01;
+    }
+}
+
+interface PostObserver {
+    void onPostCreated(Post post);
+}
+
+class FanOutOnWriteObserver implements PostObserver {
+    private static final int CELEBRITY_THRESHOLD = 1000;
+    private final Map<String, User> users;
+    private final Map<String, Deque<Post>> precomputedFeeds = new ConcurrentHashMap<>();
+
+    public FanOutOnWriteObserver(Map<String, User> users) { this.users = users; }
+
+    @Override
+    public void onPostCreated(Post post) {
+        User author = users.get(post.getAuthorId());
+        if (author == null || author.getConnections().size() > CELEBRITY_THRESHOLD) {
+            return; // skip push for celebrities; readers pull at read time
+        }
+        for (String connId : author.getConnections()) {
+            Deque<Post> inbox = precomputedFeeds.computeIfAbsent(connId, k -> new ArrayDeque<>());
+            synchronized (inbox) {
+                inbox.addFirst(post);
+                if (inbox.size() > 1000) inbox.removeLast();
+            }
+        }
+    }
 }
 
 class SocialNetwork {
     final Map<String, User> users = new ConcurrentHashMap<>();
     final Map<String, Connection> connectionsById = new ConcurrentHashMap<>();
     final Map<String, Connection> connectionsByPair = new ConcurrentHashMap<>();
-    final Map<String, Object> pairLocks = new ConcurrentHashMap<>();
+    private final Map<String, Object> pairLocks = new ConcurrentHashMap<>();
+    private final Map<String, Post> postsById = new ConcurrentHashMap<>();
+    private final List<PostObserver> postObservers = new CopyOnWriteArrayList<>();
 
-    public void registerUser(String userId) {
-        users.put(userId, new User(userId));
+    public User registerUser(String userId) {
+        User u = new User(userId);
+        users.put(userId, u);
+        return u;
     }
+
+    public void addObserver(PostObserver obs) { postObservers.add(obs); }
 
     private String canonicalPairKey(String a, String b) {
         return a.compareTo(b) < 0 ? a + "#" + b : b + "#" + a;
-    }
-
-    private Connection findConnectionBetween(String userA, String userB) {
-        return connectionsByPair.get(canonicalPairKey(userA, userB));
     }
 
     public Connection sendConnectionRequest(String requesterId, String recipientId) {
@@ -581,256 +309,187 @@ class SocialNetwork {
         }
         String pairKey = canonicalPairKey(requesterId, recipientId);
         Object lock = pairLocks.computeIfAbsent(pairKey, k -> new Object());
-
         synchronized (lock) {
-            Connection existing = findConnectionBetween(requesterId, recipientId);
+            Connection existing = connectionsByPair.get(pairKey);
             if (existing != null && existing.getStatus() != ConnectionStatus.REJECTED) {
-                throw new IllegalStateException(
-                    "Connection already " + existing.getStatus() + " between these users");
+                throw new IllegalStateException("Connection already " + existing.getStatus());
             }
-            Connection connection = new Connection(
-                UUID.randomUUID().toString(), requesterId, recipientId,
-                ConnectionStatus.PENDING, LocalDateTime.now());
-            connectionsByPair.put(pairKey, connection);
-            connectionsById.put(connection.getConnectionId(), connection);
-            return connection;
+            Connection c = new Connection(UUID.randomUUID().toString(), requesterId, recipientId,
+                                          ConnectionStatus.PENDING, LocalDateTime.now());
+            connectionsByPair.put(pairKey, c);
+            connectionsById.put(c.getConnectionId(), c);
+            return c;
         }
     }
 
     public void acceptConnectionRequest(String connectionId, String acceptingUserId) {
-        Connection connection = connectionsById.get(connectionId);
-        if (connection == null) {
-            throw new NoSuchElementException("No such connection request: " + connectionId);
+        Connection c = connectionsById.get(connectionId);
+        if (c == null) throw new NoSuchElementException("No such connection: " + connectionId);
+        if (!c.getRecipientId().equals(acceptingUserId)) {
+            throw new IllegalArgumentException("Only the recipient can accept");
         }
-        if (!connection.getRecipientId().equals(acceptingUserId)) {
-            throw new IllegalArgumentException("Only the recipient can accept this request");
-        }
-        String pairKey = canonicalPairKey(connection.getRequesterId(), connection.getRecipientId());
+        String pairKey = canonicalPairKey(c.getRequesterId(), c.getRecipientId());
         Object lock = pairLocks.computeIfAbsent(pairKey, k -> new Object());
-
         synchronized (lock) {
-            connection.accept();
-            User requester = users.get(connection.getRequesterId());
-            User recipient = users.get(connection.getRecipientId());
-            requester.addConnection(recipient.getUserId());
-            recipient.addConnection(requester.getUserId());
+            c.accept();
+            users.get(c.getRequesterId()).addConnection(c.getRecipientId());
+            users.get(c.getRecipientId()).addConnection(c.getRequesterId());
         }
+    }
+
+    public Post createPost(String authorId, String content, String mediaUrl, Visibility visibility) {
+        User author = users.get(authorId);
+        if (author == null) throw new NoSuchElementException("No such user: " + authorId);
+        Post p = new Post(UUID.randomUUID().toString(), authorId, content, mediaUrl, visibility, LocalDateTime.now());
+        author.prependPost(p);
+        postsById.put(p.getPostId(), p);
+        for (PostObserver obs : postObservers) {
+            obs.onPostCreated(p);
+        }
+        return p;
     }
 }
 
-class SocialNetworkConcurrencyTest {
+class FeedGenerator {
+    private final SocialNetwork network;
+    private final FeedRankingStrategy strategy;
 
-    // ─────────────────────────────────────────────────────────────
-    // TEST 1: Concurrent connection requests between the same two
-    // users (A->B and B->A fired simultaneously) must resolve to
-    // exactly one live (non-REJECTED) connection between the pair.
-    // ─────────────────────────────────────────────────────────────
-    static void testNoDuplicateConnectionUnderRace() throws InterruptedException {
-        SocialNetwork network = new SocialNetwork();
-        network.registerUser("alice");
-        network.registerUser("bob");
+    public FeedGenerator(SocialNetwork network, FeedRankingStrategy strategy) {
+        this.network = network;
+        this.strategy = strategy;
+    }
 
-        List<Connection> succeeded = Collections.synchronizedList(new ArrayList<>());
-        List<Exception> failed = Collections.synchronizedList(new ArrayList<>());
+    public List<Post> generateFeed(String userId, int limit) {
+        User viewer = network.users.get(userId);
+        if (viewer == null) throw new NoSuchElementException("No such user: " + userId);
 
-        ExecutorService pool = Executors.newFixedThreadPool(2);
-        CountDownLatch startGate = new CountDownLatch(1);
-
-        Runnable requestAtoB = () -> {
-            try {
-                startGate.await();
-                succeeded.add(network.sendConnectionRequest("alice", "bob"));
-            } catch (Exception e) {
-                failed.add(e);
+        List<List<Post>> sources = new ArrayList<>();
+        for (String connId : viewer.getConnections()) {
+            User friend = network.users.get(connId);
+            if (friend == null) continue;
+            List<Post> visible = new ArrayList<>();
+            for (Post p : friend.snapshotPosts()) {
+                if (p.getVisibility() == Visibility.PUBLIC || p.getVisibility() == Visibility.CONNECTIONS) {
+                    visible.add(p);
+                }
             }
-        };
-        Runnable requestBtoA = () -> {
-            try {
-                startGate.await();
-                succeeded.add(network.sendConnectionRequest("bob", "alice"));
-            } catch (Exception e) {
-                failed.add(e);
+            if (!visible.isEmpty()) sources.add(visible);
+        }
+
+        List<Post> merged = kWayMergeDesc(sources);
+        List<Post> ranked = strategy.rank(merged);
+        return ranked.size() > limit ? ranked.subList(0, limit) : ranked;
+    }
+
+    private List<Post> kWayMergeDesc(List<List<Post>> sources) {
+        PriorityQueue<int[]> pq = new PriorityQueue<>(
+            (a, b) -> sources.get(b[0]).get(b[1]).getCreatedAt()
+                             .compareTo(sources.get(a[0]).get(a[1]).getCreatedAt()));
+        for (int i = 0; i < sources.size(); i++) pq.add(new int[]{i, 0});
+        List<Post> out = new ArrayList<>();
+        while (!pq.isEmpty()) {
+            int[] top = pq.poll();
+            out.add(sources.get(top[0]).get(top[1]));
+            if (top[1] + 1 < sources.get(top[0]).size()) {
+                pq.add(new int[]{top[0], top[1] + 1});
             }
-        };
-
-        Future<?> f1 = pool.submit(requestAtoB);
-        Future<?> f2 = pool.submit(requestBtoA);
-        startGate.countDown();
-        pool.shutdown();
-        pool.awaitTermination(5, TimeUnit.SECONDS);
-
-        if (succeeded.size() != 1) {
-            throw new AssertionError("Expected exactly 1 successful request, got " + succeeded.size());
         }
-        if (failed.size() != 1) {
-            throw new AssertionError("Expected exactly 1 rejected duplicate, got " + failed.size());
-        }
-        if (network.connectionsById.size() != 1) {
-            throw new AssertionError("Expected exactly 1 stored connection, got " + network.connectionsById.size());
-        }
-
-        System.out.println("PASS: testNoDuplicateConnectionUnderRace");
+        return out;
     }
+}
 
-    // ─────────────────────────────────────────────────────────────
-    // TEST 2: Concurrent accept attempts on the same connection —
-    // exactly one thread must succeed, the other must see
-    // IllegalStateException, and both users end up connected exactly once.
-    // ─────────────────────────────────────────────────────────────
-    static void testConcurrentAcceptIsIdempotentSafe() throws InterruptedException {
-        SocialNetwork network = new SocialNetwork();
-        network.registerUser("alice");
-        network.registerUser("bob");
-        Connection connection = network.sendConnectionRequest("alice", "bob");
-
-        AtomicIntegerLike successCount = new AtomicIntegerLike();
-        AtomicIntegerLike failureCount = new AtomicIntegerLike();
-
-        int threadCount = 20;
-        ExecutorService pool = Executors.newFixedThreadPool(threadCount);
-        CountDownLatch startGate = new CountDownLatch(1);
-        List<Future<?>> futures = new ArrayList<>();
-
-        for (int i = 0; i < threadCount; i++) {
-            futures.add(pool.submit(() -> {
-                try {
-                    startGate.await();
-                    network.acceptConnectionRequest(connection.getConnectionId(), "bob");
-                    successCount.increment();
-                } catch (IllegalStateException e) {
-                    failureCount.increment();
-                } catch (InterruptedException ignored) {
-                }
-            }));
-        }
-        startGate.countDown();
-        for (Future<?> f : futures) {
-            try { f.get(5, TimeUnit.SECONDS); } catch (Exception ignored) { }
-        }
-        pool.shutdown();
-
-        if (successCount.get() != 1) {
-            throw new AssertionError("Expected exactly 1 successful accept, got " + successCount.get());
-        }
-        if (failureCount.get() != threadCount - 1) {
-            throw new AssertionError("Expected " + (threadCount - 1) + " failed accepts, got " + failureCount.get());
-        }
-
-        User alice = network.users.get("alice");
-        User bob = network.users.get("bob");
-        if (!alice.getConnections().contains("bob") || !bob.getConnections().contains("alice")) {
-            throw new AssertionError("Users not mutually connected after accept");
-        }
-        if (alice.getConnections().size() != 1 || bob.getConnections().size() != 1) {
-            throw new AssertionError("Connection set should contain exactly one entry each");
-        }
-
-        System.out.println("PASS: testConcurrentAcceptIsIdempotentSafe");
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 3: Concurrent feed reads while posts are being written
-    // must not throw ConcurrentModificationException or corrupt data.
-    // Uses a simple per-user post list guarded by a lock, simulating
-    // the createPost/generateFeed pattern from the main design.
-    // ─────────────────────────────────────────────────────────────
-    static void testConcurrentFeedReadsWhileWriting() throws InterruptedException {
-        SocialNetwork network = new SocialNetwork();
-        network.registerUser("alice");
-        network.registerUser("bob");
-        Connection connection = network.sendConnectionRequest("alice", "bob");
-        network.acceptConnectionRequest(connection.getConnectionId(), "bob");
-
-        Map<String, List<String>> postsByUser = new ConcurrentHashMap<>();
-        postsByUser.put("bob", Collections.synchronizedList(new ArrayList<>()));
-        Object bobPostsLock = new Object();
-
-        AtomicIntegerLike readErrors = new AtomicIntegerLike();
-        int writerCount = 50;
-        int readerCount = 50;
-
-        ExecutorService pool = Executors.newFixedThreadPool(writerCount + readerCount);
-        List<Future<?>> futures = new ArrayList<>();
-
-        for (int i = 0; i < writerCount; i++) {
-            final int idx = i;
-            futures.add(pool.submit(() -> {
-                synchronized (bobPostsLock) {
-                    postsByUser.get("bob").add(0, "post-" + idx);
-                }
-            }));
-        }
-        for (int i = 0; i < readerCount; i++) {
-            futures.add(pool.submit(() -> {
-                try {
-                    List<String> snapshot;
-                    synchronized (bobPostsLock) {
-                        snapshot = new ArrayList<>(postsByUser.get("bob"));
-                    }
-                    // simulate feed merge/read work
-                    int size = snapshot.size();
-                    if (size < 0) throw new IllegalStateException("impossible");
-                } catch (Exception e) {
-                    readErrors.increment();
-                }
-            }));
-        }
-
-        for (Future<?> f : futures) {
-            try { f.get(5, TimeUnit.SECONDS); } catch (Exception e) { readErrors.increment(); }
-        }
-        pool.shutdown();
-
-        if (readErrors.get() != 0) {
-            throw new AssertionError("Expected 0 read errors, got " + readErrors.get());
-        }
-        if (postsByUser.get("bob").size() != writerCount) {
-            throw new AssertionError("Expected " + writerCount + " posts, got " + postsByUser.get("bob").size());
-        }
-
-        System.out.println("PASS: testConcurrentFeedReadsWhileWriting");
-    }
-
-    // Minimal thread-safe counter (avoids importing java.util.concurrent.atomic.AtomicInteger
-    // just to keep the diff self-documenting; behaves identically).
-    static class AtomicIntegerLike {
-        private int value = 0;
-        synchronized void increment() { value++; }
-        synchronized int get() { return value; }
-    }
-
+public class SocialNetworkConcurrencyTest {
     public static void main(String[] args) throws InterruptedException {
-        testNoDuplicateConnectionUnderRace();
-        testConcurrentAcceptIsIdempotentSafe();
-        testConcurrentFeedReadsWhileWriting();
-        System.out.println("All concurrency tests passed.");
+        SocialNetwork net = new SocialNetwork();
+        net.registerUser("alice");
+        net.registerUser("bob");
+        net.registerUser("carol");
+
+        // Test 1: A->B and B->A race resolves to exactly 1 connection
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        CountDownLatch gate = new CountDownLatch(1);
+        List<Connection> wins = Collections.synchronizedList(new ArrayList<>());
+        List<Exception> losses = Collections.synchronizedList(new ArrayList<>());
+
+        Runnable r1 = () -> { try { gate.await(); wins.add(net.sendConnectionRequest("alice", "bob")); } catch (Exception e) { losses.add(e); } };
+        Runnable r2 = () -> { try { gate.await(); wins.add(net.sendConnectionRequest("bob", "alice")); } catch (Exception e) { losses.add(e); } };
+        Future<?> f1 = pool.submit(r1);
+        Future<?> f2 = pool.submit(r2);
+        gate.countDown();
+        try { f1.get(); f2.get(); } catch (ExecutionException e) { throw new AssertionError(e); }
+
+        if (wins.size() != 1 || losses.size() != 1 || net.connectionsById.size() != 1) {
+            throw new AssertionError("Duplicate connection race failed");
+        }
+
+        // Test 2: Concurrent accepts on the single connection -> exactly 1 succeeds
+        Connection c = wins.get(0);
+        String recipient = c.getRecipientId();
+        AtomicInteger ok = new AtomicInteger(0);
+        AtomicInteger err = new AtomicInteger(0);
+        CountDownLatch gate2 = new CountDownLatch(1);
+        List<Future<?>> fs = new ArrayList<>();
+        for (int i = 0; i < 16; i++) {
+            fs.add(pool.submit(() -> {
+                try { gate2.await(); net.acceptConnectionRequest(c.getConnectionId(), recipient); ok.incrementAndGet(); }
+                catch (IllegalStateException e) { err.incrementAndGet(); }
+                catch (InterruptedException ignored) {}
+            }));
+        }
+        gate2.countDown();
+        for (Future<?> f : fs) { try { f.get(); } catch (ExecutionException e) { throw new AssertionError(e); } }
+        pool.shutdown();
+
+        if (ok.get() != 1 || err.get() != 15) {
+            throw new AssertionError("Concurrent accept failed");
+        }
+
+        // Test 3: Feed visibility + ordering
+        net.createPost("bob", "First", null, Visibility.CONNECTIONS);
+        net.createPost("bob", "Second", null, Visibility.CONNECTIONS);
+        FeedGenerator fg = new FeedGenerator(net, new ChronologicalRanking());
+        if (fg.generateFeed("alice", 10).size() != 2 || !fg.generateFeed("carol", 10).isEmpty()) {
+            throw new AssertionError("Feed visibility/merge mismatch");
+        }
+        System.out.println("PASS: SocialNetworkConcurrencyTest");
     }
 }
 ```
 
-**What each test verifies:**
-- `testNoDuplicateConnectionUnderRace`: The canonical-pair-key lock in `sendConnectionRequest` ensures that simultaneous A→B and B→A requests serialize; the second request to acquire the lock sees the first's PENDING connection and is rejected as a duplicate, leaving exactly one stored `Connection`.
-- `testConcurrentAcceptIsIdempotentSafe`: The pair lock in `acceptConnectionRequest` makes the "check status is PENDING, then transition" sequence atomic. Without it, multiple threads could all read `PENDING` before any of them writes `ACCEPTED`, double-adding both users to each other's connection sets.
-- `testConcurrentFeedReadsWhileWriting`: Readers taking a locked snapshot of a user's post list before merging/ranking never observe a torn or concurrently-modified list, and writers never lose an insert — final post count matches writer count exactly.
+## 5. Failure Modes, Tradeoffs & Production Reality
 
----
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Double friend-request race | Two `PENDING` rows for `A->B` and `B->A` | Separate directional keys without canonical pair lock | Key and lock by sorted `canonicalPairKey(a, b)` (or DB `UNIQUE(least(u1,u2), greatest(u1,u2))`) |
+| Deadlock on accept/connect | Two threads hang when locking `User A` & `User B` | Locking requester-then-recipient in opposite orders | Always acquire one canonical pair lock (`a < b ? a#b : b#a`) |
+| Celebrity write amplification | Posting stalls for 10+ seconds or OOMs queues | Naive fan-out-on-write pushes to 1M+ followers | Hybrid threshold: push for normal users, pull-merge for celebrities |
+| `ConcurrentModificationException` on feed | Feed read crashes while author posts concurrently | Iterating live `author.posts` list unsynchronized | Snapshot `author.posts` under user post lock (or copy-on-write / Redis sorted set) |
+| Stale connection reject spam | Rejected user spams 1,000 friend requests/hour | Allowing re-requests after `REJECTED` with no cap | Layer per-requester sliding-window rate limiter ahead of `sendConnectionRequest` |
 
-## Related
+**What breaks first in practice:** **celebrity fan-out write storms** (if pure push) or **high-degree read latency** (if pure pull), plus **double-request races** when `canonicalPairKey` uniqueness is missing in the database schema.
 
-**Patterns applied here**
+## 6. Interview Angles
 
-- [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md)
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
+**[Easy] Why model `Connection` as a state machine (`PENDING/ACCEPTED/REJECTED`) instead of a boolean, and what is the k-way merge complexity?**
+A boolean cannot represent pending requests, distinguish rejected from never-requested, or enforce illegal state transitions (accepting an already-rejected request). K-way merging `N` sorted connection post lists of `totalPosts` total items takes `O(totalPosts * log N)` using a max-heap—allowing early termination once the top `limit` posts are emitted.
+**Cross-questions to expect:** How do you support un-friending cleanly? Why store `User.connections` as a `Set`?
+**Trap:** Concatenating all posts and sorting `O(totalPosts log totalPosts)` when only the top 20 items are needed.
 
-**SOLID focus**: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md)
+**[Medium] Prove how `canonicalPairKey` prevents both duplicate requests and deadlocks, and compare Chronological vs Engagement ranking.**
+Sorting `(min(a, b) + "#" + max(a, b))` guarantees both `send(A, B)` and `send(B, A)` contend on the exact same lock and map slot, eliminating circular wait (`A` holding `A` waiting for `B` while `B` holds `B` waiting for `A`). The second thread reads the first's `PENDING` record and rejects cleanly. Swapping `ChronologicalRanking` for `EngagementRanking` (likes + 2x comments, decayed by a 24h half-life) requires zero edits to `FeedGenerator` (Strategy + Open/Closed).
+**Cross-questions to expect:** How do you keep `Connection` and `User.connections` consistent if `unfriend()` runs concurrently with `accept()`?
+**Trap:** Locking `User A` then `User B` in caller argument order (`requester` then `recipient`), creating an instant AB-BA deadlock.
 
-**Concurrency**: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md)
+**[Hard] Staff: Defend your hybrid fan-out threshold with a cost model, handle a user crossing the threshold mid-day, and design ranking rollout + rollback across 500M users.**
+Pick threshold `T` (e.g., `1,000–5,000` connections) where amortized push write cost (`T * fanout_write_cost`) equals the expected read-merge cost (`active_readers * pull_merge_cost`). When a user crosses `T` mid-day, **do not purge** already-pushed entries from followers' inboxes (expensive `O(T)` deletes for zero UX gain); simply flip an `is_celebrity` flag so *subsequent* posts skip push and readers pull-merge from that author's timeline, deduplicating by `post_id` as old inbox items age out naturally. Roll out new ML ranking models across 500M users via canary traffic slices (1% -> 5% -> 25%) gated on **real-time guardrail metrics** (client crash rate, feed-empty rate, session dwell/hide-post rate, P99 feed latency)—wiring an automatic sub-minute feature-flag kill switch back to the baseline chronological/safe model if hide-rates spike or empty feeds appear.
+**Cross-questions to expect:** How do you deduplicate posts during the transition window when a user switches from push to pull?
+**Trap:** Triggering an `O(followers)` inbox purge job the instant someone hits follower #1,001, creating a self-inflicted spike right during peak traffic.
 
-**Practice next**
+## 7. Takeaways & Connections
 
-- [Design Pub-Sub](../03-domain-specific/23-design-pub-sub.md)
-- [Design Notification System](../02-frequent-problems/16-design-notification-system.md)
-
-Both reuse the observer/fan-out shape used for feed and notification delivery.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+- Enforce mutual connection uniqueness and deadlock freedom with a single **canonical pair key** (`min(a,b)#max(a,b)`).
+- Use **k-way heap merge** for pull feeds and **hybrid fan-out** (`Observer` pushing below celebrity threshold, pull-merging above) at scale.
+- Decouple feed scoring via `FeedRankingStrategy` and take locked per-author snapshots when reading under concurrent writes.
+- Related patterns: [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
+- SOLID & method: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Practice next: [Design Pub-Sub](../03-domain-specific/23-design-pub-sub.md), [Design Notification System](../02-frequent-problems/16-design-notification-system.md).

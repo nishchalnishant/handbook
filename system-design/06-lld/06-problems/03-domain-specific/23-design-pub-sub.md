@@ -1,999 +1,379 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "pub-sub", "messaging", "observer", "strategy"]
+topic: "Design a Pub-Sub Messaging System"
+subtopic: "Append-only Topic log, independent ConsumerGroup offsets, in-flight ack/nack expiry redelivery, Dead Letter Queue, and concurrency tests"
+prerequisites: ["../../03-design-patterns/03-behavioral/observer-pattern.md", "../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../04-concurrency/producer-consumer.md", "../../04-concurrency/concurrency-patterns.md"]
+difficulty: "hard"
+tags: ["06-lld", "lld", "pub-sub", "messaging", "observer", "strategy", "concurrency", "dlq"]
 status: "unread"
 ---
 
 # Design a Pub-Sub Messaging System
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Pub-Sub Messaging System (like Kafka or RabbitMQ) — an advanced systems problem disguised as LLD, testing deep understanding of concurrency, queues, and message delivery guarantees.
->
-> **Key concepts:**
-> - Core Entities: `Topic`, `Message`, `Publisher`, `Subscriber`, `Queue`/`Broker`.
-> - Observer Pattern: The foundational pattern. Subscribers observe Topics.
-> - Delivery Strategies: `AtMostOnce`, `AtLeastOnce`, `ExactlyOnce`.
-> - Push vs Pull: Does the broker push messages to subscribers (RabbitMQ style, easy for LLD), or do subscribers poll the broker (Kafka style, better for scale)?
-> - Concurrency: Thread pools for workers consuming messages, thread-safe queues (`ConcurrentLinkedQueue`), and handling slow consumers without blocking the publisher. Use `CopyOnWriteArrayList` for subscriber/member lists and `ConcurrentHashMap` for topic/group registries.
->
-> **Key takeaway:** Keep it simple initially: implement an in-memory "Push" based system. If asked for high throughput, introduce a `BlockingQueue` per topic, where a worker thread reads from the queue and pushes to the subscribers asynchronously.
-
-
-> **Difficulty**: Hard  
-> **Asked at**: Amazon, Google, Meta  
-> **Key Patterns**: Observer, Strategy (delivery guarantee), Command (message processing)
-
----
-
-## Understanding the Problem
-
-Design a publish-subscribe messaging system where publishers send messages to named topics, subscribers consume messages, and the system provides configurable delivery guarantees and consumer group semantics.
-
----
-
-## Clarifying Questions
-
-**You**: "Should messages be delivered in order within a topic?"  
-**Interviewer**: "Yes — ordered per topic partition is a good starting point."
-
-**You**: "What delivery guarantee do we target?"  
-**Interviewer**: "At-least-once by default; exactly-once is a deep dive."
-
-**You**: "Do we need consumer groups — where multiple consumers share load?"  
-**Interviewer**: "Yes — one consumer per group processes each message; all groups get every message."
-
-**You**: "Should unacknowledged messages be redelivered?"  
-**Interviewer**: "Yes — after an ack timeout, redeliver the message."
-
-**You**: "Do we need push or pull delivery?"  
-**Interviewer**: "Model pull; push is a stretch goal."
-
-**You**: "Do we need a dead letter queue for repeatedly failing messages?"  
-**Interviewer**: "Yes — after max retries, move to DLQ."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Publishers publish messages to named topics
-2. Subscribers subscribe to topics; pull messages from their subscription
-3. Consumer groups: each group sees every message; only one member in the group processes it
-4. At-least-once delivery: unacknowledged messages redelivered after timeout
-5. Dead letter queue after `maxRetries` failed deliveries
-6. Message ordering preserved per topic
-
-**Out of scope:**
-- Persistence to disk / durable storage
-- Cross-datacenter replication
-- Topic partitioning beyond single ordered queue
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|----------------|
-| PubSubSystem | Top-level facade; manages topics and subscriptions |
-| Topic | Named channel; holds ordered message log |
-| Message | Immutable payload with id, topic, data, timestamp |
-| Publisher | Produces messages to a topic |
-| Subscription | Consumer's view into a topic; tracks read offset |
-| ConsumerGroup | Set of subscriptions sharing a groupId; load-balance delivery |
-| InFlightMessage | Tracks messages delivered but not yet acked (for redelivery) |
-| DeadLetterQueue | Receives messages that exceeded max retries |
-| DeliveryPolicy | Config: ackTimeoutSec, maxRetries |
-
----
-
-## Class Design
-
-### Message
-
-| Requirement | What Message must track |
-|-------------|-------------------------|
-| Identity | messageId, topicName, payload, publishedAt |
-
+```mermaid
+classDiagram
+    class PubSubSystem {
+        -topics: dict~str, Topic~
+        +create_topic(name) Topic
+        +publish(topic, payload) Message
+        +subscribe(topic, group_id, subscriber_id) None
+        +consume(topic, group_id, subscriber_id) Message
+        +ack(topic, group_id, msg_id) None
+        +nack(topic, group_id, msg_id) None
+    }
+    class Topic {
+        +name: str
+        -messages: list~Message~
+        -groups: dict~str, ConsumerGroup~
+        +dlq: DeadLetterQueue
+        +publish(payload) Message
+        +reap_expired() None
+    }
+    class ConsumerGroup {
+        +group_id: str
+        -offset: int
+        -members: list~str~
+        -in_flight: dict~str, InFlightMessage~
+        +fetch(messages, dlq, now) Message
+        +ack(msg_id) None
+        +nack(msg_id) None
+    }
+    class Message {
+        +message_id: str
+        +payload: Any
+        +published_at: float
+    }
+    class InFlightMessage {
+        +message: Message
+        +deadline: float
+        +retries: int
+    }
+    class DeadLetterQueue {
+        +entries: list~tuple~
+        +add(message, reason) None
+    }
+    PubSubSystem "1" *-- "0..*" Topic
+    Topic "1" *-- "0..*" Message
+    Topic "1" *-- "0..*" ConsumerGroup
+    Topic "1" *-- "1" DeadLetterQueue
+    ConsumerGroup "1" *-- "0..*" InFlightMessage
 ```
+
+## 1. The Problem & Intuition
+
+Asked at Amazon, Google, and Meta. Design an in-memory publish-subscribe messaging system supporting named topics, ordered message logs, consumer groups (every group gets every message; members inside a group load-balance work), at-least-once delivery with ack/nack and timeout redelivery, and a Dead Letter Queue (DLQ) for poison messages.
+
+**Clarifying Q&A and scope:**
+
+- *Delivery model?* Pull-based consumption (`consume`) by default so consumers control their own pace (natural backpressure); push callbacks are a natural extension.
+- *Consumer group semantics?* Broadcast across groups (independent offsets per `ConsumerGroup`), load-balanced within a group (round-robin or competing pull so no two members in one group receive the same delivery).
+- *Delivery guarantee?* At-least-once via `ack()` / `nack()` and ack-timeout redelivery; move to `DeadLetterQueue` once `retries >= max_retries`.
+- *Ordering?* Strictly preserved per topic via append-only log + monotonically advancing group offset.
+- *Out of scope:* On-disk WAL persistence, multi-broker Raft replication, and multi-partition rebalancing.
+
+**Why naive designs break.** Deleting a message when the first subscriber reads it breaks broadcast to other consumer groups. Letting multiple consumer threads read `messages[offset]` and increment `offset += 1` without a lock delivers the same message twice inside one group. Dropping unacknowledged messages loses data, while infinitely retrying poison messages stalls the entire group forever without a DLQ.
+
+## 2. First-Principles Mechanics
+
+### Core entities and ownership
+
+| Entity | Classification | Responsibility & Ownership |
+|---|---|---|
+| `PubSubSystem` | Facade | Thread-safe registry of `Topic`s; routes `publish`, `subscribe`, `consume`, `ack`, `nack` |
+| `Topic` | Entity | Owns append-only `messages` log, `groups` map, and per-topic `DeadLetterQueue` |
+| `Message` | Value Object | Immutable payload with `message_id`, `topic_name`, `payload`, `published_at` |
+| `ConsumerGroup` | Entity | Owns independent `offset`, `members`, `in_flight` map, and a `threading.Lock` |
+| `InFlightMessage` | Entity | Tracks delivered `Message`, `subscriber_id`, `deadline`, and `retries` |
+| `DeadLetterQueue` | Entity | Quarantines `(Message, reason)` pairs exceeding `max_retries` |
+
+### Concurrency & GoF patterns applied and rejected
+
+- **Observer / Pub-Sub (Log + Pull):** Decouples publishers from subscribers completely; adding a new `audit` consumer group starts a new independent cursor over the same `Topic` without touching publishers.
+- **Strategy (Delivery policy / Push vs Pull):** Configurable `ack_timeout` and `max_retries` per group; pull consumers control pace, while optional push subscriptions dispatch via bounded worker pools.
+- **Concurrency model:** `Topic` protects `messages.append()` with a topic lock (`_pub_lock`); each `ConsumerGroup` holds its own `_lock` guarding `offset` advancement, `in_flight` inspection, and expired-message redelivery so Group A never contends with Group B.
+- **Rejected (`Global Lock`, `Singleton`):** A single broker-wide lock serializes unrelated topics; construct `PubSubSystem` instances explicitly so concurrent tests never collide.
+
+## 3. Worked Numerical / Trace Example
+
+Topic `"orders"` has two groups: `"billing"` (`B1`, `B2`, `max_retries=2`, `ack_timeout=5s`) and `"audit"` (`A1`). Publisher emits `m1, m2, m3`:
+
+| Step | Time | Actor | Operation | Offset (`billing` / `audit`) | `in_flight` / `DLQ` State |
+|---|---|---|---|---|---|
+| 1 | `0.0s` | Publisher | `publish("orders", "m1".."m3")` | `0` / `0` | Log `[m1, m2, m3]` |
+| 2 | `0.1s` | `B1` (`billing`) | `consume("orders", "billing", "B1")` | `1` / `0` | Gets `m1`; `in_flight[m1] = (retries=0, exp=5.1s)` |
+| 3 | `0.2s` | `B2` (`billing`) | `consume("orders", "billing", "B2")` | `2` / `0` | Gets `m2`; `in_flight[m2] = (retries=0, exp=5.2s)` |
+| 4 | `0.3s` | `B1` (`billing`) | `ack(m1)` then `consume(...)` | `3` / `0` | `m1` removed from `in_flight`; `B1` gets `m3` |
+| 5 | `0.4s` | `A1` (`audit`) | `consume(...)` x 3 | `3` / `3` | `"audit"` independently receives all `[m1, m2, m3]` |
+| 6 | `5.3s` | `B2` crashes on `m2` | `consume` / `reap_expired` checks `m2` (`now > 5.2s`) | `3` / `3` | `retries: 0 -> 1`, `m2` redelivered; after 2 more failures (`retries == 2`), `m2` moves to **DLQ** |
+
+## 4. Minimal Code / Schema / Execution Pattern
+
+```python
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import threading
+import time
+from typing import Any
+import uuid
+
+
+@dataclass(frozen=True)
 class Message:
-- message_id: str
-- topic_name: str
-- payload: Any
-- published_at: datetime
-```
+    message_id: str
+    topic_name: str
+    payload: Any
+    published_at: float = field(default_factory=time.monotonic)
 
-### Topic
 
-| Requirement | What Topic must track |
-|-------------|------------------------|
-| Message log | ordered list of Messages |
-| Consumer groups | dict of groupId -> ConsumerGroup |
+@dataclass
+class InFlightMessage:
+    message: Message
+    subscriber_id: str
+    deadline: float
+    retries: int = 0
 
-```
-class Topic:
-- name: str
-- messages: list[Message]
-- groups: dict[str, ConsumerGroup]
-+ publish(message: Message)
-+ subscribe(group_id: str, subscriber_id: str) -> Subscription
-+ consume(group_id: str, subscriber_id: str) -> Optional[Message]
-```
 
-### Subscription
+class DeadLetterQueue:
+    def __init__(self) -> None:
+        self._entries: list[tuple[Message, str]] = []
+        self._lock = threading.Lock()
 
-| Requirement | What Subscription must track |
-|-------------|------------------------------|
-| Position | offset into topic.messages |
-| In-flight | dict of messageId -> InFlightMessage |
+    def add(self, message: Message, reason: str) -> None:
+        with self._lock:
+            self._entries.append((message, reason))
 
-```
-class Subscription:
-- subscription_id: str
-- subscriber_id: str
-- group_id: str
-- topic: Topic
-- offset: int
-- in_flight: dict[str, InFlightMessage]
-+ fetch() -> Optional[Message]
-+ ack(message_id: str)
-+ nack(message_id: str)
-```
+    def snapshot(self) -> list[tuple[Message, str]]:
+        with self._lock:
+            return list(self._entries)
 
-### ConsumerGroup
+    def size(self) -> int:
+        with self._lock:
+            return len(self._entries)
 
-| Requirement | What ConsumerGroup must track |
-|-------------|-------------------------------|
-| Shared offset | one offset per group across all members |
-| Load balance | which subscriber gets next message |
-| Members | list of active subscription ids |
 
-```
 class ConsumerGroup:
-- group_id: str
-- topic: Topic
-- offset: int
-- members: list[str]          # subscriber_ids
-- _round_robin_idx: int
-+ add_member(subscriber_id: str)
-+ next_member() -> str        # round-robin
+    def __init__(self, group_id: str, ack_timeout_sec: float = 5.0, max_retries: int = 2) -> None:
+        self.group_id = group_id
+        self.ack_timeout_sec = ack_timeout_sec
+        self.max_retries = max_retries
+        self._offset = 0
+        self._members: list[str] = []
+        self._in_flight: dict[str, InFlightMessage] = {}
+        self._lock = threading.Lock()
+
+    def add_member(self, subscriber_id: str) -> None:
+        with self._lock:
+            if subscriber_id not in self._members:
+                self._members.append(subscriber_id)
+
+    def fetch(self, messages: list[Message], subscriber_id: str, dlq: DeadLetterQueue) -> Message | None:
+        with self._lock:
+            if subscriber_id not in self._members:
+                raise ValueError(f"Subscriber {subscriber_id} not in group {self.group_id}")
+            now = time.monotonic()
+
+            # 1. Reclaim expired in-flight messages: DLQ if exhausted, else redeliver
+            expired_ids = [mid for mid, inf in self._in_flight.items() if now > inf.deadline]
+            for mid in expired_ids:
+                inf = self._in_flight[mid]
+                if inf.retries >= self.max_retries:
+                    del self._in_flight[mid]
+                    dlq.add(inf.message, f"exceeded {self.max_retries} retries in {self.group_id}")
+                else:
+                    inf.retries += 1
+                    inf.subscriber_id = subscriber_id
+                    inf.deadline = now + self.ack_timeout_sec
+                    return inf.message
+
+            # 2. Deliver next sequential offset atomically
+            if self._offset < len(messages):
+                msg = messages[self._offset]
+                self._offset += 1
+                self._in_flight[msg.message_id] = InFlightMessage(
+                    message=msg,
+                    subscriber_id=subscriber_id,
+                    deadline=now + self.ack_timeout_sec,
+                )
+                return msg
+            return None
+
+    def ack(self, message_id: str) -> None:
+        with self._lock:
+            self._in_flight.pop(message_id, None)
+
+    def nack(self, message_id: str) -> None:
+        with self._lock:
+            inf = self._in_flight.get(message_id)
+            if inf is not None:
+                inf.deadline = 0.0  # trigger immediate redelivery on next fetch
+
+
+class Topic:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self._messages: list[Message] = []
+        self._groups: dict[str, ConsumerGroup] = {}
+        self.dlq = DeadLetterQueue()
+        self._pub_lock = threading.Lock()
+        self._group_lock = threading.Lock()
+
+    def publish(self, payload: Any) -> Message:
+        msg = Message(str(uuid.uuid4()), self.name, payload)
+        with self._pub_lock:
+            self._messages.append(msg)
+        return msg
+
+    def subscribe(
+        self, group_id: str, subscriber_id: str, ack_timeout_sec: float = 5.0, max_retries: int = 2
+    ) -> ConsumerGroup:
+        with self._group_lock:
+            group = self._groups.get(group_id)
+            if group is None:
+                group = ConsumerGroup(group_id, ack_timeout_sec, max_retries)
+                self._groups[group_id] = group
+        group.add_member(subscriber_id)
+        return group
+
+    def consume(self, group_id: str, subscriber_id: str) -> Message | None:
+        group = self._groups.get(group_id)
+        if group is None:
+            raise KeyError(f"Unknown group {group_id}")
+        with self._pub_lock:
+            snapshot = list(self._messages)
+        return group.fetch(snapshot, subscriber_id, self.dlq)
+
+    def ack(self, group_id: str, message_id: str) -> None:
+        self._groups[group_id].ack(message_id)
+
+    def nack(self, group_id: str, message_id: str) -> None:
+        self._groups[group_id].nack(message_id)
+
+
+class PubSubSystem:
+    def __init__(self) -> None:
+        self._topics: dict[str, Topic] = {}
+        self._lock = threading.Lock()
+
+    def create_topic(self, name: str) -> Topic:
+        with self._lock:
+            return self._topics.setdefault(name, Topic(name))
+
+    def publish(self, topic_name: str, payload: Any) -> Message:
+        return self._topics[topic_name].publish(payload)
+
+    def subscribe(
+        self, topic_name: str, group_id: str, subscriber_id: str,
+        ack_timeout_sec: float = 5.0, max_retries: int = 2,
+    ) -> None:
+        self._topics[topic_name].subscribe(group_id, subscriber_id, ack_timeout_sec, max_retries)
+
+    def consume(self, topic_name: str, group_id: str, subscriber_id: str) -> Message | None:
+        return self._topics[topic_name].consume(group_id, subscriber_id)
+
+    def ack(self, topic_name: str, group_id: str, message_id: str) -> None:
+        self._topics[topic_name].ack(group_id, message_id)
+
+    def nack(self, topic_name: str, group_id: str, message_id: str) -> None:
+        self._topics[topic_name].nack(group_id, message_id)
+
+
+if __name__ == "__main__":
+    bus = PubSubSystem()
+    orders = bus.create_topic("orders")
+
+    # 1. Concurrent publishers + 5 competing consumers in one group -> zero duplicates, zero loss
+    for idx in range(5):
+        bus.subscribe("orders", "billing", f"B{idx}")
+    bus.subscribe("orders", "audit", "A1")
+
+    pub_ids: list[str] = []
+    pub_lock = threading.Lock()
+
+    def pub_worker(tid: int) -> None:
+        for i in range(40):
+            m = bus.publish("orders", f"ord-{tid}-{i}")
+            with pub_lock:
+                pub_ids.append(m.message_id)
+
+    pubs = [threading.Thread(target=pub_worker, args=(t,)) for t in range(5)]
+    for t in pubs:
+        t.start()
+    for t in pubs:
+        t.join()
+    assert len(pub_ids) == 200
+
+    consumed_billing: list[str] = []
+    con_lock = threading.Lock()
+
+    def con_worker(sid: str) -> None:
+        while True:
+            msg = bus.consume("orders", "billing", sid)
+            if msg is None:
+                return
+            with con_lock:
+                consumed_billing.append(msg.message_id)
+            bus.ack("orders", "billing", msg.message_id)
+
+    cons = [threading.Thread(target=con_worker, args=(f"B{i}",)) for i in range(5)]
+    for t in cons:
+        t.start()
+    for t in cons:
+        t.join()
+    assert len(consumed_billing) == 200 and set(consumed_billing) == set(pub_ids)
+
+    # 2. Independent audit group receives all 200 messages too
+    audit_seen = 0
+    while (m := bus.consume("orders", "audit", "A1")) is not None:
+        audit_seen += 1
+        bus.ack("orders", "audit", m.message_id)
+    assert audit_seen == 200
+
+    # 3. Nack / timeout retries move poison message to DLQ
+    dlq_topic = bus.create_topic("payments")
+    bus.subscribe("payments", "pay-grp", "P1", ack_timeout_sec=0.05, max_retries=2)
+    poison = bus.publish("payments", "bad-payload")
+    for _ in range(3):  # initial delivery + 2 retries
+        got = bus.consume("payments", "pay-grp", "P1")
+        assert got is not None and got.message_id == poison.message_id
+        bus.nack("payments", "pay-grp", got.message_id)
+    assert bus.consume("payments", "pay-grp", "P1") is None
+    assert dlq_topic.dlq.size() == 1
 ```
 
----
-
-## Implementation
-
-### Core Method: `consume` (pull delivery)
-
-**Core logic:**
-1. Look up the ConsumerGroup for the given groupId.
-2. Verify `subscriberId` is the next member in round-robin rotation.
-3. If the group offset is within the topic message list, fetch the message.
-4. Create an `InFlightMessage` record with deadline = now + ackTimeout.
-5. Advance group offset by 1.
-6. Return the message to the caller (who must ack or nack).
-
-**Edge cases:**
-- No messages at current offset — return None.
-- Subscriber not in group — throw new IllegalArgumentException.
-- Message already in-flight for another subscriber in the group — skip (already being processed).
-
-```java
-import java.time.Instant;
-import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.locks.ReentrantLock;
-
-final class Message {
-    private final String messageId;
-    private final String topicName;
-    private final Object payload;
-    private final Instant publishedAt;
-
-    Message(String messageId, String topicName, Object payload) {
-        this.messageId = messageId;
-        this.topicName = topicName;
-        this.payload = payload;
-        this.publishedAt = Instant.now();
-    }
-
-    String getMessageId() { return messageId; }
-    String getTopicName() { return topicName; }
-    Object getPayload() { return payload; }
-    Instant getPublishedAt() { return publishedAt; }
-
-    @Override
-    public boolean equals(Object o) {
-        if (this == o) return true;
-        if (!(o instanceof Message)) return false;
-        return messageId.equals(((Message) o).messageId);
-    }
-
-    @Override
-    public int hashCode() { return Objects.hash(messageId); }
-
-    @Override
-    public String toString() {
-        return String.format("Message{id=%s, topic=%s, payload=%s}", messageId, topicName, payload);
-    }
-}
-
-final class InFlightMessage {
-    private final Message message;
-    private final String subscriberId;
-    private final Instant deliveredAt;
-    private int retryCount = 0;
-    private Instant deadline;
-
-    InFlightMessage(Message message, String subscriberId, Instant deliveredAt) {
-        this.message = message;
-        this.subscriberId = subscriberId;
-        this.deliveredAt = deliveredAt;
-        this.deadline = deliveredAt.plusSeconds(30);
-    }
-
-    Message getMessage() { return message; }
-    String getSubscriberId() { return subscriberId; }
-    int getRetryCount() { return retryCount; }
-    void incrementRetryCount() { retryCount++; }
-
-    boolean isExpired() {
-        return Instant.now().isAfter(deadline);
-    }
-}
-
-final class DeadLetterQueue {
-    // (message, reason) pairs
-    private final List<Map.Entry<Message, String>> messages = new CopyOnWriteArrayList<>();
-
-    void add(Message message, String reason) {
-        messages.add(Map.entry(message, reason));
-        System.out.println(String.format("DLQ: message %s moved — %s", message.getMessageId(), reason));
-    }
-
-    List<Map.Entry<Message, String>> getMessages() { return messages; }
-}
-
-class ConsumerGroup {
-    private final String groupId;
-    private int offset = 0;
-    private final List<String> members = new CopyOnWriteArrayList<>();
-    private int rrIdx = 0;
-    private final Map<String, InFlightMessage> inFlight = new ConcurrentHashMap<>();
-    private final ReentrantLock lock = new ReentrantLock();
-
-    ConsumerGroup(String groupId) {
-        this.groupId = groupId;
-    }
-
-    String getGroupId() { return groupId; }
-    int getOffset() { return offset; }
-    List<String> getMembers() { return members; }
-
-    void addMember(String subscriberId) {
-        if (!members.contains(subscriberId)) {
-            members.add(subscriberId);
-        }
-    }
-
-    Optional<String> nextMember() {
-        if (members.isEmpty()) {
-            return Optional.empty();
-        }
-        String m = members.get(rrIdx % members.size());
-        rrIdx++;
-        return Optional.of(m);
-    }
-
-    void ack(String messageId) {
-        inFlight.remove(messageId);
-    }
-
-    void nack(String messageId) {
-        InFlightMessage inf = inFlight.get(messageId);
-        if (inf != null) {
-            inf.incrementRetryCount();
-        }
-    }
-
-    // Returns [toRedeliver, toDlq]
-    ExpiredResult expiredMessages(int maxRetries) {
-        List<Message> redeliver = new ArrayList<>();
-        List<Message> dlq = new ArrayList<>();
-        lock.lock();
-        try {
-            for (Iterator<Map.Entry<String, InFlightMessage>> it = inFlight.entrySet().iterator(); it.hasNext(); ) {
-                Map.Entry<String, InFlightMessage> entry = it.next();
-                InFlightMessage inflight = entry.getValue();
-                if (inflight.isExpired()) {
-                    if (inflight.getRetryCount() >= maxRetries) {
-                        dlq.add(inflight.getMessage());
-                        it.remove();
-                    } else {
-                        redeliver.add(inflight.getMessage());
-                        it.remove();
-                        offset -= 1; // simplified: requeue by backing offset
-                    }
-                }
-            }
-        } finally {
-            lock.unlock();
-        }
-        return new ExpiredResult(redeliver, dlq);
-    }
-
-    void advanceOffset() { offset += 1; }
-
-    boolean isBelowOffset(int size) { return offset < size; }
-
-    void putInFlight(Message msg, InFlightMessage inflight) {
-        inFlight.put(msg.getMessageId(), inflight);
-    }
-
-    static final class ExpiredResult {
-        final List<Message> toRedeliver;
-        final List<Message> toDlq;
-
-        ExpiredResult(List<Message> toRedeliver, List<Message> toDlq) {
-            this.toRedeliver = toRedeliver;
-            this.toDlq = toDlq;
-        }
-    }
-}
-
-class Topic {
-    static final int MAX_RETRIES = 3;
-
-    private final String name;
-    private final List<Message> messages = new CopyOnWriteArrayList<>();
-    private final Map<String, ConsumerGroup> groups = new ConcurrentHashMap<>();
-    private final DeadLetterQueue dlq = new DeadLetterQueue();
-    private final ReentrantLock lock = new ReentrantLock();
-
-    Topic(String name) {
-        this.name = name;
-    }
-
-    String getName() { return name; }
-    DeadLetterQueue getDlq() { return dlq; }
-
-    Message publish(Object payload) {
-        Message msg = new Message(UUID.randomUUID().toString(), name, payload);
-        lock.lock();
-        try {
-            messages.add(msg);
-        } finally {
-            lock.unlock();
-        }
-        return msg;
-    }
-
-    ConsumerGroup createGroup(String groupId) {
-        return groups.computeIfAbsent(groupId, ConsumerGroup::new);
-    }
-
-    void subscribe(String groupId, String subscriberId) {
-        ConsumerGroup group = createGroup(groupId);
-        group.addMember(subscriberId);
-    }
-
-    Optional<Message> consume(String groupId, String subscriberId) {
-        ConsumerGroup group = groups.get(groupId);
-        if (group == null) {
-            throw new IllegalArgumentException(String.format("Group %s not subscribed to %s", groupId, name));
-        }
-        if (!group.getMembers().contains(subscriberId)) {
-            throw new IllegalArgumentException(String.format("Subscriber %s not in group %s", subscriberId, groupId));
-        }
-
-        Optional<String> expected = group.nextMember();
-        if (expected.isEmpty() || !expected.get().equals(subscriberId)) {
-            return Optional.empty(); // not this subscriber's turn
-        }
-
-        Message msg;
-        lock.lock();
-        try {
-            if (!group.isBelowOffset(messages.size())) {
-                return Optional.empty();
-            }
-            msg = messages.get(group.getOffset());
-            group.advanceOffset();
-        } finally {
-            lock.unlock();
-        }
-
-        InFlightMessage inflight = new InFlightMessage(msg, subscriberId, Instant.now());
-        group.putInFlight(msg, inflight);
-        return Optional.of(msg);
-    }
-
-    void ack(String groupId, String messageId) {
-        groups.get(groupId).ack(messageId);
-    }
-
-    void nack(String groupId, String messageId) {
-        groups.get(groupId).nack(messageId);
-    }
-
-    void reapExpired() {
-        for (ConsumerGroup group : groups.values()) {
-            ConsumerGroup.ExpiredResult result = group.expiredMessages(MAX_RETRIES);
-            for (Message msg : result.toDlq) {
-                dlq.add(msg, String.format("exceeded %d retries", MAX_RETRIES));
-            }
-        }
-    }
-}
-
-class PubSubSystem {
-    private final Map<String, Topic> topics = new ConcurrentHashMap<>();
-
-    Topic createTopic(String name) {
-        return topics.computeIfAbsent(name, Topic::new);
-    }
-
-    Message publish(String topicName, Object payload) {
-        Topic topic = topics.get(topicName);
-        if (topic == null) {
-            throw new IllegalArgumentException(String.format("Topic %s does not exist", topicName));
-        }
-        return topic.publish(payload);
-    }
-
-    void subscribe(String topicName, String groupId, String subscriberId) {
-        Topic topic = topics.get(topicName);
-        topic.subscribe(groupId, subscriberId);
-    }
-
-    Optional<Message> consume(String topicName, String groupId, String subscriberId) {
-        return topics.get(topicName).consume(groupId, subscriberId);
-    }
-
-    void ack(String topicName, String groupId, String messageId) {
-        topics.get(topicName).ack(groupId, messageId);
-    }
-
-    void nack(String topicName, String groupId, String messageId) {
-        topics.get(topicName).nack(groupId, messageId);
-    }
-}
-```
-
----
-
-## Verification
-
-Scenario: Topic "orders"; group "billing" with two members (B1, B2); publisher sends 3 messages.
-
-1. `publish("orders", "order-1")` → appended to topic.messages[0].
-2. `publish("orders", "order-2")` → topic.messages[1].
-3. `publish("orders", "order-3")` → topic.messages[2].
-4. B1 calls `consume("orders", "billing", "B1")` → round-robin says B1's turn → returns "order-1", offset=1, inFlight["msg1"] set.
-5. B2 calls `consume` → returns "order-2", offset=2.
-6. B1 acks "msg1" → inFlight entry removed.
-7. B1 calls consume again → returns "order-3", offset=3.
-8. B2 never acks "msg2" → `reapExpired()` detects timeout → redeliver or DLQ.
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "At-least-once vs exactly-once — trade-offs"
-
-**At-least-once**: redeliver on ack timeout. Consumer may see duplicates; consumer must be idempotent. Simple to implement.
-
-**At-most-once**: deliver and forget; no redelivery. Can lose messages. Good for metrics/logging.
-
-**Exactly-once**: requires idempotent producers (messageId dedup) + transactional consumers (commit offset atomically with processing). Expensive — needs a distributed transaction or an idempotency store.
-
-```java
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-
-// Idempotency store for exactly-once consumer side
-class IdempotentConsumer {
-    private final Set<String> processed = ConcurrentHashMap.newKeySet();
-
-    void process(Message message) {
-        if (processed.contains(message.getMessageId())) {
-            return; // duplicate — skip
-        }
-        handle(message);
-        processed.add(message.getMessageId());
-    }
-
-    private void handle(Message message) {
-        // business logic here
-    }
-}
-```
-
-### 2. "How do consumer groups work?"
-
-All groups subscribed to a topic have their own independent offset. Publishing one message means every group eventually processes it. Within a group, messages are load-balanced across members (round-robin). Member B1 and B2 in group "billing" each process roughly half the messages; "audit" group processes all of them independently.
-
-```
-Topic messages: [m1, m2, m3, m4]
-
-Group "billing"  (B1, B2):  B1 gets m1, m2; B2 gets m2, m4  (load balanced)
-Group "audit"   (A1):       A1 gets m1, m2, m3, m4 (all)
-```
-
-### 3. "How do you guarantee message ordering?"
-
-Within a single partition (the topic's message list), ordering is preserved because messages are appended sequentially and the offset advances monotonically. Multiple partitions improve throughput but require a partition key to route related messages to the same partition (e.g., orderId % numPartitions).
-
-### 4. "How does the dead letter queue work?"
-
-After `maxRetries` failed deliveries (ack timeout + nack), the message is moved to a per-topic DLQ. Operations teams can inspect and replay DLQ messages after fixing the root cause.
-
-```java
-void reapExpired() {
-    for (ConsumerGroup group : groups.values()) {
-        ConsumerGroup.ExpiredResult result = group.expiredMessages(MAX_RETRIES);
-        for (Message msg : result.toDlq) {
-            dlq.add(msg, String.format("exceeded %d retries in group %s", MAX_RETRIES, group.getGroupId()));
-        }
-        for (Message msg : result.toRedeliver) {
-            // Re-insert at current offset position for redelivery
-            messages.add(group.getOffset(), msg);
-        }
-    }
-}
-```
-
-### 5. "Push vs pull delivery model"
-
-**Pull**: consumer calls consume() when ready; controls its own pace; natural backpressure. Used by Kafka.
-
-**Push**: system calls consumer's callback when a message arrives; lower latency; consumer can be overwhelmed. Used by SQS (push notification) and traditional message brokers.
-
-```java
-import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.function.Consumer;
-
-// Push model addition
-class PushSubscription {
-    private final Consumer<Message> callback;
-
-    PushSubscription(Consumer<Message> callback) {
-        this.callback = callback;
-    }
-
-    Consumer<Message> getCallback() { return callback; }
-}
-
-class Topic {
-    private final List<Message> messages = new CopyOnWriteArrayList<>();
-    private final List<PushSubscription> pushSubscriptions = new CopyOnWriteArrayList<>();
-
-    void publish(Object payload) {
-        Message msg = new Message(java.util.UUID.randomUUID().toString(), "topic", payload);
-        messages.add(msg);
-        for (PushSubscription sub : pushSubscriptions) {
-            Thread t = new Thread(() -> sub.getCallback().accept(msg));
-            t.setDaemon(true);
-            t.start();
-        }
-    }
-}
-```
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: What is the difference between a topic and a subscription?  
-**Mid-level**: How does consumer group load balancing work, and why does each group maintain its own offset?  
-**Senior**: Explain how you'd achieve exactly-once delivery semantics end-to-end.
-
-**Staff (SDE-3)**: Consumers are now 40 teams with wildly different processing speeds, and one slow consumer is causing broker disk pressure. Design consumer isolation and the retention policy you'd enforce. Then design schema evolution: how does a producer add a field without breaking 40 consumers, what's the compatibility mode you enforce, and how do you roll out a breaking change when you must?
-
----
-
-## Common Interview Questions
-
-- **Q: At-least-once vs exactly-once trade-offs?** A: At-least-once is simple — redeliver on timeout, consumer deduplicates. Exactly-once requires idempotent producers + transactional offset commits, adding significant complexity.
-- **Q: How do consumer groups work?** A: Each group has an independent offset into the topic. Publishing one message means every group eventually processes it; within a group, members share the load via round-robin.
-- **Q: How is message ordering maintained?** A: Append-only message log + monotonically advancing offset per group. All groups read in the same order; ordering is only guaranteed within a partition.
-- **Q: What happens to unacknowledged messages?** A: A reaper thread runs periodically, finds in-flight messages past their ack deadline, and either redelivers them or moves them to the DLQ after maxRetries.
-- **Q: Push vs pull — which is better?** A: Pull is better for high-throughput systems (consumer controls pace, natural backpressure); push is better for low-latency event-driven use cases.
-- **Q: How does the DLQ help operations?** A: It quarantines poison messages that repeatedly fail, letting the main queue continue processing while giving operators time to inspect and replay.
-- **Q: How would you handle a slow consumer in a pull system?** A: The consumer simply doesn't call consume() fast enough; messages accumulate at the offset. Implement lag monitoring (currentOffset - consumerOffset) and alert when lag exceeds a threshold.
-
----
-
-## Concurrency Test Harness
-
-Runnable tests that verify thread-safety invariants: no message delivered twice within a group, no message lost across multiple concurrent publishers, and DLQ correctly captures unacknowledged messages.
-
-```java
-import java.util.*;
-import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicLong;
-
-// ── Minimal self-contained pub-sub implementation ──
-
-final class Message {
-    private final String messageId;
-    private final String topicName;
-    private final Object payload;
-    private final long publishedAt;
-
-    Message(String messageId, String topicName, Object payload) {
-        this.messageId = messageId;
-        this.topicName = topicName;
-        this.payload = payload;
-        this.publishedAt = System.nanoTime();
-    }
-
-    String getMessageId() { return messageId; }
-    Object getPayload() { return payload; }
-}
-
-final class InFlight {
-    final Message message;
-    volatile long deadlineNanos;
-    volatile int retries = 0;
-
-    InFlight(Message message, long deadlineNanos) {
-        this.message = message;
-        this.deadlineNanos = deadlineNanos;
-    }
-}
-
-class DLQ {
-    private final List<Map.Entry<Message, String>> messages = new CopyOnWriteArrayList<>();
-
-    void add(Message message, String reason) {
-        messages.add(Map.entry(message, reason));
-    }
-
-    int size() {
-        return messages.size();
-    }
-}
-
-class ConsumerGroup {
-    private final String groupId;
-    private volatile int offset = 0;
-    private final double ackTimeoutSeconds;
-    private final int maxRetries;
-    private final Map<String, InFlight> inFlight = new ConcurrentHashMap<>();
-    private final Set<String> deliveredIds = ConcurrentHashMap.newKeySet();
-    private final ReentrantLockHolder lock = new ReentrantLockHolder();
-
-    ConsumerGroup(String groupId) {
-        this(groupId, 5.0, 3);
-    }
-
-    ConsumerGroup(String groupId, double ackTimeoutSeconds, int maxRetries) {
-        this.groupId = groupId;
-        this.ackTimeoutSeconds = ackTimeoutSeconds;
-        this.maxRetries = maxRetries;
-    }
-
-    Message fetch(List<Message> messages, DLQ dlq) {
-        lock.lock();
-        try {
-            // Redeliver expired in-flight messages first
-            long now = System.nanoTime();
-            List<Message> toRedeliver = new ArrayList<>();
-            List<String> toDlq = new ArrayList<>();
-            for (Map.Entry<String, InFlight> entry : inFlight.entrySet()) {
-                InFlight inf = entry.getValue();
-                if (now > inf.deadlineNanos) {
-                    if (inf.retries >= maxRetries) {
-                        toDlq.add(entry.getKey());
-                    } else {
-                        toRedeliver.add(inf.message);
-                        inf.retries += 1;
-                        inf.deadlineNanos = now + (long) (ackTimeoutSeconds * 1_000_000_000L);
-                    }
-                }
-            }
-
-            for (String mid : toDlq) {
-                InFlight removed = inFlight.remove(mid);
-                dlq.add(removed.message, "max_retries");
-            }
-
-            if (!toRedeliver.isEmpty()) {
-                return toRedeliver.get(0);
-            }
-
-            // Fetch next from log
-            if (offset < messages.size()) {
-                Message msg = messages.get(offset);
-                offset += 1;
-                inFlight.put(msg.getMessageId(), new InFlight(msg, now + (long) (ackTimeoutSeconds * 1_000_000_000L)));
-                deliveredIds.add(msg.getMessageId());
-                return msg;
-            }
-
-            return null;
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    void ack(String messageId) {
-        inFlight.remove(messageId);
-    }
-
-    void nack(String messageId) {
-        InFlight inf = inFlight.get(messageId);
-        if (inf != null) {
-            inf.deadlineNanos = 0; // force immediate redeliver
-        }
-    }
-
-    // Small wrapper so ConsumerGroup keeps a single lock member without importing
-    // java.util.concurrent.locks.ReentrantLock at the top of every nested class.
-    private static final class ReentrantLockHolder {
-        private final java.util.concurrent.locks.ReentrantLock lock = new java.util.concurrent.locks.ReentrantLock();
-        void lock() { lock.lock(); }
-        void unlock() { lock.unlock(); }
-    }
-}
-
-class Topic {
-    private final String name;
-    private final List<Message> messages = new CopyOnWriteArrayList<>();
-    private final Map<String, ConsumerGroup> groups = new ConcurrentHashMap<>();
-    final DLQ dlq = new DLQ();
-
-    Topic(String name) {
-        this.name = name;
-    }
-
-    Message publish(Object payload) {
-        Message msg = new Message(UUID.randomUUID().toString(), name, payload);
-        messages.add(msg);
-        return msg;
-    }
-
-    ConsumerGroup subscribe(String groupId) {
-        return subscribe(groupId, 5.0, 3);
-    }
-
-    ConsumerGroup subscribe(String groupId, double ackTimeout, int maxRetries) {
-        return groups.computeIfAbsent(groupId, id -> new ConsumerGroup(id, ackTimeout, maxRetries));
-    }
-
-    Message consume(String groupId) {
-        ConsumerGroup group = groups.get(groupId);
-        if (group == null) {
-            throw new IllegalArgumentException("No group: " + groupId);
-        }
-        List<Message> snapshot = new ArrayList<>(messages); // snapshot
-        return group.fetch(snapshot, dlq);
-    }
-
-    ConsumerGroup getGroup(String groupId) {
-        return groups.get(groupId);
-    }
-}
-
-
-// ─────────────────────────────────────────────────────────────
-// TEST 1: No message delivered twice within a consumer group
-// 1 publisher sends 200 messages; 5 consumer threads race to consume.
-// Each message_id must appear exactly once in the consumed set.
-// ─────────────────────────────────────────────────────────────
-public class PubSubConcurrencyTest {
-
-    static void testNoDuplicateDelivery() throws InterruptedException {
-        Topic topic = new Topic("orders");
-        topic.subscribe("group-A");
-
-        // Publish 200 messages (single thread — ordering guarantee)
-        Set<String> publishedIds = ConcurrentHashMap.newKeySet();
-        for (int i = 0; i < 200; i++) {
-            Message msg = topic.publish("order-" + i);
-            publishedIds.add(msg.getMessageId());
-        }
-
-        List<String> consumedIds = new CopyOnWriteArrayList<>();
-
-        Runnable consumer = () -> {
-            while (true) {
-                Message msg = topic.consume("group-A");
-                if (msg == null) {
-                    break;
-                }
-                consumedIds.add(msg.getMessageId());
-                topic.getGroup("group-A").ack(msg.getMessageId());
-            }
-        };
-
-        List<Thread> threads = new ArrayList<>();
-        for (int i = 0; i < 5; i++) {
-            Thread t = new Thread(consumer);
-            threads.add(t);
-            t.start();
-        }
-        for (Thread t : threads) t.join();
-
-        // Check no duplicates
-        Set<String> uniqueConsumed = new HashSet<>(consumedIds);
-        if (consumedIds.size() != uniqueConsumed.size()) {
-            throw new AssertionError("Duplicate deliveries: "
-                    + (consumedIds.size() - uniqueConsumed.size()) + " duplicates");
-        }
-        // Check all messages were delivered
-        if (!uniqueConsumed.equals(publishedIds)) {
-            throw new AssertionError("Some messages were not delivered");
-        }
-        System.out.println(String.format("PASS: testNoDuplicateDelivery (%d messages)", consumedIds.size()));
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 2: Multiple consumer groups each see all messages
-    // 3 groups subscribe to the same topic.
-    // Each group must consume all 100 published messages independently.
-    // ─────────────────────────────────────────────────────────────
-    static void testEachGroupSeesAllMessages() throws InterruptedException {
-        Topic topic = new Topic("events");
-        List<String> groups = List.of("group-X", "group-Y", "group-Z");
-        for (String gid : groups) {
-            topic.subscribe(gid);
-        }
-
-        for (int i = 0; i < 100; i++) {
-            topic.publish("event-" + i);
-        }
-
-        Map<String, List<String>> perGroupConsumed = new ConcurrentHashMap<>();
-        for (String gid : groups) {
-            perGroupConsumed.put(gid, new CopyOnWriteArrayList<>());
-        }
-
-        List<Thread> threads = new ArrayList<>();
-        for (String gid : groups) {
-            Thread t = new Thread(() -> {
-                while (true) {
-                    Message msg = topic.consume(gid);
-                    if (msg == null) {
-                        break;
-                    }
-                    perGroupConsumed.get(gid).add(msg.getMessageId());
-                    topic.getGroup(gid).ack(msg.getMessageId());
-                }
-            });
-            threads.add(t);
-            t.start();
-        }
-        for (Thread t : threads) t.join();
-
-        for (String gid : groups) {
-            int size = perGroupConsumed.get(gid).size();
-            if (size != 100) {
-                throw new AssertionError(String.format("%s: expected 100, got %d", gid, size));
-            }
-        }
-
-        System.out.println("PASS: testEachGroupSeesAllMessages");
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 3: Concurrent publishers — no messages lost
-    // 10 publisher threads each publish 50 messages concurrently.
-    // Total published: 500. Consuming group must see all 500.
-    // ─────────────────────────────────────────────────────────────
-    static void testConcurrentPublishersNoLoss() throws InterruptedException {
-        Topic topic = new Topic("logs");
-        topic.subscribe("group-log");
-
-        List<String> published = new CopyOnWriteArrayList<>();
-
-        List<Thread> pubThreads = new ArrayList<>();
-        for (int t = 0; t < 10; t++) {
-            final int tid = t;
-            Thread thread = new Thread(() -> {
-                for (int i = 0; i < 50; i++) {
-                    Message msg = topic.publish(String.format("log-%d-%d", tid, i));
-                    published.add(msg.getMessageId());
-                }
-            });
-            pubThreads.add(thread);
-            thread.start();
-        }
-        for (Thread thread : pubThreads) thread.join();
-
-        if (published.size() != 500) {
-            throw new AssertionError("Expected 500 published, got " + published.size());
-        }
-
-        List<String> consumed = new ArrayList<>();
-        while (true) {
-            Message msg = topic.consume("group-log");
-            if (msg == null) {
-                break;
-            }
-            consumed.add(msg.getMessageId());
-            topic.getGroup("group-log").ack(msg.getMessageId());
-        }
-
-        if (consumed.size() != 500) {
-            throw new AssertionError("Expected 500 consumed, got " + consumed.size());
-        }
-        if (!new HashSet<>(consumed).equals(new HashSet<>(published))) {
-            throw new AssertionError("Consumed set != published set");
-        }
-        System.out.println("PASS: testConcurrentPublishersNoLoss");
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 4: Unacknowledged messages moved to DLQ after max_retries
-    // Publish 1 message; consumer always nacks it.
-    // After max_retries, message must appear in DLQ.
-    // ─────────────────────────────────────────────────────────────
-    static void testDlqAfterMaxRetries() throws InterruptedException {
-        Topic topic = new Topic("payments");
-        topic.subscribe("group-pay", 0.05, 2);
-
-        topic.publish("payment-001");
-
-        // Consume and nack 3 times (max_retries=2 means after 3 deliveries → DLQ)
-        for (int i = 0; i < 3; i++) {
-            Message msg = topic.consume("group-pay");
-            if (msg != null) {
-                topic.getGroup("group-pay").nack(msg.getMessageId());
-            }
-            Thread.sleep(60); // let ack_timeout expire
-        }
-
-        // After max_retries exceeded, message should be in DLQ
-        // Trigger the reaper by attempting one more consume
-        topic.consume("group-pay");
-
-        if (topic.dlq.size() < 1) {
-            throw new AssertionError("Expected message in DLQ, size=" + topic.dlq.size());
-        }
-        System.out.println("PASS: testDlqAfterMaxRetries");
-    }
-
-    public static void main(String[] args) throws InterruptedException {
-        testNoDuplicateDelivery();
-        testEachGroupSeesAllMessages();
-        testConcurrentPublishersNoLoss();
-        testDlqAfterMaxRetries();
-        System.out.println("All concurrency tests passed.");
-    }
-}
-```
-
-**What each test verifies:**
-- `testNoDuplicateDelivery`: The group's `fetch` is guarded by a `ReentrantLock`; two threads cannot both fetch the same offset. Without the lock, two threads could both read `offset=5`, both deliver `messages[5]`, and both advance the counter.
-- `testEachGroupSeesAllMessages`: Each `ConsumerGroup` maintains its own independent offset; publishing to a topic does not advance any group's offset automatically. All three groups start at offset 0 and consume independently.
-- `testConcurrentPublishersNoLoss`: `Topic.messages` is a `CopyOnWriteArrayList`. Unlike a plain `ArrayList`, concurrent `add()` calls from multiple publisher threads are safe without external locking — each write copies the underlying array, so readers never see a partially-updated structure.
-- `testDlqAfterMaxRetries`: The DLQ path exercises the expiry-based redelivery loop; after `maxRetries` attempts, the message must be quarantined rather than silently dropped or re-queued indefinitely.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md)
-- [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md)
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
-
-**SOLID focus**: [Interface Segregation](../../02-solid-principles/04-interface-segregation.md) · [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md)
-
-**Concurrency**: [Producer-Consumer](../../04-concurrency/producer-consumer.md) · [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md) · [Futures & Async Patterns](../../04-concurrency/futures-async-patterns.md)
-
-**Practice next**
-
-- [Design Notification System](../02-frequent-problems/16-design-notification-system.md)
-- [Design Comment System](../02-frequent-problems/10-design-comment-system.md)
-
-Notifications and comment feeds are consumers of this.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Production Fix |
+|---|---|---|---|
+| Duplicate delivery inside group | Two workers charge the same order simultaneously | Unsynchronized read-then-increment on `ConsumerGroup._offset` | Guard offset read/increment + `in_flight` insertion inside `ConsumerGroup._lock` |
+| Infinite poison-message loop | Same failing message blocks consumer pool forever | Unbounded redelivery without retry cap | Increment `retries` per delivery; quarantine in `DeadLetterQueue` at `max_retries` |
+| Slow consumer stalls broker memory | Unbounded topic log fills RAM/disk | Slow group's lagging offset retains entire history indefinitely | Enforce retention TTL / max bytes + monitor `lag = len(messages) - group.offset` |
+| Push-mode consumer overload | Downstream callback thread pool saturates on traffic burst | Broker pushes faster than consumer processes | Prefer pull (`consume`) for backpressure, or dispatch push via bounded per-group queues |
+| Out-of-order redelivery | Redelivered `m2` processed after `m3` | Concurrent group members continue advancing offset while `m2` is in-flight | Partition by entity key (`order_id % P`) with single active reader per partition |
+
+What breaks first in practice: **slow-consumer retention pressure and poison-pill retries**. One stalled consumer team lagging by millions of messages retains old log segments on the broker until disk fills, so production brokers enforce strict retention limits (`7d` or max GB per partition) and isolate slow push callbacks into bounded per-subscription worker pools.
+
+## 6. Interview Angles
+
+**[Easy] Explain the difference between a Topic, a Consumer Group, and a Subscriber.**
+A **Topic** is an append-only message stream; a **Consumer Group** is a logical application subscribing to that stream with its own independent `offset`; and **Subscribers** are individual worker instances inside a group sharing the group's workload. Every consumer group sees all messages published to the topic, while each message is delivered to only one active subscriber within each group.
+**Cross-questions to expect:** How do you guarantee strict FIFO ordering across all messages of one customer? (Partition the topic and route by `hash(customer_id) % num_partitions` so one consumer reads each partition sequentially.)
+**Trap:** Maintaining one shared offset on `Topic` instead of one offset per `ConsumerGroup`.
+
+**[Medium] Compare At-Most-Once, At-Least-Once, and Exactly-Once delivery semantics.**
+**At-most-once** advances the offset before processing without redelivery (fast, can lose messages on crash—fine for metrics). **At-least-once** redelivers unacknowledged/timed-out messages (zero loss, requires consumers to be idempotent via `processed_message_ids` deduplication). **Exactly-once** combines idempotent producers (sequence/dedup IDs) with atomic transactional offset commits + state writes (Kafka transactions or DB outbox + processed-ID table in one transaction).
+**Cross-questions to expect:** Why can network failures always force duplicate deliveries under at-least-once? (An `ack` packet can be lost after the consumer already finished processing.)
+**Trap:** Claiming "we'll just use exactly-once in the broker" without explaining why consumer side effects (DB writes/HTTP calls) must still be idempotent.
+
+**[Hard] 40 teams subscribe at wildly different speeds, and you must evolve message schemas without breaking consumers.**
+First, **isolate slow consumers**: move away from holding the whole topic in memory to segmented disk logs with hard time/size retention policies (e.g., 7 days / 100 GB), track per-group `lag` alerts, and give slow push consumers isolated bounded queues so one team's outage never backpressures fast consumers. Second, enforce **schema evolution** via a Schema Registry with **BACKWARD** (or **FULL**) compatibility: producers may only add optional fields with defaults and never delete/rename/retype required fields; breaking changes publish to a new versioned topic (`orders.v2`) with dual-write migration until all 40 consumer groups cut over.
+**Cross-questions to expect:** Pull vs Push—why did Kafka choose pull while RabbitMQ pushes? (Pull gives consumers natural backpressure and batching; push gives lower idle latency.)
+**Trap:** Blocking the publisher when one of 40 consumer groups falls behind.
+
+## 7. Takeaways & Connections
+
+- Separate **append-only `Topic` storage** from **per-`ConsumerGroup` offsets** so multiple groups read independently without duplicating data.
+- Guard `offset` advancement and `in_flight` tracking inside `ConsumerGroup._lock` for duplicate-free at-least-once delivery.
+- Pair ack-timeout redelivery with a capped `max_retries` threshold into a **`DeadLetterQueue`** so poison pills never stall consumers.
+- Patterns & SOLID: [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md), [Interface Segregation](../../02-solid-principles/04-interface-segregation.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md).
+- Concurrency & practice: [Producer-Consumer](../../04-concurrency/producer-consumer.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Design Notification System](../02-frequent-problems/16-design-notification-system.md), [Design Comment System](../02-frequent-problems/10-design-comment-system.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

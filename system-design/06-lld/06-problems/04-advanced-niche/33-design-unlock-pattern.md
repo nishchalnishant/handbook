@@ -1,197 +1,179 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "unlock-pattern", "dfs", "backtracking", "constraint-validation"]
+topic: "Design Unlock Pattern"
+subtopic: "3x3 skip-map geometry, DFS backtracking count, symmetry pruning, and secure pattern storage"
+prerequisites: ["../../02-solid-principles/01-single-responsibility.md", "../../03-design-patterns/03-behavioral/strategy-pattern.md"]
+difficulty: "medium"
+tags: ["06-lld", "lld", "unlock-pattern", "dfs", "backtracking", "constraint-validation", "java"]
 status: "unread"
 ---
 
 # Design Unlock Pattern
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design Android Unlock Pattern — a graph traversal problem masquerading as LLD. Tests DFS/Backtracking and constraint validation.
->
-> **Key concepts:**
-> - Core Entities: `PatternValidator`, `Grid` (3x3).
-> - The Rules: You can connect any two dots, *unless* there is a dot directly between them. If there is a dot in between, you can only make the jump if the intermediate dot has *already been visited*.
-> - The Jump Table: Precompute a `Map<Integer, Integer>` `jumps[start][end]` which stores the intermediate node. E.g., `jumps[1][3] = 2`.
-> - Backtracking (DFS): To find all valid patterns of length $N$, use DFS. Keep a `visited` `Set<Integer>` (or boolean array). Before visiting `next`, check if `jumps[current][next]` is non-null. If it is, ensure `visited.contains(jumps[current][next])` is true.
->
-> **Key takeaway:** This is a classic LeetCode algorithm problem (Number of Valid Words for Each Puzzle / Android Unlock Patterns) wrapped in an object-oriented shell. Memorize the "Jump Table" concept to handle the "intermediate dot" rule elegantly.
+```mermaid
+classDiagram
+    class UnlockPatternGrid {
+        -Map~Integer, int[]~ pos
+        -Map~Integer, Integer~ skip
+        +UnlockPatternGrid()
+        +getSkip(int a, int b) Integer
+    }
+    class PatternValidator {
+        -UnlockPatternGrid grid
+        +isValid(List~Integer~ pattern) boolean
+    }
+    class PatternCounter {
+        -UnlockPatternGrid grid
+        +countPatterns(int minLen, int maxLen) int
+        +countPatternsOptimized(int minLen, int maxLen) int
+        -dfs(int current, boolean[] visited, int remaining) int
+    }
+    class PatternAuthService {
+        -PatternValidator validator
+        -byte[] salt
+        -byte[] storedHash
+        +register(List~Integer~ pattern)
+        +verify(List~Integer~ input) boolean
+    }
+    PatternValidator --> UnlockPatternGrid : "queries skips"
+    PatternCounter --> UnlockPatternGrid : "queries skips"
+    PatternAuthService --> PatternValidator : "validates before hashing"
+```
 
+## 1. The Problem & Intuition
 
-> **Difficulty**: Medium
-> **Asked at**: Amazon, Google, LeetCode (Android Unlock Pattern)
-> **Key Patterns**: DFS / Backtracking, Adjacency constraint validation, Graph traversal
+An Android-style lock screen uses a $3 \times 3$ grid of dots numbered `1` to `9`. Users swipe a sequence of `4` to `9` distinct dots. Moving directly from `1` to `3` passes straight over dot `2`, which is illegal **unless `2` was already visited earlier in the pattern** (for example, `2 -> 1 -> 3 -> 9` is valid, whereas `1 -> 3 -> 9 -> 7` is invalid).
 
----
+Hardcoding those jump rules inside `if/else` checks tangles geometry with traversal and breaks if the grid changes. Separating the **grid skip geometry** (`UnlockPatternGrid`) from **sequence validation** (`PatternValidator`) and **combinatorial counting** (`PatternCounter`) turns a graph-constraint problem into clean, single-responsibility OOP modules.
 
-## Understanding the Problem
+### Clarifying Scope
 
-Design the Android unlock pattern system. A 3×3 grid of dots (numbered 1–9). The user draws a pattern by connecting dots. Count (or validate) all valid patterns of a given length, subject to skip constraints.
+- **Grid:** Standard $3 \times 3$ dots (`1..9`); discuss generalizing to $n \times n$ as a follow-up.
+- **Rules:** Minimum length `4`, maximum `9`; no dot may be revisited; order matters (`1->2->3->6 != 6->3->2->1`); crossing an intermediate dot requires that midpoint dot to be in `visited`.
+- **Operations:** Validate a given pattern and count all valid patterns in length range `[m, n]`.
+- **Out of scope:** Touch-screen gesture smoothing and OS UI rendering.
 
----
+## 2. First-Principles Mechanics
 
-## Clarifying Questions
-
-**You**: "What makes a pattern invalid?"
-**Interviewer**: "If drawing a line between two dots passes through a third dot, that third dot must have already been visited."
-
-**You**: "Do we count all valid patterns of a given length, or validate a specific pattern?"
-**Interviewer**: "Both — count all valid patterns of length m to n, and validate a given sequence."
-
-**You**: "Is the grid always 3×3?"
-**Interviewer**: "Yes."
-
-**You**: "Does order matter — is 1→2→3 different from 3→2→1?"
-**Interviewer**: "Yes, order matters. Different patterns."
-
-**You**: "Minimum pattern length?"
-**Interviewer**: "Minimum 4 dots, maximum 9."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Count all valid unlock patterns of length m to n (1 ≤ m ≤ n ≤ 9)
-2. Validate whether a given sequence of dot indices is a valid unlock pattern
-3. Precompute the "skip" map: if going from A to B skips through C, C must be visited
-
-**Out of scope:**
-- UI / rendering
-- Actual Android touch gesture recognition
-- Storing or authenticating patterns against a saved password
-
----
-
-## Core Entities and Relationships
+Three core classes separate geometry, single-path validation, and exhaustive search:
 
 | Entity | Responsibility |
-|--------|---------------|
-| `UnlockPatternGrid` | 3×3 grid; precomputes skip constraints |
-| `PatternValidator` | Validates a given dot sequence |
-| `PatternCounter` | Counts valid patterns via DFS with backtracking |
-| `SkipMap` | `skip[a][b] = c` means going a→b crosses dot c |
+|---|---|
+| `UnlockPatternGrid` | Maps dots `1..9` to `(row, col)` and precomputes the `skip[(a, b)] = c` lookup table |
+| `PatternValidator` | Validates length (`4..9`), range (`1..9`), uniqueness, and skip constraints in $O(L)$ |
+| `PatternCounter` | Runs DFS backtracking over unvisited dots and uses $D_4$ symmetry to cut search by 3x |
 
-The core logic is DFS backtracking constrained by the skip map. The skip map is precomputed once at initialization.
+### Midpoint Skip Geometry
 
----
+Lay out the $3 \times 3$ grid with 0-indexed coordinates:
 
-## Class Design
+- Row 0: `1(0,0)  2(0,1)  3(0,2)`
+- Row 1: `4(1,0)  5(1,1)  6(1,2)`
+- Row 2: `7(2,0)  8(2,1)  9(2,2)`
 
-### UnlockPatternGrid
+A segment from dot $A=(r_A, c_A)$ to $B=(r_B, c_B)$ passes through an integer grid point $C$ on a $3 \times 3$ grid **if and only if** $(r_A + r_B)$ and $(c_A + c_B)$ are both even, placing $C$ at the exact midpoint $((r_A + r_B)/2, (c_A + c_B)/2)$ with $C \notin \{A, B\}$. Knight moves like `1 -> 6` (`(0,0) -> (1,2)`) give `(1, 2)` sum -> odd row sum -> no intermediate dot! Precomputing all $9 \times 8 = 72$ ordered pairs takes negligible startup time and turns runtime skip checks into $O(1)$ map/array lookups. (For an $n \times n$ grid with $n \ge 4$, a jump can cross *multiple* dots, checked via $\gcd(|r_B - r_A|, |c_B - c_A|) > 1$.)
 
-```
-class UnlockPatternGrid:
-- skip: Map<Integer, Integer>   # (a, b) encoded key → c, or absent if no skip
+### Symmetry Pruning ($D_4$) & Complexity
 
-+ UnlockPatternGrid()   # precompute skip map
-+ getSkip(a: int, b: int) -> Integer   # 0-indexed dot numbers; null if no skip
-```
+The $3 \times 3$ grid has 8 symmetries (4 rotations $\times$ 2 reflections), partitioning the 9 starting dots into just **3 equivalence classes**:
 
-### PatternValidator
+1. **4 Corners (`1, 3, 7, 9`):** identical pattern counts -> compute from `1` and multiply by `4`.
+2. **4 Edge midpoints (`2, 4, 6, 8`):** identical counts -> compute from `2` and multiply by `4`.
+3. **1 Center (`5`):** unique -> compute from `5` and multiply by `1`.
 
-```
-class PatternValidator:
-- grid: UnlockPatternGrid
+Worst-case time without pruning is $O(9!)$, reduced by symmetry to $3 \times O(8!)$ ($3 \times 40{,}320$ upper bound, and far fewer after skip pruning). Backtracking DFS outperforms BFS here because DFS tracks one mutable `visited` array along the active call stack in $O(9)$ space instead of materializing $389{,}112$ partial path sets in a BFS queue.
 
-+ isValid(pattern: List<Integer>) -> boolean
-```
+## 3. Worked Numerical / Trace Example
 
-### PatternCounter
+Precomputed skip pairs for $3 \times 3$ (symmetric in both directions):
+- Horizontal/Vertical: `(1,3)->2`, `(4,6)->5`, `(7,9)->8`, `(1,7)->4`, `(2,8)->5`, `(3,9)->6`
+- Diagonals: `(1,9)->5`, `(3,7)->5` (total: **16 directed skip edges** out of 72).
 
-```
-class PatternCounter:
-- grid: UnlockPatternGrid
+Validation trace on three candidate sequences:
 
-+ countPatterns(minLen: int, maxLen: int) -> int
-- dfs(current: int, visited: Set<Integer>, remaining: int) -> int
-```
+| Pattern | Step | Skip lookup `skip(prev, cur)` | `visited` before move | Decision |
+|---|---|---|---|---|
+| `[1, 2, 3, 6]` | `1 -> 2` | `null` | `{1}` | OK (`visited={1,2}`) |
+| `[1, 2, 3, 6]` | `2 -> 3` | `null` | `{1, 2}` | OK (`visited={1,2,3}`) |
+| `[1, 2, 3, 6]` | `3 -> 6` | `null` | `{1, 2, 3}` | **VALID** |
+| `[1, 3, 9, 7]` | `1 -> 3` | `2` | `{1}` (`2` not visited!) | **INVALID** at step 1 |
+| `[2, 1, 3, 9]` | `2 -> 1 -> 3 -> 9` | `1->3` needs `2` (`2` in `{2,1}`); `3->9` is `null` | `{2, 1, 3}` | **VALID** |
 
----
+**Exact pattern counts by length ($3 \times 3$ grid):**
+- Length 4: `1,624`, Length 5: `7,152`, Length 6: `26,016`, Length 7: `72,912`, Length 8: `140,704`, Length 9: `140,704`.
+- **Total valid patterns (length 4–9):** `389,112` ($\log_2(389{,}112) \approx 18.57\text{ bits}$ of uniform entropy), compared to a 6-digit numeric PIN ($10^6$ combinations $\approx 19.93\text{ bits}$) and a 4-digit PIN ($10^4 \approx 13.29\text{ bits}$).
 
-## Implementation
+## 4. Minimal Code / Schema / Execution Pattern
 
-### Precomputing the Skip Map
-
-Dots are numbered 1–9, arranged in a 3×3 grid:
-```
-1 2 3
-4 5 6
-7 8 9
-```
-
-For each pair (a, b), check if the segment passes through a midpoint. A midpoint c exists when a and b are symmetric around c (i.e., `c = (a + b) / 2` is an integer) AND a, b, c share the same row, column, or diagonal.
+Compilable Java solution with `UnlockPatternGrid`, `PatternValidator`, `PatternCounter` (both full and symmetry-optimized), salted `PBKDF2WithHmacSHA256` authentication wrapper, and a `Main` check verifying the exact `389,112` total:
 
 ```java
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.security.spec.InvalidKeySpecException;
 import java.util.*;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
 
-public class UnlockPatternGrid {
-    // Dots 1-9, row/col as int[]{row, col}, 0-indexed
-    private final Map<Integer, int[]> pos = new HashMap<>();
-    // (a, b) encoded as a * 10 + b -> skip dot c
-    private final Map<Integer, Integer> skip = new HashMap<>();
+class UnlockPatternGrid {
+    private final int[][] skip = new int[10][10]; // 0 means no intermediate dot
 
     public UnlockPatternGrid() {
-        pos.put(1, new int[]{0, 0}); pos.put(2, new int[]{0, 1}); pos.put(3, new int[]{0, 2});
-        pos.put(4, new int[]{1, 0}); pos.put(5, new int[]{1, 1}); pos.put(6, new int[]{1, 2});
-        pos.put(7, new int[]{2, 0}); pos.put(8, new int[]{2, 1}); pos.put(9, new int[]{2, 2});
-        precomputeSkips();
-    }
-
-    private void precomputeSkips() {
-        for (int a : pos.keySet()) {
-            for (int b : pos.keySet()) {
+        int[][] pos = new int[10][2];
+        for (int dot = 1; dot <= 9; dot++) {
+            pos[dot][0] = (dot - 1) / 3;
+            pos[dot][1] = (dot - 1) % 3;
+        }
+        for (int a = 1; a <= 9; a++) {
+            for (int b = 1; b <= 9; b++) {
                 if (a == b) continue;
-                int[] posA = pos.get(a);
-                int[] posB = pos.get(b);
-                // midpoint is an integer only when a+b is even and they are collinear
-                int midR = posA[0] + posB[0];
-                int midC = posA[1] + posB[1];
-                if (midR % 2 == 0 && midC % 2 == 0) {
-                    int[] mid = new int[]{midR / 2, midC / 2};
-                    // find dot at mid position
-                    for (Map.Entry<Integer, int[]> entry : pos.entrySet()) {
-                        int c = entry.getKey();
-                        int[] p = entry.getValue();
-                        if (p[0] == mid[0] && p[1] == mid[1] && c != a && c != b) {
-                            skip.put(a * 10 + b, c);
-                            break;
-                        }
-                    }
+                int sumR = pos[a][0] + pos[b][0];
+                int sumC = pos[a][1] + pos[b][1];
+                if (sumR % 2 == 0 && sumC % 2 == 0) {
+                    int midR = sumR / 2;
+                    int midC = sumC / 2;
+                    skip[a][b] = midR * 3 + midC + 1;
                 }
             }
         }
     }
 
-    public Integer getSkip(int a, int b) {
-        return skip.get(a * 10 + b);
+    public int getSkip(int a, int b) {
+        return skip[a][b];
     }
 }
-```
 
-**Skip examples:**
-- 1 → 3: passes through 2 (same row, midpoint)
-- 1 → 7: passes through 4 (same column)
-- 1 → 9: passes through 5 (main diagonal)
-- 3 → 7: passes through 5 (anti-diagonal)
-- 1 → 6: NO skip (knight move — no dot on the path)
+class PatternValidator {
+    private final UnlockPatternGrid grid;
 
-### Core Method: `PatternCounter._dfs`
+    public PatternValidator(UnlockPatternGrid grid) {
+        this.grid = grid;
+    }
 
-**Core logic:**
-1. If remaining == 0: found a valid pattern of the target length → return 1
-2. For each unvisited dot nextDot:
-   a. Check if going from current → nextDot requires a skip dot
-   b. If skip dot exists and is NOT visited → invalid move, skip
-   c. Otherwise: mark nextDot visited, recurse, unmark (backtrack)
+    public boolean isValid(List<Integer> pattern) {
+        if (pattern == null || pattern.size() < 4 || pattern.size() > 9) {
+            return false;
+        }
+        boolean[] visited = new boolean[10];
+        for (int i = 0; i < pattern.size(); i++) {
+            int dot = pattern.get(i);
+            if (dot < 1 || dot > 9 || visited[dot]) {
+                return false;
+            }
+            if (i > 0) {
+                int requiredMid = grid.getSkip(pattern.get(i - 1), dot);
+                if (requiredMid != 0 && !visited[requiredMid]) {
+                    return false;
+                }
+            }
+            visited[dot] = true;
+        }
+        return true;
+    }
+}
 
-```java
-import java.util.*;
-
-public class PatternCounter {
+class PatternCounter {
     private final UnlockPatternGrid grid;
 
     public PatternCounter(UnlockPatternGrid grid) {
@@ -200,255 +182,141 @@ public class PatternCounter {
 
     public int countPatterns(int minLen, int maxLen) {
         int total = 0;
-        for (int start = 1; start <= 9; start++) {
-            Set<Integer> visited = new HashSet<>(Set.of(start));
-            for (int length = minLen - 1; length < maxLen; length++) {
-                total += dfs(start, visited, length);
+        boolean[] visited = new boolean[10];
+        for (int targetLen = minLen; targetLen <= maxLen; targetLen++) {
+            for (int start = 1; start <= 9; start++) {
+                visited[start] = true;
+                total += dfs(start, visited, targetLen - 1);
+                visited[start] = false;
             }
-            // Note: dfs counts patterns where remaining more dots are needed
         }
         return total;
     }
 
-    private int dfs(int current, Set<Integer> visited, int remaining) {
+    public int countPatternsOptimized(int minLen, int maxLen) {
+        int total = 0;
+        boolean[] visited = new boolean[10];
+        for (int targetLen = minLen; targetLen <= maxLen; targetLen++) {
+            visited[1] = true;
+            total += 4 * dfs(1, visited, targetLen - 1); // corners: 1,3,7,9
+            visited[1] = false;
+
+            visited[2] = true;
+            total += 4 * dfs(2, visited, targetLen - 1); // edges: 2,4,6,8
+            visited[2] = false;
+
+            visited[5] = true;
+            total += dfs(5, visited, targetLen - 1);     // center: 5
+            visited[5] = false;
+        }
+        return total;
+    }
+
+    private int dfs(int current, boolean[] visited, int remaining) {
         if (remaining == 0) {
             return 1;
         }
         int count = 0;
-        for (int nextDot = 1; nextDot <= 9; nextDot++) {
-            if (visited.contains(nextDot)) {
+        for (int next = 1; next <= 9; next++) {
+            if (visited[next]) continue;
+            int requiredMid = grid.getSkip(current, next);
+            if (requiredMid != 0 && !visited[requiredMid]) {
                 continue;
             }
-            Integer skip = grid.getSkip(current, nextDot);
-            if (skip != null && !visited.contains(skip)) {
-                continue;   // skip dot not yet visited — invalid move
-            }
-            visited.add(nextDot);
-            count += dfs(nextDot, visited, remaining - 1);
-            visited.remove(nextDot);
+            visited[next] = true;
+            count += dfs(next, visited, remaining - 1);
+            visited[next] = false;
         }
         return count;
     }
-
-    public int countPatternsRange(int minLen, int maxLen) {
-        int total = 0;
-        for (int start = 1; start <= 9; start++) {
-            for (int targetLen = minLen; targetLen <= maxLen; targetLen++) {
-                Set<Integer> visited = new HashSet<>(Set.of(start));
-                total += dfs(start, visited, targetLen - 1);
-            }
-        }
-        return total;
-    }
 }
-```
 
-### Core Method: `PatternValidator.isValid`
+class PatternAuthService {
+    private static final int ITERATIONS = 310_000;
+    private final PatternValidator validator;
+    private byte[] salt;
+    private byte[] storedHash;
 
-```java
-import java.util.*;
-
-public class PatternValidator {
-    private final UnlockPatternGrid grid;
-
-    public PatternValidator(UnlockPatternGrid grid) {
-        this.grid = grid;
+    public PatternAuthService(PatternValidator validator) {
+        this.validator = validator;
     }
 
-    public boolean isValid(List<Integer> pattern) {
-        if (pattern.size() < 4 || pattern.size() > 9) {
+    public void register(List<Integer> pattern) {
+        if (!validator.isValid(pattern)) {
+            throw new IllegalArgumentException("Invalid unlock pattern");
+        }
+        this.salt = new byte[16];
+        new SecureRandom().nextBytes(salt);
+        this.storedHash = pbkdf2(pattern.toString().toCharArray(), salt);
+    }
+
+    public boolean verify(List<Integer> input) {
+        if (!validator.isValid(input) || storedHash == null) {
             return false;
         }
-        if (new HashSet<>(pattern).size() != pattern.size()) {
-            return false;  // duplicate dots
-        }
-        for (int d : pattern) {
-            if (d < 1 || d > 9) {
-                return false;
-            }
-        }
+        byte[] candidate = pbkdf2(input.toString().toCharArray(), salt);
+        return MessageDigest.isEqual(storedHash, candidate);
+    }
 
-        Set<Integer> visited = new HashSet<>();
-        for (int i = 0; i < pattern.size(); i++) {
-            int dot = pattern.get(i);
-            if (i > 0) {
-                int prev = pattern.get(i - 1);
-                Integer skip = grid.getSkip(prev, dot);
-                if (skip != null && !visited.contains(skip)) {
-                    return false;
-                }
-            }
-            visited.add(dot);
+    private byte[] pbkdf2(char[] chars, byte[] saltBytes) {
+        try {
+            PBEKeySpec spec = new PBEKeySpec(chars, saltBytes, ITERATIONS, 256);
+            return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                                   .generateSecret(spec).getEncoded();
+        } catch (NoSuchAlgorithmException | InvalidKeySpecException e) {
+            throw new IllegalStateException(e);
         }
+    }
+}
 
-        return true;
+public class Main {
+    public static void main(String[] args) {
+        UnlockPatternGrid grid = new UnlockPatternGrid();
+        PatternValidator validator = new PatternValidator(grid);
+        PatternCounter counter = new PatternCounter(grid);
+
+        System.out.println("[1,2,3,6] valid: " + validator.isValid(List.of(1, 2, 3, 6))); // true
+        System.out.println("[1,3,9,7] valid: " + validator.isValid(List.of(1, 3, 9, 7))); // false
+        System.out.println("[2,1,3,9] valid: " + validator.isValid(List.of(2, 1, 3, 9))); // true
+        System.out.println("Total 4..9 patterns: " + counter.countPatternsOptimized(4, 9)); // 389112
     }
 }
 ```
 
----
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-## Verification
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Missing backtrack unmark** | Counts come out way too low | Forgot `visited[next] = false` after DFS return | Always restore `visited` symmetrically on unwind |
+| **Midpoint rule fails on $n \times n$** | `1 -> 4` allowed on $4 \times 4$ grid despite crossing `2, 3` | Only checked `(a+b) % 2 == 0` instead of $\gcd(\Delta r, \Delta c) > 1$ | Walk step vector $(\Delta r/g, \Delta c/g)$ for $g = \gcd(|\Delta r|, |\Delta c|)$ |
+| **Duplicate dots accepted** | `[1, 2, 1, 3]` passes validator | Checked length and skips without `visited[dot]` check | Reject if `visited[dot]` is already true |
+| **Fast unsalted SHA-256 storage** | Offline brute-force cracks all 389k patterns in <10 ms | Fast hash on tiny 18.6-bit search space | Use salted slow KDF (`Argon2id` or `PBKDF2WithHmacSHA256` at 310k+ iterations) |
+| **Timing side channel on verify** | Subtle comparison timing leaks prefix matches | Using `Arrays.equals` or `String.equals` instead of constant-time | Compare digests with `MessageDigest.isEqual` |
 
-```
-Grid dot positions:
-  1(0,0) 2(0,1) 3(0,2)
-  4(1,0) 5(1,1) 6(1,2)
-  7(2,0) 8(2,1) 9(2,2)
+**What breaks first in practice:** security assumptions, not the DFS. A raw `389,112`-pattern space—further skewed because users overwhelmingly start in top-left `1` and draw short straight paths—can be cracked offline in milliseconds unless protected by hardware-backed rate limiting and a slow KDF.
 
-Skip precomputation:
-  (1,3): mid=(0,1)=dot2 → skip[1,3]=2
-  (1,9): mid=(1,1)=dot5 → skip[1,9]=5
-  (3,7): mid=(1,1)=dot5 → skip[3,7]=5
-  (2,8): mid=(1,1)=dot5 → skip[2,8]=5
-  (4,6): mid=(1,1)=dot5 → skip[4,6]=5
-  (1,7): mid=(1,0)=dot4 → skip[1,7]=4
+## 6. Interview Angles
 
-Validate pattern [1, 2, 3, 6]:
-  1→2: skip? (1,2)→mid=(0,0.5) not integer → no skip. visited={1}. add 2
-  2→3: skip? (2,3)→mid=(0,1.5) not integer → no skip. visited={1,2}. add 3
-  3→6: skip? (3,6)→mid=(0.5,2) not integer → no skip. visited={1,2,3}. add 6
-  → valid ✓
+**[Easy] How do you detect whether moving from dot A to dot B skips through an intermediate dot C?**
+Check whether `(rowA + rowB)` and `(colA + colB)` are both even; if so, their midpoint `((rowA + rowB)/2, (colA + colB)/2)` is an integer grid cell containing dot `C`. Precompute `skip[a][b] = c` once at startup so validation and DFS check `skip[cur][next] == 0 || visited[skip[cur][next]]` in $O(1)$.
+**Cross-questions to expect:** Does `1 -> 6` skip anything? What about `1 -> 5 -> 9`?
+**Trap:** Assuming `skip` only blocks horizontal/vertical jumps and forgetting the diagonals (`1->9`, `3->7`) or vice-versa.
 
-Validate pattern [1, 3, 9, 7]:
-  1→3: skip dot=2, visited={}? 2 not visited → INVALID ✗
+**[Medium] Why use DFS backtracking instead of BFS to count valid patterns, and how does symmetry speed it up?**
+Counting paths of length $k$ requires tracking the exact set of dots already visited along the current path. DFS maintains one `boolean[10]` array in $O(1)$ per step, whereas BFS would allocate a distinct visited-set copy for each of hundreds of thousands of queued prefixes. Because the $3 \times 3$ grid has 8 dihedral symmetries, running DFS from only `1` ($\times 4$ corners), `2` ($\times 4$ edge midpoints), and `5` ($\times 1$ center) cuts starting branches from 9 to 3.
+**Cross-questions to expect:** What is the worst-case time complexity? How would `getSkip` generalize to a $4 \times 4$ or $n \times n$ grid?
+**Trap:** Claiming midpoint arithmetic alone generalizes to $4 \times 4$, where `1 -> 4` crosses *two* dots (`2` and `3`) whose midpoint is fractional—you need `gcd(|dr|, |dc|) > 1`.
 
-Validate pattern [2, 1, 3, 9]:
-  2→1: no skip. visited={2}. add 1
-  1→3: skip dot=2, visited={2}? 2 IS visited → allowed. add 3
-  3→9: no skip (3,9)→mid=(1,2.5) not integer. add 9
-  → valid ✓
-```
+**[Hard] Banking app security review: defend a 4–9 dot pattern vs a 6-digit PIN with real numbers, design lockout/KDF storage, and mitigate smudge attacks.**
+A uniform 4–9 dot pattern has `389,112` valid sequences ($\approx 18.57\text{ bits}$), already weaker than a random 6-digit PIN ($1{,}000{,}000 \approx 19.93\text{ bits}$)—and real human bias collapses practical pattern guessing into far fewer tries (44% start at top-left `1`). For **online attacks**, enforce strict exponential lockout (5 free tries -> 30s -> 5m -> wipe/re-auth via MFA) keyed per device/account. For **offline database leaks**, a 389k space cannot survive fast hashing; pair a per-user 16-byte random salt with **Argon2id** (e.g., 64 MB memory, 3 iterations, parallelism 1—plus ideally server-side HSM peppering or Android StrongBox/Keystore hardware-bound key derivation) so GPU cracking cannot sweep 389k candidates cheaply. Mitigate **smudge attacks** by hiding the drawn line trace ("invisible pattern"), shuffling/jiggling dot offsets slightly, or requiring biometric/6+ digit PIN fallback for banking.
+**Cross-questions to expect:** Why does memory-hard Argon2id beat SHA-256 on GPU rigs? Can any KDF alone protect an 18.6-bit secret if an attacker steals the DB without a hardware element?
+**Trap:** Claiming `PBKDF2`/`Argon2` makes a `389,112`-entry space "uncrackable" offline—at 100 ms per guess, 389k guesses still take only ~10.8 hours on a single CPU core without hardware binding or a server-held secret pepper!
 
----
+## 7. Takeaways & Connections
 
-## Deep Dive & Extensibility
-
-### 1. "Can you use symmetry to speed up the count?"
-
-Yes. The 3×3 grid has 8 symmetries (4 rotations × 2 reflections). Corners (1,3,7,9) are symmetric, edge midpoints (2,4,6,8) are symmetric, and center (5) is unique. Count patterns starting from one corner, multiply by 4; one edge midpoint, multiply by 4; center, multiply by 1:
-
-```java
-public int countPatternsOptimized(int minLen, int maxLen) {
-    int total = 0;
-    for (int targetLen = minLen; targetLen <= maxLen; targetLen++) {
-        // Corner: 4 symmetric corners (1, 3, 7, 9)
-        Set<Integer> visited = new HashSet<>(Set.of(1));
-        total += 4 * dfs(1, visited, targetLen - 1);
-        // Edge midpoint: 4 symmetric midpoints (2, 4, 6, 8)
-        visited = new HashSet<>(Set.of(2));
-        total += 4 * dfs(2, visited, targetLen - 1);
-        // Center: unique
-        visited = new HashSet<>(Set.of(5));
-        total += dfs(5, visited, targetLen - 1);
-    }
-    return total;
-}
-```
-
-This reduces DFS calls from 9 starting points to 3.
-
-### 2. "How do you count patterns of length 4 to 9?"
-
-Call the DFS for each starting dot, for each target length in [4, 9]:
-
-```java
-public int countRange(int minLen, int maxLen) {
-    int total = 0;
-    for (int start = 1; start <= 9; start++) {
-        for (int length = minLen; length <= maxLen; length++) {
-            total += dfs(start, new HashSet<>(Set.of(start)), length - 1);
-        }
-    }
-    return total;
-}
-```
-
-### 3. "What if the grid is n × n instead of 3 × 3?"
-
-Generalize: dots are numbered 1 to n², positions computed from `(i / n, i % n)`. Skip detection still uses midpoint arithmetic. DFS structure is unchanged — only the dot count and position map change.
-
-### 4. "How would you store and verify a user's unlock pattern?"
-
-Store the hashed pattern (SHA256 of the dot sequence as a string) — never the raw sequence:
-
-```java
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.List;
-
-public void storePattern(List<Integer> pattern) {
-    this.patternHash = sha256(pattern.toString());
-}
-
-public boolean verifyPattern(List<Integer> inputPattern) {
-    if (!new PatternValidator(grid).isValid(inputPattern)) {
-        return false;
-    }
-    return sha256(inputPattern.toString()).equals(this.patternHash);
-}
-
-private String sha256(String input) {
-    try {
-        MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        byte[] hash = digest.digest(input.getBytes());
-        StringBuilder hex = new StringBuilder();
-        for (byte b : hash) {
-            hex.append(String.format("%02x", b));
-        }
-        return hex.toString();
-    } catch (NoSuchAlgorithmException e) {
-        throw new RuntimeException(e);
-    }
-}
-```
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: Build the 3×3 grid. Validate a given pattern (no duplicate dots, length 4–9). Skip constraint check for same-row/column/diagonal pairs.
-
-**Mid-level**: Precompute skip map. DFS backtracking with visited set. Count all valid patterns of a given length. Symmetry optimization (3 starting types instead of 9).
-
-**Senior**: Generalize to n×n grid. Hashing for secure pattern storage. DFS time complexity analysis: O(9! / (9-k)!) patterns = O(9!) worst case. Pruning via skip constraints.
-
-**Staff (SDE-3)**: This is now the auth mechanism for a banking app under regulatory review. Defend the entropy of a 4-9 node pattern against a 6-digit PIN with real numbers. Design the rate-limiting and lockout policy against both online and offline attack, explain your storage (why a slow KDF, which one, what parameters), and describe the smudge-attack mitigation.
-
----
-
-## Common Interview Questions
-
-- **Q**: What is the skip constraint in the unlock pattern problem?
-  **A**: If drawing a line from dot A to dot B passes through dot C (A, B, C are collinear with C at the midpoint), then C must have been visited before this move. Otherwise the move is invalid.
-
-- **Q**: How do you detect if going from A to B skips through C?
-  **A**: C is the midpoint of A and B if `(row_A + row_B) / 2 == row_C` and `(col_A + col_B) / 2 == col_C`. Since dot positions are integers, the midpoint is only a dot when both sums are even. Precompute all such (A, B) → C mappings once.
-
-- **Q**: Why backtracking and not BFS for counting?
-  **A**: BFS enumerates level by level — hard to track the visited set per path. DFS with backtracking naturally maintains a per-path visited set: add a dot, recurse, then remove it. Counting all paths of length k is inherently a DFS problem.
-
-- **Q**: What is the time complexity of counting valid patterns?
-  **A**: O(9!) in the worst case (9 starting dots, each exploring all permutations of remaining 8). In practice, skip constraints prune many branches. With symmetry optimization: 3 DFS calls × O(8!) each ≈ 3 × 40320.
-
-- **Q**: Does 1→5→9 skip anything?
-  **A**: No skip beyond 5, but going 1→9 would skip 5. If the pattern is [1, 5, 9], going 1→5 is fine (no skip), then 5→9 is fine (no dot at midpoint between 5 and 9 since (1+2)/2=1.5, not integer). But skipping 1→9 directly without having visited 5 would be invalid.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
-
-**SOLID focus**: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md)
-
-**Practice next**
-
-- [Design Minesweeper](25-design-minesweeper.md)
-- [Design Tic-Tac-Toe](../01-core-problems/03-design-tic-tac-toe.md)
-
-Grid-path validation is the common mechanic.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+- Separate **grid geometry** (`UnlockPatternGrid` precomputed skip table) from **path validation** (`PatternValidator`) and **backtracking search** (`PatternCounter`).
+- Exploit **$D_4$ symmetry** (`4 * corner + 4 * edge + center`) to cut DFS work 3x; total valid 4–9 dot patterns = `389,112`.
+- Security reality: 18.6 bits of pattern entropy requires hardware rate-limiting/KDF+pepper, not naive fast SHA-256.
+- Patterns & SOLID: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md).
+- Practice next: [Design Minesweeper](25-design-minesweeper.md), [Design Tic-Tac-Toe](../01-core-problems/03-design-tic-tac-toe.md).
+- Frameworks: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md), [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md), [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md).

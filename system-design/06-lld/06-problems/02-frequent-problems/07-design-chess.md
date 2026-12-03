@@ -1,531 +1,389 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "chess", "polymorphism", "state-machine", "abstract-class"]
+topic: "Design Chess"
+subtopic: "Piece polymorphism, attack-squares vs legal-moves recursion boundary, sparse Board cloning, and checkmate/stalemate detection"
+prerequisites: ["../../03-design-patterns/01-creational/factory-pattern.md", "../../02-solid-principles/02-open-closed.md", "../../02-solid-principles/03-liskov-substitution.md"]
+difficulty: "hard"
+tags: ["lld", "chess", "polymorphism", "state-machine", "abstract-class", "check-detection"]
 status: "unread"
 ---
 
 # Design Chess
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design Chess — a complex OOP modeling problem focusing on inheritance, polymorphism, and validating complex business rules.
->
-> **Key concepts:**
-> - Core Entities: `Game`, `Board` (8x8 array of `Box`), `Player`, `Move`.
-> - Polymorphism: `Piece` is an abstract base class with an abstract method `isValidMove(start, end)`. Concrete classes (`King`, `Queen`, `Knight`, etc.) implement their specific movement logic.
-> - The Game Loop: A central `Game` orchestrator manages player turns, gets the proposed move, checks if it's valid for that piece, and executes it.
-> - Tricky Rules: 
->   - Castling: requires tracking if the King and Rook have moved yet.
->   - En Passant: requires knowing the exact *previous* move.
->   - Check/Checkmate: requires simulating a move and seeing if the King is still under attack.
->
-> **Key takeaway:** Keep the pieces "dumb" regarding the state of the entire game. A `Piece` should only validate its geometric move (e.g., Knight moves in an L-shape). The `Board` or `Game` must validate if the path is blocked by other pieces.
-
-
-> **Difficulty**: Hard
-> **Asked at**: Amazon, Google, Jane Street
-> **Key Patterns**: Polymorphism (piece hierarchy), State enum, Template Method
-
----
-
-## Understanding the Problem
-
-Design a two-player chess game with all piece types, legal move validation (including check), and end-game detection (checkmate and stalemate).
-
----
-
-## Clarifying Questions
-
-**You**: "Are we building the full rules of chess — all piece types, check, checkmate, stalemate?"
-**Interviewer**: "Yes, all standard pieces and win conditions."
-
-**You**: "Do we need special moves like castling, en passant, and pawn promotion?"
-**Interviewer**: "Start with standard moves. Castling and en passant are follow-up extensions."
-
-**You**: "Is this backend logic only, or do we need a UI?"
-**Interviewer**: "Backend only."
-
-**You**: "Do we need to support saving and loading a game?"
-**Interviewer**: "No persistence needed."
-
-**You**: "Should we support an AI opponent?"
-**Interviewer**: "Not required, but discuss how you'd add it."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Two players alternate turns, White moves first
-2. Each piece type enforces its own legal moves
-3. A move is rejected if it leaves the moving side's king in check
-4. Detect check, checkmate (game over — opponent wins), stalemate (draw)
-5. Invalid moves are rejected clearly
-
-**Out of scope:**
-- Castling, en passant, pawn promotion (follow-up)
-- Draw by repetition, 50-move rule (follow-up)
-- Persistence
-- UI
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| `Game` | Orchestrates turns, validates moves, detects checkmate/stalemate |
-| `Board` | 8×8 grid; get/set pieces; does not know rules |
-| `Piece` (abstract) | Holds color and position; declares `getValidMoves(board)` |
-| `King/Queen/Rook/Bishop/Knight/Pawn` | Each overrides `getValidMoves` with piece-specific logic |
-| `Player` | Name and color — pure data |
-| `Position` | Immutable (row, col) coordinate with bounds check |
-| `Color` | Enum: WHITE, BLACK |
-| `GameState` | Enum: IN_PROGRESS, WHITE_WINS, BLACK_WINS, DRAW |
-
-`Game` delegates to `Board` for grid state and to each `Piece` for move generation. Check detection works by simulating a move on the board and testing whether the king is attacked afterward.
-
----
-
-## Class Design
-
-### Piece (abstract base)
-
-| Requirement | What Piece must track |
-|-------------|----------------------|
-| "Each piece enforces its own moves" | color, position; abstract `getValidMoves` |
-| "Move leaves king in check" | color (to know which king to protect) |
-
-```
-class Piece (abstract):
-- color: Color
-- position: Position
-
-+ get_valid_moves(board: Board) -> list[Position]  # abstract
-+ get_color() -> Color
-+ get_position() -> Position
-+ set_position(pos: Position)
+```mermaid
+classDiagram
+    class Game {
+        -Board board
+        -Color currentColor
+        -GameState state
+        +makeMove(Position from, Position to) bool
+        +isCheckmate(Color color) bool
+        +isStalemate(Color color) bool
+    }
+    class Board {
+        -Map~Position, Piece~ grid
+        +getPiece(Position p) Piece
+        +movePiece(Position from, Position to)
+        +isInCheck(Color color) bool
+        +clone() Board
+    }
+    class Piece {
+        <<abstract>>
+        #Color color
+        #Position position
+        +getAttackSquares(Board b)* List~Position~
+        +getPseudoLegalMoves(Board b)* List~Position~
+    }
+    class King
+    class Queen
+    class Rook
+    class Bishop
+    class Knight
+    class Pawn
+    Game *-- Board : "owns"
+    Board o-- Piece : "sparse 32-piece map"
+    Piece <|-- King
+    Piece <|-- Queen
+    Piece <|-- Rook
+    Piece <|-- Bishop
+    Piece <|-- Knight
+    Piece <|-- Pawn
 ```
 
-### Board
+## 1. The Problem & Intuition
 
-| Requirement | What Board must track |
-|-------------|----------------------|
-| "8×8 grid" | grid: dict[Position, Piece] (sparse — only occupied cells) |
-| "Detect if king is attacked" | ability to query all pieces of a color |
+**Prompt:** Design a two-player backend Chess engine supporting all six piece types, legal move validation (rejecting moves that expose one's own king), check, checkmate, and stalemate.
 
-```
+**Clarifying dialogue:**
+
+- *Full standard piece rules, check, checkmate, stalemate?* Yes.
+- *Special moves (castling, en passant, pawn promotion, threefold repetition)?* Start with standard moves; treat castling, en passant, repetition, and AI opponent as extension points.
+- *Backend only or UI / persistence?* Pure backend engine—no UI or database persistence needed.
+
+**Scope:** **In scope:** turn alternation (`WHITE` first), piece-specific geometric movement and blocking, self-check filtering, checkmate vs stalemate detection. **Out of scope:** UI rendering, network multiplayer, persistence (mention castling/en passant/AI/3-fold repetition in deep dives).
+
+**Why the naive design breaks.** Storing a `type` enum inside one concrete `Piece` class forces a giant `switch` statement on every move check, violating Open/Closed. Even worse, calling `getValidMoves()` inside `isInCheck()` causes **infinite mutual recursion**: validating whether White's King can step onto `e2` asks if Black's King attacks `e2`, which calls Black King's `getValidMoves()`, which asks if White's King attacks `e2`—stack overflow.
+
+## 2. First-Principles Mechanics
+
+### Core entities and ownership
+
+| Entity | Responsibility & Ownership |
+|---|---|
+| `Game` | Owns turn state (`current_color`), `GameState` (`IN_PROGRESS`, `WHITE_WINS`, `BLACK_WINS`, `DRAW`), and `make_move` validation |
+| `Board` | Sparse `dict[Position, Piece]` (max 32 entries); handles placement, movement, cloning, and `is_in_check(color)` |
+| `Piece` (abstract) | Holds `color`, `position`, `has_moved`; separates `get_attack_squares(board)` from `get_pseudo_legal_moves(board)` |
+| `King` / `Queen` / `Rook` / `Bishop` / `Knight` / `Pawn` | Implement pure movement geometry & ray blocking without mutating `Game` |
+| `Position` | Immutable `(row, col)` value object with `0 <= row, col < 8` bounds checking |
+| `Player` | Data holder (`name`, `color`) |
+
+### Breaking the check-detection recursion cycle
+
+Separate movement into two explicit layers so `is_in_check` never recurses:
+
+1. **`get_attack_squares(board)`**: pure geometry + blocking (what squares a piece *threatens*, including Pawn diagonal attacks even when empty and King's 1-square ring—never checking whether the target puts the attacker in check).
+2. **`get_pseudo_legal_moves(board)`**: candidate moves (equals `get_attack_squares` for sliding/leaping pieces, differs for `Pawn` which moves straight forward but attacks diagonally).
+3. **Legality filter (`Game.make_move` / `has_legal_moves`)**: simulate each candidate move on a cloned board and keep only moves where `!cloned_board.is_in_check(own_color)`.
+
+### Patterns applied and rejected
+
+- **Template Method / Polymorphism (`Piece` + `SlidingPiece` helper):** Sliding pieces (`Rook`, `Bishop`, `Queen`) share directional ray traversal while supplying their own direction vectors.
+- **Factory (setup helper):** `Board.standard_setup()` builds the initial 32-piece placement cleanly without exposing constructor wiring.
+- **Memento (optional extension):** Recording `Board` snapshots / move deltas supports undo and threefold-repetition hashing.
+- **Strategy per move rule (rejected):** Six piece types are fixed by chess rules and bind tightly to `Piece` identity; subclass polymorphism is cleaner than injecting strategy objects into generic pieces.
+
+## 3. Worked Numerical / Trace Example
+
+Trace: White Rook at `(7, 0)`, White King at `(7, 4)`, White Queen at `(6, 4)`, Black King at `(0, 4)`. White moves Queen `(6, 4) -> (1, 4)`:
+
+| Step | Method | Check / State | Result |
+|---|---|---|---|
+| 1 | `Game.make_move((6,4), (1,4))` | `state == IN_PROGRESS`, piece is White `Queen` | Proceeds |
+| 2 | `Queen.get_pseudo_legal_moves` | Ray north `(6,4)->(5,4)->...->(1,4)` unobstructed | `(1,4)` is valid |
+| 3 | Simulate on `board.clone()` | Move Queen to `(1,4)`, run `test.is_in_check(WHITE)` | `False` (safe) |
+| 4 | Apply on real `board` | Queen moves `(6,4)->(1,4)` | `board` updated |
+| 5 | `is_in_check(BLACK)` | Queen at `(1,4)` threatens `(0,4)` via `get_attack_squares` | `True` (Check!) |
+| 6 | `is_checkmate(BLACK)` | Black King tries `(0,3)`: Queen doesn't attack `(0,3)`, Rook at `(7,0)` covers col 0 only | Escape exists -> `False` |
+| 7 | Turn switch | `state = IN_PROGRESS`, `current_color = BLACK` | Next turn |
+
+Note cloning efficiency: a sparse `dict[Position, Piece]` holds at most **32 items**, so `board.clone()` copies `<= 32` lightweight objects (`O(32) = O(1)`), beating copying an 8x8 empty-null matrix.
+
+## 4. Minimal Code / Schema / Execution Pattern
+
+```python
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from enum import Enum
+from typing import Dict, List, Optional, Tuple
+
+
+class Color(Enum):
+    WHITE = "WHITE"
+    BLACK = "BLACK"
+
+    def opponent(self) -> Color:
+        return Color.BLACK if self == Color.WHITE else Color.WHITE
+
+
+class GameState(Enum):
+    IN_PROGRESS = "IN_PROGRESS"
+    WHITE_WINS = "WHITE_WINS"
+    BLACK_WINS = "BLACK_WINS"
+    DRAW = "DRAW"
+
+
+@dataclass(frozen=True)
+class Position:
+    row: int
+    col: int
+
+    def is_valid(self) -> bool:
+        return 0 <= self.row < 8 and 0 <= self.col < 8
+
+
+class Piece(ABC):
+    def __init__(self, color: Color, position: Position, has_moved: bool = False) -> None:
+        self.color = color
+        self.position = position
+        self.has_moved = has_moved
+
+    @abstractmethod
+    def get_attack_squares(self, board: Board) -> List[Position]: ...
+
+    def get_pseudo_legal_moves(self, board: Board) -> List[Position]:
+        return self.get_attack_squares(board)
+
+    @abstractmethod
+    def clone(self) -> Piece: ...
+
+    def _sliding_moves(self, board: Board, directions: Tuple[Tuple[int, int], ...]) -> List[Position]:
+        moves: List[Position] = []
+        for dr, dc in directions:
+            r, c = self.position.row + dr, self.position.col + dc
+            while 0 <= r < 8 and 0 <= c < 8:
+                pos = Position(r, c)
+                occ = board.get_piece(pos)
+                if occ is not None:
+                    if occ.color != self.color:
+                        moves.append(pos)
+                    break
+                moves.append(pos)
+                r += dr
+                c += dc
+        return moves
+
+
+class King(Piece):
+    def get_attack_squares(self, board: Board) -> List[Position]:
+        moves: List[Position] = []
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dr == 0 and dc == 0:
+                    continue
+                pos = Position(self.position.row + dr, self.position.col + dc)
+                if pos.is_valid():
+                    occ = board.get_piece(pos)
+                    if occ is None or occ.color != self.color:
+                        moves.append(pos)
+        return moves
+
+    def clone(self) -> Piece:
+        return King(self.color, self.position, self.has_moved)
+
+
+class Rook(Piece):
+    DIRS = ((1, 0), (-1, 0), (0, 1), (0, -1))
+
+    def get_attack_squares(self, board: Board) -> List[Position]:
+        return self._sliding_moves(board, self.DIRS)
+
+    def clone(self) -> Piece:
+        return Rook(self.color, self.position, self.has_moved)
+
+
+class Bishop(Piece):
+    DIRS = ((1, 1), (1, -1), (-1, 1), (-1, -1))
+
+    def get_attack_squares(self, board: Board) -> List[Position]:
+        return self._sliding_moves(board, self.DIRS)
+
+    def clone(self) -> Piece:
+        return Bishop(self.color, self.position, self.has_moved)
+
+
+class Queen(Piece):
+    DIRS = Rook.DIRS + Bishop.DIRS
+
+    def get_attack_squares(self, board: Board) -> List[Position]:
+        return self._sliding_moves(board, self.DIRS)
+
+    def clone(self) -> Piece:
+        return Queen(self.color, self.position, self.has_moved)
+
+
+class Knight(Piece):
+    OFFSETS = ((-2, -1), (-2, 1), (-1, -2), (-1, 2), (1, -2), (1, 2), (2, -1), (2, 1))
+
+    def get_attack_squares(self, board: Board) -> List[Position]:
+        moves: List[Position] = []
+        for dr, dc in self.OFFSETS:
+            pos = Position(self.position.row + dr, self.position.col + dc)
+            if pos.is_valid():
+                occ = board.get_piece(pos)
+                if occ is None or occ.color != self.color:
+                    moves.append(pos)
+        return moves
+
+    def clone(self) -> Piece:
+        return Knight(self.color, self.position, self.has_moved)
+
+
+class Pawn(Piece):
+    def get_attack_squares(self, board: Board) -> List[Position]:
+        step = -1 if self.color == Color.WHITE else 1
+        attacks: List[Position] = []
+        for dc in (-1, 1):
+            pos = Position(self.position.row + step, self.position.col + dc)
+            if pos.is_valid():
+                attacks.append(pos)
+        return attacks
+
+    def get_pseudo_legal_moves(self, board: Board) -> List[Position]:
+        step = -1 if self.color == Color.WHITE else 1
+        moves: List[Position] = []
+        fwd = Position(self.position.row + step, self.position.col)
+        if fwd.is_valid() and board.get_piece(fwd) is None:
+            moves.append(fwd)
+            start_row = 6 if self.color == Color.WHITE else 1
+            dbl = Position(self.position.row + 2 * step, self.position.col)
+            if self.position.row == start_row and board.get_piece(dbl) is None:
+                moves.append(dbl)
+        for sq in self.get_attack_squares(board):
+            occ = board.get_piece(sq)
+            if occ is not None and occ.color != self.color:
+                moves.append(sq)
+        return moves
+
+    def clone(self) -> Piece:
+        return Pawn(self.color, self.position, self.has_moved)
+
+
 class Board:
-- grid: dict[Position, Piece]
+    def __init__(self) -> None:
+        self._grid: Dict[Position, Piece] = {}
 
-+ get_piece(pos: Position) -> Optional[Piece]
-+ set_piece(pos: Position, piece: Piece)
-+ remove_piece(pos: Position)
-+ move_piece(from_pos: Position, to_pos: Position)
-+ get_pieces(color: Color) -> list[Piece]
-+ find_king(color: Color) -> Position
-+ is_in_check(color: Color) -> bool
-+ clone() -> Board
-```
+    def get_piece(self, pos: Position) -> Optional[Piece]:
+        return self._grid.get(pos)
 
-### Game
+    def set_piece(self, pos: Position, piece: Piece) -> None:
+        piece.position = pos
+        self._grid[pos] = piece
 
-```
+    def move_piece(self, from_pos: Position, to_pos: Position) -> None:
+        piece = self._grid.pop(from_pos)
+        piece.has_moved = True
+        self.set_piece(to_pos, piece)
+
+    def get_pieces(self, color: Color) -> List[Piece]:
+        return [p for p in self._grid.values() if p.color == color]
+
+    def find_king(self, color: Color) -> Position:
+        for p in self._grid.values():
+            if isinstance(p, King) and p.color == color:
+                return p.position
+        raise ValueError(f"King missing for {color}")
+
+    def is_in_check(self, color: Color) -> bool:
+        king_pos = self.find_king(color)
+        for opp in self.get_pieces(color.opponent()):
+            if king_pos in opp.get_attack_squares(self):
+                return True
+        return False
+
+    def clone(self) -> Board:
+        copy = Board()
+        for pos, piece in self._grid.items():
+            copy._grid[pos] = piece.clone()
+        return copy
+
+
 class Game:
-- board: Board
-- players: dict[Color, Player]
-- current_color: Color
-- state: GameState
+    def __init__(self, board: Optional[Board] = None) -> None:
+        self.board = board or Board()
+        self.current_color = Color.WHITE
+        self.state = GameState.IN_PROGRESS
 
-+ make_move(from_pos: Position, to_pos: Position) -> bool
-+ get_current_player() -> Player
-+ get_state() -> GameState
-+ is_checkmate(color: Color) -> bool
-+ is_stalemate(color: Color) -> bool
+    def _has_legal_moves(self, color: Color) -> bool:
+        for piece in self.board.get_pieces(color):
+            for dest in piece.get_pseudo_legal_moves(self.board):
+                sim = self.board.clone()
+                sim.move_piece(piece.position, dest)
+                if not sim.is_in_check(color):
+                    return True
+        return False
+
+    def make_move(self, from_pos: Position, to_pos: Position) -> bool:
+        if self.state != GameState.IN_PROGRESS:
+            return False
+        piece = self.board.get_piece(from_pos)
+        if piece is None or piece.color != self.current_color:
+            return False
+        if to_pos not in piece.get_pseudo_legal_moves(self.board):
+            return False
+
+        sim = self.board.clone()
+        sim.move_piece(from_pos, to_pos)
+        if sim.is_in_check(self.current_color):
+            return False
+
+        self.board.move_piece(from_pos, to_pos)
+        opp = self.current_color.opponent()
+        if not self._has_legal_moves(opp):
+            if self.board.is_in_check(opp):
+                self.state = GameState.WHITE_WINS if self.current_color == Color.WHITE else GameState.BLACK_WINS
+            else:
+                self.state = GameState.DRAW
+        else:
+            self.current_color = opp
+        return True
 ```
 
----
-
-## Implementation
-
-### Core Method: `makeMove`
-
-**Core logic:**
-1. Validate it's the right player's turn
-2. Get piece at fromPos; confirm it belongs to current player
-3. Get valid moves for that piece
-4. Confirm toPos is in valid moves
-5. Simulate the move on a cloned board; check if own king is in check → reject if so
-6. Apply move to real board
-7. Switch turns; check checkmate/stalemate for opponent
-
-**Edge cases:**
-- No piece at fromPos
-- Piece belongs to opponent
-- Move puts own king in check (illegal even if piece can physically go there)
-- Moving into checkmate end state
-
-```java
-public boolean makeMove(Position fromPos, Position toPos) {
-    if (state != GameState.IN_PROGRESS) {
-        return false;
-    }
-
-    Piece piece = board.getPiece(fromPos);
-    if (piece == null || piece.getColor() != currentColor) {
-        return false;
-    }
-
-    List<Position> validMoves = piece.getValidMoves(board);
-    if (!validMoves.contains(toPos)) {
-        return false;
-    }
-
-    // Simulate move; reject if own king ends up in check
-    Board testBoard = board.clone();
-    testBoard.movePiece(fromPos, toPos);
-    if (testBoard.isInCheck(currentColor)) {
-        return false;
-    }
-
-    // Apply to real board
-    board.movePiece(fromPos, toPos);
-
-    Color opponent = (currentColor == Color.WHITE) ? Color.BLACK : Color.WHITE;
-    if (isCheckmate(opponent)) {
-        state = (currentColor == Color.WHITE) ? GameState.WHITE_WINS : GameState.BLACK_WINS;
-    } else if (isStalemate(opponent)) {
-        state = GameState.DRAW;
-    } else {
-        currentColor = opponent;
-    }
-
-    return true;
-}
-```
-
-### Core Method: `isInCheck`
-
-```java
-public boolean isInCheck(Color color) {
-    Position kingPos = findKing(color);
-    Color opponent = (color == Color.WHITE) ? Color.BLACK : Color.WHITE;
-    for (Piece piece : getPieces(opponent)) {
-        // getAttackSquares without check-filter to avoid infinite recursion
-        if (piece.getAttackSquares(this).contains(kingPos)) {
-            return true;
-        }
-    }
-    return false;
-}
-```
-
-### Core Method: `isCheckmate`
-
-```java
-public boolean isCheckmate(Color color) {
-    if (!isInCheck(color)) {
-        return false;
-    }
-    return hasNoLegalMoves(color);
-}
-
-public boolean isStalemate(Color color) {
-    if (isInCheck(color)) {
-        return false;
-    }
-    return hasNoLegalMoves(color);
-}
-
-private boolean hasNoLegalMoves(Color color) {
-    for (Piece piece : getPieces(color)) {
-        for (Position move : piece.getValidMoves(board)) {
-            Board testBoard = board.clone();
-            testBoard.movePiece(piece.getPosition(), move);
-            if (!testBoard.isInCheck(color)) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-```
-
-### Piece: `Knight.getValidMoves`
-
-```java
-@Override
-public List<Position> getValidMoves(Board board) {
-    int[][] offsets = {{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}};
-    List<Position> moves = new ArrayList<>();
-    int r = position.getRow();
-    int c = position.getCol();
-    for (int[] offset : offsets) {
-        Position pos = new Position(r + offset[0], c + offset[1]);
-        if (pos.isValid()) {
-            Piece occupant = board.getPiece(pos);
-            if (occupant == null || occupant.getColor() != color) {
-                moves.add(pos);
-            }
-        }
-    }
-    return moves;
-}
-```
-
-### Piece: Sliding pieces (Rook, Bishop, Queen)
-
-```java
-protected List<Position> getSlidingMoves(Board board, int[][] directions) {
-    List<Position> moves = new ArrayList<>();
-    for (int[] direction : directions) {
-        int dr = direction[0];
-        int dc = direction[1];
-        int r = position.getRow() + dr;
-        int c = position.getCol() + dc;
-        while (r >= 0 && r < 8 && c >= 0 && c < 8) {
-            Position pos = new Position(r, c);
-            Piece occupant = board.getPiece(pos);
-            if (occupant != null) {
-                if (occupant.getColor() != color) {
-                    moves.add(pos); // capture
-                }
-                break; // blocked
-            }
-            moves.add(pos);
-            r += dr;
-            c += dc;
-        }
-    }
-    return moves;
-}
-```
-
----
-
-## Verification
-
-```
-Initial: White Rook at (7,0), Black King at (0,4), White King at (7,4)
-White Queen at (6,4)
-
-Turn: White makes move Queen (6,4) → (1,4)
-  - piece = Queen (White) ✓
-  - valid_moves includes (1,4) ✓
-  - simulate: White King at (7,4) not in check ✓
-  - apply move
-  - is_in_check(Black)? Queen at (1,4) attacks (0,4) → YES, Black King in check
-  - is_checkmate(Black)? Black King at (0,4):
-      can go to (0,3), (0,5), (1,3), (1,5) — test each:
-      Queen at (1,4) covers (1,3), (1,5), (0,4), (1,4)
-      Rook at (7,0) covers column 0 only
-      (0,3): not attacked → King can escape → NOT checkmate
-  - state stays IN_PROGRESS
-  - current_color = BLACK
-```
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "How does check detection avoid infinite recursion?"
-
-`isInCheck` calls `piece.getAttackSquares(board)` — a separate method from `getValidMoves`. `getValidMoves` filters moves that leave the king in check (calls `isInCheck`). If `getAttackSquares` also called `getValidMoves`, you'd have infinite recursion.
-
-The fix: `getAttackSquares` returns the squares a piece *threatens* (pure geometry + captures), with no legality filter. `getValidMoves` calls `getAttackSquares` and then filters out moves that leave own king in check.
-
-```java
-// Pawn attacks diagonally but moves forward — different squares
-public class Pawn extends Piece {
-
-    @Override
-    public List<Position> getAttackSquares(Board board) {
-        int direction = (color == Color.WHITE) ? -1 : 1;
-        List<Position> attacks = new ArrayList<>();
-        for (int dc : new int[] {-1, 1}) {
-            Position pos = new Position(position.getRow() + direction, position.getCol() + dc);
-            if (pos.isValid()) {
-                attacks.add(pos);
-            }
-        }
-        return attacks;
-    }
-
-    @Override
-    public List<Position> getValidMoves(Board board) {
-        List<Position> moves = new ArrayList<>();
-        // forward move
-        int direction = (color == Color.WHITE) ? -1 : 1;
-        Position forward = new Position(position.getRow() + direction, position.getCol());
-        if (forward.isValid() && board.getPiece(forward) == null) {
-            moves.add(forward);
-        }
-        // diagonal captures
-        for (Position attack : getAttackSquares(board)) {
-            Piece occupant = board.getPiece(attack);
-            if (occupant != null && occupant.getColor() != color) {
-                moves.add(attack);
-            }
-        }
-        return moves;
-    }
-}
-```
-
-### 2. "How would you add castling?"
-
-Castling has three preconditions: King and Rook have not moved, no pieces between them, King is not in check and does not pass through check.
-
-```java
-public List<Position> getCastlingMoves(Board board) {
-    List<Position> moves = new ArrayList<>();
-    if (hasMoved || board.isInCheck(color)) {
-        return moves;
-    }
-
-    // Kingside
-    Position rookPos = new Position(position.getRow(), 7);
-    Piece rook = board.getPiece(rookPos);
-    if (rook != null && !rook.hasMoved()) {
-        if (pathClearAndSafe(board, new int[][] {{0, 5}, {0, 6}})) {
-            moves.add(new Position(position.getRow(), 6));
-        }
-    }
-
-    // Queenside similar...
-    return moves;
-}
-
-private boolean pathClearAndSafe(Board board, int[][] offsets) {
-    for (int[] offset : offsets) {
-        Position pos = new Position(position.getRow() + offset[0], position.getCol() + offset[1]);
-        if (board.getPiece(pos) != null) {
-            return false;
-        }
-        // simulate king moving through square
-        Board test = board.clone();
-        test.movePiece(position, pos);
-        if (test.isInCheck(color)) {
-            return false;
-        }
-    }
-    return true;
-}
-```
-
-Add `hasMoved: bool` flag to `Piece`. Set it in `Board.movePiece`.
-
-### 3. "How would you add an AI opponent?"
-
-Keep `Game` and `Board` unchanged. Add a `ChessEngine` that picks a move given the game state.
-
-```java
-public class ChessEngine {
-
-    public Move chooseMove(Game game, Color color, int depth) {
-        return minimax(game.getBoard(), color, depth, true).getMove();
-    }
-
-    private ScoredMove minimax(Board board, Color color, int depth, boolean maximizing) {
-        if (depth == 0) {
-            return new ScoredMove(evaluate(board, color), null);
-        }
-        Move bestMove = null;
-        double bestScore = maximizing ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
-        for (Piece piece : board.getPieces(color)) {
-            for (Position move : piece.getValidMoves(board)) {
-                Board test = board.clone();
-                test.movePiece(piece.getPosition(), move);
-                double score = minimax(test, opponent(color), depth - 1, !maximizing).getScore();
-                if (maximizing && score > bestScore) {
-                    bestScore = score;
-                    bestMove = new Move(piece.getPosition(), move);
-                } else if (!maximizing && score < bestScore) {
-                    bestScore = score;
-                    bestMove = new Move(piece.getPosition(), move);
-                }
-            }
-        }
-        return new ScoredMove(bestScore, bestMove);
-    }
-}
-```
-
-Alpha-beta pruning cuts search tree significantly (O(b^d) → O(b^(d/2)) in best case).
-
-### 4. "How would you add draw by repetition?"
-
-Track board state hashes in Game. After each move, hash the board (piece positions + color to move). If the same hash appears 3 times → draw.
-
-```java
-public class Game {
-    private final Map<String, Integer> positionHistory = new HashMap<>();
-
-    public boolean makeMove(Position fromPos, Position toPos) {
-        // ... apply move ...
-        String boardHash = hashBoard();
-        positionHistory.merge(boardHash, 1, Integer::sum);
-        if (positionHistory.get(boardHash) >= 3) {
-            state = GameState.DRAW;
-        }
-        return true;
-    }
-}
-```
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: Identify the need for a `Piece` hierarchy and a `Board`. Implement move generation for at least 2-3 piece types correctly. Handle turn switching. Win detection is acceptable even if check validation is incomplete.
-
-**Mid-level**: Clean separation — `Board` owns grid state, `Game` orchestrates, `Piece` owns move generation. `makeMove` must validate legality including check. Discuss the infinite-recursion problem in check detection. Handle checkmate and stalemate.
-
-**Senior**: Produce check detection via simulation (clone board + test) without recursion bugs. `getAttackSquares` vs `getValidMoves` distinction is explicit. Proactively discuss castling/en passant extension points. Minimax AI walkthrough. Board cloning efficiency (sparse dict is O(pieces), not O(64)).
-
-**Staff (SDE-3)**: Serve 1M concurrent games with server-authoritative validation and a 100ms move budget. Board cloning per check-detection is now your CPU bottleneck — what replaces it? Design the anti-cheat signal pipeline as a separate concern from the game engine, and explain the interface between them so the engine never blocks on it.
-
----
-
-## Common Interview Questions
-
-- **Q**: Why use an abstract `Piece` class instead of a single class with a `type` field?
-  **A**: Open/Closed Principle — adding a new piece type (e.g., Fairy chess pieces) requires only a new subclass, not touching existing code. With a type field, `getValidMoves` becomes a giant switch statement that grows with every new type.
-
-- **Q**: How do you detect if a move puts the own king in check?
-  **A**: Clone the board, apply the move to the clone, then call `isInCheck(ownColor)` on the clone. Never modify real board state during validation.
-
-- **Q**: Why does `getAttackSquares` differ from `getValidMoves`?
-  **A**: To avoid infinite recursion. `getValidMoves` filters moves that expose the king (calls `isInCheck`). `isInCheck` asks opponents what squares they attack. If attack-squares called `getValidMoves` → infinite loop.
-
-- **Q**: dict vs 2D array for the board — which is better?
-  **A**: dict (`Position → Piece`) is better for this problem: only 32 pieces max, so it's more memory-efficient, cloning is O(pieces) not O(64), and `getPiece(pos)` returning `None` cleanly represents empty squares.
-
-- **Q**: How does checkmate differ from stalemate?
-  **A**: Checkmate = in check AND no legal moves. Stalemate = NOT in check AND no legal moves. Both end the game, but checkmate is a loss, stalemate is a draw.
-
-- **Q**: How would you make `board.clone()` efficient?
-  **A**: With a map, clone is `new HashMap<>(this.grid)` plus reconstructing each Piece. Since there are at most 32 pieces and each is lightweight (color + position), this is O(32) = O(1) effectively.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md)
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
-- [Memento Pattern](../../03-design-patterns/03-behavioral/memento-pattern.md) — capture move history to support undo / takeback
-
-**SOLID focus**: [Open/Closed](../../02-solid-principles/02-open-closed.md) · [Liskov Substitution](../../02-solid-principles/03-liskov-substitution.md)
-
-**Practice next**
-
-- [Design Tic-Tac-Toe](../01-core-problems/03-design-tic-tac-toe.md)
-- [Design Tetris](../04-advanced-niche/28-design-tetris.md)
-
-Start with tic-tac-toe for the board and turn model.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Infinite check recursion | `RecursionError` on `make_move` | `is_in_check` calls check-filtered `get_valid_moves` | Separate `get_attack_squares` (geometry only) from legal-move filter |
+| Mutating real board during test | Piece vanishes or stays moved after rejected move | Testing legality directly on `self.board` instead of `clone()` | Always simulate on `board.clone()` (or apply + undo via Memento) |
+| Pawn forward check false positive | King blocked from stepping in front of enemy pawn | Treating `Pawn` forward step as an attack square | `Pawn.get_attack_squares` returns *only* diagonal captures |
+| Board clone CPU bottleneck at 1M games | High CPU / GC pressure during checkmate or AI search | Allocating 32 `Piece` objects per candidate move check | Use make/unmake move stack or 64-bit bitboards in high-throughput engines |
+| Stalemate misclassified as win | Drawing position awards victory | Returning win whenever `has_legal_moves == False` | Checkmate requires `is_in_check AND no legal moves`; else stalemate (`DRAW`) |
+
+**What breaks first in practice:** **infinite mutual recursion** between `King` legality and `is_in_check` in single-game interviews, and **allocation-heavy `board.clone()` GC overhead** when scaling to 1M concurrent online games or deep alpha-beta AI trees (solved by reversible make/unmake moves or bitboards).
+
+## 6. Interview Angles
+
+**[Easy] Why use an abstract `Piece` hierarchy instead of a `type` enum, and how do checkmate and stalemate differ?**
+Abstract `Piece` isolates each piece's movement logic cleanly behind polymorphism (Open/Closed Principle) instead of maintaining a giant `switch` across six pieces. Checkmate = the side to move **is in check AND has zero legal moves** (loss). Stalemate = the side to move is **NOT in check AND has zero legal moves** (draw).
+**Cross-questions to expect:** Why store `Board` as a sparse map instead of an 8x8 matrix? How do `Rook`, `Bishop`, and `Queen` share ray traversal?
+**Trap:** Mixing `Pawn` forward movement into `get_attack_squares`, causing a King to be treated as "in check" from directly in front of a pawn.
+
+**[Medium] Explain how check validation avoids infinite recursion, and walk through adding castling and threefold repetition.**
+`is_in_check` queries `piece.get_attack_squares(board)` (pure geometry/blocking, zero check-filtering), while `make_move` / `has_legal_moves` tests each `get_pseudo_legal_moves` candidate on `board.clone()` and discards moves leaving own king in check. Add castling by tracking `has_moved` on `King`/`Rook`, checking empty intermediate squares, and ensuring the king neither starts in check nor passes through an attacked square. Add threefold repetition by hashing `(grid + current_color + castling_rights)` into a `position_history` counter map on `Game`.
+**Cross-questions to expect:** How would you add en passant? (Store `last_move` on `Board`/`Game` so a pawn knows an adjacent enemy pawn just double-stepped.)
+**Trap:** Checking castling safety only on the final destination square while letting the king castle *through* an attacked square.
+
+**[Hard] Scale to 1M concurrent server-authoritative games under a 100 ms move budget, plus Minimax AI and anti-cheat isolation.**
+At 1M concurrent games, cloning 32 Python/Java objects per candidate move (~35 moves x 35 replies) burns CPU and GC. Replace `board.clone()` inside validation and alpha-beta Minimax search (`O(b^(d/2))` pruning) with **reversible in-place `make_move` / `unmake_move`** on a compact array or **64-bit bitboards** (using precomputed attack masks so `is_in_check` is a single bitwise `AND`). Decouple anti-cheat completely from the synchronous move path: `Game` emits immutable `(game_id, move, think_time_ms, fen_after)` events to an async Kafka stream consumed by Stockfish centipawn-loss / timing-entropy evaluators—never blocking the 100 ms authoritative move loop.
+**Cross-questions to expect:** How do you shard active games across stateful game servers cleanly? Why is make/unmake safer with single-threaded per-game actors?
+**Trap:** Running deep engine evaluation synchronously inside `Game.make_move()` and blowing the 100 ms move SLA.
+
+## 7. Takeaways & Connections
+
+- Split **`get_attack_squares` (pure geometry)** from **legal check filtering** so check detection never infinitely recurses.
+- Keep `Board` as a rule-agnostic 32-piece sparse map and `Game` as the turn/win-state orchestrator.
+- Differentiate checkmate (`in_check` + 0 moves) from stalemate (`not in_check` + 0 moves).
+- Related patterns: [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Memento Pattern](../../03-design-patterns/03-behavioral/memento-pattern.md).
+- SOLID & method: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Liskov Substitution](../../02-solid-principles/03-liskov-substitution.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Practice next: [Design Tic-Tac-Toe](../01-core-problems/03-design-tic-tac-toe.md), [Design Tetris](../04-advanced-niche/28-design-tetris.md).

@@ -1,292 +1,14 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Design Patterns"
-subtopic: "Creational"
-tags: ["06-lld", "system-design", "design-patterns"]
+topic: "Builder Pattern"
+subtopic: "Step-by-step construction of immutable objects with many optional fields"
+prerequisites: ["../../02-solid-principles/01-single-responsibility.md"]
+difficulty: "beginner"
+tags: ["06-lld", "design-patterns", "creational", "builder", "immutability"]
 status: "unread"
 ---
 
 # Builder Pattern
-
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Builder Pattern — separates the construction of a complex object from its representation, allowing step-by-step creation.
->
-> **Key concepts:**
-> - The problem: the "Telescoping Constructor" anti-pattern. A class has many optional fields, leading to `User(name, null, null, 25, null)`. Unreadable, error-prone, hard to maintain.
-> - The fix: a static nested `Builder` class. The Builder has the same fields. It exposes fluent setter methods that return `this`.
-> - The build method: `build()` calls the private `User` constructor, passing the builder instance. It validates all constraints before creating the object.
-> - Immutability: Builder is the best way to construct immutable objects (no setters on the final `User` class) that have many optional parameters.
-> - Usage: `User u = new User.Builder("Alice").age(25).phone("123").build();`
->
-> **Key takeaway:** If a class has more than 4 parameters or multiple optional parameters, use the Builder pattern. It's universally expected in Java LLD interviews for creating domain models and configuration objects.
-
-
-> 🔵 **Java idiom:** The canonical Java form is a static nested `Builder` class with a private constructor on the outer class and a fluent `.setX()` chain returning `this`, ending in `.build()` — Joshua Bloch's *Effective Java* Item 2. This is the idiomatic fix for the telescoping-constructor problem (many optional params). **JDK/library equivalent:** `StringBuilder`, `Stream.Builder`, Lombok's `@Builder`, `HttpRequest.newBuilder()`. **Interview gotcha:** enforce immutability — the outer object's fields are `final` and set only in the private constructor from the builder, so there are no setters on the product itself. Validate invariants inside `build()`, not in each setter.
-
-## Question
-
-You are building a `User` object that has: `name` (required), `email` (required), `age` (optional), `address` (optional), `phoneNumber` (optional), `profilePicture` (optional). Write the constructor for this class.
-
-Try it before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Builder Pattern]
-├── Problem It Solves
-│   ├── Telescoping constructor: User(name, email, age, address, phone, pic)
-│   ├── Caller must pass null for optional fields — unreadable, error-prone
-│   ├── Setter approach: object is invalid between first and last setter call
-│   └── Need to create immutable objects with many optional fields
-├── Core Structure
-│   ├── Outer class: final fields, private constructor taking Builder
-│   ├── Static inner Builder class with same fields
-│   ├── Builder.name(), Builder.email() — fluent setters returning this
-│   ├── Builder.build() validates and constructs the outer object
-│   └── Client: new User.Builder("name","email").age(30).build()
-├── BurgerMeal Example
-│   ├── BurgerMeal.BurgerBuilder with required + optional fields
-│   ├── size(s), sauce(s), cheese(b), lettuce(b) fluent methods
-│   └── build() creates immutable BurgerMeal
-├── Real-World Usage
-│   ├── OkHttp: Request.Builder().url().method().build()
-│   ├── Lombok @Builder annotation generates builder automatically
-│   └── StringBuilder is a mutable builder for String
-├── When to Use
-│   ├── Object has 4+ fields, several optional
-│   ├── Object must be immutable (final fields, no setters)
-│   └── Construction requires validation of field combinations
-├── When NOT to Use
-│   ├── Object has 2–3 fields — constructor or factory is simpler
-│   └── Mutability is acceptable and setters work fine
-├── Trade-offs
-│   ├── Verbose: Builder has same fields as the object (duplication)
-│   ├── Lombok @Builder eliminates boilerplate automatically
-│   └── Harder to extend: subclass needs its own builder
-└── Interview Angles
-    ├── What is the telescoping constructor anti-pattern?
-    ├── How does Builder enforce immutability?
-    └── Difference between Builder and Factory?
-```
-
-## Problem Without the Pattern
-
-The first approach — a constructor with all fields:
-
-```java
-class User {
-    public User(String name, String email, int age,
-                String address, String phone, String picture) {
-        ...
-    }
-}
-
-// Caller:
-User u = new User("Alice", "alice@x.com", 0, null, null, null);
-//                                         ^^  ^^^^  ^^^^  ^^^^
-//         what do these nulls mean? which is phone vs address?
-```
-
-Or the telescoping constructor approach:
-```java
-// Need separate overloaded constructors for every combination
-User u1 = new User("Alice", "alice@x.com");
-User u2 = new User("Alice", "alice@x.com", 30);
-User u3 = new User("Alice", "alice@x.com", 30, "123 Main St");
-// Still unreadable when positional; easy to swap arguments
-```
-
-**What breaks**:
-1. **Unreadable callsites**: `new User("Alice", "x@x.com", 0, null, null, null)` — what is the 5th `null`?
-2. **Constructor explosion**: N optional fields → up to 2^N combinations you might need to support (overloaded constructors).
-3. **Invalid state**: Nothing stops `new User(null, null, -5, ...)` — the object is invalid from birth.
-4. **No immutability**: Setters let callers mutate after construction.
-
----
-
-## Derive the Minimal Fix
-
-The constraint: **separate the step-by-step configuration from the final construction**.
-
-Step 1 — make the outer class take only a Builder in its constructor, with required fields enforced:
-```java
-class User {
-    private final String name;   // required
-    private final String email;  // required
-    private final Integer age;   // optional
-    private final String phone;  // optional
-
-    private User(Builder builder) {
-        this.name  = builder.name;
-        this.email = builder.email;
-        this.age   = builder.age;
-        this.phone = builder.phone;
-    }
-}
-```
-
-Step 2 — static nested `Builder` class holds the state during configuration:
-```java
-static class Builder {
-    private final String name;   // required → constructor param
-    private final String email;  // required → constructor param
-    private Integer age;
-    private String phone;
-
-    public Builder(String name, String email) {
-        this.name  = name;
-        this.email = email;
-    }
-
-    public Builder age(int age) {
-        this.age = age;
-        return this;
-    }
-
-    public Builder phone(String phone) {
-        this.phone = phone;
-        return this;
-    }
-
-    public User build() {
-        return new User(this);
-    }
-}
-```
-
-Step 3 — callsite is now readable and validated:
-```java
-User u = new User.Builder("Alice", "alice@x.com")
-    .age(30)
-    .phone("555-1234")
-    .build();
-```
-
-That's the entire pattern — a fluent inner builder that returns `this` for chaining, and a `build()` that calls the outer (private) constructor.
-
----
-
-> **Purpose**: Separates the construction of a complex object from its representation, allowing step-by-step creation with full control over which parts are set.
-
-> **Analogy**: Building a custom PC. You specify: CPU=i9, RAM=32GB, Storage=1TB NVMe. The builder assembles it step by step. You don't call `new Computer(i9, 32, 1000, true, false, null, ...)` and try to remember what the 7th argument means.
-
----
-
-## The Problem: Telescoping Constructors
-
-When an object has many optional fields, you end up with either:
-1. A constructor with too many parameters (unreadable, error-prone)
-2. Multiple overloaded constructors that grow out of control
-
-```java
-// Telescoping Constructor Anti-Pattern
-class BurgerMeal {
-    public BurgerMeal(String bun, String patty, Boolean cheese, String side, String drink) {
-        ...
-    }
-}
-
-// Usage is confusing — what does false mean here?
-BurgerMeal meal = new BurgerMeal("wheat", "veg", null, null, false);
-```
-
-**Issues:**
-- Hard to read: you must remember parameter order and types
-- Unnecessary `null` values for optional fields
-- Risk of `NullPointerException` if internals don't null-check
-- Adding a new optional field means updating all call sites
-- No flexibility to set values step by step
-
----
-
-## The Solution: Builder Pattern
-
-```java
-import java.util.ArrayList;
-import java.util.List;
-
-class BurgerMeal {
-    // Required components
-    private final String bunType;
-    private final String patty;
-    // Optional components
-    private final boolean hasCheese;
-    private final List<String> toppings;
-    private final String side;
-    private final String drink;
-
-    // Private constructor — only the Builder creates BurgerMeal
-    private BurgerMeal(BurgerBuilder builder) {
-        this.bunType   = builder.bunType;
-        this.patty     = builder.patty;
-        this.hasCheese = builder.hasCheese;
-        this.toppings  = builder.toppings;
-        this.side      = builder.side;
-        this.drink     = builder.drink;
-    }
-
-    static class BurgerBuilder {
-        // Required fields in constructor
-        private final String bunType;
-        private final String patty;
-        // Optional fields with sane defaults
-        private boolean hasCheese = false;
-        private List<String> toppings = new ArrayList<>();
-        private String side;
-        private String drink;
-
-        public BurgerBuilder(String bunType, String patty) {
-            this.bunType = bunType;
-            this.patty   = patty;
-        }
-
-        public BurgerBuilder withCheese(boolean hasCheese) {
-            this.hasCheese = hasCheese;
-            return this;  // Returns builder for chaining
-        }
-
-        public BurgerBuilder withToppings(List<String> toppings) {
-            this.toppings = toppings;
-            return this;
-        }
-
-        public BurgerBuilder withSide(String side) {
-            this.side = side;
-            return this;
-        }
-
-        public BurgerBuilder withDrink(String drink) {
-            this.drink = drink;
-            return this;
-        }
-
-        public BurgerMeal build() {
-            return new BurgerMeal(this);
-        }
-    }
-}
-
-// Usage — readable, flexible, no nulls
-BurgerMeal plainBurger = new BurgerMeal.BurgerBuilder("wheat", "veg").build();
-
-BurgerMeal burgerWithCheese = new BurgerMeal.BurgerBuilder("wheat", "veg")
-    .withCheese(true)
-    .build();
-
-List<String> toppings = List.of("lettuce", "onion", "jalapeno");
-BurgerMeal loadedBurger = new BurgerMeal.BurgerBuilder("multigrain", "chicken")
-    .withCheese(true)
-    .withToppings(toppings)
-    .withSide("fries")
-    .withDrink("coke")
-    .build();
-```
-
-### Class Diagram
 
 ```mermaid
 classDiagram
@@ -299,7 +21,6 @@ classDiagram
         -String drink
         -BurgerMeal(BurgerBuilder builder)
     }
-
     class BurgerBuilder {
         -String bunType
         -String patty
@@ -314,81 +35,270 @@ classDiagram
         +withDrink(String drink) BurgerBuilder
         +build() BurgerMeal
     }
-
-    BurgerMeal *-- BurgerBuilder : contains
-    BurgerBuilder ..> BurgerMeal : builds
+    BurgerMeal *-- BurgerBuilder : "nested static class"
+    BurgerBuilder ..> BurgerMeal : "validates and constructs"
 ```
 
----
+## 1. The Problem & Intuition
 
-## Why This is Better
+Suppose you are modeling a `User` (required `name`, `email`; optional `age`, `address`, `phoneNumber`, `profilePicture`) or a customizable `BurgerMeal` (required `bun`, `patty`; optional `cheese`, `toppings`, `side`, `drink`). Starting with a single all-arguments constructor produces an unreadable call site:
 
-| Aspect | Constructor Approach | Builder Pattern |
-|---|---|---|
-| Readability | Poor (nulls, long argument list) | Excellent (fluent, expressive) |
-| Flexibility | Low (all-or-nothing setup) | High (configure only what's needed) |
-| Maintainability | Hard to scale with more fields | Easy to extend with new options |
-| Safety | High chance of errors with nulls | Controlled, safe instantiation |
-| Immutability | Hard to enforce | Natural — build once, then freeze |
-
----
-
-## Real-World Products Using Builder Pattern
-
-**HTTP Request Building** (OkHttp, Java's `HttpClient`):
 ```java
-import okhttp3.Request;
-
-// OkHttp's Request.Builder uses the same builder-style approach
-Request request = new Request.Builder()
-    .url("https://api.example.com/users")
-    .header("Authorization", "Bearer " + token)
-    .build();
+// What do the nulls mean? Which String is address vs phone vs picture?
+User u = new User("Alice", "alice@x.com", 0, null, null, null);
+BurgerMeal meal = new BurgerMeal("wheat", "veg", false, null, null, null);
 ```
 
-**Amazon Cart Configuration**: Items in a cart have quantity, size, color, delivery option, gift wrap, discount tags — all optional. Builder lets each combination be expressed clearly without constructor explosion.
+Trying to fix this with overloaded constructors leads to the **telescoping constructor anti-pattern**: one constructor for `(name, email)`, another for `(name, email, age)`, another for `(name, email, age, phone)`, and so on. Four optional fields produce up to $2^4 = 16$ combinations, and positional arguments of the same type (`String address, String phone`) remain dangerously easy to swap silently. Switching to JavaBeans setters (`user.setAge(30); user.setPhone("555-1234");`) makes call sites readable, but breaks immutability and leaves the object in a partially constructed, potentially invalid state between the first and last setter call.
 
-**`StringBuilder` / `HttpRequest.newBuilder()`** (Java standard library): Technically builder-like — you append/configure incrementally and call `.toString()` or `.build()` at the end.
+The constraint that fixes all three problems is **separating step-by-step configuration from final immutable construction**. The **Builder pattern** (specifically Joshua Bloch's *Effective Java* Item 2 static nested Builder) moves configuration onto a mutable helper (`BurgerBuilder`), enforces mandatory fields in the builder's constructor, chains fluent setter methods returning `this`, and freezes the final object in `build()` via a `private` outer constructor. The mental model is ordering a custom PC or meal: you specify CPU, RAM, and storage one option at a time, and the shop validates compatibility before handing you a sealed, immutable machine.
 
----
+## 2. First-Principles Mechanics
 
-## When to Use in Interviews
+### Participants (Effective Java Idiom)
 
-- When designing any object with 4+ optional fields: "I'd use Builder to avoid telescoping constructors and make creation readable."
-- When the interviewer asks about immutable objects: "Builder lets you set fields step by step and then produce an immutable final object via `build()`."
-- When discussing API design: "Fluent builder APIs are the gold standard for developer experience when constructing complex objects."
+- **Product (`BurgerMeal`, `User`)**: holds `final` fields, exposes getters only (no setters), and declares a **`private` constructor** accepting the builder. Because no external caller can invoke the constructor directly, every instance is born fully validated and immutable.
+- **Static Nested Builder (`BurgerMeal.BurgerBuilder`)**: mirrors the product's fields, initializes optional fields with sane defaults (`hasCheese = false`, `toppings = List.of()`), and accepts **required fields** in its constructor (`new BurgerBuilder(bunType, patty)`).
+- **Fluent Configuration Methods (`withCheese`, `withSide`, `withDrink`)**: mutate the builder's state and `return this`, enabling readable method chaining.
+- **`build()`**: validates cross-field invariants (e.g., non-null email, non-negative age, compatible options), performs defensive copies of mutable collections, and invokes `new BurgerMeal(this)`.
 
----
+### Real-World Equivalents
 
-## Common Violations
+In Java, `HttpRequest.newBuilder().uri(...).header(...).build()`, OkHttp's `Request.Builder`, `Stream.Builder`, and `StringBuilder` all use this model, and Lombok's `@Builder` generates the boilerplate automatically. In Python, keyword arguments with defaults and `@dataclass(frozen=True)` solve most simple optional-field cases natively; a fluent `Builder` class is still valuable when construction requires multi-step cross-field validation, staged assembly, or parity with a Java LLD design.
 
-| Violation | Symptom | Fix |
-|---|---|---|
-| Builder for 2-field class | Over-engineering a simple object | Just use a constructor |
-| Mutable `build()` target | Final object's fields can change after build | Don't expose setters on the built object |
-| Builder without validation in `build()` | Invalid objects created (e.g., negative price) | Add validation inside `build()` before constructing |
-| No required fields in builder constructor | Required fields are optional — allows incomplete objects | Put mandatory fields in the Builder's constructor |
+### Comparing Construction Strategies
 
----
+| Approach | Readability | Immutability | Handles $k$ optional fields | Cross-field validation | Use when |
+|---|---|---|---|---|---|
+| Telescoping constructors | Poor (positional `null`s) | Yes | $O(2^k)$ overloads | Inside constructors | 1–3 parameters, mostly required |
+| JavaBeans setters (`setX`) | Good | **No** (exposed mutability) | Linear ($k$ setters) | Weak (partially valid mid-setup) | Legacy mutable DTOs / frameworks |
+| **Static Nested Builder** | **Excellent (fluent)** | **Yes (`final` fields)** | **Linear ($k$ methods)** | **Centralized in `build()`** | **4+ fields, optional params, immutable models** |
+| [Factory Method](factory-pattern.md) | Good | Depends on product | Fixed presets only | Per subtype | Choosing *which subclass* to instantiate |
 
-## When to Use and When to Avoid
+## 3. Worked Numerical / Trace Example
 
-**Use when:**
-- Object has 4+ fields, especially many optional ones
-- You want immutability — build once, don't mutate
-- Readable object creation matters (public APIs, domain models)
+Compare constructor complexity and trace state transitions for `BurgerMeal` with **2 required fields** (`bunType`, `patty`) and **4 optional fields** (`hasCheese`, `toppings`, `side`, `drink`).
 
-**Avoid when:**
-- Class has only 1-2 fields — a constructor is cleaner
-- Object is mutable and simple — direct attribute assignment is fine
-- The overhead of a separate Builder class isn't justified
+### Constructor combinatorics vs. Builder
 
----
+- **Telescoping constructors:** Covering every subset of 4 optional fields requires up to $2^4 = 16$ constructors. Adding a 5th optional field (`sauce`) doubles that to $2^5 = 32$.
+- **Builder:** 1 `private` constructor + 1 `BurgerBuilder` constructor + 4 fluent methods = 6 methods total. Adding `sauce` adds 1 field and 1 method (+1 linear growth).
 
-## Interview Tips
+### Execution trace of `loadedBurger`
 
-**Q: "Builder vs Constructor — when do you choose Builder?"**
-- "When a class has many optional parameters, constructors become unreadable and error-prone. Builder gives a fluent API and enforces which fields are required vs optional. I'd use Builder for any object with 4+ optional configuration fields."
+| Step | Expression | `BurgerBuilder` state | `BurgerMeal` exists? |
+|---|---|---|---|
+| 1 | `new BurgerMeal.BurgerBuilder("multigrain", "chicken")` | `bun="multigrain"`, `patty="chicken"`, `cheese=false`, `toppings=[]`, `side=null`, `drink=null` | No |
+| 2 | `.withCheese(true)` | `cheese=true` (returns `this`) | No |
+| 3 | `.withToppings(List.of("lettuce", "onion"))` | `toppings=["lettuce", "onion"]` (returns `this`) | No |
+| 4 | `.withSide("fries").withDrink("coke")` | `side="fries"`, `drink="coke"` (returns `this`) | No |
+| 5 | `.build()` | Validates `bun` & `patty` non-blank, defensively copies `toppings`, calls `new BurgerMeal(this)` | **Yes (immutable)** |
 
-**Q: "How do you enforce required fields in Builder?"**
-- "Put required fields in the Builder's constructor. Optional fields have `withX()` methods. `build()` can also validate that constraints are met before constructing the final object."
+Even if the caller mutates the original `toppings` list after step 5, `loadedBurger` stays intact because `build()` / the private constructor creates an unmodifiable defensive copy.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+### Java: Immutable `BurgerMeal` with Static Nested Builder
+
+```java
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Objects;
+
+final class BurgerMeal {
+    // Required components
+    private final String bunType;
+    private final String patty;
+    // Optional components
+    private final boolean hasCheese;
+    private final List<String> toppings;
+    private final String side;
+    private final String drink;
+
+    private BurgerMeal(BurgerBuilder builder) {
+        this.bunType = builder.bunType;
+        this.patty = builder.patty;
+        this.hasCheese = builder.hasCheese;
+        this.toppings = Collections.unmodifiableList(new ArrayList<>(builder.toppings));
+        this.side = builder.side;
+        this.drink = builder.drink;
+    }
+
+    public String getBunType() { return bunType; }
+    public String getPatty() { return patty; }
+    public boolean hasCheese() { return hasCheese; }
+    public List<String> getToppings() { return toppings; }
+    public String getSide() { return side; }
+    public String getDrink() { return drink; }
+
+    public static class BurgerBuilder {
+        // Required fields enforced by constructor
+        private final String bunType;
+        private final String patty;
+        // Optional fields with sane defaults
+        private boolean hasCheese = false;
+        private List<String> toppings = new ArrayList<>();
+        private String side;
+        private String drink;
+
+        public BurgerBuilder(String bunType, String patty) {
+            this.bunType = Objects.requireNonNull(bunType, "bunType is required");
+            this.patty = Objects.requireNonNull(patty, "patty is required");
+        }
+
+        public BurgerBuilder withCheese(boolean hasCheese) {
+            this.hasCheese = hasCheese;
+            return this;
+        }
+
+        public BurgerBuilder withToppings(List<String> toppings) {
+            this.toppings = new ArrayList<>(Objects.requireNonNull(toppings));
+            return this;
+        }
+
+        public BurgerBuilder withSide(String side) {
+            this.side = side;
+            return this;
+        }
+
+        public BurgerBuilder withDrink(String drink) {
+            this.drink = drink;
+            return this;
+        }
+
+        public BurgerMeal build() {
+            if (bunType.isBlank() || patty.isBlank()) {
+                throw new IllegalStateException("bunType and patty must not be blank");
+            }
+            if (drink != null && side == null) {
+                // Example cross-field rule if business logic requires combo validation
+            }
+            return new BurgerMeal(this);
+        }
+    }
+}
+
+public class Main {
+    public static void main(String[] args) {
+        BurgerMeal plainBurger = new BurgerMeal.BurgerBuilder("wheat", "veg").build();
+
+        BurgerMeal loadedBurger = new BurgerMeal.BurgerBuilder("multigrain", "chicken")
+            .withCheese(true)
+            .withToppings(List.of("lettuce", "onion", "jalapeno"))
+            .withSide("fries")
+            .withDrink("coke")
+            .build();
+
+        System.out.println(plainBurger.getBunType() + " / " + loadedBurger.getToppings());
+    }
+}
+```
+
+### Python 3.9 equivalent (fluent Builder + frozen dataclass)
+
+```python
+from dataclasses import dataclass
+from typing import List, Optional, Tuple
+
+
+@dataclass(frozen=True)
+class BurgerMeal:
+    bun_type: str
+    patty: str
+    has_cheese: bool = False
+    toppings: Tuple[str, ...] = ()
+    side: Optional[str] = None
+    drink: Optional[str] = None
+
+
+class BurgerBuilder:
+    def __init__(self, bun_type: str, patty: str) -> None:
+        self._bun_type = bun_type
+        self._patty = patty
+        self._has_cheese = False
+        self._toppings: List[str] = []
+        self._side: Optional[str] = None
+        self._drink: Optional[str] = None
+
+    def with_cheese(self, has_cheese: bool) -> "BurgerBuilder":
+        self._has_cheese = has_cheese
+        return self
+
+    def with_toppings(self, toppings: List[str]) -> "BurgerBuilder":
+        self._toppings = list(toppings)
+        return self
+
+    def with_side(self, side: str) -> "BurgerBuilder":
+        self._side = side
+        return self
+
+    def with_drink(self, drink: str) -> "BurgerBuilder":
+        self._drink = drink
+        return self
+
+    def build(self) -> BurgerMeal:
+        if not self._bun_type.strip() or not self._patty.strip():
+            raise ValueError("bun_type and patty must not be blank")
+        return BurgerMeal(
+            bun_type=self._bun_type,
+            patty=self._patty,
+            has_cheese=self._has_cheese,
+            toppings=tuple(self._toppings),
+            side=self._side,
+            drink=self._drink,
+        )
+
+
+meal = (
+    BurgerBuilder("multigrain", "chicken")
+    .with_cheese(True)
+    .with_toppings(["lettuce", "onion"])
+    .with_side("fries")
+    .with_drink("coke")
+    .build()
+)
+print(meal)
+```
+
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Production Fix |
+|---|---|---|---|
+| Builder on a 2-field class | Twice as much code for `Point(x, y)` | Applying pattern without parameter complexity | Use a plain constructor (or `record` in Java 16+) until 4+ fields/optional params appear |
+| Mutable product after `build()` | Caller edits `meal.getToppings().add(...)` or calls setters | Missing `final` fields or leaking internal mutable list reference | Make product `final`, omit setters, and defensively copy collections in constructor/`build()` |
+| Required fields left optional | `new User.Builder().build()` creates user with `email == null` | Required parameters placed in `.email()` instead of Builder constructor | Put all mandatory fields in `Builder(...)` constructor and check `Objects.requireNonNull` |
+| Validation scattered in setters | Cross-field constraints (e.g., `startDate < endDate`) fail depending on call order | Validating prematurely inside setters instead of `build()` | Validate cross-field invariants inside `build()` before constructing the product |
+| Reused builder leaks state | Second `.build()` inherits `side="fries"` from first order | Builder instance mutated and shared across calls | Instantiate a fresh builder per object (builders are cheap, short-lived, and not thread-safe) |
+| Duplicated fields drift | New field added to `User` but forgotten in `User.Builder` | Manual mirroring of fields between outer class and inner builder | Use Lombok `@Builder` / IDE generation / tests verifying all fields map cleanly |
+
+**What breaks first in practice:** Shallow copying of collections and shared builders. Developers faithfully make the outer fields `private final`, then assign `this.toppings = builder.toppings;` directly—allowing callers who kept a reference to the original `ArrayList` (or `getToppings()`) to mutate the "immutable" object later. Always wrap collections with `List.copyOf(...)` or `Collections.unmodifiableList(new ArrayList<>(...))` at the boundary.
+
+## 6. Interview Angles
+
+**[Easy] Why use Builder instead of telescoping constructors or setters?**
+Telescoping constructors do not scale ($2^k$ combinations for $k$ optional fields) and force callers to pass unreadable positional `null` values. Setters solve readability but leave the object mutable and potentially invalid mid-construction. Builder gives named fluent steps while producing an immutable, validated object in `build()`.
+
+**Cross-questions:** When is a plain constructor better? How does Lombok's `@Builder` change this?
+**Trap:** Using a Builder for a simple 2- or 3-field class where a constructor is clearer and faster to read.
+
+**[Medium] How do you enforce required fields, immutability, and validation in Builder?**
+Place required fields in the `Builder` constructor so the code will not compile without them. Enforce immutability by making the outer class's constructor `private`, marking all fields `private final`, omitting setters, and defensively copying mutable collections. Enforce single-field sanity checks early and **cross-field invariants** (like `endTime > startTime`) inside `build()` right before calling `new Product(this)`.
+
+**Cross-questions:** Why validate in `build()` rather than in each fluent setter? What if a caller must be forced by the compiler to call `.withX()` before `.withY()`?
+**Trap:** Putting `startDate` validation inside `setEndDate()`, which breaks if the caller invokes `.endDate()` before `.startDate()`. (If ordering matters at compile time, mention a Step Builder using chained interfaces.)
+
+**[Hard] How do you support inheritance with the Builder pattern (e.g., `Pizza` base class and `NyPizza` subclass)?**
+In Java, a subclass builder overriding `.addTopping()` would return `Pizza.Builder` instead of `NyPizza.Builder`, breaking fluent chaining for subclass methods like `.size()`. The standard fix (Effective Java Item 2) is a **recursive generic self-type**: `abstract static class Builder<T extends Builder<T>>` with a protected `abstract T self()` method overridden by each concrete builder to return `this`, and a covariant `abstract Pizza build()`.
+
+**Cross-questions:** Does composition beat inheritance here? How would you handle a fluent builder that must be thread-safe?
+**Trap:** Returning `this` directly from the abstract parent builder without `self()`, forcing ugly casts in every fluent chain on subclass instances.
+
+## 7. Takeaways & Connections
+
+- Builder separates step-by-step configuration from final instantiation, eliminating telescoping constructors and positional `null`s.
+- Put **required fields** in `Builder(...)`, **optional fields** in fluent `withX()` methods returning `this`, and **invariant validation + defensive copies** in `build()`.
+- Keep the product immutable (`private` constructor, `final` fields, no setters, unmodifiable collections).
+- Sibling creational patterns: [Factory Pattern](factory-pattern.md) (deciding *which* subtype to build), [Abstract Factory](abstract-factory-pattern.md) (matched product families), [Prototype Pattern](prototype-pattern.md) (cloning costly pre-built objects), [Singleton Pattern](singleton.md) (single shared instance).
+- Principle backing: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md).
+- Methodology & applied problems: [Creational Patterns Overview](README.md), [Spotting the Pattern](../../00-methodology/05-spotting-the-pattern.md), [Design a Coupon System](../../06-problems/02-frequent-problems/17-design-coupon-system.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

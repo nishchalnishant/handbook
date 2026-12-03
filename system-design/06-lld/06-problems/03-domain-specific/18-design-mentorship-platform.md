@@ -1,413 +1,430 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "mentorship-platform", "scheduling", "conflict-resolution", "observer"]
+topic: "Design a Mentorship Platform"
+subtopic: "Recurring availability + overrides, UTC interval overlap detection, per-mentor locking, Strategy matching, and Observer notifications"
+prerequisites: ["../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../03-design-patterns/03-behavioral/observer-pattern.md", "../../04-concurrency/concurrency-patterns.md"]
+difficulty: "intermediate"
+tags: ["06-lld", "lld", "mentorship-platform", "scheduling", "conflict-resolution", "strategy", "observer"]
 status: "unread"
 ---
 
-# Design Mentorship Platform
+# Design a Mentorship Platform
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Mentorship Platform (or calendar booking system) — focuses on availability, interval overlap detection, and two-sided marketplace matching.
->
-> **Key concepts:**
-> - Core Entities: `Mentor`, `Mentee`, `Session`, `Availability` (Time slots).
-> - Scheduling/Conflict Detection: The hardest part. You must check if a proposed session overlaps with any existing accepted sessions. Represent time as `Instant` timestamps and check if `newStart.isBefore(existEnd) && newEnd.isAfter(existStart)`.
-> - Strategy Pattern (Matching): Finding a mentor involves ranking them by relevance. Implement strategies like `SkillMatchStrategy`, `RatingStrategy`, or `AvailabilityStrategy`.
-> - State Pattern: `Session` transitions from `REQUESTED` -> `ACCEPTED` -> `IN_PROGRESS` -> `COMPLETED`.
->
-> **Key takeaway:** Handling time is tricky. Always store intervals as UTC timestamps, not formatted strings. Use a simple interval overlap check for the availability logic.
-
-
-> **Difficulty**: Medium
-> **Asked at**: Amazon, Coursera, LinkedIn
-> **Key Patterns**: Strategy (matching), Observer (booking events), Conflict detection (interval overlap)
-
----
-
-## Understanding the Problem
-
-Design a mentorship platform where mentors set their availability, mentees book 1:1 sessions, and the system prevents double-booking.
-
----
-
-## Clarifying Questions
-
-**You**: "Do mentors set recurring availability or one-off slots?"
-**Interviewer**: "Both — recurring weekly availability + specific date overrides."
-
-**You**: "What's the minimum and maximum session length?"
-**Interviewer**: "30 minutes minimum, 2 hours maximum."
-
-**You**: "Can a mentee cancel a booking? What's the cancellation window?"
-**Interviewer**: "Yes, up to 24 hours before the session."
-
-**You**: "Is there a matching algorithm — does the mentee choose, or does the platform assign?"
-**Interviewer**: "Mentee browses and selects; platform shows available slots."
-
-**You**: "Do we need timezone support?"
-**Interviewer**: "Yes — store all times in UTC, display in user's local timezone."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Mentors define weekly availability windows and specific date overrides
-2. Mentees search available slots for a given mentor in a date range
-3. Book a slot — prevents double-booking via conflict detection
-4. Cancel a booking if more than 24 hours before session
-5. All times stored in UTC
-
-**Out of scope:**
-- Payment / subscription
-- Video call integration
-- Review / rating system
-- Automated matching (follow-up)
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| `Mentor` | Profile, expertise, timezone |
-| `Mentee` | Profile, timezone |
-| `Availability` | Recurring or one-time time windows when mentor is free |
-| `Booking` | Confirmed session between mentor and mentee |
-| `TimeSlot` | A specific start/end datetime (UTC) |
-| `BookingService` | Checks conflicts, creates bookings, handles cancellations |
-| `AvailabilityService` | Computes open slots from availability − bookings |
-
-`BookingService` is the core — it must atomically check for conflicts and create the booking to prevent race conditions.
-
----
-
-## Class Design
-
-### Availability
-
-| Requirement | What Availability must track |
-|-------------|------------------------------|
-| "Recurring availability" | dayOfWeek, startTime, endTime, effectiveFrom, effectiveTo |
-| "One-off override" | specificDate, startTime, endTime, isBlocked (for blocking time) |
-
+```mermaid
+classDiagram
+    class BookingService {
+        -availability_svc: AvailabilityService
+        -matcher: MentorMatchStrategy
+        -observers: list~BookingObserver~
+        +book(mentor_id, mentee_id, start_utc, end_utc) Booking
+        +cancel(booking_id, now_utc) Booking
+    }
+    class AvailabilityService {
+        -recurring: dict~str, list~RecurringWindow~~
+        -overrides: dict~tuple, DateOverride~
+        +get_open_slots(mentor_id, day, duration_min) list~TimeSlot~
+        +is_within_availability(mentor_id, start_utc, end_utc) bool
+    }
+    class Mentor {
+        -mentor_id: str
+        -timezone: str
+        -skills: set~str~
+    }
+    class Booking {
+        -booking_id: str
+        -slot: TimeSlot
+        -status: BookingStatus
+    }
+    class TimeSlot {
+        +start_utc: datetime
+        +end_utc: datetime
+        +overlaps(other) bool
+    }
+    class MentorMatchStrategy {
+        <<interface>>
+        +score(mentee, mentor) float
+    }
+    class BookingObserver {
+        <<interface>>
+        +on_booking_event(booking, event) None
+    }
+    BookingService --> AvailabilityService : "checks windows"
+    BookingService --> MentorMatchStrategy : "ranks mentors"
+    BookingService o-- BookingObserver : "notifies"
+    Booking "1" *-- "1" TimeSlot
+    Booking "0..*" --> "1" Mentor
 ```
-class RecurringAvailability:
-- mentor_id: str
-- day_of_week: DayOfWeek   # MON, TUE, ...
-- start_time: time          # UTC
-- end_time: time            # UTC
-- effective_from: date
-- effective_to: Optional[date]
 
+## 1. The Problem & Intuition
+
+Asked at Amazon, Coursera, and LinkedIn. Design a mentorship platform where mentors publish recurring weekly availability and specific date overrides, mentees search open 1:1 slots and book sessions without double-booking, and cancellations enforce a 24-hour cutoff.
+
+**Clarifying Q&A and scope:**
+
+- *Recurring availability or one-off slots?* Both—weekly recurring windows (e.g., Mondays 09:00–17:00 UTC) plus per-date overrides (including full-day vacation blocks).
+- *Session duration limits?* 30 minutes minimum, 2 hours (120 minutes) maximum.
+- *Cancellation policy?* Allowed only when more than 24 hours remain before `start_utc`.
+- *Timezone handling?* Store and compare all intervals in UTC (`datetime.timezone.utc`); convert to the user's IANA timezone only at the API presentation boundary.
+- *In scope:* Availability & date overrides, open-slot enumeration, overlap-free atomic booking, 24-hour cancellation, and pluggable mentor recommendation.
+- *Out of scope:* Payment checkout, video conferencing rooms, and multi-attendee billing (group sessions are covered in Interview Angles).
+
+**Why naive designs break.** Storing times as formatted local strings breaks on Daylight Saving Time (DST) transitions and cross-timezone comparisons. Checking exact timestamp equality (`b.start == req_start`) misses partial overlaps like 10:00–11:00 colliding with 10:30–11:30. Finally, checking conflicts and inserting a booking without per-mentor synchronization lets two concurrent mentees book overlapping slots on the same mentor.
+
+## 2. First-Principles Mechanics
+
+### Core entities and ownership
+
+| Entity | Classification | Responsibility & Ownership |
+|---|---|---|
+| `Mentor` / `Mentee` | Entities | User identities, IANA timezone string, skill/interest tags |
+| `TimeSlot` | Value Object | Immutable UTC `[start_utc, end_utc)` interval with `overlaps()` |
+| `RecurringWindow` | Value Object | `day_of_week`, `start_time`, `end_time`, `effective_from`, `effective_to` |
+| `DateOverride` | Value Object | Specific `date` override (`is_blocked=True` or custom `[start, end)`) |
+| `Booking` | Entity | Join entity linking `mentor_id` + `mentee_id` + `TimeSlot` + `BookingStatus` |
+| `AvailabilityService` | Service | Resolves `DateOverride` over `RecurringWindow` and slices open slots |
+| `BookingService` | Facade / Service | Guards per-mentor booking locks, conflict checks, and 24h cancellations |
+
+### Interval overlap & GoF patterns
+
+Two half-open UTC intervals $[s_1, e_1)$ and $[s_2, e_2)$ overlap if and only if:
+
+$$s_1 < e_2 \quad \land \quad e_1 > s_2$$
+
+Using strict inequalities (`<` and `>`) means back-to-back sessions (`[10:00, 11:00)` and `[11:00, 12:00)`) do **not** collide (`10:00 < 12:00` is true, but `11:00 > 11:00` is false).
+
+- **Strategy (`MentorMatchStrategy`):** Decouples mentor ranking (e.g., `SkillAndAvailabilityMatchStrategy`) from `BookingService` so an ML ranker can drop in later.
+- **Observer (`BookingObserver`):** Notifies email/calendar listeners on `CONFIRMED` and `CANCELLED` transitions without coupling notification code into booking transactions.
+- **State enum (`BookingStatus`):** `CONFIRMED` and `CANCELLED` suffice for two states—full State pattern classes are intentionally **rejected** here to avoid boilerplate until `REQUESTED`, `IN_PROGRESS`, and `NO_SHOW` transitions appear.
+- **Rejected (`Singleton`, `Factory`):** Inject `BookingService` and `AvailabilityService` via constructors for isolated parallel testing; `Booking` construction is a single call.
+
+## 3. Worked Numerical / Trace Example
+
+Mentor `Alice` sets recurring availability `Monday 09:00–12:00 UTC` and blocks `2026-07-13` via a `DateOverride(is_blocked=True)`. Trace concurrent booking requests on `2026-07-06` (Monday):
+
+| Step | Thread / Caller | Operation | Check & State Transition |
+|---|---|---|---|
+| 1 | `AvailabilityService` | `get_open_slots("alice", 2026-07-06, 60)` | No override on `07-06` $\rightarrow$ uses Mon `09:00–12:00` $\rightarrow$ `[09–10, 10–11, 11–12]` |
+| 2 | `AvailabilityService` | `get_open_slots("alice", 2026-07-13, 60)` | Override `is_blocked=True` shadows recurring rule $\rightarrow$ `[]` |
+| 3 | Thread A (`Bob`) | `book("alice", "bob", 10:00, 11:00)` | Acquires `mentor_lock["alice"]`; duration $= 60\text{ min} \in [30, 120]$; inside `09:00–12:00`; 0 conflicts $\rightarrow$ creates `B1 (CONFIRMED)` |
+| 4 | Thread B (`Carol`) | `book("alice", "carol", 10:30, 11:30)` | Waits on `mentor_lock["alice"]`; checks `B1`: `10:00 < 11:30` and `11:00 > 10:30` $\rightarrow$ **raises `SlotConflictError`** |
+| 5 | `Bob` (`t = 2026-07-05 15:00`) | `cancel(B1)` | Hours remaining $= 19\text{ h} < 24\text{ h}$ $\rightarrow$ **raises `CancellationWindowError`** |
+| 6 | `Bob` (`t = 2026-07-05 08:00`) | `cancel(B1)` | Hours remaining $= 26\text{ h} \ge 24\text{ h}$ $\rightarrow$ `B1.status = CANCELLED`, notifies observers |
+
+## 4. Minimal Code / Schema / Execution Pattern
+
+```python
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta, timezone
+from enum import Enum, auto
+import threading
+from typing import Protocol
+import uuid
+from zoneinfo import ZoneInfo
+
+
+class BookingStatus(Enum):
+    CONFIRMED = auto()
+    CANCELLED = auto()
+
+
+class InvalidSlotError(ValueError):
+    pass
+
+
+class SlotUnavailableError(RuntimeError):
+    pass
+
+
+class SlotConflictError(RuntimeError):
+    pass
+
+
+class CancellationWindowError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class TimeSlot:
+    start_utc: datetime
+    end_utc: datetime
+
+    def __post_init__(self) -> None:
+        if self.start_utc.tzinfo != timezone.utc or self.end_utc.tzinfo != timezone.utc:
+            raise ValueError("TimeSlot requires UTC datetimes")
+        if self.end_utc <= self.start_utc:
+            raise InvalidSlotError("end_utc must be after start_utc")
+
+    @property
+    def duration_minutes(self) -> int:
+        return int((self.end_utc - self.start_utc).total_seconds() // 60)
+
+    def overlaps(self, other: TimeSlot) -> bool:
+        return self.start_utc < other.end_utc and self.end_utc > other.start_utc
+
+    def format_local(self, iana_tz: str) -> str:
+        tz = ZoneInfo(iana_tz)
+        s = self.start_utc.astimezone(tz).strftime("%Y-%m-%d %H:%M")
+        e = self.end_utc.astimezone(tz).strftime("%H:%M")
+        return f"{s}-{e} {iana_tz}"
+
+
+@dataclass(frozen=True)
+class RecurringWindow:
+    day_of_week: int  # 0 = Monday .. 6 = Sunday
+    start_time: time
+    end_time: time
+    effective_from: date
+    effective_to: date | None = None
+
+
+@dataclass(frozen=True)
 class DateOverride:
-- mentor_id: str
-- date: date
-- start_time: Optional[time]  # None if blocked all day
-- end_time: Optional[time]
-- is_blocked: bool
-```
+    day: date
+    is_blocked: bool
+    start_time: time | None = None
+    end_time: time | None = None
 
-### Booking
 
-```
+@dataclass
+class Mentor:
+    mentor_id: str
+    name: str
+    timezone_name: str
+    skills: set[str] = field(default_factory=set)
+
+
+@dataclass
+class Mentee:
+    mentee_id: str
+    name: str
+    interests: set[str] = field(default_factory=set)
+
+
+@dataclass
 class Booking:
-- id: str
-- mentor_id: str
-- mentee_id: str
-- start_at: datetime   # UTC
-- end_at: datetime     # UTC
-- status: BookingStatus   # CONFIRMED, CANCELLED
-- created_at: datetime
-- cancelled_at: Optional[datetime]
-```
+    booking_id: str
+    mentor_id: str
+    mentee_id: str
+    slot: TimeSlot
+    status: BookingStatus = BookingStatus.CONFIRMED
+    cancelled_at: datetime | None = None
 
-### BookingService
 
-```
+class BookingObserver(Protocol):
+    def on_booking_event(self, booking: Booking, event: str) -> None: ...
+
+
+class MentorMatchStrategy(Protocol):
+    def score(self, mentee: Mentee, mentor: Mentor, open_slot_count: int) -> float: ...
+
+
+class SkillAndAvailabilityMatcher:
+    def score(self, mentee: Mentee, mentor: Mentor, open_slot_count: int) -> float:
+        if not mentee.interests:
+            skill_ratio = 0.0
+        else:
+            skill_ratio = len(mentee.interests & mentor.skills) / len(mentee.interests)
+        avail_bonus = min(open_slot_count, 5) / 5.0
+        return 0.7 * skill_ratio + 0.3 * avail_bonus
+
+
+class AvailabilityService:
+    def __init__(self) -> None:
+        self._recurring: dict[str, list[RecurringWindow]] = {}
+        self._overrides: dict[tuple[str, date], DateOverride] = {}
+
+    def add_recurring(self, mentor_id: str, window: RecurringWindow) -> None:
+        self._recurring.setdefault(mentor_id, []).append(window)
+
+    def set_override(self, mentor_id: str, override: DateOverride) -> None:
+        self._overrides[(mentor_id, override.day)] = override
+
+    def windows_for_day(self, mentor_id: str, day: date) -> list[TimeSlot]:
+        ov = self._overrides.get((mentor_id, day))
+        if ov is not None:
+            if ov.is_blocked or ov.start_time is None or ov.end_time is None:
+                return []
+            return [
+                TimeSlot(
+                    datetime.combine(day, ov.start_time, tzinfo=timezone.utc),
+                    datetime.combine(day, ov.end_time, tzinfo=timezone.utc),
+                )
+            ]
+        slots: list[TimeSlot] = []
+        for w in self._recurring.get(mentor_id, []):
+            if w.day_of_week == day.weekday() and w.effective_from <= day:
+                if w.effective_to is None or day <= w.effective_to:
+                    slots.append(
+                        TimeSlot(
+                            datetime.combine(day, w.start_time, tzinfo=timezone.utc),
+                            datetime.combine(day, w.end_time, tzinfo=timezone.utc),
+                        )
+                    )
+        return slots
+
+    def is_within_availability(self, mentor_id: str, req: TimeSlot) -> bool:
+        day = req.start_utc.date()
+        if req.end_utc.date() != day and req.end_utc.time() != time(0, 0):
+            return False  # keep single-day window check simple
+        return any(
+            w.start_utc <= req.start_utc and req.end_utc <= w.end_utc
+            for w in self.windows_for_day(mentor_id, day)
+        )
+
+
 class BookingService:
-- booking_repo: BookingRepository
-- availability_service: AvailabilityService
+    def __init__(self, availability: AvailabilityService) -> None:
+        self._availability = availability
+        self._bookings: dict[str, Booking] = {}
+        self._by_mentor: dict[str, list[Booking]] = {}
+        self._mentor_locks: dict[str, threading.Lock] = {}
+        self._registry_lock = threading.Lock()
+        self._observers: list[BookingObserver] = []
 
-+ book(mentor_id, mentee_id, start_at, end_at) -> Booking
-+ cancel(booking_id, cancelled_by) -> bool
-+ get_bookings(mentor_id, from_date, to_date) -> list[Booking]
+    def add_observer(self, observer: BookingObserver) -> None:
+        self._observers.append(observer)
+
+    def _lock_for(self, mentor_id: str) -> threading.Lock:
+        with self._registry_lock:
+            return self._mentor_locks.setdefault(mentor_id, threading.Lock())
+
+    def _notify(self, booking: Booking, event: str) -> None:
+        for obs in self._observers:
+            obs.on_booking_event(booking, event)
+
+    def get_open_slots(self, mentor_id: str, day: date, duration_min: int = 60) -> list[TimeSlot]:
+        step = timedelta(minutes=duration_min)
+        with self._lock_for(mentor_id):
+            active = [
+                b.slot
+                for b in self._by_mentor.get(mentor_id, [])
+                if b.status == BookingStatus.CONFIRMED
+            ]
+        open_slots: list[TimeSlot] = []
+        for win in self._availability.windows_for_day(mentor_id, day):
+            cur = win.start_utc
+            while cur + step <= win.end_utc:
+                cand = TimeSlot(cur, cur + step)
+                if not any(cand.overlaps(existing) for existing in active):
+                    open_slots.append(cand)
+                cur += step
+        return open_slots
+
+    def book(self, mentor_id: str, mentee_id: str, slot: TimeSlot) -> Booking:
+        if not (30 <= slot.duration_minutes <= 120):
+            raise InvalidSlotError("Session must be 30 to 120 minutes")
+        if not self._availability.is_within_availability(mentor_id, slot):
+            raise SlotUnavailableError("Requested slot outside mentor availability")
+
+        with self._lock_for(mentor_id):
+            existing = self._by_mentor.get(mentor_id, [])
+            for b in existing:
+                if b.status == BookingStatus.CONFIRMED and b.slot.overlaps(slot):
+                    raise SlotConflictError("Time slot already booked")
+            booking = Booking(str(uuid.uuid4()), mentor_id, mentee_id, slot)
+            self._bookings[booking.booking_id] = booking
+            self._by_mentor.setdefault(mentor_id, []).append(booking)
+
+        self._notify(booking, "BOOKED")
+        return booking
+
+    def cancel(self, booking_id: str, now_utc: datetime) -> Booking:
+        booking = self._bookings.get(booking_id)
+        if booking is None:
+            raise KeyError("Booking not found")
+        with self._lock_for(booking.mentor_id):
+            if booking.status == BookingStatus.CANCELLED:
+                raise RuntimeError("Booking already cancelled")
+            if booking.slot.start_utc - now_utc < timedelta(hours=24):
+                raise CancellationWindowError("Cannot cancel within 24 hours of session")
+            booking.status = BookingStatus.CANCELLED
+            booking.cancelled_at = now_utc
+        self._notify(booking, "CANCELLED")
+        return booking
+
+
+if __name__ == "__main__":
+    events: list[str] = []
+
+    class AuditObserver:
+        def on_booking_event(self, booking: Booking, event: str) -> None:
+            events.append(f"{event}:{booking.mentee_id}")
+
+    avail = AvailabilityService()
+    monday = date(2026, 7, 6)
+    avail.add_recurring("alice", RecurringWindow(0, time(9, 0), time(12, 0), date(2026, 7, 1)))
+    avail.set_override("alice", DateOverride(date(2026, 7, 13), is_blocked=True))
+
+    svc = BookingService(avail)
+    svc.add_observer(AuditObserver())
+    assert len(svc.get_open_slots("alice", monday, 60)) == 3
+    assert svc.get_open_slots("alice", date(2026, 7, 13), 60) == []
+
+    # Concurrent double-book attempt on overlapping slots
+    s1 = TimeSlot(datetime(2026, 7, 6, 10, 0, tzinfo=timezone.utc), datetime(2026, 7, 6, 11, 0, tzinfo=timezone.utc))
+    s2 = TimeSlot(datetime(2026, 7, 6, 10, 30, tzinfo=timezone.utc), datetime(2026, 7, 6, 11, 30, tzinfo=timezone.utc))
+    outcomes: list[str] = []
+    out_lock = threading.Lock()
+
+    def try_book(mentee: str, sl: TimeSlot) -> None:
+        try:
+            svc.book("alice", mentee, sl)
+            with out_lock:
+                outcomes.append("ok")
+        except SlotConflictError:
+            with out_lock:
+                outcomes.append("conflict")
+
+    t1 = threading.Thread(target=try_book, args=("bob", s1))
+    t2 = threading.Thread(target=try_book, args=("carol", s2))
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    assert sorted(outcomes) == ["conflict", "ok"]
+
+    # Cancellation cutoff check + local timezone formatting
+    b_ok = next(iter(svc._bookings.values()))
+    assert "2026-07-06" in b_ok.slot.format_local("Asia/Kolkata")
+    svc.cancel(b_ok.booking_id, datetime(2026, 7, 5, 8, 0, tzinfo=timezone.utc))
+    assert len(svc.get_open_slots("alice", monday, 60)) == 3
 ```
 
----
-
-## Implementation
-
-### Core Method: `book`
-
-**Core logic:**
-1. Validate requested slot is within mentor's availability
-2. Check no existing bookings conflict with the requested slot
-3. Atomically create booking (transaction or optimistic lock)
-4. Return confirmed booking
-
-**Edge cases:**
-- Slot not within mentor's declared availability
-- Overlapping existing booking → reject
-- Two concurrent requests for the same slot (race condition)
-- Session length outside 30 min–2 hour range
-
-```java
-public Booking book(String mentorId, String menteeId, Instant startAt, Instant endAt) {
-    // Validate duration
-    long durationMinutes = Duration.between(startAt, endAt).toMinutes();
-    if (durationMinutes < 30 || durationMinutes > 120) {
-        throw new InvalidSlotError("Session must be 30–120 minutes");
-    }
-
-    // Validate slot is within availability
-    if (!availabilityService.isSlotAvailable(mentorId, startAt, endAt)) {
-        throw new SlotUnavailableError("Slot not within mentor's availability");
-    }
-
-    // Conflict check + create — must be atomic
-    try (Transaction txn = bookingRepo.transaction()) {
-        List<Booking> conflicts = bookingRepo.findConflicts(mentorId, startAt, endAt);
-        if (!conflicts.isEmpty()) {
-            throw new ConflictError("Time slot already booked");
-        }
-
-        Booking booking = new Booking(
-            generateId(),
-            mentorId,
-            menteeId,
-            startAt,
-            endAt,
-            BookingStatus.CONFIRMED,
-            Instant.now()
-        );
-        bookingRepo.save(booking);
-        return booking;
-    }
-}
-```
-
-### Conflict detection
-
-```java
-public List<Booking> findConflicts(String mentorId, Instant startAt, Instant endAt) {
-    // Overlapping if: existing.start < requested.end AND existing.end > requested.start
-    List<Booking> conflicts = new ArrayList<>();
-    for (Booking b : getActiveBookings(mentorId)) {
-        if (b.getStartAt().isBefore(endAt) && b.getEndAt().isAfter(startAt)) {
-            conflicts.add(b);
-        }
-    }
-    return conflicts;
-}
-```
-
-### AvailabilityService: compute open slots
-
-```java
-public List<TimeSlot> getOpenSlots(String mentorId, LocalDate fromDate, LocalDate toDate,
-                                    int slotDurationMinutes) {
-    List<TimeSlot> openSlots = new ArrayList<>();
-    LocalDate current = fromDate;
-
-    while (!current.isAfter(toDate)) {
-        List<TimeWindow> windows = getAvailabilityWindows(mentorId, current);
-        List<Booking> booked = bookingRepo.getOnDate(mentorId, current);
-
-        for (TimeWindow window : windows) {
-            Instant slotStart = window.getStart();
-            while (!slotStart.plus(Duration.ofMinutes(slotDurationMinutes)).isAfter(window.getEnd())) {
-                Instant slotEnd = slotStart.plus(Duration.ofMinutes(slotDurationMinutes));
-                if (!conflictsWithBookings(slotStart, slotEnd, booked)) {
-                    openSlots.add(new TimeSlot(slotStart, slotEnd));
-                }
-                slotStart = slotEnd;
-            }
-        }
-
-        current = current.plusDays(1);
-    }
-
-    return openSlots;
-}
-
-public List<TimeSlot> getOpenSlots(String mentorId, LocalDate fromDate, LocalDate toDate) {
-    return getOpenSlots(mentorId, fromDate, toDate, 60);
-}
-```
-
-### Cancellation
-
-```java
-public boolean cancel(String bookingId, String cancelledBy) {
-    Booking booking = bookingRepo.get(bookingId);
-    if (booking == null) {
-        throw new BookingNotFoundError();
-    }
-    if (booking.getStatus() == BookingStatus.CANCELLED) {
-        throw new AlreadyCancelledError();
-    }
-
-    long hoursUntilSession = Duration.between(Instant.now(), booking.getStartAt()).toHours();
-    if (hoursUntilSession < 24) {
-        throw new CancellationWindowError("Cannot cancel within 24 hours of session");
-    }
-
-    booking.setStatus(BookingStatus.CANCELLED);
-    booking.setCancelledAt(Instant.now());
-    bookingRepo.save(booking);
-    return true;
-}
-```
-
----
-
-## Verification
-
-```
-Mentor Alice: available Mon 9:00–17:00 UTC
-
-Mentee Bob books: 2026-07-06 (Monday) 10:00–11:00 UTC
-  duration = 60 min ✓ (30–120)
-  is_slot_available: Mon 10:00 within [9:00, 17:00] ✓
-  find_conflicts: no existing bookings ✓
-  booking created: B1
-
-Mentee Carol tries: 2026-07-06 10:30–11:30 UTC
-  is_slot_available: Mon 10:30 within [9:00, 17:00] ✓
-  find_conflicts:
-    B1.start(10:00) < 11:30 AND B1.end(11:00) > 10:30 → CONFLICT
-  throw new ConflictException("Time slot already booked")
-```
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "How do you handle the race condition where two mentees book the same slot simultaneously?"
-
-Both pass the conflict check before either creates the booking. Fix: DB-level unique constraint or SELECT FOR UPDATE.
-
-```sql
--- Optimistic: unique constraint
-CREATE UNIQUE INDEX idx_mentor_time
-ON bookings (mentor_id, start_at, end_at)
-WHERE status = 'CONFIRMED';
-
--- One booking will fail with UniqueConstraintViolation — handle and return ConflictError
-```
-
-Alternatively: SELECT FOR UPDATE locks the mentor's rows during the transaction window.
-
-### 2. "How would you handle timezone display?"
-
-Store all times in UTC. At the API layer, convert to user's timezone for display:
-
-```java
-import java.time.ZoneId;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
-
-public String displaySlot(TimeSlot slot, String userTimezoneStr) {
-    ZoneId tz = ZoneId.of(userTimezoneStr);
-    ZonedDateTime localStart = slot.getStartAt().atZone(tz);
-    ZonedDateTime localEnd = slot.getEndAt().atZone(tz);
-    DateTimeFormatter fmt = DateTimeFormatter.ofPattern("hh:mm a");
-    return String.format("%s – %s %s", localStart.format(fmt), localEnd.format(fmt), tz.getId());
-}
-```
-
-Never store local times — always convert to UTC at input.
-
-### 3. "How would you add automated matching (recommend mentors)?"
-
-```java
-class MentorMatcher {
-    private final MentorRepository mentorRepo;
-
-    public MentorMatcher(MentorRepository mentorRepo) {
-        this.mentorRepo = mentorRepo;
-    }
-
-    public List<Mentor> recommend(Mentee mentee, int limit) {
-        // Score each mentor by: expertise overlap + availability in mentee's preferred times
-        List<AbstractMap.SimpleEntry<Mentor, Double>> scores = new ArrayList<>();
-        for (Mentor mentor : mentorRepo.getAll()) {
-            double expertiseScore = expertiseOverlap(mentee.getInterests(), mentor.getExpertise());
-            double availabilityScore = availabilityOverlap(mentee.getPreferredTimes(), mentor);
-            double totalScore = expertiseScore * 0.7 + availabilityScore * 0.3;
-            scores.add(new AbstractMap.SimpleEntry<>(mentor, totalScore));
-        }
-        scores.sort((a, b) -> Double.compare(b.getValue(), a.getValue()));
-        return scores.stream()
-            .limit(limit)
-            .map(AbstractMap.SimpleEntry::getKey)
-            .collect(Collectors.toList());
-    }
-
-    public List<Mentor> recommend(Mentee mentee) {
-        return recommend(mentee, 5);
-    }
-}
-```
-
-Inject `MentorMatcher` as a Strategy — swap for ML-based ranker without touching BookingService.
-
-### 4. "How would you add group sessions (one mentor, many mentees)?"
-
-Extend `Booking` with `maxCapacity: int` and `attendees: List<String>`. Change `findConflicts` to only block when `attendees.size() >= maxCapacity` (not on any overlap). `book` adds the mentee to `attendees` if capacity permits.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: Mentor, Mentee, Booking entities. Book a session. Check for exact slot conflicts. Cancel within rules.
-
-**Mid-level**: Conflict detection via interval overlap (not just exact match). Recurring availability + date overrides. Cancellation window enforcement. Transaction for conflict-check-then-create.
-
-**Senior**: Race condition analysis and DB-level fix (unique index or SELECT FOR UPDATE). Timezone storage strategy. Slot enumeration algorithm. Group session extension. Automated matching as pluggable strategy.
-
-**Staff (SDE-3)**: Scheduling now spans 40 countries and DST transitions are corrupting recurring slots. Explain precisely what you store (UTC instant vs. local time plus IANA zone vs. both) and why the naive choice breaks on the DST fall-back hour. Then design the recurring-availability model and the backfill migration for slots already stored wrong.
-
----
-
-## Common Interview Questions
-
-- **Q**: How do you detect if two time slots overlap?
-  **A**: Interval overlap condition: `A.start < B.end AND A.end > B.start`. This covers all overlap cases — partial left, partial right, containment. Negation: `A.end <= B.start OR A.start >= B.end` (no overlap).
-
-- **Q**: Why store times in UTC?
-  **A**: Avoids DST ambiguity. Two users in different timezones refer to the same UTC time. Conversion to local time happens only at display, never in storage or comparison logic.
-
-- **Q**: How do you handle recurring availability + date overrides?
-  **A**: `getAvailabilityWindows(mentorId, date)` first checks if a `DateOverride` exists for that date — if so, use it (or block if `isBlocked` is `true`). Otherwise, look up `RecurringAvailability` by day of week.
-
-- **Q**: What prevents two mentees from booking the same slot?
-  **A**: The conflict-check and booking-create must happen in the same transaction. In a DB, either a unique constraint on (mentorId, startAt, endAt) or SELECT FOR UPDATE ensures only one succeeds.
-
-- **Q**: How would you allow a mentor to block time (vacation)?
-  **A**: `DateOverride` with `isBlocked = true`. `getAvailabilityWindows` returns empty for that date, so `getOpenSlots` yields nothing and `isSlotAvailable` returns `false`.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md)
-- [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md)
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
-
-**SOLID focus**: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md) · [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md)
-
-**Practice next**
-
-- [Design Ride-Sharing](22-design-ride-sharing.md)
-- [Design Food Delivery](../02-frequent-problems/14-design-food-delivery.md)
-
-Matching two sides of a marketplace is the shared problem.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Production Fix |
+|---|---|---|---|
+| Double-booked overlapping slot | Two confirmed bookings overlap for one mentor | Check-then-insert outside lock or unique index only on exact `(start, end)` | Per-mentor lock in memory; PostgreSQL `EXCLUDE USING gist` range constraint in DB |
+| Local time stored instead of UTC | Recurring slots shift by 1 hour across DST or fail across timezones | Storing naive wall-clock datetimes or pre-expanded UTC timestamps | Store recurring rules as `(local_wall_time, iana_tz)` and materialize UTC slots dynamically |
+| Boundary rejection of back-to-back slots | 11:00–12:00 fails when 10:00–11:00 is booked | Using `<=` / `>=` instead of `<` / `>` in overlap check | Half-open intervals `[start, end)` with `s1 < e2 and e1 > s2` |
+| Global lock across all mentors | Booking Mentor A stalls Mentor B | Single `BookingService` lock | Partition locks by `mentor_id` |
+| Observer failure aborts booking | Email SMTP timeout rolls back confirmed booking | Calling synchronous I/O observers inside critical section | Notify observers after releasing lock, or publish to async outbox |
+
+What breaks first in practice: **DST transitions on recurring availability** and **partial-overlap races**. Storing recurring rules as fixed UTC offsets causes a mentor's "09:00 AM New York" slot to jump to 08:00 AM or 10:00 AM when clocks change, and unique SQL constraints on `(mentor_id, start_at, end_at)` miss staggered overlaps like `10:00–11:00` vs `10:30–11:30` (requiring PostgreSQL range exclusion constraints or `SELECT ... FOR UPDATE` on the mentor row).
+
+## 6. Interview Angles
+
+**[Easy] Why do we check `a.start < b.end and a.end > b.start` instead of exact equality?**
+Because a booking at `10:30–11:30` does not match `10:00–11:00` by start/end timestamps yet still overlaps by 30 minutes. Using strict inequalities covers partial left, partial right, and full containment while allowing adjacent back-to-back sessions (`10:00–11:00` and `11:00–12:00`) cleanly.
+**Cross-questions to expect:** How do you query overlaps in SQL efficiently? (Index on `(mentor_id, start_at)` and filter `start_at < req_end AND end_at > req_start`.)
+**Trap:** Using `<=` and `>=`, which wrongly blocks back-to-back appointments.
+
+**[Medium] How do recurring weekly schedules, date overrides, and multi-timezone users interact?**
+Evaluate `DateOverride` first for a requested calendar day—if a blocked override exists, return empty; if a custom window override exists, use it instead of `RecurringWindow`. For multi-timezone support across DST boundaries, store recurring rules as local wall-clock time plus the mentor's IANA timezone (`America/New_York`), materialize concrete `TimeSlot`s into UTC instants for conflict checks and bookings, and convert UTC back to each viewer's IANA zone on display.
+**Cross-questions to expect:** What happens during the 01:00–02:00 AM DST fall-back hour? (Disambiguate via `fold=0` / standard rule so the recurring slot maps deterministically.)
+**Trap:** Storing recurring rules as UTC `time(9, 0)` permanently—that drifts by an hour twice a year for mentors in DST zones.
+
+**[Hard] How do you prevent double-booking at database scale, and how do you extend this to group sessions?**
+In a single service, per-mentor locks serialize conflict checks; across stateless API servers, lock the `mentor` row with `SELECT ... FOR UPDATE` inside a transaction or enforce a PostgreSQL `EXCLUDE USING gist (mentor_id WITH =, tstzrange(start_at, end_at) WITH &&) WHERE (status = 'CONFIRMED')` constraint so overlapping inserts fail atomically at the DB engine. To support group sessions, add `max_capacity: int` and `attendees: list[str]` to `Session`, and reject new bookings only when `len(attendees) >= max_capacity` (while checking that the same mentee is not double-booked).
+**Cross-questions to expect:** What about back-fill migration if old recurring slots were stored in raw UTC? (Map each mentor's historical UTC window through their IANA zone on `effective_from` to recover intended local wall time.)
+**Trap:** Relying on a standard `UNIQUE (mentor_id, start_at, end_at)` index, which still lets `10:00–11:00` and `10:30–11:30` both insert.
+
+## 7. Takeaways & Connections
+
+- Half-open UTC intervals (`s1 < e2 and e1 > s2`) detect every overlap case while permitting back-to-back sessions.
+- Evaluate `DateOverride` before `RecurringWindow`, and store recurring rules with IANA timezone context if DST applies.
+- Guard conflict-check-plus-insert atomically per `mentor_id` (or with DB range exclusion constraints).
+- Patterns & SOLID: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md).
+- Practice next: [Design Ride-Sharing](22-design-ride-sharing.md), [Design Food Delivery](../02-frequent-problems/14-design-food-delivery.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

@@ -1,186 +1,88 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "tunneling", "ngrok", "proxy", "observer", "strategy"]
+topic: "Design HTTP Tunneling Service"
+subtopic: "Outbound NAT-traversal reverse connection, requestId CompletableFuture multiplexing, SubdomainRegistry, timeouts, streaming chunks, and per-tunnel rate limiting"
+prerequisites: ["../../03-design-patterns/02-structural/proxy-pattern.md", "../../03-design-patterns/03-behavioral/observer-pattern.md", "../../04-concurrency/futures-async-patterns.md"]
+difficulty: "advanced"
+tags: ["06-lld", "lld", "tunneling", "ngrok", "reverse-proxy", "multiplexing", "java", "concurrency"]
 status: "unread"
 ---
 
 # Design HTTP Tunneling Service
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design an HTTP Tunneling Service (like ngrok) — tests understanding of networking, proxy servers, and establishing long-lived connections for reverse tunneling.
->
-> **Key concepts:**
-> - Core Entities: `TunnelServer`, `TunnelClient` (runs on localhost), `PublicEndpoint`, `ConnectionManager`.
-> - The Tunnel: The `TunnelClient` opens a long-lived TCP connection (or WebSocket) *outbound* to the `TunnelServer`. This bypasses the local NAT/Firewall.
-> - Request Routing: When a public user hits `https://xyz.ngrok.io`, the `TunnelServer` looks up the active tunnel for `xyz`, forwards the HTTP request down the established TCP connection to the `TunnelClient`.
-> - Replaying/Monitoring (Observer): A nice-to-have feature is a local dashboard that observes all requests passing through the `TunnelClient` to display them to the developer.
->
-> **Key takeaway:** The core trick to NAT traversal is that the connection must be initiated from the *inside* (localhost) to the *outside* (public server). The public server then multiplexes incoming web traffic down that established connection.
-
-
-> **Difficulty**: Hard
-> **Asked at**: Amazon, Cloudflare
-> **Key Patterns**: Proxy, Observer, Strategy (protocol handling)
-
----
-
-## Understanding the Problem
-
-Design an ngrok-like HTTP tunneling service that exposes a local port to the internet via a unique public URL. The tunnel server receives incoming public HTTP requests and forwards them to the local client through a persistent connection, then relays the response back to the original caller.
-
----
-
-## Clarifying Questions
-
-**You**: "Is this HTTP-only tunneling, or do I need to support TCP and WebSocket tunneling as well?"
-**Interviewer**: "Start with HTTP. Mention TCP and WebSocket tunneling as extensions."
-
-**You**: "How are public URLs assigned — random subdomains or user-specified?"
-**Interviewer**: "Random by default. Mention user-specified as an extension."
-
-**You**: "Does the tunnel client run on the user's machine, and does it maintain a persistent connection to the server?"
-**Interviewer**: "Yes, the client initiates and holds a long-lived connection to the tunnel server."
-
-**You**: "Do I need authentication — API keys or tunnel-level auth?"
-**Interviewer**: "Mention it as an extension. Focus on core forwarding mechanics."
-
-**You**: "Should I handle the case where the local server is down or slow to respond?"
-**Interviewer**: "Yes — timeouts and error responses when the local server is unreachable."
-
-**You**: "Do I need rate limiting per tunnel?"
-**Interviewer**: "Mention it as a deep dive."
-
-**You**: "Should I handle HTTPS (TLS termination) at the tunnel server?"
-**Interviewer**: "Note it as an extension — the tunnel server holds a wildcard cert."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. `createTunnel(localPort)` — register a tunnel, return a unique public URL
-2. `forwardRequest(tunnelId, request)` — relay an incoming HTTP request to the local client
-3. `closeTunnel(tunnelId)` — deregister and clean up
-4. `handleIncoming(request)` — entry point for public HTTP requests; route to correct tunnel
-5. Persistent connection between tunnel server and tunnel client
-6. Timeout handling when local server is unresponsive
-7. Request/response correlation (match response to original caller)
-
-**Out of scope:**
-- TLS termination / HTTPS
-- TCP-level tunneling
-- Persistent subdomain assignment across sessions
-- Billing and rate limiting (mention only)
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| TunnelServer | Public-facing server; routes incoming requests to tunnels |
-| Tunnel | Represents one active tunnel session: subdomain, localPort, connection |
-| TunnelRegistry | Maps subdomain -> Tunnel; manages lifecycle |
-| TunnelClient | Runs locally; holds persistent connection, forwards to local port |
-| RequestForwarder | Sends HTTP request over the tunnel connection, waits for response |
-| Session | Per-request correlation: requestId -> waiting caller |
-| SubdomainGenerator | Produces unique, collision-free subdomain strings |
-
----
-
-## Class Design
-
-### Tunnel
-
-| Requirement | What Tunnel must track |
-|-------------|----------------------|
-| Identity | `tunnelId: str, subdomain: str` |
-| Connection | `connection: Connection` — the persistent socket/channel to the client |
-| Local port | `localPort: int` — the port on the client machine |
-| State | `status: TunnelStatus` |
-| Pending requests | `pending: dict[str, Future]` — requestId -> caller Future |
-
-```
-class Tunnel:
-- tunnel_id: str
-- subdomain: str
-- local_port: int
-- connection: Connection
-- status: TunnelStatus
-- pending: dict[str, Future]
-+ send_request(request) -> Response
-+ receive_response(request_id, response) -> None
-+ close() -> None
+```mermaid
+flowchart LR
+    EXT["External Caller"] -->|"GET a3f9c012.tunnel.example.com"| TS["TunnelServer (Reverse Proxy)"]
+    TS -->|"lookup subdomain"| REG["TunnelRegistry (Thread-Safe Index)"]
+    TS -->|"multiplex requestId + await Future"| TUN["Tunnel (pending Map)"]
+    TC["TunnelClient (Local Machine)"] -->|"1. Outbound Persistent Conn (NAT Bypass)"| TUN
+    TC -->|"2. Forward HTTP"| LOC["Localhost:8080"]
+    LOC -->|"3. HTTP 200"| TC
+    TC -->|"4. Relay response + requestId"| TUN
+    TC -.->|"Observer event"| DASH["Local Inspector Dashboard"]
 ```
 
-### TunnelServer
+## 1. The Problem & Intuition
 
-```
-class TunnelServer:
-- registry: TunnelRegistry
-- forwarder: RequestForwarder
-+ register_tunnel(local_port, connection) -> str    # returns public URL
-+ handle_incoming(host, request) -> Response
-+ close_tunnel(tunnel_id) -> None
-```
+Asked at Amazon and Cloudflare. Design an ngrok-like HTTP tunneling service that exposes a developer's `localhost` port to the public internet under a unique subdomain URL, multiplexes concurrent HTTP requests across one persistent client-initiated connection, and handles local timeouts, disconnects, streaming, and rate limiting.
 
-### TunnelRegistry
+**Clarifying Q&A and scope:**
 
-```
-class TunnelRegistry:
-- tunnels: dict[str, Tunnel]          # tunnel_id -> Tunnel
-- subdomain_index: dict[str, str]     # subdomain -> tunnel_id
-+ add(tunnel) -> None
-+ remove(tunnel_id) -> None
-+ find_by_subdomain(subdomain) -> Tunnel | None
-+ find_by_id(tunnel_id) -> Tunnel | None
-```
+- *Protocol & URLs?* HTTP reverse tunneling first (contrast TCP/WebSocket upgrades as extensions); random 8-char subdomains (`https://a3f9c012.tunnel.example.com`), custom subdomains optional.
+- *NAT traversal?* `TunnelClient` initiates an **outbound** persistent WebSocket/HTTP2/TCP connection to `TunnelServer`; the server never dials into the user's firewall.
+- *Errors & timeouts?* Return `404` for unknown subdomains, `504` when `localhost` times out, `502` if the tunnel drops mid-flight, and `429` if per-tunnel rate limits trip.
 
-### RequestForwarder
+**Why naive designs break.** Trying to connect *inbound* from the cloud server to a developer's laptop fails immediately behind home NATs and corporate firewalls. Sending multiple concurrent HTTP requests down a single shared socket without tagging each frame with a unique `requestId` scrambles responses across callers. Holding locks across blocking socket I/O deadlocks `receiveResponse()`, while forgetting to clean up timed-out entries in `pending` leaks memory until OOM.
 
-```
-class RequestForwarder:
-- timeout: float
-+ forward(tunnel, request) -> Response
-```
+## 2. First-Principles Mechanics
 
----
+### Core entities and multiplexing
 
-## Implementation
+| Entity | Classification | Responsibility |
+|---|---|---|
+| `TunnelServer` | Reverse Proxy Facade | Extracts subdomain from `Host` header, validates active status, dispatches via `Tunnel` |
+| `TunnelRegistry` | Thread-Safe Index | Maps `tunnelId <-> Tunnel` and `subdomain -> tunnelId` under `ReentrantLock` |
+| `Tunnel` | Multiplexed Session | Holds outbound `Connection` and `ConcurrentHashMap<String, CompletableFuture<HttpResponse>>` |
+| `Connection` | Transport Channel | Persistent outbound socket/WebSocket wrapper sending serialized frames |
+| `SubdomainGenerator` | Utility | Produces collision-checked random subdomain tokens |
+| `RateLimitedTunnel` | Decorator / Subclass | Enforces per-tunnel sliding-window or token-bucket limits (`429 Retry-After`) |
 
-### Core Method: handleIncoming() and forwardRequest()
+### Request/response correlation and concurrency
 
-**Core logic for handleIncoming:**
-1. Extract the subdomain from the `Host` header (e.g., `abc123.tunnel.example.com` -> `abc123`)
-2. Look up the Tunnel in the registry by subdomain
-3. If no tunnel found, return 404
-4. Delegate to `RequestForwarder.forward(tunnel, request)`
+1. **Multiplexing via `requestId -> CompletableFuture`:** On every `sendRequest()`, generate a UUID `requestId`, register `CompletableFuture<HttpResponse>` in `tunnel.pending`, write `{requestId, method, path, headers, body, localPort}` onto the persistent `Connection`, and block only on `future.get(timeoutMs, MILLISECONDS)` (with `pending.remove(requestId)` in `finally` so timed-out entries never leak!).
+2. **Non-blocking `receiveResponse()`:** When the `TunnelClient` finishes calling `localhost:8080`, it sends `{requestId, statusCode, headers, body}` back over the same persistent connection. A reader thread calls `pending.remove(requestId)` and `future.complete(response)`—unblocking the exact waiting HTTP caller thread. Late responses after timeout see `null` and are silently discarded.
+3. **Graceful teardown (`close()`):** Marks `TunnelStatus.CLOSED`, closes `Connection`, and calls `future.complete(502 Bad Gateway)` on every remaining entry in `pending` so callers fail fast instead of hanging until timeout.
+4. **Patterns:** `Proxy` (`TunnelServer` forwarding public HTTP), `Strategy` (HTTP vs raw TCP byte-stream vs WebSocket `101 Switching Protocols` frame relay), `Observer` (emitting request/response traces to a local `localhost:4040` developer replay UI).
 
-**Core logic for forwardRequest:**
-1. Generate a unique `requestId`
-2. Create a Future and store it in `tunnel.pending[requestId]`
-3. Serialize the HTTP request and send it over the persistent connection
-4. Await the Future with a timeout
-5. On timeout, return 504; on response, return it
+## 3. Worked Numerical / Trace Example
 
-**Edge cases:**
-- Tunnel connection dropped mid-request — catch ConnectionError, return 502
-- Multiple concurrent requests on the same tunnel — each gets its own requestId/Future
-- Response arrives for a requestId that already timed out — discard it
+1. Developer starts local client for port `8080`; client opens outbound connection `conn-1` to `TunnelServer`.
+2. `registerTunnel(8080, conn-1)` generates `"a3f9c012"`, stores in `TunnelRegistry`, returns `"https://a3f9c012.tunnel.example.com"`.
+3. Two external requests arrive **concurrently** for `a3f9c012.tunnel.example.com`: `/api/a` (`req-1`) and `/api/b` (`req-2`).
+4. `Tunnel` registers `pending["req-1"]` and `pending["req-2"]`, sending both frames over `conn-1`.
+5. Local `/api/b` finishes faster (5 ms) -> client returns `(req-2, 200 OK "B")` -> `receiveResponse` completes `req-2`'s future immediately even though `req-1` is still running (head-of-line response freedom!).
+6. `/api/a` takes 40s against a 30s timeout -> `future.get(30s)` throws `TimeoutException` -> `finally` removes `req-1` -> external caller receives `504 Gateway Timeout`.
+
+## 4. Minimal Code / Schema / Execution Pattern
 
 ```java
-import java.util.*;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
 
-public enum TunnelStatus {
-    ACTIVE, CLOSED
-}
+enum TunnelStatus { ACTIVE, CLOSED }
 
-public final class HttpRequest {
+final class HttpRequest {
     private final String method;
     private final String path;
     private final Map<String, String> headers;
@@ -190,8 +92,8 @@ public final class HttpRequest {
     public HttpRequest(String method, String path, Map<String, String> headers, String body, String host) {
         this.method = method;
         this.path = path;
-        this.headers = headers;
-        this.body = body;
+        this.headers = headers != null ? headers : Collections.emptyMap();
+        this.body = body != null ? body : "";
         this.host = host != null ? host : "";
     }
 
@@ -202,15 +104,15 @@ public final class HttpRequest {
     public String getHost() { return host; }
 }
 
-public final class HttpResponse {
+final class HttpResponse {
     private final int statusCode;
     private final Map<String, String> headers;
     private final String body;
 
     public HttpResponse(int statusCode, Map<String, String> headers, String body) {
         this.statusCode = statusCode;
-        this.headers = headers;
-        this.body = body;
+        this.headers = headers != null ? headers : Collections.emptyMap();
+        this.body = body != null ? body : "";
     }
 
     public int getStatusCode() { return statusCode; }
@@ -218,185 +120,134 @@ public final class HttpResponse {
     public String getBody() { return body; }
 }
 
-/**
- * Represents the persistent connection from tunnel server to tunnel client.
- * In a real implementation this wraps a WebSocket or raw TCP socket.
- */
-public class Connection {
+class TunnelConnection {
     private final String connId;
     private volatile boolean alive = true;
-    // In real code: a Socket or Netty Channel
+    private final BlockingQueue<Map<String, Object>> outboundFrames = new LinkedBlockingQueue<>();
 
-    public Connection(String connId) {
-        this.connId = connId;
+    public TunnelConnection(String connId) { this.connId = connId; }
+
+    public synchronized void send(Map<String, Object> frame) {
+        if (!alive) throw new IllegalStateException("Connection closed: " + connId);
+        outboundFrames.add(frame);
     }
 
-    /** Send a serialized request to the tunnel client. */
-    public void send(Map<String, Object> data) {
-        if (!alive) {
-            throw new IllegalStateException("Connection is closed");
-        }
-        // Real: socket.getOutputStream().write(toJson(data).getBytes());
-        System.out.println("[Connection " + connId + "] Sending: " + data);
-    }
-
+    public Map<String, Object> pollOutboundFrame() { return outboundFrames.poll(); }
     public boolean isAlive() { return alive; }
-
     public void close() { alive = false; }
 }
 
-public class Tunnel {
+class Tunnel {
     private final String tunnelId;
     private final String subdomain;
     private final int localPort;
-    private final Connection connection;
-    private volatile TunnelStatus status;
-    private final Map<String, PendingRequest> pending = new HashMap<>(); // request_id -> pending entry
-    private final ReentrantLock lock = new ReentrantLock();
+    private final TunnelConnection connection;
+    private volatile TunnelStatus status = TunnelStatus.ACTIVE;
+    private final ConcurrentHashMap<String, CompletableFuture<HttpResponse>> pending = new ConcurrentHashMap<>();
 
-    private static final class PendingRequest {
-        final Object monitor = new Object();
-        volatile boolean completed = false;
-        volatile HttpResponse response;
-    }
-
-    public Tunnel(String tunnelId, String subdomain, int localPort, Connection connection) {
+    public Tunnel(String tunnelId, String subdomain, int localPort, TunnelConnection connection) {
         this.tunnelId = tunnelId;
         this.subdomain = subdomain;
         this.localPort = localPort;
         this.connection = connection;
-        this.status = TunnelStatus.ACTIVE;
     }
 
-    /** Forward request over persistent connection; block until response. */
-    public HttpResponse sendRequest(HttpRequest request, double timeoutSeconds) {
+    public HttpResponse sendRequest(HttpRequest req, long timeoutMillis) {
+        if (status != TunnelStatus.ACTIVE) {
+            return new HttpResponse(503, Collections.emptyMap(), "Tunnel inactive");
+        }
         String requestId = UUID.randomUUID().toString();
-        PendingRequest pendingRequest = new PendingRequest();
+        CompletableFuture<HttpResponse> future = new CompletableFuture<>();
+        pending.put(requestId, future);
 
-        lock.lock();
-        try {
-            pending.put(requestId, pendingRequest);
-        } finally {
-            lock.unlock();
-        }
-
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("request_id", requestId);
-        payload.put("method", request.getMethod());
-        payload.put("path", request.getPath());
-        payload.put("headers", request.getHeaders());
-        payload.put("body", request.getBody());
-        payload.put("local_port", localPort);
+        Map<String, Object> frame = new LinkedHashMap<>();
+        frame.put("request_id", requestId);
+        frame.put("method", req.getMethod());
+        frame.put("path", req.getPath());
+        frame.put("headers", req.getHeaders());
+        frame.put("body", req.getBody());
+        frame.put("local_port", localPort);
 
         try {
-            connection.send(payload);
+            connection.send(frame);
+            return future.get(timeoutMillis, TimeUnit.MILLISECONDS);
         } catch (IllegalStateException e) {
-            lock.lock();
-            try {
-                pending.remove(requestId);
-            } finally {
-                lock.unlock();
-            }
-            return new HttpResponse(502, Collections.emptyMap(), "Bad Gateway: tunnel connection lost");
-        }
-
-        boolean completed;
-        synchronized (pendingRequest.monitor) {
-            long deadline = System.currentTimeMillis() + (long) (timeoutSeconds * 1000);
-            while (!pendingRequest.completed) {
-                long remaining = deadline - System.currentTimeMillis();
-                if (remaining <= 0) break;
-                try {
-                    pendingRequest.monitor.wait(remaining);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
-            completed = pendingRequest.completed;
-        }
-
-        lock.lock();
-        try {
-            pending.remove(requestId);
+            return new HttpResponse(502, Collections.emptyMap(), "Bad Gateway: connection lost");
+        } catch (TimeoutException e) {
+            return new HttpResponse(504, Collections.emptyMap(), "Gateway Timeout");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new HttpResponse(504, Collections.emptyMap(), "Interrupted");
+        } catch (ExecutionException e) {
+            return new HttpResponse(502, Collections.emptyMap(), "Bad Gateway");
         } finally {
-            lock.unlock();
+            pending.remove(requestId);
         }
-
-        if (!completed) {
-            return new HttpResponse(504, Collections.emptyMap(), "Gateway Timeout: local server did not respond");
-        }
-
-        return pendingRequest.response;
     }
 
-    /** Called when client sends back a response for a pending request. */
     public void receiveResponse(String requestId, HttpResponse response) {
-        PendingRequest entry;
-        lock.lock();
-        try {
-            entry = pending.get(requestId);
-        } finally {
-            lock.unlock();
-        }
-        if (entry == null) {
-            return; // request already timed out; discard
-        }
-        synchronized (entry.monitor) {
-            entry.response = response;
-            entry.completed = true;
-            entry.monitor.notifyAll();
+        CompletableFuture<HttpResponse> future = pending.remove(requestId);
+        if (future != null) {
+            future.complete(response);
         }
     }
 
     public void close() {
         status = TunnelStatus.CLOSED;
         connection.close();
-        // Fail all pending requests
-        lock.lock();
-        try {
-            for (PendingRequest entry : pending.values()) {
-                synchronized (entry.monitor) {
-                    entry.response = new HttpResponse(502, Collections.emptyMap(), "Tunnel closed");
-                    entry.completed = true;
-                    entry.monitor.notifyAll();
-                }
-            }
-            pending.clear();
-        } finally {
-            lock.unlock();
+        HttpResponse closedResp = new HttpResponse(502, Collections.emptyMap(), "Tunnel closed");
+        for (String reqId : pending.keySet()) {
+            CompletableFuture<HttpResponse> f = pending.remove(reqId);
+            if (f != null) f.complete(closedResp);
         }
     }
 
     public String getTunnelId() { return tunnelId; }
     public String getSubdomain() { return subdomain; }
-    public int getLocalPort() { return localPort; }
-    public Connection getConnection() { return connection; }
     public TunnelStatus getStatus() { return status; }
 }
 
-public class SubdomainGenerator {
-    public static final String BASE_DOMAIN = "tunnel.example.com";
+class RateLimitedTunnel extends Tunnel {
+    private final int maxPerSecond;
+    private final java.util.Deque<Long> windowMs = new java.util.ArrayDeque<>();
+    private final ReentrantLock rlLock = new ReentrantLock();
 
-    public String generate() {
-        return UUID.randomUUID().toString().replace("-", "").substring(0, 8); // e.g., "a3f9c012"
+    public RateLimitedTunnel(String id, String sub, int port, TunnelConnection conn, int maxPerSecond) {
+        super(id, sub, port, conn);
+        this.maxPerSecond = maxPerSecond;
     }
 
-    public String publicUrl(String subdomain) {
-        return String.format("https://%s.%s", subdomain, BASE_DOMAIN);
+    @Override
+    public HttpResponse sendRequest(HttpRequest req, long timeoutMillis) {
+        long now = System.currentTimeMillis();
+        rlLock.lock();
+        try {
+            while (!windowMs.isEmpty() && now - windowMs.peekFirst() >= 1000) {
+                windowMs.pollFirst();
+            }
+            if (windowMs.size() >= maxPerSecond) {
+                return new HttpResponse(429, Map.of("Retry-After", "1"), "Too Many Requests");
+            }
+            windowMs.addLast(now);
+        } finally {
+            rlLock.unlock();
+        }
+        return super.sendRequest(req, timeoutMillis);
     }
 }
 
-public class TunnelRegistry {
-    private final Map<String, Tunnel> byId = new HashMap<>();        // tunnel_id -> Tunnel
-    private final Map<String, String> bySubdomain = new HashMap<>(); // subdomain -> tunnel_id
+class TunnelRegistry {
+    private final Map<String, Tunnel> byId = new HashMap<>();
+    private final Map<String, String> bySubdomain = new HashMap<>();
     private final ReentrantLock lock = new ReentrantLock();
 
-    public void add(Tunnel tunnel) {
+    public boolean tryAdd(Tunnel tunnel) {
         lock.lock();
         try {
+            if (bySubdomain.containsKey(tunnel.getSubdomain())) return false;
             byId.put(tunnel.getTunnelId(), tunnel);
             bySubdomain.put(tunnel.getSubdomain(), tunnel.getTunnelId());
+            return true;
         } finally {
             lock.unlock();
         }
@@ -405,362 +256,153 @@ public class TunnelRegistry {
     public void remove(String tunnelId) {
         lock.lock();
         try {
-            Tunnel tunnel = byId.remove(tunnelId);
-            if (tunnel != null) {
-                bySubdomain.remove(tunnel.getSubdomain());
-            }
+            Tunnel t = byId.remove(tunnelId);
+            if (t != null) bySubdomain.remove(t.getSubdomain());
         } finally {
             lock.unlock();
         }
     }
 
-    public Tunnel findBySubdomain(String subdomain) {
+    public Tunnel findBySubdomain(String sub) {
         lock.lock();
         try {
-            String tid = bySubdomain.get(subdomain);
+            String tid = bySubdomain.get(sub);
             return tid != null ? byId.get(tid) : null;
         } finally {
             lock.unlock();
         }
     }
 
-    public Tunnel findById(String tunnelId) {
+    public Tunnel findById(String tid) {
         lock.lock();
         try {
-            return byId.get(tunnelId);
+            return byId.get(tid);
         } finally {
             lock.unlock();
         }
     }
 }
 
-public class TunnelServer {
+class TunnelServer {
+    public static final String BASE_DOMAIN = "tunnel.example.com";
     private final TunnelRegistry registry = new TunnelRegistry();
-    private final SubdomainGenerator subdomainGen = new SubdomainGenerator();
-    private final double requestTimeout;
+    private final long requestTimeoutMs;
 
-    public TunnelServer(double requestTimeout) {
-        this.requestTimeout = requestTimeout;
+    public TunnelServer(long requestTimeoutMs) {
+        this.requestTimeoutMs = requestTimeoutMs;
     }
 
-    /** Called when a tunnel client connects. Returns the public URL. */
-    public String registerTunnel(int localPort, Connection connection) {
-        String subdomain = subdomainGen.generate();
-        String tunnelId = UUID.randomUUID().toString();
-        Tunnel tunnel = new Tunnel(tunnelId, subdomain, localPort, connection);
-        registry.add(tunnel);
-        String publicUrl = subdomainGen.publicUrl(subdomain);
-        System.out.println("Tunnel created: " + publicUrl + " -> localhost:" + localPort);
-        return publicUrl;
+    public Tunnel registerTunnel(int localPort, TunnelConnection conn, int rateLimitPerSec) {
+        for (int attempt = 0; attempt < 5; attempt++) {
+            String sub = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+            String tid = UUID.randomUUID().toString();
+            Tunnel t = rateLimitPerSec > 0
+                ? new RateLimitedTunnel(tid, sub, localPort, conn, rateLimitPerSec)
+                : new Tunnel(tid, sub, localPort, conn);
+            if (registry.tryAdd(t)) return t;
+        }
+        throw new IllegalStateException("Subdomain collision limit exceeded");
     }
 
-    /** Entry point for all public HTTP traffic. */
-    public HttpResponse handleIncoming(HttpRequest request) {
-        String subdomain = extractSubdomain(request.getHost());
-        if (subdomain == null) {
-            return new HttpResponse(400, Collections.emptyMap(), "Bad Request: missing or invalid Host header");
-        }
-
-        Tunnel tunnel = registry.findBySubdomain(subdomain);
-        if (tunnel == null) {
-            return new HttpResponse(404, Collections.emptyMap(), "Tunnel not found");
-        }
-
-        if (tunnel.getStatus() != TunnelStatus.ACTIVE) {
-            return new HttpResponse(503, Collections.emptyMap(), "Tunnel is not active");
-        }
-
-        return tunnel.sendRequest(request, requestTimeout);
+    public HttpResponse handleIncoming(HttpRequest req) {
+        String sub = extractSubdomain(req.getHost());
+        if (sub == null) return new HttpResponse(400, Collections.emptyMap(), "Invalid Host");
+        Tunnel t = registry.findBySubdomain(sub);
+        if (t == null) return new HttpResponse(404, Collections.emptyMap(), "Tunnel not found");
+        return t.sendRequest(req, requestTimeoutMs);
     }
 
     public void closeTunnel(String tunnelId) {
-        Tunnel tunnel = registry.findById(tunnelId);
-        if (tunnel != null) {
-            tunnel.close();
+        Tunnel t = registry.findById(tunnelId);
+        if (t != null) {
+            t.close();
             registry.remove(tunnelId);
         }
     }
 
     private String extractSubdomain(String host) {
-        // host = "abc123.tunnel.example.com"
-        // Returns "abc123"
-        String base = SubdomainGenerator.BASE_DOMAIN;
-        if (host != null && host.endsWith("." + base)) {
-            return host.substring(0, host.length() - (base.length() + 1));
+        if (host == null) return null;
+        String clean = host.split(":")[0].toLowerCase();
+        String suffix = "." + BASE_DOMAIN;
+        if (clean.endsWith(suffix) && clean.length() > suffix.length()) {
+            return clean.substring(0, clean.length() - suffix.length());
         }
         return null;
     }
 }
-```
 
----
+public class TunnelingDemo {
+    public static void main(String[] args) throws Exception {
+        TunnelServer server = new TunnelServer(150);
+        TunnelConnection conn = new TunnelConnection("c1");
+        Tunnel t = server.registerTunnel(8080, conn, 5);
+        String host = t.getSubdomain() + "." + TunnelServer.BASE_DOMAIN;
 
-## Verification
-
-**Scenario: Client creates a tunnel, external request arrives, local server responds**
-
-1. Client connects to `TunnelServer` over persistent WebSocket, calls `registerTunnel(localPort=8080, connection)`
-2. Server generates subdomain `"a3f9c012"`, creates Tunnel, stores in registry
-3. Returns `"https://a3f9c012.tunnel.example.com"`
-4. External user sends `GET https://a3f9c012.tunnel.example.com/api/health`
-5. `handleIncoming(request)` -> `extractSubdomain("a3f9c012.tunnel.example.com")` -> `"a3f9c012"`
-6. `registry.findBySubdomain("a3f9c012")` -> Tunnel found
-7. `tunnel.sendRequest(request, timeout=30)` -> generates requestId `"req-001"`, creates Event, sends payload to client
-8. Client receives payload, forwards to `localhost:8080/api/health`
-9. Local server returns 200; client sends response back to server with `requestId="req-001"`
-10. `tunnel.receiveResponse("req-001", response)` -> sets the Event, unblocks step 7
-11. `handleIncoming` returns the 200 response to the external caller
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "What is the difference between HTTP tunneling and TCP tunneling?"
-
-HTTP tunneling operates at the application layer: the tunnel server understands HTTP requests and responses, can inspect headers, modify them, and log at the request level.
-
-TCP tunneling operates at the transport layer: raw bytes are forwarded without interpretation. This supports any protocol (databases, SSH, custom binary protocols) but the server cannot inspect or modify traffic.
-
-```java
-/** Forwards raw bytes — no HTTP awareness. */
-public class TCPTunnel {
-    private final Connection connection;
-
-    public TCPTunnel(Connection connection) {
-        this.connection = connection;
-    }
-
-    public byte[] forwardBytes(byte[] data) {
-        // Send raw bytes to client, receive raw bytes back
-        String requestId = UUID.randomUUID().toString();
-        connection.sendRaw(data, requestId);
-        return waitForRawResponse(requestId);
-    }
-
-    private byte[] waitForRawResponse(String requestId) {
-        // Blocks until the raw response for requestId arrives
-        throw new UnsupportedOperationException("not implemented");
-    }
-}
-```
-
-For TCP tunneling, the public server listens on a port (not a subdomain) and the tunnel identifies by port number rather than hostname.
-
-### 2. "How does subdomain routing work?"
-
-The public tunnel server needs a wildcard DNS record: `*.tunnel.example.com -> serverIp`. The server holds a wildcard TLS certificate for `*.tunnel.example.com`. When a request arrives, the `Host` header contains the full hostname. The server parses the subdomain prefix and looks it up in the TunnelRegistry.
-
-```java
-private String extractSubdomain(String host) {
-    // Strip port if present: "abc123.tunnel.example.com:443"
-    host = host.split(":")[0];
-    String base = "tunnel.example.com";
-    if (host.endsWith("." + base) && !host.equals(base)) {
-        return host.substring(0, host.length() - (base.length() + 1));
-    }
-    return null;
-}
-```
-
-For collision avoidance, the SubdomainGenerator should check the registry before returning a new subdomain and retry if already taken.
-
-### 3. "How does request/response buffering work for slow clients?"
-
-When the local server is slow, the tunnel server holds the response in memory (buffered in the Future). For very large responses, streaming is better: instead of buffering the full response, send chunks back to the caller as they arrive.
-
-```java
-public class StreamingTunnel extends Tunnel {
-    private final Map<String, BlockingQueue<byte[]>> pendingStreams = new ConcurrentHashMap<>();
-    private static final byte[] SENTINEL = new byte[0];
-
-    public StreamingTunnel(String tunnelId, String subdomain, int localPort, Connection connection) {
-        super(tunnelId, subdomain, localPort, connection);
-    }
-
-    /** Returns an iterator of response chunks. */
-    public Iterator<byte[]> sendRequestStreaming(HttpRequest request) {
-        String requestId = UUID.randomUUID().toString();
-        BlockingQueue<byte[]> chunkQueue = new LinkedBlockingQueue<>();
-        pendingStreams.put(requestId, chunkQueue);
-
-        Map<String, Object> payload = new LinkedHashMap<>(serialize(request));
-        payload.put("request_id", requestId);
-        payload.put("streaming", true);
-        getConnection().send(payload);
-
-        return new Iterator<byte[]>() {
-            private byte[] next = advance();
-
-            private byte[] advance() {
-                try {
-                    byte[] chunk = chunkQueue.poll(30, TimeUnit.SECONDS);
-                    return (chunk == null || chunk == SENTINEL) ? null : chunk;
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return null;
+        // Simulate TunnelClient answering on a background thread
+        Thread clientResponder = new Thread(() -> {
+            try {
+                Map<String, Object> frame = null;
+                while (frame == null) {
+                    frame = conn.pollOutboundFrame();
+                    Thread.sleep(5);
                 }
-            }
+                String reqId = (String) frame.get("request_id");
+                t.receiveResponse(reqId, new HttpResponse(200, Collections.emptyMap(), "OK:" + frame.get("path")));
+            } catch (InterruptedException ignored) {}
+        });
+        clientResponder.start();
 
-            @Override
-            public boolean hasNext() { return next != null; }
+        HttpResponse ok = server.handleIncoming(new HttpRequest("GET", "/api/health", null, "", host));
+        clientResponder.join();
+        assert ok.getStatusCode() == 200 && ok.getBody().equals("OK:/api/health");
 
-            @Override
-            public byte[] next() {
-                byte[] current = next;
-                next = advance();
-                return current;
-            }
-        };
-    }
+        // Timeout returns 504 when client never responds
+        HttpResponse timeout = server.handleIncoming(new HttpRequest("GET", "/slow", null, "", host));
+        assert timeout.getStatusCode() == 504;
 
-    public void receiveChunk(String requestId, byte[] chunk, boolean done) {
-        BlockingQueue<byte[]> q = pendingStreams.get(requestId);
-        if (q != null) {
-            q.add(chunk);
-            if (done) {
-                q.add(SENTINEL);
-            }
-        }
-    }
+        // Unknown subdomain returns 404
+        assert server.handleIncoming(new HttpRequest("GET", "/", null, "", "unknown." + TunnelServer.BASE_DOMAIN))
+            .getStatusCode() == 404;
 
-    private Map<String, Object> serialize(HttpRequest request) {
-        Map<String, Object> map = new LinkedHashMap<>();
-        map.put("method", request.getMethod());
-        map.put("path", request.getPath());
-        map.put("headers", request.getHeaders());
-        map.put("body", request.getBody());
-        return map;
+        server.closeTunnel(t.getTunnelId());
+        System.out.println("TunnelingDemo passed.");
     }
 }
 ```
 
-### 4. "How do you implement rate limiting per tunnel?"
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-Each Tunnel maintains a token bucket or sliding window counter. Before forwarding a request, check if the rate limit is exceeded.
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Scrambled responses | Caller A receives Caller B's JSON | Shared persistent socket lacks request ID multiplexing | Tag every frame with UUID `requestId` and correlate via `pending` map |
+| Memory leak on timeouts | `pending` map grows until server OOMs | Timed-out caller exits without removing `requestId` | Always run `pending.remove(requestId)` in `finally` |
+| Hung threads on disconnect | Callers block 30s after client unplugs | `close()` dropped connection without failing pending futures | Iterate `pending` inside `close()` and complete with `502 Bad Gateway` |
+| Large payload OOM | 2 GB file download crashes proxy heap | Buffering full `HttpResponse` body in memory | Stream chunks via `BlockingQueue<byte[]>` / HTTP/2 DATA frames |
+| Unbounded public abuse | Exposed `localhost` DDoS'd or mined for spam | No rate limit or auth on public subdomain | Wrap with `RateLimitedTunnel`, auth tokens, and bandwidth quotas |
 
-```java
-public class RateLimitedTunnel extends Tunnel {
-    private final int requestsPerSecond;
-    private final List<Long> timestamps = new ArrayList<>(); // sliding window, millis
-    private final ReentrantLock rateLimitLock = new ReentrantLock();
+**What breaks first in practice:** **leaked `pending` futures on client disconnects/timeouts** and **buffering huge HTTP bodies in memory** instead of streaming chunks backpressure-aware.
 
-    public RateLimitedTunnel(String tunnelId, String subdomain, int localPort,
-                              Connection connection, int requestsPerSecond) {
-        super(tunnelId, subdomain, localPort, connection);
-        this.requestsPerSecond = requestsPerSecond;
-    }
+## 6. Interview Angles
 
-    private boolean checkRateLimit() {
-        long now = System.currentTimeMillis();
-        rateLimitLock.lock();
-        try {
-            // Remove timestamps older than 1 second
-            timestamps.removeIf(t -> now - t >= 1000);
-            if (timestamps.size() >= requestsPerSecond) {
-                return false;
-            }
-            timestamps.add(now);
-            return true;
-        } finally {
-            rateLimitLock.unlock();
-        }
-    }
+**[Easy] Why must `TunnelClient` initiate the connection outbound, and how does subdomain routing work?**
+Developers' machines sit behind NATs and firewalls with no public IP, so inbound connections from the cloud are blocked; an outbound persistent TCP/WebSocket/HTTP2 connection initiated from `localhost` punches through NAT and stays open for reverse traffic. Wildcard DNS (`*.tunnel.example.com`) and a wildcard TLS cert route public requests to `TunnelServer`, which parses the `Host` prefix and looks up the active `Tunnel` in `TunnelRegistry`.
+**Cross-questions to expect:** What HTTP codes map to missing tunnel (`404`), dropped client (`502`), and hung local server (`504`)?
+**Trap:** Assuming `TunnelServer` can open a fresh TCP connection directly to the user's laptop IP.
 
-    @Override
-    public HttpResponse sendRequest(HttpRequest request, double timeoutSeconds) {
-        if (!checkRateLimit()) {
-            return new HttpResponse(429, Map.of("Retry-After", "1"), "Too Many Requests");
-        }
-        return super.sendRequest(request, timeoutSeconds);
-    }
-}
-```
+**[Medium] How do concurrent requests share one persistent tunnel without mixing responses, and how do HTTP vs TCP vs WebSocket tunneling differ?**
+Each incoming HTTP request receives a unique `requestId` mapped to a `CompletableFuture` in `pending`, letting frames interleave out of order over one multiplexed connection without head-of-line response blocking. HTTP tunneling parses headers/Host at Layer 7 (enabling subdomain routing and request inspection); TCP tunneling binds a dedicated public port and relays raw Layer-4 bytes (supporting SSH/Postgres without HTTP visibility); WebSocket tunneling detects `Upgrade: websocket`, replies `101`, and switches to bidirectional frame relay.
+**Cross-questions to expect:** How do you avoid buffering a 1 GB download inside the future? How do you avoid subdomain collisions?
+**Trap:** Holding a `ReentrantLock` across `future.get()`, which blocks `receiveResponse()` and deadlocks the tunnel!
 
-### 5. "How do you support WebSocket tunneling?"
+**[Hard] Design abuse prevention without inspecting payload contents, plus multi-region tunnel placement and reconnect storm prevention.**
+Enforce abuse controls purely on metadata and transport metrics—TLS SNI/Host validation, per-account tunnel caps, token-bucket RPS + byte-throughput quotas (`429`/`509`), automated phishing-domain takedown feeds, and optional tunnel auth headers—without decrypting or logging customer bodies. For multi-region placement, terminate caller TLS at the nearest edge PoP and route over a private backbone (via global consistent routing table / anycast + home-region registry) to the region holding the client's persistent tunnel socket. On regional failover, clients reconnect using **exponential backoff with full jitter** plus staggered lease expiry so millions of disconnected agents don't trigger a synchronized thundering-herd reconnect storm.
+**Cross-questions to expect:** How does the edge PoP know which regional `TunnelServer` currently holds `a3f9c012`? Why is full jitter critical on mass reconnects?
+**Trap:** Broadcasting every public request across all regions or reconnecting all clients immediately with fixed intervals.
 
-WebSocket connections are upgraded HTTP connections. The tunnel server needs to:
-1. Detect the `Upgrade: websocket` header in the initial HTTP request
-2. Complete the WebSocket handshake on behalf of the client
-3. Forward all subsequent WebSocket frames bidirectionally through the persistent tunnel connection
+## 7. Takeaways & Connections
 
-```java
-public HttpResponse handleIncoming(HttpRequest request) {
-    String upgrade = request.getHeaders().getOrDefault("Upgrade", "");
-    if (upgrade.equalsIgnoreCase("websocket")) {
-        return handleWebSocketUpgrade(request);
-    }
-    return handleHttp(request);
-}
+- **Outbound persistent connection** solves NAT/firewall traversal; **reverse proxy + `requestId -> CompletableFuture`** enables lock-free concurrent multiplexing.
+- **Clean up `pending` in `finally` and fail-fast in `close()`** so timeouts and client drops never leak memory or hang threads.
+- **Stream large bodies** and **rate-limit per tunnel** before exposing local ports publicly.
 
-private HttpResponse handleWebSocketUpgrade(HttpRequest request) {
-    Tunnel tunnel = registry.findBySubdomain(extractSubdomain(request.getHost()));
-    // Complete WS handshake: send 101 Switching Protocols to caller
-    // Then enter bidirectional frame relay mode
-    // Each WS frame from public side -> tunnel connection -> local server
-    // Each WS frame from local server -> tunnel connection -> public side
-    throw new UnsupportedOperationException("not implemented");
-}
-```
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: How does the tunnel client tell the server where to forward a request?
-
-**Mid-level**: How do multiple concurrent requests share the same persistent tunnel connection without mixing up their responses?
-
-**Senior**: Compare HTTP tunneling vs TCP tunneling. When would you choose each, and what changes in the architecture?
-
-**Staff (SDE-3)**: You're running this as a service with untrusted users' traffic. Design the abuse-prevention layer — rate limits, bandwidth quotas, and malicious-payload handling — without becoming a content inspector. Then design multi-region tunnel placement and the failover when a tunnel's home region goes down, defending your choice of reconnect strategy against thundering herd.
-
----
-
-## Common Interview Questions
-
-- **Q: How does the tunnel maintain a persistent connection?**
-  A: The tunnel client initiates a long-lived WebSocket or HTTP/2 connection to the tunnel server and keeps it open. The server writes requests into this connection; the client reads, forwards to localhost, and writes responses back.
-
-- **Q: How does the server route an incoming request to the correct tunnel?**
-  A: The `Host` header contains the subdomain (e.g., `abc123.tunnel.example.com`). The server strips the base domain, extracts `abc123`, and looks it up in the TunnelRegistry.
-
-- **Q: What happens if the local server is down?**
-  A: The tunnel client receives the forwarded request, attempts to connect to `localhost:{port}`, gets a connection refused error, and sends back a 502 or 503 response to the tunnel server, which relays it to the original caller.
-
-- **Q: What is the latency impact of tunneling?**
-  A: Every request adds at least 2 extra round trips: caller -> tunnel server -> client machine -> local server -> client -> tunnel server -> caller. Latency is dominated by the network RTT between the caller and the tunnel server, and between the tunnel server and the client machine.
-
-- **Q: How do you correlate request and response when multiple requests use the same connection?**
-  A: Each request is tagged with a unique `requestId`. The server stores a (requestId -> Future/Event) mapping. When the client sends back a response, it includes the `requestId`, allowing the server to unblock the correct waiting caller.
-
-- **Q: What security risks does a tunneling service introduce?**
-  A: The tunnel exposes a local service to the internet without the local machine having a public IP or open port. Risks: anyone with the URL can reach the local service; no auth by default. Mitigations: per-tunnel auth tokens, IP allowlisting, rate limiting, HTTPS-only with HSTS.
-
-- **Q: How would you handle very large request or response bodies?**
-  A: Use chunked transfer encoding. The tunnel forwards chunks as they arrive rather than buffering the entire body. This reduces memory usage and improves latency for large uploads/downloads.
-
-- **Q: How would you implement custom (non-random) subdomains?**
-  A: Allow users to specify a desired subdomain during tunnel creation. Check the registry for conflicts; if taken, return an error. Premium users get reserved subdomains persisted across sessions.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Proxy Pattern](../../03-design-patterns/02-structural/proxy-pattern.md)
-- [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md)
-- [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md)
-
-**SOLID focus**: [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md) · [Interface Segregation](../../02-solid-principles/04-interface-segregation.md)
-
-**Concurrency**: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md) · [Futures & Async Patterns](../../04-concurrency/futures-async-patterns.md)
-
-**Practice next**
-
-- [Design Pub/Sub](../03-domain-specific/23-design-pub-sub.md)
-- [Design Download Manager](32-design-download-manager.md)
-
-Connection multiplexing and stream handling overlap.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+Related: [Proxy Pattern](../../03-design-patterns/02-structural/proxy-pattern.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md), [Interface Segregation](../../02-solid-principles/04-interface-segregation.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Futures & Async Patterns](../../04-concurrency/futures-async-patterns.md), [Design Pub/Sub](../03-domain-specific/23-design-pub-sub.md), [Design Download Manager](32-design-download-manager.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

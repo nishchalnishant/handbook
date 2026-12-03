@@ -1,402 +1,277 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "snake-and-ladder", "strategy", "observer", "factory"]
+topic: "Design Snake and Ladder"
+subtopic: "O(1) jumper map resolution, setup-time cycle/collision validation, injectable Dice Strategy, and deterministic testing"
+prerequisites: ["../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../03-design-patterns/01-creational/factory-pattern.md"]
+difficulty: "beginner"
+tags: ["lld", "snake-and-ladder", "strategy", "factory", "observer", "game-loop"]
 status: "unread"
 ---
 
 # Design Snake and Ladder
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design Snake and Ladder — a simpler, entity-relationship focused LLD problem that tests basic game loops and random number generation handling.
->
-> **Key concepts:**
-> - Core Entities: `Game`, `Board`, `Player`, `Dice`, `Jumper` (class representing both Snakes and Ladders).
-> - The Board: usually an array or map of size 100.
-> - The Jumper: a `Snake` is just a `Jumper` where `start > end`. A `Ladder` is a `Jumper` where `end > start`. Representing both as a single `Jumper(start, end)` class simplifies logic.
-> - The Game Loop: Roll dice, calculate new position, check for Jumper at new position, update position, check for win condition (position >= 100).
-> - Extensions: Multiple dice, rolling a 6 grants an extra turn (requires a `while` loop inside the player's turn), different board sizes.
->
-> **Key takeaway:** Do not create separate `Snake` and `Ladder` classes. Creating a single `Jumper` (or `Entity`) class that maps a `start` position to an `end` position makes the logic incredibly clean.
-
-
-> **Difficulty**: Easy
-> **Asked at**: Amazon, Intuit
-> **Key Patterns**: Strategy (dice), Observer (position events), Factory (board setup)
-
----
-
-## Understanding the Problem
-
-Design a Snake and Ladder board game for 2 or more players, with a configurable board of snakes and ladders, dice rolling, and win detection.
-
----
-
-## Clarifying Questions
-
-**You**: "How many players and what board size are we supporting?"
-**Interviewer**: "2 to 4 players, standard 100-cell board."
-
-**You**: "Are snakes and ladders hardcoded or configurable?"
-**Interviewer**: "Configurable — passed in at setup time."
-
-**You**: "What if a snake head and a ladder base are at the same cell?"
-**Interviewer**: "Good catch. Define it as invalid config — reject at setup."
-
-**You**: "Do we need to support multiple dice?"
-**Interviewer**: "One dice by default. Multiple dice is a follow-up."
-
-**You**: "Can a player overshoot the last cell to win?"
-**Interviewer**: "Exact roll required — if you overshoot, stay in place."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. 2–4 players take turns rolling a dice and moving
-2. Landing on a snake head moves the player to the snake's tail (lower cell)
-3. Landing on a ladder base moves the player to the ladder's top (higher cell)
-4. Exact roll required to land on cell 100 to win
-5. Invalid config (snake head == ladder base at same cell) is rejected at setup
-
-**Out of scope:**
-- Multiple dice (follow-up)
-- Power-ups
-- Undo
-- Persistence
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| `Game` | Orchestrates turns, rolls dice, moves players, checks win |
-| `Board` | Holds snakes and ladders; resolves final position after a move |
-| `Player` | Tracks name and current position |
-| `Dice` | Strategy — rolls and returns a value |
-| `Snake` | Data: head → tail (head > tail) |
-| `Ladder` | Data: base → top (top > base) |
-
-`Game` calls `dice.roll()`, updates `player.position`, then asks `board.resolve(position)` to apply any snake/ladder. Game then checks if resolved position == 100.
-
----
-
-## Class Design
-
-### Board
-
-| Requirement | What Board must track |
-|-------------|----------------------|
-| "Landing on snake head → tail" | snakes: dict[head, tail] |
-| "Landing on ladder base → top" | ladders: dict[base, top] |
-| "Exact roll to win" | size (100) |
-
+```mermaid
+classDiagram
+    class Game {
+        -Board board
+        -List~Player~ players
+        -Dice dice
+        -int currentIndex
+        -Player winner
+        +takeTurn() TurnResult
+        +isOver() bool
+    }
+    class Board {
+        -int size
+        -Map~int, int~ snakes
+        -Map~int, int~ ladders
+        +resolve(int pos) int
+        +fromConfig(dict cfg)$ Board
+    }
+    class Player {
+        -String name
+        -int position
+    }
+    class Dice {
+        <<interface>>
+        +roll() int
+    }
+    class StandardDice {
+        +roll() int
+    }
+    class LoadedDice {
+        -List~int~ sequence
+        +roll() int
+    }
+    class DiceSet {
+        -List~Dice~ dice
+        +roll() int
+    }
+    Game *-- Board : "owns"
+    Game o-- Player : "2..N players"
+    Game --> Dice : "uses"
+    Dice <|.. StandardDice
+    Dice <|.. LoadedDice
+    Dice <|.. DiceSet
 ```
+
+## 1. The Problem & Intuition
+
+**Prompt:** Design a Snake and Ladder game for 2 or more players with a configurable 100-cell board, snakes, ladders, dice rolling, and win detection.
+
+**Clarifying dialogue:**
+
+- *How many players and board size?* 2–4 (arbitrary 2..N) players on a configurable 100-cell board.
+- *Are snakes and ladders configurable?* Yes, provided at setup time.
+- *What if a snake head and ladder base occupy the same cell?* Invalid configuration—reject eagerly at board setup.
+- *Multiple dice & overshooting cell 100?* Start with one die (multiple dice as Strategy extension); exact roll required to land on 100—if you overshoot, stay in place.
+
+**Scope:** **In scope:** 2..N player turn loop, `O(1)` snake/ladder resolution, exact-roll win detection, setup config validation, and deterministic testing via `LoadedDice`. **Out of scope:** UI, persistence (multi-dice, power-ups, undo, JSON factory covered as extensions).
+
+**Why the naive design breaks.** Scattering `if/elif` checks or iterating a `List<Snake>` / `List<Ladder>` on every move degrades to `O(S + L)` scans per roll and mixes board rules into `Game`. Hardcoding `random.randint(1, 6)` directly inside `take_turn()` makes unit tests flaky and impossible to assert deterministically. Worse, skipping config validation allows a snake head and ladder base on the same cell (or a cycle `14 -> 4 -> 14`), causing non-deterministic behavior or infinite loops if chaining is enabled.
+
+## 2. First-Principles Mechanics
+
+### Core entities and ownership
+
+| Entity | Responsibility & Ownership |
+|---|---|
+| `Game` | Owns turn rotation (`current_index`), calls `dice.roll()`, applies overshoot & `board.resolve()`, tracks `winner` |
+| `Board` | Owns `size`, `snakes` (`head -> tail`), `ladders` (`base -> top`), config validation, and `resolve(pos)` |
+| `Player` | Pure state (`name`, `position`, starting at `0`) |
+| `Dice` (interface) | Strategy contract (`roll() -> int`) enabling `StandardDice`, `LoadedDice` (tests), and `DiceSet` (multi-dice) |
+| `TurnResult` | Value object (`player_name`, `roll`, `start_pos`, `end_pos`, `won`) |
+
+Note the clean modeling shortcut: conceptually, snakes (`start > end`) and ladders (`start < end`) are both directional **jumpers** `(start -> end)`. Storing them in validated `dict[int, int]` maps gives `O(1)` lookup on every move while keeping distinct `snakes` and `ladders` invariants explicit (`tail < head`, `top > base`, no shared start cell, and nothing placed on cell `100`).
+
+### Patterns applied and rejected
+
+- **Strategy (`Dice`):** Decouples randomness from `Game`. Swapping in `LoadedDice([4, 6, 3])` makes every test 100% deterministic, and swapping in `DiceSet` supports 2+ dice with zero edits to `Game`.
+- **Factory (`Board.from_config`):** Parses JSON/dict configs and enforces `is_valid_config()` before returning a valid `Board`.
+- **Observer (borderline, optional):** Skipped for core win/move flow; add `PlayerLanded` listeners only if cell power-ups (`SKIP_TURN`, `ROLL_AGAIN`) or UI event feeds multiply beyond 2–3 handlers.
+- **Distributed queues / microservices (rejected):** A turn-based board game runs cleanly in-memory in one process; adding Kafka or microservices here is pure over-engineering unless multi-server multiplayer persistence is explicitly required.
+
+## 3. Worked Numerical / Trace Example
+
+Board: size `100`, ladder `4 -> 14`, snake `17 -> 7`. Players: Alice (`0`), Bob (`0`). Loaded dice rolls: `[4, 6, 3, 94]` (or sequence ending with Bob at `97` rolling `3`):
+
+| Turn | Player | Start Pos | Roll | Raw Target | `board.resolve()` | End Pos | Notes |
+|---|---|---|---|---|---|---|---|
+| 1 | Alice | `0` | `4` | `4` | Ladder `4 -> 14` | `14` | Climbs ladder |
+| 2 | Bob | `0` | `6` | `6` | `6` | `6` | Normal move |
+| 3 | Alice | `14` | `3` | `17` | Snake `17 -> 7` | `7` | Slides down snake |
+| N | Bob | `97` | `5` | `102 > 100` | Overshoot -> stay | `97` | Exact roll required |
+| N+2 | Bob | `97` | `3` | `100` | `100` | `100` | `Bob` wins (`is_over() == True`) |
+
+## 4. Minimal Code / Schema / Execution Pattern
+
+```python
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Protocol
+
+
+class Dice(Protocol):
+    def roll(self) -> int: ...
+
+
+class StandardDice:
+    def __init__(self, sides: int = 6) -> None:
+        self._sides = sides
+
+    def roll(self) -> int:
+        return random.randint(1, self._sides)
+
+
+class LoadedDice:
+    """Deterministic dice Strategy for reproducible unit tests."""
+
+    def __init__(self, rolls: List[int]) -> None:
+        if not rolls:
+            raise ValueError("rolls must not be empty")
+        self._rolls = list(rolls)
+        self._idx = 0
+
+    def roll(self) -> int:
+        val = self._rolls[self._idx % len(self._rolls)]
+        self._idx += 1
+        return val
+
+
+class DiceSet:
+    def __init__(self, dice: List[Dice]) -> None:
+        self._dice = dice
+
+    def roll(self) -> int:
+        return sum(d.roll() for d in self._dice)
+
+
 class Board:
-- size: int = 100
-- snakes: dict[int, int]   # head → tail
-- ladders: dict[int, int]  # base → top
+    def __init__(self, size: int = 100, snakes: Optional[Dict[int, int]] = None, ladders: Optional[Dict[int, int]] = None) -> None:
+        self.size = size
+        self.snakes = dict(snakes or {})
+        self.ladders = dict(ladders or {})
+        if not self.is_valid_config():
+            raise ValueError("Invalid snakes/ladders board configuration")
 
-+ Board(snakes, ladders)
-+ resolve(position: int) -> int
-+ is_valid_config() -> bool
-```
+    def is_valid_config(self) -> bool:
+        for head, tail in self.snakes.items():
+            if not (1 <= tail < head < self.size):
+                return False
+        for base, top in self.ladders.items():
+            if not (1 <= base < top <= self.size):
+                return False
+        if set(self.snakes.keys()) & set(self.ladders.keys()):
+            return False
+        return True
 
-### Player
+    def resolve(self, position: int) -> int:
+        if position in self.snakes:
+            return self.snakes[position]
+        if position in self.ladders:
+            return self.ladders[position]
+        return position
 
-```
+    @classmethod
+    def from_config(cls, config: Dict[str, Any]) -> Board:
+        snakes = {s["head"]: s["tail"] for s in config.get("snakes", [])}
+        ladders = {l["base"]: l["top"] for l in config.get("ladders", [])}
+        return cls(size=config.get("size", 100), snakes=snakes, ladders=ladders)
+
+
+@dataclass
 class Player:
-- name: str
-- position: int = 0
+    name: str
+    position: int = 0
 
-+ get_position() -> int
-+ set_position(pos: int)
-+ get_name() -> str
-```
 
-### Dice (Strategy)
+@dataclass(frozen=True)
+class TurnResult:
+    player_name: str
+    roll: int
+    start_pos: int
+    end_pos: int
+    won: bool
 
-```
-class Dice (abstract):
-+ roll() -> int
 
-class StandardDice(Dice):
-+ roll() -> int   # random 1-6
-
-class LoadedDice(Dice):   # for testing
-- values: list[int]
-+ roll() -> int   # pops from list
-```
-
-### Game
-
-```
 class Game:
-- board: Board
-- players: list[Player]
-- dice: Dice
-- current_index: int
-- winner: Optional[Player]
+    def __init__(self, players: List[Player], board: Board, dice: Dice) -> None:
+        if len(players) < 2:
+            raise ValueError("At least 2 players required")
+        self.players = list(players)
+        self.board = board
+        self.dice = dice
+        self.current_index = 0
+        self.winner: Optional[Player] = None
+        self._history: List[tuple[int, int]] = []
 
-+ Game(players, board, dice)
-+ take_turn() -> TurnResult
-+ get_current_player() -> Player
-+ get_winner() -> Optional[Player]
-+ is_over() -> bool
+    def is_over(self) -> bool:
+        return self.winner is not None
+
+    def take_turn(self) -> Optional[TurnResult]:
+        if self.is_over():
+            return None
+        player = self.players[self.current_index]
+        start_pos = player.position
+        self._history.append((self.current_index, start_pos))
+
+        roll = self.dice.roll()
+        target = start_pos + roll
+        end_pos = start_pos if target > self.board.size else self.board.resolve(target)
+        player.position = end_pos
+
+        won = end_pos == self.board.size
+        if won:
+            self.winner = player
+        else:
+            self.current_index = (self.current_index + 1) % len(self.players)
+        return TurnResult(player.name, roll, start_pos, end_pos, won)
+
+    def undo(self) -> bool:
+        if not self._history:
+            return False
+        idx, old_pos = self._history.pop()
+        self.players[idx].position = old_pos
+        self.current_index = idx
+        self.winner = None
+        return True
 ```
 
----
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-## Implementation
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Flaky unit tests | Tests pass/fail randomly on dice rolls | `random.randint` hardcoded inside `Game.take_turn()` | Inject `Dice` Strategy; pass `LoadedDice` in tests |
+| Infinite jumper cycle | `take_turn()` hangs forever | Allowing chained jumps + unchecked config (`14->4` & `4->14`) | Resolve jumps once (no chaining) AND validate `tail < head`, `top > base`, disjoint starts |
+| Snake on final cell `100` | Player lands on `100` and slides down instead of winning | Missing `head < size` check in board validation | Enforce `1 <= tail < head < size` at `Board` construction |
+| Moves after game over | Loser takes extra turn and overwrites `winner` | Missing `if is_over(): return None` guard | Reject turns cleanly once `winner` is set |
+| Over-engineered architecture | Kafka/DB/Redis proposed for local turn loop | Treating a simple OOP game like a distributed system | Keep it in-memory until online multiplayer persistence/replay is requested |
 
-### Core Method: `takeTurn`
+**What breaks first in practice:** **untestable coupled randomness** (`random()` inside `Game`) and **invalid board setups** (snake on cell 100 or overlapping head/base) when configs come from external JSON.
 
-**Core logic:**
-1. Roll dice
-2. Compute new position = current + roll
-3. If new position > 100: stay (overshoot)
-4. Resolve snakes/ladders: `board.resolve(newPosition)`
-5. Update player position
-6. Check if position == 100 → winner
-7. Advance to next player
+## 6. Interview Angles
 
-**Edge cases:**
-- Overshoot: position + roll > 100 → no move
-- Snake on 100: impossible if config is valid
-- Multiple snakes/ladders chained: resolve only once
+**[Easy] Why use dicts for snakes/ladders instead of lists, and can two players share a cell?**
+`dict[int, int]` gives `O(1)` resolution at `board.resolve(pos)` instead of `O(S + L)` scanning lists on every turn. Multiple players can occupy the same cell simultaneously because `position` lives independently on each `Player`.
+**Cross-questions to expect:** Why store `snakes` and `ladders` separately or validate them at construction? What happens on overshoot?
+**Trap:** Searching `List<Snake>` linearly every roll, or forgetting to validate `head > tail` and `base < top`.
 
-```java
-public TurnResult takeTurn() {
-    if (isOver()) {
-        return null;
-    }
+**[Medium] How do you test `Game` deterministically, support multiple dice, and implement undo or power-up cells?**
+Inject `Dice` via constructor (Strategy Pattern): use `LoadedDice([4, 6, 3])` in tests and `DiceSet([StandardDice(), StandardDice()])` for multiple dice—zero edits to `Game`. Support undo with a lightweight `(player_idx, prev_pos)` stack (Memento). Support power-ups (`SKIP_TURN`, `ROLL_AGAIN`) either via a cell-effect map on `Board` or an Observer firing `PlayerLanded` events when effects grow beyond 2–3 types.
+**Cross-questions to expect:** How would you load board layouts from JSON/YAML? Should snakes and ladders chain?
+**Trap:** Returning `random.randint(1, 6)` inline inside `Game.take_turn()`, making deterministic verification impossible.
 
-    Player player = getCurrentPlayer();
-    int roll = dice.roll();
-    int newPos = player.getPosition() + roll;
+**[Hard] Staff check: Why reject distributed queues/microservices here—and what single production extension *is* warranted at online scale?**
+For a 2–4 player turn-based board game, adding microservices, Kafka, or distributed locks solves a bottleneck that does not exist (each game holds ~200 bytes of state and runs microseconds per turn). Add external persistence/sharding *only* when supporting millions of concurrent online rooms across servers—and even then, keep each game authoritative on one shard. The one extension genuinely warranted in real-money/competitive online play is **deterministic replay for dispute resolution**: record `(game_id, seed / server_CSPRNG_roll, move_seq, config_hash)` as an immutable event log so any contested match can be replayed identically bit-for-bit using `LoadedDice`.
+**Cross-questions to expect:** How do you prevent client-side dice spoofing in online multiplayer? (Server generates roll and emits signed state + `TurnResult`.)
+**Trap:** Over-engineering a simple OOP exercise with distributed infrastructure instead of defending simplicity and pinpointing deterministic replay.
 
-    if (newPos > board.getSize()) {
-        newPos = player.getPosition(); // overshoot — stay
-    } else {
-        newPos = board.resolve(newPos);
-    }
+## 7. Takeaways & Connections
 
-    player.setPosition(newPos);
-
-    if (newPos == board.getSize()) {
-        winner = player;
-    }
-
-    currentIndex = (currentIndex + 1) % players.size();
-
-    return new TurnResult(player, roll, newPos);
-}
-```
-
-### Core Method: `board.resolve`
-
-```java
-public int resolve(int position) {
-    if (snakes.containsKey(position)) {
-        return snakes.get(position);   // slide down
-    }
-    if (ladders.containsKey(position)) {
-        return ladders.get(position);  // climb up
-    }
-    return position;
-}
-```
-
-### Board validation
-
-```java
-public boolean isValidConfig() {
-    Set<Integer> snakeHeads = snakes.keySet();
-    Set<Integer> ladderBases = ladders.keySet();
-    for (Integer head : snakeHeads) {
-        if (ladderBases.contains(head)) {
-            return false;
-        }
-    }
-    for (Map.Entry<Integer, Integer> entry : snakes.entrySet()) {
-        if (entry.getValue() >= entry.getKey()) {
-            return false;
-        }
-    }
-    for (Map.Entry<Integer, Integer> entry : ladders.entrySet()) {
-        if (entry.getValue() <= entry.getKey()) {
-            return false;
-        }
-    }
-    return true;
-}
-```
-
----
-
-## Verification
-
-```
-Board: snake at 17→7, ladder at 4→14
-Players: Alice (pos=0), Bob (pos=0)
-
-Turn 1 — Alice rolls 4:
-  new_pos = 0 + 4 = 4
-  board.resolve(4) → 14 (ladder!)
-  Alice.position = 14
-
-Turn 2 — Bob rolls 6:
-  new_pos = 0 + 6 = 6
-  board.resolve(6) → 6 (no snake/ladder)
-  Bob.position = 6
-
-Turn 3 — Alice rolls 3:
-  new_pos = 14 + 3 = 17
-  board.resolve(17) → 7 (snake!)
-  Alice.position = 7
-
-Turn N — Bob at 97, rolls 3:
-  new_pos = 97 + 3 = 100
-  board.resolve(100) → 100
-  Bob.position = 100 == board.size → Bob wins!
-```
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "How would you support multiple dice?"
-
-Replace `Dice` with `DiceSet`:
-
-```java
-public class DiceSet implements Dice {
-    private final List<Dice> dice;
-
-    public DiceSet(List<Dice> dice) {
-        this.dice = dice;
-    }
-
-    @Override
-    public int roll() {
-        int total = 0;
-        for (Dice d : dice) {
-            total += d.roll();
-        }
-        return total;
-    }
-}
-```
-
-`Game` accepts any object with a `roll()` method — no other changes needed. This is the Strategy pattern paying off.
-
-### 2. "How would you add power-ups (skip a turn, roll again)?"
-
-**Option A** — Cell type enum: After resolving position, check `board.getEffect(newPos)` → CellEffect (NONE, SKIP_TURN, ROLL_AGAIN). `takeTurn` handles each case.
-
-```java
-CellEffect effect = board.getEffect(newPos);
-if (effect == CellEffect.ROLL_AGAIN) {
-    return takeTurn();   // same player rolls again
-}
-if (effect == CellEffect.SKIP_TURN) {
-    skipFlags.put(currentIndex, true);
-}
-```
-
-**Option B** — Observer: `Game` fires `PlayerLanded(player, pos)`. Power-up handlers subscribe. More extensible when effect types grow beyond 2-3.
-
-### 3. "How would you add undo?"
-
-Track move history as a stack of `(playerIndex, oldPosition, roll)`. Undo pops the last entry.
-
-```java
-public void undo() {
-    if (history.isEmpty()) {
-        return;
-    }
-    MoveRecord last = history.pop();
-    players.get(last.getPlayerIndex()).setPosition(last.getOldPosition());
-    currentIndex = last.getPlayerIndex();
-    winner = null;
-}
-```
-
-### 4. "What if we want to load board config from JSON?"
-
-Factory static method on `Board`:
-
-```java
-public static Board fromConfig(Map<String, Object> config) {
-    Map<Integer, Integer> snakes = new HashMap<>();
-    for (Map<String, Integer> s : (List<Map<String, Integer>>) config.getOrDefault("snakes", new ArrayList<>())) {
-        snakes.put(s.get("head"), s.get("tail"));
-    }
-    Map<Integer, Integer> ladders = new HashMap<>();
-    for (Map<String, Integer> l : (List<Map<String, Integer>>) config.getOrDefault("ladders", new ArrayList<>())) {
-        ladders.put(l.get("base"), l.get("top"));
-    }
-    Board board = new Board(snakes, ladders);
-    if (!board.isValidConfig()) {
-        throw new IllegalArgumentException("Invalid board configuration");
-    }
-    return board;
-}
-```
-
-`Game` never sees the config format — open for new formats (YAML, DB) without touching game logic.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: Identify Board, Player, Game. Implement dice roll and position update. Handle snakes and ladders with a dict. Detect winner. May miss overshoot edge case.
-
-**Mid-level**: Strategy for Dice (injectable for testing). `board.resolve()` as a clean abstraction. Board config validation. Overshoot handled. Discuss chaining vs single-resolve.
-
-**Senior**: Proactively introduce `LoadedDice` for deterministic testing. Discuss cell effects as Observer vs enum. Config validation rejects ambiguous setups. Design supports 2–N players without if/else branching.
-
-**Staff (SDE-3)**: This is the simplest problem in the set, so the staff signal is knowing when to stop. An interviewer pushes you to add distributed state, microservices, and Kafka. Argue why that's wrong for this problem, and name the specific requirement that would actually justify each addition. Then design the one extension that IS warranted at scale: deterministic replay for dispute resolution.
-
----
-
-## Common Interview Questions
-
-- **Q**: Why store snakes/ladders as dicts rather than a list of objects?
-  **A**: Dicts give O(1) lookup by position. A list would require O(n) scan on every cell landing. The data (head→tail) is inherently key-value shaped.
-
-- **Q**: Should snakes and ladders chain?
-  **A**: Standard rules say no — resolve once. Chaining requires a while loop in `resolve()` and can loop infinitely on bad config. State the assumption and validate config against it.
-
-- **Q**: Why does overshoot mean "stay" instead of "bounce back"?
-  **A**: Standard rules say exact roll required. Bounce-back is a variant — clarify with interviewer. The current design requires changing exactly one condition in `takeTurn`.
-
-- **Q**: How do you test this without random dice?
-  **A**: `LoadedDice` takes a predetermined sequence and pops values on each `roll()`. Inject via constructor — the game never knows it's not random.
-
-- **Q**: What if two players are on the same cell?
-  **A**: No conflict — position is per-player and independent. Multiple players can share a cell.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md)
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
-
-**SOLID focus**: [Open/Closed](../../02-solid-principles/02-open-closed.md)
-
-**Practice next**
-
-- [Design Tic-Tac-Toe](../01-core-problems/03-design-tic-tac-toe.md)
-- [Design Minesweeper](../04-advanced-niche/25-design-minesweeper.md)
-
-Grid traversal and cell-effect modelling recur in both.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+- Inject `Dice` as a **Strategy** so `StandardDice`, `LoadedDice` (testing), and `DiceSet` (multi-dice) swap cleanly.
+- Validate board invariants (`1 <= tail < head < size`, `base < top`, no overlapping starts) eagerly at setup inside `Board` / `Board.from_config`.
+- Keep the model minimal—knowing when *not* to add microservices or unnecessary abstractions is part of senior judgment.
+- Related patterns: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Practice next: [Design Tic-Tac-Toe](../01-core-problems/03-design-tic-tac-toe.md), [Design Minesweeper](../04-advanced-niche/25-design-minesweeper.md).

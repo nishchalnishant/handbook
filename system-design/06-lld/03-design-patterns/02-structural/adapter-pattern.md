@@ -1,340 +1,218 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Design Patterns"
-subtopic: "Structural"
-tags: ["06-lld", "system-design", "design-patterns"]
+topic: "Adapter Pattern"
+subtopic: "Converting an incompatible third-party or legacy interface into the target contract via object composition"
+prerequisites: ["../../02-solid-principles/02-open-closed.md", "../../02-solid-principles/05-dependency-inversion.md"]
+difficulty: "beginner"
+tags: ["lld", "design-patterns", "structural", "adapter", "legacy-integration"]
 status: "unread"
 ---
 
 # Adapter Pattern
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Adapter Pattern — allows objects with incompatible interfaces to collaborate.
->
-> **Key concepts:**
-> - The problem: your system expects an interface (e.g., `PaymentGateway`), but the third-party library you must use has a different interface (`RazorpayClient`). You can't change either.
-> - The fix: create an `Adapter` class that implements your expected interface (`PaymentGateway`), and holds a reference to the third-party object (`RazorpayClient`).
-> - The mapping: inside the `Adapter`, map the methods and data types from what your system passes in, to what the third-party object expects.
-> - Client usage: The client code only talks to the `Adapter` via the known interface. It is unaware of the third-party library underneath.
-> - Analogy: a travel plug adapter that lets a European laptop plug into a US wall socket.
->
-> **Key takeaway:** Adapter is the standard solution whenever you integrate with legacy code or third-party APIs. It protects your core business logic from being polluted by external dependencies.
-
-
-> 🔵 **Java idiom:** The target is an `interface`; the adapter `implements` it and wraps the adaptee (object adapter, via composition — preferred over the class-adapter/inheritance form since Java has no multiple inheritance). **JDK equivalent:** `java.io.InputStreamReader` adapts an `InputStream` (bytes) to a `Reader` (chars); `Arrays.asList()` adapts an array to a `List`; the legacy `Enumeration`↔`Iterator` bridge. **Interview gotcha:** distinguish Adapter (make an *existing incompatible* interface fit, retrofit) from Facade (simplify a *complex* subsystem) and Decorator (add behavior, *same* interface) — Adapter changes the interface, Decorator preserves it.
-
-## Question
-
-Your `CheckoutService` calls `paymentGateway.charge(amount, currency)`. You just switched payment providers from an internal gateway to Razorpay. Razorpay's SDK exposes `razorpayClient.initiatePayment(RazorpayRequest request)`. You cannot change `CheckoutService`, and you cannot change Razorpay's SDK. How do you make them work together?
-
-Try it before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Adapter Pattern]
-├── Problem It Solves
-│   ├── CheckoutService expects PaymentGateway.charge(amount, currency)
-│   ├── Razorpay SDK exposes initiatePayment(RazorpayRequest)
-│   └── Cannot modify CheckoutService; cannot modify Razorpay SDK
-├── Core Structure
-│   ├── Target interface: PaymentGateway with charge(amount, currency)
-│   ├── Adaptee: RazorpayClient with initiatePayment(RazorpayRequest)
-│   ├── Adapter: RazorpayAdapter implements PaymentGateway
-│   │   └── charge() builds RazorpayRequest and calls razorpayClient.initiatePayment()
-│   └── Client: CheckoutService uses PaymentGateway — never knows about Razorpay
-├── Analogy
-│   ├── Travel power adapter: your laptop plug ≠ foreign wall socket
-│   ├── Adapter bridges the two standards without modifying either
-│   └── You need one adapter class, not a new laptop
-├── Class Adapter vs Object Adapter
-│   ├── Object adapter: adapter holds reference to adaptee (composition)
-│   ├── Class adapter: adapter extends adaptee (inheritance) — Java rarely used
-│   └── Object adapter preferred: works with subclasses of adaptee too
-├── When to Use
-│   ├── Integrating third-party library with incompatible interface
-│   ├── Legacy code cannot be modified but must plug into new system
-│   └── You want a consistent interface across multiple providers
-├── Adapter vs Facade vs Decorator
-│   ├── Adapter: makes incompatible interfaces work together (interface translation)
-│   ├── Facade: simplifies a complex subsystem (hides complexity)
-│   └── Decorator: adds behavior while keeping same interface (wraps, extends)
-├── Trade-offs
-│   ├── One adapter per library — manageable
-│   ├── If library interface changes, only adapter needs updating
-│   └── Over-adapting (adapter chains) → complexity, prefer direct integration
-└── Interview Angles
-    ├── When would you use an Adapter over a Facade?
-    ├── Object adapter vs class adapter — what is the difference?
-    └── How does Adapter relate to the Open/Closed Principle?
+```mermaid
+classDiagram
+    class PaymentGateway {
+        <<interface>>
+        +charge(double amount, String currency)
+    }
+    class CheckoutService {
+        -PaymentGateway gateway
+        +checkout(Order order)
+    }
+    class RazorpayAdapter {
+        -RazorpayClient razorpayClient
+        +charge(double amount, String currency)
+    }
+    class RazorpayClient {
+        +initiatePayment(RazorpayRequest request)
+    }
+    PaymentGateway <|.. RazorpayAdapter
+    RazorpayAdapter o-- RazorpayClient : "adapts"
+    CheckoutService ..> PaymentGateway : "uses"
 ```
 
-## Problem Without the Pattern
+## 1. The Problem & Intuition
 
-The instinct is to modify the call site:
+Your `CheckoutService` already talks to a clean `PaymentGateway.charge(amount, currency)` interface. Product integrates Razorpay, whose third-party SDK exposes `razorpayClient.initiatePayment(RazorpayRequest)`—expecting amounts in paise (`int`) rather than rupees (`double`) and an uppercase currency code. You cannot modify Razorpay's SDK, and rewriting `CheckoutService` breaks every caller:
 
 ```java
 class CheckoutService {
-    // Old code: paymentGateway.charge(amount, currency)
-    // New code — now we must know Razorpay's API:
     public void checkout(Order order) {
         RazorpayRequest req = new RazorpayRequest();
-        req.setAmount(order.getAmount() * 100);  // Razorpay wants paise, not rupees
+        req.setAmount((int) (order.getAmount() * 100));
         req.setCurrencyCode(order.getCurrency().toUpperCase());
         razorpayClient.initiatePayment(req);
     }
 }
 ```
 
-**What breaks**:
-1. **SRP violation**: `CheckoutService` now contains Razorpay-specific translation logic (paise conversion, field mapping).
-2. **Coupling**: `CheckoutService` directly imports Razorpay's SDK. Switching to Stripe means rewriting `CheckoutService` again.
-3. **Untestable**: You cannot mock `razorpay_client` without testing `CheckoutService`'s Razorpay-specific translation code too.
+Three things break immediately. `CheckoutService` violates Single Responsibility by mixing checkout flow with Razorpay-specific unit conversion. It becomes tightly coupled to one vendor SDK—switching to Stripe forces another core rewrite. And you cannot unit-test checkout without testing vendor translation rules beside it.
 
----
+The **Adapter pattern** solves this by placing a thin translator class between your code and the incompatible dependency, matching the exact travel power plug analogy: your laptop plug and the foreign wall socket stay unchanged while the adapter converts the interface in between.
 
-## Derive the Minimal Fix
+## 2. First-Principles Mechanics
 
-The constraint: **`CheckoutService` must call the interface it already knows; translation is someone else's problem**.
+Three participants carry the pattern:
 
-Step 1 — define (or keep) the interface `CheckoutService` expects:
+- **Target (`PaymentGateway`)**: the interface your core domain already expects.
+- **Adaptee (`RazorpayClient`, `LegacyLogger`)**: the third-party or legacy class with an incompatible signature or data model.
+- **Adapter (`RazorpayAdapter`)**: implements `Target` and holds a reference to `Adaptee`, translating incoming arguments into the adaptee's calls and mapping responses or exceptions back.
+
+### Object adapter vs class adapter
+
+Java and most modern languages favor the **object adapter** (composition: holding an `Adaptee` field) over the **class adapter** (multiple inheritance: subclassing both `Target` and `Adaptee`). Composition works when `Adaptee` is `final`, works seamlessly with subclasses of `Adaptee`, and avoids diamond inheritance issues (class adapters require C++-style multiple inheritance or single-class inheritance constraints).
+
+### Adapter vs Facade vs Decorator vs Proxy
+
+| Pattern | Interface Changed? | Objects Wrapped | Primary Intent |
+|---|---|---|---|
+| **Adapter** | Yes (existing -> expected) | Usually 1 | Make incompatible interfaces collaborate |
+| [Facade](facade-pattern.md) | Yes (new simplified API) | Many subsystem classes | Hide multi-service orchestration complexity |
+| [Decorator](decorator-pattern.md) | No (identical contract) | 1 (recursive chain) | Dynamically stack extra behavior |
+| [Proxy](proxy-pattern.md) | No (identical contract) | 1 (often internal) | Control access (lazy load, auth, cache, RPC stub) |
+
+In the JDK, `java.io.InputStreamReader` adapts byte-oriented `InputStream` to character-oriented `Reader`, and `Arrays.asList()` adapts an array to `List`. In distributed migrations, Adapters implement the translation boundary inside the [Strangler Fig](../../../09-patterns/03-migration-and-pitfalls/01-strangler-fig.md) pattern so legacy modules plug into new services untouched.
+
+## 3. Worked Numerical / Trace Example
+
+Trace of `CheckoutService.checkout(Order(amount=499.50, currency="inr"))` through `RazorpayAdapter`:
+
+| Step | Component | Input | Action / Translation | Output / State |
+|---|---|---|---|---|
+| 1 | `CheckoutService` | `Order(499.50, "inr")` | Calls `gateway.charge(499.50, "inr")` | Unaware of Razorpay |
+| 2 | `RazorpayAdapter` | `(499.50, "inr")` | Converts rupees -> paise (`49950`) and `"inr"` -> `"INR"` | Builds `RazorpayRequest` |
+| 3 | `RazorpayClient` | `RazorpayRequest(49950, "INR")` | Calls `initiatePayment(req)` | Charges 499.50 INR |
+
+Compare edit blast radius when adding Stripe: without Adapter, you open `CheckoutService` and add vendor branches (`if/else`); with Adapter, `CheckoutService` touches **0 lines**, and you add one `StripeAdapter` class (~15 lines) implementing `PaymentGateway`.
+
+## 4. Minimal Code / Config / Execution Pattern
+
 ```java
-public interface PaymentGateway {
+// 1. Target interface expected by core business logic
+interface PaymentGateway {
     void charge(double amount, String currency);
 }
-```
 
-Step 2 — write an adapter that implements the expected interface but internally calls the incompatible library:
-```java
-public class RazorpayAdapter implements PaymentGateway {
-    private final RazorpayClient razorpayClient;
+// 2. Third-party Adaptee (cannot be modified)
+class RazorpayRequest {
+    int amountInPaise;
+    String currencyCode;
+}
+
+class RazorpayClient {
+    public void initiatePayment(RazorpayRequest req) {
+        System.out.println("Razorpay charged " + req.amountInPaise + " " + req.currencyCode);
+    }
+}
+
+// 3. Object Adapter — implements Target, composes Adaptee
+class RazorpayAdapter implements PaymentGateway {
+    private final RazorpayClient client;
 
     public RazorpayAdapter(RazorpayClient client) {
-        this.razorpayClient = client;
+        this.client = client;
     }
 
     @Override
     public void charge(double amount, String currency) {
-        // Translation happens here, not in CheckoutService
         RazorpayRequest req = new RazorpayRequest();
-        req.setAmount((int) (amount * 100));  // rupees → paise
-        req.setCurrencyCode(currency.toUpperCase());
-        razorpayClient.initiatePayment(req);
-    }
-}
-```
-
-Step 3 — `CheckoutService` receives `PaymentGateway` via injection; it never knows Razorpay exists:
-```java
-public class CheckoutService {
-    private final PaymentGateway gateway;
-
-    public CheckoutService(PaymentGateway gateway) {
-        this.gateway = gateway;
-    }
-
-    public void checkout(Order order) {
-        gateway.charge(order.getAmount(), order.getCurrency());  // unchanged
+        req.amountInPaise = (int) Math.round(amount * 100);
+        req.currencyCode = currency.toUpperCase();
+        client.initiatePayment(req);
     }
 }
 
-// Wiring:
-CheckoutService service = new CheckoutService(new RazorpayAdapter(new RazorpayClient()));
-```
-
-Switching to Stripe is now: write `StripeAdapter(PaymentGateway)`. `CheckoutService` is untouched.
-
----
-
-> **Type**: Structural
-> **Purpose**: Allows objects with incompatible interfaces to collaborate. Acts as a wrapper/translator between two sides.
-
-> **Analogy**: A travel power adapter. Your US laptop plug doesn't fit a UK socket. The adapter converts the interface without changing either side — your laptop is unchanged, the wall socket is unchanged, and the adapter sits in between doing the translation.
-
----
-
-## The Core Idea
-
-You have an existing system expecting a specific interface (`Target`), and a new component that does what you need but has a different interface (`Adaptee`). Instead of modifying either side, you write an `Adapter` that wraps the Adaptee and exposes the Target interface.
-
-**Three roles:**
-- **Target**: The interface your system expects
-- **Adaptee**: The existing class with a different interface
-- **Adapter**: Wraps Adaptee, implements Target
-
----
-
-## Problem Statement
-
-You have a `CheckoutService` that expects a `PaymentGateway` interface (`pay(orderId, amount)`).
-You want to integrate Razorpay, which has a different method: `makePayment(invoiceId, amount)`.
-Modifying Razorpay's API or your core `CheckoutService` is not an option.
-
----
-
-## Implementation
-
-```java
-// 1. Target Interface — what your system expects
-interface PaymentGateway {
-    void pay(String orderId, double amount);
-}
-
-// 2. Existing valid implementation of Target
-class PayUGateway implements PaymentGateway {
-    @Override
-    public void pay(String orderId, double amount) {
-        System.out.println("Paid " + amount + " using PayU for Order " + orderId);
-    }
-}
-
-// 3. Adaptee — third-party/legacy code with incompatible interface
-class RazorpayAPI {
-    public void makePayment(String invoiceId, double amount) {
-        System.out.println("Paid " + amount + " using Razorpay for Invoice " + invoiceId);
-    }
-}
-
-// 4. Adapter — wraps Adaptee, implements Target
-class RazorpayAdapter implements PaymentGateway {
-    private final RazorpayAPI api;
-
-    public RazorpayAdapter() {
-        this.api = new RazorpayAPI();
-    }
-
-    @Override
-    public void pay(String orderId, double amount) {
-        // Translation: 'orderId' maps to Razorpay's 'invoiceId' concept
-        api.makePayment(orderId, amount);
-    }
-}
-
-// 5. Client — only knows about PaymentGateway, unaware of Razorpay's API
-class Main {
-    static void processPayment(PaymentGateway gateway) {
-        gateway.pay("ORD-123", 500);
-    }
-
-    public static void main(String[] args) {
-        processPayment(new PayUGateway());      // Direct implementation
-        processPayment(new RazorpayAdapter());  // Via Adapter — client code unchanged
-    }
-}
-```
-
-### Class Diagram
-
-```mermaid
-classDiagram
-    class PaymentGateway {
-        <<interface>>
-        +pay(String orderId, double amount)
-    }
-
-    class PayUGateway {
-        +pay(String orderId, double amount)
-    }
-
-    class RazorpayAPI {
-        +makePayment(String invoiceId, double amount)
-    }
-
-    class RazorpayAdapter {
-        -RazorpayAPI api
-        +pay(String orderId, double amount)
-    }
-
-    class Main {
-        +processPayment(PaymentGateway gateway)
-        +main(String[] args)
-    }
-
-    PaymentGateway <|.. PayUGateway
-    PaymentGateway <|.. RazorpayAdapter
-    RazorpayAdapter o-- RazorpayAPI : adapts
-    Main ..> PaymentGateway : uses
-```
-
----
-
-## Another Example: Legacy Logging System
-
-```java
-// Your system's logging interface
+// 4. Legacy logging adapter example
 interface Logger {
     void log(String level, String message);
 }
 
-// Third-party legacy logger with different signature
 class LegacyLogger {
     public void writeLog(int severity, String msg) {
         System.out.println("[" + severity + "] " + msg);
     }
 }
 
-// Adapter bridges the two
 class LegacyLoggerAdapter implements Logger {
     private final LegacyLogger legacy;
 
-    public LegacyLoggerAdapter() {
-        this.legacy = new LegacyLogger();
+    public LegacyLoggerAdapter(LegacyLogger legacy) {
+        this.legacy = legacy;
     }
 
     @Override
     public void log(String level, String message) {
-        int severity = level.equals("ERROR") ? 1 : level.equals("WARN") ? 2 : 3;
+        int severity = "ERROR".equals(level) ? 1 : "WARN".equals(level) ? 2 : 3;
         legacy.writeLog(severity, message);
     }
 }
 ```
 
----
+Python equivalent using structural `Protocol` typing:
 
-## When to Use in Interviews
+```python
+from typing import Protocol
 
-- Integrating third-party libraries that don't match your interface: "I'd wrap it in an Adapter. The Adapter implements my interface and delegates to the third-party API."
-- Legacy code migration: "We can't change 10-year-old code, but we can write an Adapter that makes it compatible with the new system."
-- When interviewers ask about the Strangler Fig pattern: Adapters are a key tool — wrap legacy components to make them fit the new interface progressively.
 
----
+class PaymentGateway(Protocol):
+    def charge(self, amount: float, currency: str) -> str: ...
 
-## Common Violations
 
-| Violation | Symptom | Fix |
-|---|---|---|
-| Modifying Adaptee to fit Target | Changing third-party code | Write an Adapter instead |
-| Adapter does business logic | Translation AND computation inside Adapter | Adapter should only translate, not process |
-| Two-way coupling | Adapter knows details of both sides deeply | Keep Adapter thin — just translate method signatures |
+class RazorpayClient:
+    def initiate_payment(self, amount_paise: int, currency_code: str) -> str:
+        return f"Razorpay:{amount_paise}:{currency_code}"
 
----
 
-## Adapter vs Facade
+class RazorpayAdapter:
+    def __init__(self, client: RazorpayClient) -> None:
+        self._client = client
 
-| | Adapter | Facade |
-|---|---|---|
-| Purpose | Make incompatible interfaces work together | Simplify a complex interface |
-| Changes interface? | Yes — wraps one interface to look like another | No — just simplifies existing subsystem |
-| Number of classes wrapped | Usually one | Usually many subsystem classes |
+    def charge(self, amount: float, currency: str) -> str:
+        return self._client.initiate_payment(round(amount * 100), currency.upper())
 
----
 
-## When to Use
+class CheckoutService:
+    def __init__(self, gateway: PaymentGateway) -> None:
+        self._gateway = gateway
 
-- Integrating existing classes/libraries that don't match your interface
-- Legacy code migration without modifying original code
-- Making unrelated classes work together
+    def checkout(self, amount: float, currency: str) -> str:
+        return self._gateway.charge(amount, currency)
+```
 
----
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-## Interview Tips
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Adapter accumulates business logic | Discount rules or retries live inside `RazorpayAdapter` | Treating Adapter as a service layer | Keep Adapter strictly as a stateless signature/data translator |
+| Leaky vendor exceptions | `CheckoutService` catches `RazorpaySDKException` | Adapter lets vendor errors bubble untranslated | Map vendor exceptions to domain errors (`PaymentFailedException`) |
+| Adapter chains | `AdapterA` wrapping `AdapterB` wrapping `Adaptee` | Retrofitting interfaces across multiple rewrites | Collapse chains into one clean adapter or refactor internal contract |
+| Silent precision loss | `(int)(amount * 100)` truncates `$19.99` to `1998` cents | Floating-point binary representation rounding error | Use `BigDecimal` / integer minor units (`cents`) across domain boundary |
+| Two-way coupling | Adapter reads private state or config of both sides | Passing whole domain `Order` into vendor adapter | Narrow `Target` parameters to primitives/value objects |
 
-**Q: "Adapter vs Decorator?"**
-- "Adapter changes the interface of an object. Decorator keeps the same interface but adds behavior. Use Adapter when you need translation; use Decorator when you need enhancement."
+**What breaks first in practice:** **leaky error and precision semantics**, not method signatures. A signature adapter looks clean in a diagram, then leaks a vendor-specific timeout exception or truncates `19.99 * 100` floating-point arithmetic in production. Always translate errors and units at the adapter boundary.
 
-**Q: "Give a real-world Adapter example"**
-- "Integrating a third-party payment SDK. Our system expects `pay(orderId, amount)` but the SDK has `makePayment(invoiceId, amount)`. The Adapter wraps the SDK and exposes our interface. Neither side changes."
+## 6. Interview Angles
+
+**[Easy] What problem does Adapter solve, and give a real-world JDK or production example?**
+Adapter converts an existing incompatible interface (`Adaptee`) into the interface (`Target`) your application expects, without modifying either side. Classic examples: `InputStreamReader` adapting byte `InputStream` to character `Reader`, or wrapping Razorpay's `initiatePayment(RazorpayRequest)` behind an internal `PaymentGateway.charge(amount, currency)` interface.
+**Cross-questions to expect:** Why wrap the adaptee instead of editing it? What does the adapter own?
+**Trap:** Putting business logic (pricing, retries, persistence) inside the adapter instead of pure translation.
+
+**[Medium] Compare Adapter vs Facade vs Decorator, and Object Adapter vs Class Adapter.**
+Adapter changes one incompatible interface to match a target interface; Facade invents a *new simplified* interface over many subsystem classes; Decorator *preserves* the exact interface while stacking extra behavior. Object Adapter uses composition (preferred in Java/Python because it works with subclasses and `final` classes); Class Adapter uses inheritance and cannot wrap an adaptee's subclasses dynamically.
+**Cross-questions to expect:** How does Adapter support Open/Closed and Dependency Inversion? When is a two-way adapter justified?
+**Trap:** Confusing Facade ("simplify 5 services") with Adapter ("translate 1 incompatible contract").
+
+**[Hard] You integrate three payment providers (Stripe sync, Razorpay async webhook, Adyen) behind `PaymentGateway`. Where does Adapter stop?**
+Adapters normalize method names, field formats, currency units (`BigDecimal` -> minor units), and vendor exceptions into domain `PaymentResult` / `PaymentError`. However, semantic mismatches—like sync vs async webhook confirmation or idempotency semantics—cannot be papered over by a thin adapter alone; the `Target` contract itself must explicitly model `PENDING` states and idempotency keys rather than pretending an async gateway is synchronous.
+**Cross-questions to expect:** How does Adapter interact with the Strangler Fig migration pattern? How do you test adapters against third-party SDK updates?
+**Trap:** Forcing a fundamentally asynchronous provider behind a blocking synchronous `void charge()` interface and hiding dropped callbacks.
+
+## 7. Takeaways & Connections
+
+- Adapter translates **one existing incompatible interface** into the **Target contract** your core domain already speaks.
+- Prefer **object adapters (composition)** over class adapters; translate exceptions and units cleanly at the boundary.
+- Keep adapters thin—no domain logic—and do not mask incompatible async/sync semantics behind a misleading signature.
+- Siblings: [Facade](facade-pattern.md) (simplifies many classes), [Decorator](decorator-pattern.md) (adds behavior, same interface), [Proxy](proxy-pattern.md) (controls access, same interface), [Bridge](bridge-pattern.md) (upfront dual-hierarchy split).
+- Principles & method: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md), [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md), [Strangler Fig](../../../09-patterns/03-migration-and-pitfalls/01-strangler-fig.md).

@@ -1,364 +1,184 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Design Patterns"
-subtopic: "Behavioral"
-tags: ["06-lld", "system-design", "design-patterns"]
+topic: "Visitor Pattern"
+subtopic: "Separating operations from a stable hierarchy via double dispatch; Expression Problem trade-off"
+prerequisites: ["../../02-solid-principles/01-single-responsibility.md", "../../02-solid-principles/02-open-closed.md"]
+difficulty: "advanced"
+tags: ["lld", "design-patterns", "behavioral", "visitor", "double-dispatch", "ast", "java"]
 status: "unread"
 ---
 
 # Visitor Pattern
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Visitor Pattern — lets you separate algorithms from the objects on which they operate.
->
-> **Key concepts:**
-> - The problem: you have a complex tree/structure of different objects (e.g., AST nodes, or Document elements). You need to add a new operation (e.g., "Export to XML") that behaves differently for each node type. Modifying every node class violates OCP and pollutes the domain models.
-> - The fix: move the operation logic into a separate `Visitor` class.
-> - Double Dispatch: the core mechanism. The element calls `visitor.visit(this)`. The visitor executes the logic specific to that element type.
-> - Structure: `Element` interface has `accept(Visitor)`. `Visitor` interface has `visit(TypeA)`, `visit(TypeB)`.
-> - Pros: adding a new operation (e.g., "Export to JSON") just means creating a new `JsonVisitor` class. Zero changes to the element classes.
-> - Cons: adding a new *element type* requires updating every single Visitor interface and implementation.
->
-> **Key takeaway:** Visitor is the most complex pattern. Only use it when your object structure (the types of nodes) is very stable, but you frequently need to add new operations across that structure.
-
-
-> 🔵 **Java idiom:** Elements expose `accept(Visitor v)` which calls back `v.visit(this)` — **double dispatch**, Java's workaround for lacking multiple dispatch (the concrete `visit` overload is chosen by the element's runtime type via the callback). **JDK equivalent:** `java.nio.file.FileVisitor` (`Files.walkFileTree`), the annotation-processing `ElementVisitor`. **Interview gotcha:** know the tradeoff sharply — Visitor makes **adding operations easy** (write one new visitor) but **adding element types hard** (must edit every visitor). So use it when the element hierarchy is *stable* but operations churn (AST traversals, tax/report/export over a fixed object model); avoid it when new element types appear often. This is the classic "expression problem" answer.
-
-## Question
-
-You have a hierarchy: `Item` (interface), `Food`, `Electronics`, `Clothing`. You need to: (1) calculate tax for each type (different rates), (2) calculate shipping cost for each type (different logic). Where do you put these two operations?
-
-Try it before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Visitor Pattern]
-├── Core Concept
-│   ├── What → Add new operations to a class hierarchy without modifying the classes
-│   └── Why → Open/Closed for operations — new operation = new Visitor, not new class method
-├── Key Components
-│   ├── Visitor interface → visitFood(Food f); visitElectronics(Electronics e); visitClothing(Clothing c)
-│   ├── Concrete Visitors → TaxVisitor, ShippingVisitor — each implements all visit() methods
-│   ├── Element interface → accept(Visitor v) — implemented by Food, Electronics, Clothing
-│   ├── Concrete Elements → each calls v.visitFood(this) — double dispatch
-│   └── Double dispatch → runtime type of element selects the right visit() overload
-├── When to Use
-│   ├── ✓ Stable class hierarchy + frequently adding new operations
-│   ├── ✓ Operations across a heterogeneous object structure (AST traversal, document export)
-│   └── ✓ Avoid polluting element classes with unrelated logic (tax, shipping, rendering)
-├── When NOT to Use
-│   ├── ✗ Class hierarchy changes often — every new class requires updating all Visitors
-│   └── ✗ Elements are homogeneous — simpler iterator + method call is enough
-├── Trade-offs
-│   ├── Pro: Group related operations in one Visitor; element classes stay clean
-│   └── Con: Breaks encapsulation — Visitor must access element internals; adding element = update all visitors
-├── Real-World Examples
-│   ├── Compiler AST → TypeCheckVisitor, CodeGenVisitor walk the same syntax tree
-│   └── Tax calculation → TaxVisitor computes different rates for Food, Electronics, Clothing
-└── Interview Angles
-    ├── Double dispatch → accept(v) routes to v.visitFood(this); static dispatch alone can't do this
-    ├── vs Strategy → Strategy replaces one algorithm; Visitor operates across a whole hierarchy
-    └── Code challenge: implement an AST with NumberNode, AddNode, MulNode + EvalVisitor + PrintVisitor
+```mermaid
+classDiagram
+    class Item {
+        <<interface>>
+        +accept(ItemVisitor visitor)
+    }
+    class PhysicalProduct {
+        -String name
+        -double weight
+        +accept(ItemVisitor visitor)
+    }
+    class DigitalProduct {
+        -String name
+        -int sizeMB
+        +accept(ItemVisitor visitor)
+    }
+    class GiftCard {
+        -String code
+        -int amount
+        +accept(ItemVisitor visitor)
+    }
+    class ItemVisitor {
+        <<interface>>
+        +visitPhysicalProduct(PhysicalProduct item)
+        +visitDigitalProduct(DigitalProduct item)
+        +visitGiftCard(GiftCard item)
+    }
+    class InvoiceVisitor {
+        +visitPhysicalProduct(PhysicalProduct item)
+        +visitDigitalProduct(DigitalProduct item)
+        +visitGiftCard(GiftCard item)
+    }
+    class ShippingCostVisitor {
+        +visitPhysicalProduct(PhysicalProduct item)
+        +visitDigitalProduct(DigitalProduct item)
+        +visitGiftCard(GiftCard item)
+    }
+    Item <|.. PhysicalProduct
+    Item <|.. DigitalProduct
+    Item <|.. GiftCard
+    ItemVisitor <|.. InvoiceVisitor
+    ItemVisitor <|.. ShippingCostVisitor
+    Item ..> ItemVisitor : "accepts"
 ```
 
----
+## 1. The Problem & Intuition
 
-## Problem Without the Pattern
+You have a product hierarchy (`PhysicalProduct`, `DigitalProduct`, `GiftCard`) in an e-commerce cart, or AST node classes in a compiler. You need to run several unrelated operations across all items: generate invoices, compute shipping cost, calculate regional tax, and export JSON. Two naive options both hurt:
 
-Option A — add methods to each class:
 ```java
+// Option A: cram every operation onto the domain classes
 abstract class Item {
-    abstract double calculateTax();
+    abstract void printInvoice();
     abstract double calculateShipping();
+    // adding calculateTax() or exportJson() edits Item + every subclass
 }
 
-class Food extends Item {
-    private double price, weight;
-
-    double calculateTax() {
-        return price * 0.05;
-    }
-
-    double calculateShipping() {
-        return weight * 0.5;
-    }
-}
-
-// ... same for Electronics, Clothing
-```
-
-Adding a 3rd operation (e.g., `calculateInsurance()`) means editing `Item`, `Food`, `Electronics`, `Clothing` — all four files.
-
-Option B — centralise with `instanceof`:
-```java
-class TaxCalculator {
-    double calculate(Item item) {
-        if (item instanceof Food) {
-            return ((Food) item).getPrice() * 0.05;
-        } else if (item instanceof Electronics) {
-            return ((Electronics) item).getPrice() * 0.18;
-        } else if (item instanceof Clothing) {
-            return ((Clothing) item).getPrice() * 0.12;
-        }
-        throw new IllegalArgumentException("Unknown item type");
+// Option B: centralize with instanceof chains
+class ShippingCalculator {
+    double compute(Item item) {
+        if (item instanceof PhysicalProduct p) return p.getWeight() * 10;
+        else if (item instanceof DigitalProduct) return 0;
+        else if (item instanceof GiftCard) return 0;
+        throw new IllegalArgumentException("Unknown item");
     }
 }
 ```
 
-**What breaks**:
-1. **OCP violation (Option A)**: New operations require editing every class in the hierarchy.
-2. **Fragile casting (Option B)**: `instanceof` chains break at runtime when a new `Item` subtype is added without updating the calculator.
-3. **Operations are scattered (Option A)** or **type knowledge leaks into the operation (Option B)**.
+Both approaches break as operations accumulate. **Option A** pollutes lean domain entities with formatting, tax, and shipping rules (SRP violation) and forces edits across every class in the hierarchy whenever a new operation arrives (OCP violation). **Option B** relies on fragile `instanceof` + casting chains: if a new item subtype appears, the compiler gives zero warning that `ShippingCalculator` forgot a branch, failing silently or throwing at runtime.
 
----
+The constraint is that **new operations must be added as standalone classes without modifying element classes, while resolving both element type and operation type polymorphically without `instanceof`**. The **Visitor** pattern moves each operation into a separate `Visitor` class and uses **double dispatch** (`item.accept(visitor)` -> `visitor.visitPhysicalProduct(this)`). Mental model: a tax inspector visiting a Restaurant, a Retail Store, and a Tech Startup. Each business simply opens its doors (`accept(inspector)`); the inspector applies the tax rule specific to that business type, and adding a Safety Compliance Audit creates a new inspector without remodeling the businesses.
 
-## Derive the Minimal Fix
+## 2. First-Principles Mechanics
 
-The constraint: **add new operations without touching the item hierarchy; let the type dispatch happen via polymorphism, not runtime type checks**.
+Four participants carry the pattern:
 
-Step 1 — define a `Visitor` interface with one method per concrete type:
-```java
-interface ItemVisitor {
-    double visitFood(Food food);
-    double visitElectronics(Electronics electronics);
-    double visitClothing(Clothing clothing);
-}
-```
-
-Step 2 — each `Item` accepts a visitor, calling the correct method (this is **double dispatch** — type resolved via polymorphism):
-```java
-interface Item {
-    double accept(ItemVisitor visitor);
-}
-
-class Food implements Item {
-    public double accept(ItemVisitor v) {
-        return v.visitFood(this);  // calls visitFood
-    }
-}
-
-class Electronics implements Item {
-    public double accept(ItemVisitor v) {
-        return v.visitElectronics(this);  // calls visitElectronics
-    }
-}
-```
-
-Step 3 — each operation is a separate `Visitor` class:
-```java
-class TaxVisitor implements ItemVisitor {
-    public double visitFood(Food f) {
-        return f.getPrice() * 0.05;
-    }
-
-    public double visitElectronics(Electronics e) {
-        return e.getPrice() * 0.18;
-    }
-
-    public double visitClothing(Clothing c) {
-        return c.getPrice() * 0.12;
-    }
-}
-
-
-class ShippingVisitor implements ItemVisitor {
-    public double visitFood(Food f) {
-        return f.getWeight() * 0.5;
-    }
-
-    public double visitElectronics(Electronics e) {
-        return 15.0;  // flat rate
-    }
-
-    public double visitClothing(Clothing c) {
-        return c.getWeight() * 0.3;
-    }
-}
-```
-
-Adding `InsuranceVisitor` is one new class. Adding `Jewelry` to the hierarchy requires updating every `Visitor` — that is an explicit trade-off: operations are easy to add, types are harder to add.
-
----
-
-> **Category**: Behavioral Pattern
-> **Purpose**: Add new operations to existing class hierarchies without modifying the classes themselves. Move the operation logic into a separate "visitor" class.
-
-## Real-Life Analogy
-
-**A tax inspector visiting different businesses.**
-
-A tax inspector visits a restaurant, a retail store, and a tech startup. Each type of business has a different tax structure:
-- Restaurant: GST on food + service charge calculation.
-- Retail Store: Import duty + sales tax.
-- Tech Startup: Software service tax + R&D exemptions.
-
-The inspector (Visitor) knows how to calculate taxes for each type of business. The businesses (Elements) don't calculate their own taxes — they just `accept(inspector)` and the inspector applies the right logic for that business type.
-
-**Key insight**: If you want to add a new operation (say, audit compliance checks), you create a new inspector class (`ComplianceAuditorVisitor`) with `visitRestaurant()`, `visitRetailStore()`, `visitTechStartup()` methods. The business classes themselves never change. The inspector knows the rules; the business just opens its doors.
-
-This is **double dispatch**: the business (`accept(visitor)`) dispatches to the visitor, and the visitor (`visit(this)`) dispatches to the correct `visit*()` method based on the element's type.
-
----
-
-## Formal Definition
-
-The Visitor Pattern lets you add new operations to existing class hierarchies without modifying the classes themselves. The main advantage: it decouples operations from the objects they operate on, enabling new functionality via new visitor classes without altering the element classes. This promotes the Open/Closed Principle.
-
-**Key Components**:
-
-| Component | Role | Example |
+| Participant | Role | Example |
 |---|---|---|
-| **Element Interface** | Defines `accept(visitor)` method. | `Item` |
-| **Concrete Element** | Implements `accept()`, calls `visitor.visit*(this)`. | `PhysicalProduct`, `DigitalProduct`, `GiftCard` |
-| **Visitor Interface** | Defines `visit*()` methods for each element type. | `ItemVisitor` |
-| **Concrete Visitor** | Implements the actual operation for each element type. | `InvoiceVisitor`, `ShippingCostVisitor` |
+| **Element** | Declares `accept(Visitor v)` | `Item` |
+| **Concrete Element** | Implements `accept(v)` by calling the matching method on `v` with `this` | `PhysicalProduct`, `DigitalProduct`, `GiftCard` |
+| **Visitor** | Declares one `visit*` method per concrete element type | `ItemVisitor` |
+| **Concrete Visitor** | Implements one complete cross-hierarchy operation | `InvoiceVisitor`, `ShippingCostVisitor` |
 
----
+### Why double dispatch is required
 
-## Understanding the Problem
+Java, C++, and Python use **single dispatch**: a virtual call selects an implementation using only the *receiver's* runtime type; overloaded method arguments are bound at *compile time* using static types! If you write `visitor.visit(item)` where `item` has static type `Item`, Java fails to pick `visit(PhysicalProduct)` vs `visit(DigitalProduct)` dynamically. Visitor executes **double dispatch** in two hops:
 
-Without Visitor, operations are scattered into element classes or require `isinstance` checks:
+1. **First dispatch (runtime type of Element):** `item.accept(visitor)` dynamically invokes `PhysicalProduct.accept(visitor)`.
+2. **Second dispatch (runtime type of Visitor + static type of `this`):** Inside `PhysicalProduct.accept`, `this` is statically known to be `PhysicalProduct`, so `visitor.visitPhysicalProduct(this)` (or overloaded `visitor.visit(this)`) dynamically invokes `InvoiceVisitor.visitPhysicalProduct(this)`.
 
-```java
-import java.util.*;
+### The Expression Problem trade-off
 
-// Class representing a Physical Product
-class PhysicalProduct {
-    // Method to print invoice for physical product
-    void printInvoice() {
-        System.out.println("Printing invoice for Physical Product...");
-    }
+Visitor is the textbook answer to the **Expression Problem**, and interviewers test whether you know which side of the matrix it optimizes:
 
-    // Method to calculate shipping cost for physical product
-    double calculateShippingCost() {
-        System.out.println("Calculating shipping cost for Physical Product...");
-        return 10.0;  // Example shipping cost
-    }
-}
+| Dimension | Standard OOP methods on elements | Visitor pattern | Java 21+ `sealed` + pattern matching `switch` |
+|---|---|---|---|
+| **Add a new operation** (Tax, Export) | Hard (edits every element class) | **Easy** (1 new `Visitor` class, 0 element edits) | **Easy** (1 new method with `switch`) |
+| **Add a new element type** (Subscription) | **Easy** (1 new subclass) | Hard (edits `Visitor` interface + every Visitor) | Compiler-checked exhaustiveness (forces handling everywhere) |
+| **Encapsulation** | High (logic stays inside element) | Lower (elements expose getters to visitors) | High / record destructuring |
 
+Standard JDK examples: `java.nio.file.FileVisitor` (`Files.walkFileTree`) and annotation-processing `javax.lang.model.element.ElementVisitor` (both favor distinct method names like `visitFile` over overloading for readability).
 
-// Class representing a Digital Product
-class DigitalProduct {
-    // Method to print invoice for digital product
-    void printInvoice() {
-        System.out.println("Printing invoice for Digital Product...");
-    }
+### Visitor versus its neighbours
 
-    // No shipping cost for digital product
-}
+| Pattern | Scope | Primary purpose |
+|---|---|---|
+| **Visitor** | Heterogeneous hierarchy of stable element types | Add new cross-type operations cleanly via double dispatch |
+| **[Iterator](iterator-pattern.md)** | Any collection (usually homogeneous) | Traverse elements uniformly without exposing backing storage |
+| **[Strategy](strategy-pattern.md)** | Single operation / context | Swap one interchangeable algorithm |
+| **[Interpreter](interpreter-pattern.md)** | Grammar AST | Often pairs with Visitor so AST nodes stay small while `EvalVisitor`, `PrintVisitor`, and `TypeCheckVisitor` add passes |
 
+## 3. Worked Numerical / Trace Example
 
-// Class representing a Gift Card Product
-class GiftCard {
-    // Method to print invoice for gift card
-    void printInvoice() {
-        System.out.println("Printing invoice for Gift Card...");
-    }
+Trace of `List<Item>` = `[PhysicalProduct("Shoes", 1.2kg), DigitalProduct("Ebook", 100MB), GiftCard("TUF500", 500)]` visited by `InvoiceVisitor` and `ShippingCostVisitor`:
 
-    // Method to calculate discount for gift card
-    double calculateDiscount() {
-        System.out.println("Calculating discount for Gift Card...");
-        return 5.0;  // Example discount
-    }
-}
+| Item (static `Item`) | 1st Dispatch (`accept`) | 2nd Dispatch (`InvoiceVisitor`) | 2nd Dispatch (`ShippingCostVisitor`) | Computed shipping |
+|---|---|---|---|---|
+| `PhysicalProduct("Shoes", 1.2)` | `PhysicalProduct.accept` | `visitPhysicalProduct(this)` | `visitPhysicalProduct(this)` | `1.2 * 10 = Rs. 12.0` |
+| `DigitalProduct("Ebook", 100)` | `DigitalProduct.accept` | `visitDigitalProduct(this)` | `visitDigitalProduct(this)` | `0.0` (digital) |
+| `GiftCard("TUF500", 500)` | `GiftCard.accept` | `visitGiftCard(this)` | `visitGiftCard(this)` | `0.0` (email) |
 
+**Change-impact count ($E = 3$ elements, $O = 2$ operations):**
+- Adding a **3rd operation** (`TaxVisitor`): touches **1 new file** with Visitor vs **4 files** (`Item` + 3 subclasses) in standard OOP.
+- Adding a **4th element** (`SubscriptionProduct`): touches **4 files** (`SubscriptionProduct`, `ItemVisitor`, `InvoiceVisitor`, `ShippingCostVisitor`) with Visitor vs **1 new file** in standard OOP. Use Visitor only when $E$ is stable and $O$ grows often.
 
-public class Main {
-    public static void main(String[] args) {
-        List<Object> cart = List.of(new PhysicalProduct(), new DigitalProduct(), new GiftCard());
+## 4. Minimal Code / Config / Execution Pattern
 
-        // Loop through cart and perform actions based on product type
-        for (Object item : cart) {
-            if (item instanceof PhysicalProduct p) {
-                p.printInvoice();
-                double shippingCost = p.calculateShippingCost();
-                System.out.println("Shipping cost: " + shippingCost + "\n");
-            } else if (item instanceof DigitalProduct d) {
-                d.printInvoice();
-                System.out.println("No shipping cost for Digital Product.\n");
-            } else if (item instanceof GiftCard g) {
-                g.printInvoice();
-                double discount = g.calculateDiscount();
-                System.out.println("Discount applied: " + discount + "\n");
-            }
-        }
-    }
-}
-```
-
-**Issues**:
-
-| Issue | Description |
-|---|---|
-| **Violates SRP** | Product classes handle both data representation AND operation logic (invoice, shipping). Two responsibilities in one class. |
-| **`isinstance` in client code** | Adding a new product type (`SubscriptionProduct`) requires modifying every if-else chain in the client. Violates OCP. |
-| **Lack of flexibility** | Adding a new operation (tax calculation, discount) means modifying every product class. |
-| **Tight coupling** | Operations are tightly coupled to product classes — impossible to add operations without changing elements. |
-
----
-
-## Solution: Visitor Pattern
+Java implementation using double dispatch with distinct `visit*` methods (matching JDK `FileVisitor` clarity) and stateful accumulation inside `ShippingCostVisitor`:
 
 ```java
 import java.util.*;
 
-// ======= Element Interface ==========
 interface Item {
     void accept(ItemVisitor visitor);
 }
 
-
-// ======= Concrete elements ===========
 class PhysicalProduct implements Item {
     private final String name;
-    private final double weight;
+    private final double weightKg;
 
-    PhysicalProduct(String name, double weight) {
+    PhysicalProduct(String name, double weightKg) {
         this.name = name;
-        this.weight = weight;
+        this.weightKg = weightKg;
     }
+    String getName()     { return name; }
+    double getWeightKg() { return weightKg; }
 
-    String getName() {
-        return name;
-    }
-
-    double getWeight() {
-        return weight;
-    }
-
+    @Override
     public void accept(ItemVisitor visitor) {
-        visitor.visitPhysicalProduct(this);  // First dispatch: calls visitor's method for PhysicalProduct
+        visitor.visitPhysicalProduct(this); // 2nd dispatch
     }
 }
-
 
 class DigitalProduct implements Item {
     private final String name;
-    private final int downloadSizeInMB;
+    private final int sizeMB;
 
-    DigitalProduct(String name, int downloadSizeInMB) {
+    DigitalProduct(String name, int sizeMB) {
         this.name = name;
-        this.downloadSizeInMB = downloadSizeInMB;
+        this.sizeMB = sizeMB;
     }
+    String getName() { return name; }
+    int getSizeMB()  { return sizeMB; }
 
-    String getName() {
-        return name;
-    }
-
-    int getDownloadSizeInMB() {
-        return downloadSizeInMB;
-    }
-
+    @Override
     public void accept(ItemVisitor visitor) {
-        visitor.visitDigitalProduct(this);  // First dispatch: calls visitor's method for DigitalProduct
+        visitor.visitDigitalProduct(this);
     }
 }
-
 
 class GiftCard implements Item {
     private final String code;
@@ -368,198 +188,175 @@ class GiftCard implements Item {
         this.code = code;
         this.amount = amount;
     }
+    String getCode() { return code; }
+    int getAmount()  { return amount; }
 
-    String getCode() {
-        return code;
-    }
-
-    int getAmount() {
-        return amount;
-    }
-
+    @Override
     public void accept(ItemVisitor visitor) {
-        visitor.visitGiftCard(this);  // First dispatch: calls visitor's method for GiftCard
+        visitor.visitGiftCard(this);
     }
 }
 
-
-// ======== Visitor Interface ============
 interface ItemVisitor {
     void visitPhysicalProduct(PhysicalProduct item);
     void visitDigitalProduct(DigitalProduct item);
     void visitGiftCard(GiftCard item);
 }
 
-
-// ============ Concrete Visitors ==============
 class InvoiceVisitor implements ItemVisitor {
     public void visitPhysicalProduct(PhysicalProduct item) {
-        System.out.println("Invoice: " + item.getName() + " - Shipping to customer");
+        System.out.println("Invoice: " + item.getName() + " (ship physical)");
     }
-
     public void visitDigitalProduct(DigitalProduct item) {
-        System.out.println("Invoice: " + item.getName() + " - Email with download link");
+        System.out.println("Invoice: " + item.getName() + " (" + item.getSizeMB() + " MB download)");
     }
-
     public void visitGiftCard(GiftCard item) {
-        System.out.println("Invoice: Gift Card - Code: " + item.getCode());
+        System.out.println("Invoice: GiftCard " + item.getCode() + " value=" + item.getAmount());
     }
 }
-
 
 class ShippingCostVisitor implements ItemVisitor {
+    private double totalShipping = 0.0;
+
     public void visitPhysicalProduct(PhysicalProduct item) {
-        System.out.println("Shipping cost for " + item.getName() + ": Rs. " + (item.getWeight() * 10));
+        double cost = item.getWeightKg() * 10.0;
+        totalShipping += cost;
+        System.out.println("Shipping " + item.getName() + ": Rs. " + cost);
     }
-
     public void visitDigitalProduct(DigitalProduct item) {
-        System.out.println(item.getName() + " is digital -- No shipping cost.");
+        System.out.println(item.getName() + ": no shipping cost");
     }
-
     public void visitGiftCard(GiftCard item) {
-        System.out.println("GiftCard delivery via email -- No shipping cost.");
+        System.out.println("GiftCard " + item.getCode() + ": email delivery (0 shipping)");
     }
+    public double getTotalShipping() { return totalShipping; }
 }
 
-
-// Client Code
 public class Main {
     public static void main(String[] args) {
-        List<Item> items = List.of(
-                new PhysicalProduct("Shoes", 1.2),
-                new DigitalProduct("Ebook", 100),
-                new GiftCard("TUF500", 500));
+        List<Item> cart = List.of(
+            new PhysicalProduct("Shoes", 1.2),
+            new DigitalProduct("Ebook", 100),
+            new GiftCard("TUF500", 500)
+        );
+        InvoiceVisitor invoice = new InvoiceVisitor();
+        ShippingCostVisitor shipping = new ShippingCostVisitor();
 
-        ItemVisitor invoiceGenerator = new InvoiceVisitor();
-        ItemVisitor shippingCalculator = new ShippingCostVisitor();
-
-        for (Item item : items) {
-            item.accept(invoiceGenerator);
-            item.accept(shippingCalculator);
-            System.out.println();
+        for (Item item : cart) {
+            item.accept(invoice);
+            item.accept(shipping);
         }
+        System.out.println("Total shipping: Rs. " + shipping.getTotalShipping());
     }
 }
 ```
 
-### Class Diagram
+Python equivalent implementing the classic AST interview challenge (`NumberNode`, `AddNode`, `MulNode` with `EvalVisitor` and `PrintVisitor` via double dispatch):
 
-```mermaid
-classDiagram
-    class Item {
-        <<interface>>
-        +accept(ItemVisitor visitor)
-    }
+```python
+from abc import ABC, abstractmethod
 
-    class PhysicalProduct {
-        -String name
-        -double weight
-        +getName() String
-        +getWeight() double
-        +accept(ItemVisitor visitor)
-    }
 
-    class DigitalProduct {
-        -String name
-        -int downloadSizeInMB
-        +getName() String
-        +getDownloadSizeInMB() int
-        +accept(ItemVisitor visitor)
-    }
+class ASTNode(ABC):
+    @abstractmethod
+    def accept(self, visitor: "ASTVisitor"): ...
 
-    class GiftCard {
-        -String code
-        -int amount
-        +getCode() String
-        +getAmount() int
-        +accept(ItemVisitor visitor)
-    }
 
-    class ItemVisitor {
-        <<interface>>
-        +visit(PhysicalProduct item)
-        +visit(DigitalProduct item)
-        +visit(GiftCard item)
-    }
+class NumberNode(ASTNode):
+    def __init__(self, value: int) -> None:
+        self.value = value
 
-    class InvoiceVisitor {
-        +visit(PhysicalProduct item)
-        +visit(DigitalProduct item)
-        +visit(GiftCard item)
-    }
+    def accept(self, visitor: "ASTVisitor"):
+        return visitor.visit_number(self)
 
-    class ShippingCostVisitor {
-        +visit(PhysicalProduct item)
-        +visit(DigitalProduct item)
-        +visit(GiftCard item)
-    }
 
-    class Main {
-        +main(String[] args)
-    }
+class AddNode(ASTNode):
+    def __init__(self, left: ASTNode, right: ASTNode) -> None:
+        self.left, self.right = left, right
 
-    Item <|.. PhysicalProduct
-    Item <|.. DigitalProduct
-    Item <|.. GiftCard
+    def accept(self, visitor: "ASTVisitor"):
+        return visitor.visit_add(self)
 
-    ItemVisitor <|.. InvoiceVisitor
-    ItemVisitor <|.. ShippingCostVisitor
 
-    Item ..> ItemVisitor : accepts
-    PhysicalProduct ..> ItemVisitor : uses
-    DigitalProduct ..> ItemVisitor : uses
-    GiftCard ..> ItemVisitor : uses
-    Main ..> Item : uses
-    Main ..> ItemVisitor : uses
+class MulNode(ASTNode):
+    def __init__(self, left: ASTNode, right: ASTNode) -> None:
+        self.left, self.right = left, right
+
+    def accept(self, visitor: "ASTVisitor"):
+        return visitor.visit_mul(self)
+
+
+class ASTVisitor(ABC):
+    @abstractmethod
+    def visit_number(self, node: NumberNode): ...
+    @abstractmethod
+    def visit_add(self, node: AddNode): ...
+    @abstractmethod
+    def visit_mul(self, node: MulNode): ...
+
+
+class EvalVisitor(ASTVisitor):
+    def visit_number(self, node: NumberNode) -> int:
+        return node.value
+
+    def visit_add(self, node: AddNode) -> int:
+        return node.left.accept(self) + node.right.accept(self)
+
+    def visit_mul(self, node: MulNode) -> int:
+        return node.left.accept(self) * node.right.accept(self)
+
+
+class PrintVisitor(ASTVisitor):
+    def visit_number(self, node: NumberNode) -> str:
+        return str(node.value)
+
+    def visit_add(self, node: AddNode) -> str:
+        return f"({node.left.accept(self)} + {node.right.accept(self)})"
+
+    def visit_mul(self, node: MulNode) -> str:
+        return f"({node.left.accept(self)} * {node.right.accept(self)})"
+
+
+# Represents: 3 + (4 * 2)
+expr = AddNode(NumberNode(3), MulNode(NumberNode(4), NumberNode(2)))
+print(expr.accept(PrintVisitor()), "=", expr.accept(EvalVisitor()))
+# (3 + (4 * 2)) = 11
 ```
 
----
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-## How Visitor Resolves the Issues
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Volatile element hierarchy** | Adding a new domain type breaks 10+ visitor files | Used Visitor on a fast-changing entity set | Do not use Visitor when element types churn; use standard OOP or Acyclic Visitor |
+| **Encapsulation erosion** | Elements add public getters solely for visitors | Visitor lives outside element classes | Expose minimal read-only views or immutable value fields |
+| **Infinite loop on cyclic graphs** | `StackOverflowError` when traversing object graph | Visitor recursively walks `A -> B -> A` | Maintain a `Set<Object> visited` inside the visitor instance |
+| **Leaked accumulator state** | Second cart totals include first cart's shipping | Reusing stateful `ShippingCostVisitor` without reset | Create a fresh visitor per traversal or return values directly from `accept` |
+| **Bypassing `accept` with overloaded `visit`** | Always hits fallback or fails to compile | Calling `visitor.visit(item)` directly instead of `item.accept(visitor)` | Enforce entry through `item.accept(visitor)` or use distinct `visitX` names |
 
-| Issue | Solution |
-|---|---|
-| **Violates SRP** | Element classes only handle data representation. All operation logic lives in visitor classes. |
-| **`isinstance` in client code** | Client calls `item.accept(visitor)`. No type checking. Polymorphism handles dispatching. |
-| **Lack of flexibility** | Add a new operation (e.g., `TaxCalculatorVisitor`) by creating one new visitor class. Zero changes to product classes. |
-| **Tight coupling** | Operations are isolated in visitor classes. Product classes are untouched when operations change. |
+**What breaks first in practice:** applying Visitor to an **unstable entity hierarchy** that adds new product/node types every sprint—turning every entity change into a multi-file Visitor edit—and reusing stateful accumulator visitors across requests without resetting them.
 
----
+## 6. Interview Angles
 
-## Double Dispatch Explained
+**[Easy] What is the Visitor pattern and when should you use it?**
+Visitor separates operations from the object hierarchy they operate on by moving each operation into a `Visitor` class. Use it when the **element hierarchy is stable** (like AST node types or fixed document elements) and you **frequently add new operations** (evaluate, pretty-print, optimize, export). Avoid it when element types change often.
+**Cross-questions:** Name a real JDK example (`FileVisitor` / `ElementVisitor`). Why does Visitor break encapsulation slightly?
+**Trap:** Claiming Visitor makes both new elements and new operations easy—it explicitly trades element extensibility for operation extensibility.
 
-Normal method calls use **single dispatch** — the method called depends on the type of one object (the receiver).
+**[Medium] Explain double dispatch and why Java needs `accept(visitor)` for it.**
+Java uses single dispatch: calling `visitor.visit(item)` resolves `visitor`'s runtime class, but picks the `visit(...)` overload using `item`'s *compile-time* type (`Item`), not its runtime type (`PhysicalProduct`). Calling `item.accept(visitor)` first dispatches dynamically on `item`'s runtime type; inside `PhysicalProduct.accept`, `this` has compile-time type `PhysicalProduct`, so `visitor.visitPhysicalProduct(this)` dispatches dynamically on `visitor`'s runtime type.
+**Cross-questions:** How does Java 21+ `sealed interface` + pattern-matching `switch` compare to Visitor? What is the Expression Problem?
+**Trap:** Saying "method overloading in Java is dynamic dispatch"—overloading is resolved statically at compile time; overriding is dynamic at runtime.
 
-Visitor uses **double dispatch** — the method called depends on the types of TWO objects:
+**[Hard] Design an extensible AST traversal pipeline (`Eval`, `TypeCheck`, `PrettyPrint`, `CodeGen`) for a language whose expression node types may still grow via plugins.**
+Classic GoF Visitor breaks if third-party plugins add new node types, because `ASTVisitor` hardcodes every subtype. Two production fixes exist: (1) **Acyclic Visitor**—define a degenerate marker `interface Visitor {}` and per-node interfaces (`AddNodeVisitor { visit(AddNode) }`); `AddNode.accept(v)` checks `if (v instanceof AddNodeVisitor av) av.visit(this)`, letting plugins add new node types without editing a monolithic visitor interface (trading one `instanceof` for decoupled extensibility); or (2) in **Java 21+** with a closed core AST, replace `accept` boilerplate with `sealed interface Expr` + exhaustive pattern-matching `switch` so the compiler verifies every operation covers every node type.
+**Cross-questions:** How do you avoid stack overflow on a 50,000-node AST? How do you pass inherited attributes down and synthesized results up in a visitor?
+**Trap:** Writing `switch` over an unsealed hierarchy without compiler exhaustiveness, reintroducing the exact runtime bug Visitor was meant to prevent.
 
-1. **First dispatch**: `item.accept(visitor)` — dispatches based on the concrete type of `item` (e.g., `PhysicalProduct.accept()`).
-2. **Second dispatch**: Inside `accept()`, `visitor.visitPhysicalProduct(this)` — dispatches based on the concrete type of `visitor` (e.g., `InvoiceVisitor.visitPhysicalProduct()`).
+## 7. Takeaways & Connections
 
-Result: The correct `visit*()` method is called based on both the element type AND the visitor type. No `instanceof`, no casting.
-
-Note: this example uses distinct method names per element type (`visitPhysicalProduct`, `visitDigitalProduct`, ...). Java *does* support overloading, so you could instead declare a single overloaded `visit(PhysicalProduct)`, `visit(DigitalProduct)`, `visit(GiftCard)` set — the JDK's own `FileVisitor` and `ElementVisitor` favor distinct names for clarity, which is why this example keeps them distinct too.
-
----
-
-## When to Use
-
-- You have a **stable element hierarchy** (types rarely change) but need to add **many new operations** frequently.
-- You want to **add operations without modifying element classes**.
-- You need **distinct logic per element type** — the visitor naturally handles this via separate `visit_*()` methods.
-- Avoid if the **element types change frequently** — every new element type requires updating every visitor.
-
----
-
-## Pros & Cons
-
-**Pros**
-- Follows OCP — add new operations without changing element classes.
-- Clean separation of logic — element classes stay lean; operation logic lives in visitor classes.
-- Easy to add new operations — just create a new visitor class.
-- Centralizes related operations — `InvoiceVisitor` has all invoice logic in one place.
-
-**Cons**
-- Adding a new element type requires modifying all existing visitor interfaces and implementations.
-- Can be overkill for simple object structures.
-- Double dispatch is unintuitive for developers unfamiliar with the pattern.
-- Elements and visitors are still coupled — the visitor interface lists all element types explicitly.
+- Visitor optimizes the **Expression Problem** for **new operations** over a **stable element hierarchy** via **double dispatch** (`item.accept(visitor)` -> `visitor.visitX(this)`).
+- Never use Visitor when element types change frequently; prefer standard OOP polymorphism, Acyclic Visitor, or Java 21+ `sealed` pattern matching.
+- Pair with [Composite](../02-structural/composite-pattern.md) and [Interpreter](interpreter-pattern.md) for multi-pass AST processing (`eval`, `print`, `typeCheck`).
+- Sibling behavioral patterns: [Iterator](iterator-pattern.md), [Interpreter](interpreter-pattern.md), [Strategy](strategy-pattern.md), [Command](command-pattern.md), [State](state-pattern.md), [Observer](observer-pattern.md), [Mediator](mediator-pattern.md), [Chain of Responsibility](chain-of-responsibility.md), [Memento](memento-pattern.md), [Template Method](template-method-pattern.md).
+- Principles: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Applied in: [Design a Search Engine](../../06-problems/04-advanced-niche/27-design-search-engine.md).

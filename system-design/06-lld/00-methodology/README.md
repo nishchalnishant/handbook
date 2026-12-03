@@ -7,27 +7,18 @@ status: "unread"
 
 # LLD Methodology — Learning How to Think, Not What to Memorize
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The missing layer between "I've read every design pattern" and "I can solve a fresh LLD problem in 45 minutes." A repeatable, mechanical process for turning a plain-English prompt into entities, relationships, a UML class diagram, and a pattern choice — without needing to have seen the problem before.
->
-> **The process, in one line:** Nouns → Classes. Verbs → Methods. Constraints → Relationships. Variability → Patterns. Then draw it.
->
-> **Learning path (follow this order):**
-> - [01 — Problem Decomposition](01-problem-decomposition.md): turn a vague prompt into a requirements list via clarifying questions
-> - [02 — Nouns to Classes](02-nouns-to-classes.md): extract entities, value objects, and enums from the requirements
-> - [03 — Relationships & UML](03-relationships-and-uml.md): decide association/aggregation/composition/inheritance and draw the diagram
-> - [04 — Verbs to Methods & Interfaces](04-verbs-to-methods-and-interfaces.md): assign behavior to classes, spot where an interface is needed
-> - [05 — Spotting the Pattern](05-spotting-the-pattern.md): a signal table mapping requirement phrasing to the design pattern that resolves it
-> - [06 — Worked Example, End to End](06-worked-example-end-to-end.md): the full process run on a fresh, unseen problem
-> - [07 — Interview Playbook](07-interview-playbook.md): time-boxing, what to say out loud, common follow-up questions
-> - [08 — Practice Drills](08-practice-drills.md): timed prompts to run the process on yourself, with self-check pointers
->
-> **Key takeaway:** You don't need to recognize "this is a Parking Lot problem." You need a process that produces the same class diagram whether or not you've seen the problem before. That process is what this folder teaches.
+Start here for a repeatable mechanical process (`Nouns -> Classes -> Relationships & UML -> Verbs & Interfaces -> Pattern Selection`) that derives clean LLD designs from unseen prompts in 45 minutes.
 
+- [01 — Problem Decomposition](01-problem-decomposition.md): turn a vague prompt into crisp functional and concurrency requirements
+- [02 — Nouns to Classes](02-nouns-to-classes.md): extract entities, value objects, and enums
+- [03 — Relationships & UML](03-relationships-and-uml.md): association vs aggregation vs composition vs inheritance
+- [04 — Verbs to Methods & Interfaces](04-verbs-to-methods-and-interfaces.md): assign behavior and extract minimal interfaces
+- [05 — Spotting the Pattern](05-spotting-the-pattern.md): map requirement phrasing to the right GoF pattern without overengineering
+- [06 — Worked Example, End to End](06-worked-example-end-to-end.md): full 5-step trace on a fresh Gym Booking prompt
+- [07 — Interview Playbook](07-interview-playbook.md): time-boxing and communication scripts
+- [08 — Practice Drills](08-practice-drills.md): timed self-check prompts
 
-You already have the reference material in this repo: [OOP fundamentals](../01-oop-fundamentals/), [SOLID](../02-solid-principles/), [23 design patterns](../03-design-patterns/), [concurrency patterns](../04-concurrency/), and [36 fully solved problems](../06-problems/). That material answers "what is the Strategy pattern" and "how was Parking Lot solved." It does not answer the harder question:
+You already have the reference material in this repo: [OOP fundamentals](../01-oop-fundamentals/README.md), [SOLID](../02-solid-principles/README.md), [23 design patterns](../03-design-patterns/README.md), [concurrency patterns](../04-concurrency/README.md), and [44 solved problems](../06-problems/README.md). That material answers "what is the Strategy pattern" and "how was Parking Lot solved." It does not answer the harder question:
 
 **Given a problem you've never seen, how do you produce the class diagram yourself?**
 
@@ -35,9 +26,9 @@ That's what this folder is for. It is a process, not a reference — five mechan
 
 ---
 
-## Why memorizing 36 solutions doesn't transfer
+## Why memorizing 44 solutions doesn't transfer
 
-If you've read the 36 problems in `06-problems/` and still freeze on a new prompt, it's because you memorized outputs (Parking Lot uses Singleton + Strategy) instead of the process that generated them. The interviewer's problem will never be exactly Parking Lot. It will be *shaped* like Parking Lot — shared inventory, allocation under constraints, pluggable pricing — and shape is what the process below extracts, regardless of the surface domain (parking spots vs. hotel rooms vs. warehouse bins).
+If you've read the 44 problems in `06-problems/` and still freeze on a new prompt, it's because you memorized outputs (Parking Lot uses Singleton + Strategy) instead of the process that generated them. The interviewer's problem will never be exactly Parking Lot. It will be *shaped* like Parking Lot — shared inventory, allocation under constraints, pluggable pricing — and shape is what the process below extracts, regardless of the surface domain (parking spots vs. hotel rooms vs. warehouse bins).
 
 ---
 

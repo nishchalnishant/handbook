@@ -1,432 +1,315 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Design Patterns"
-subtopic: "Creational"
-tags: ["06-lld", "system-design", "design-patterns"]
+topic: "Prototype Pattern"
+subtopic: "Cloning pre-configured objects efficiently and handling shallow vs deep copy"
+prerequisites: ["factory-pattern.md"]
+difficulty: "intermediate"
+tags: ["06-lld", "design-patterns", "creational", "prototype", "deep-copy"]
 status: "unread"
 ---
 
 # Prototype Pattern
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Prototype Pattern — used to clone existing objects without coupling to their specific classes, especially when creation is expensive.
->
-> **Key concepts:**
-> - The problem: creating an object from scratch is expensive (e.g., requires DB calls, parsing XML, or complex math). Or, you have an object and want a copy, but its fields are private.
-> - The fix: define a `clone()` method on the object itself (via a `Prototype` interface).
-> - Shallow vs Deep Copy: The hardest part of this pattern.
-> - Shallow copy: copies primitive fields and *references* to objects. Modifying a nested object in the clone modifies the original!
-> - Deep copy: recursively copies every nested object. Modifying the clone does not affect the original.
-> - Registry: often paired with a Prototype Registry (a Map) storing pre-configured prototypes (e.g., `registry.get("basic_enemy").clone()`).
->
-> **Key takeaway:** Use Prototype when object initialization is costly and you need many similar instances. In Java, beware of the default `Object.clone()` (it's a shallow copy and requires `Cloneable`, which is considered a broken interface).
-
-
-> 🔵 **Java idiom:** Python has `copy.copy()`/`copy.deepcopy()` built in; Java's native path is `Cloneable` + `Object.clone()`, which is **widely considered broken** — it's a marker interface, `clone()` is `protected` on `Object`, does a shallow copy, and bypasses constructors. **Prefer a copy constructor (`new Foo(other)`) or a static `copyOf` factory** instead. If you must use `clone()`, override it `public`, call `super.clone()`, then deep-copy mutable fields by hand. **Interview gotcha:** the shallow-vs-deep-copy distinction is the whole point — a shallow clone shares nested mutable references, so mutating the copy corrupts the original.
-
-## Question
-
-Your system sends marketing emails. Each email has a fixed structure (HTML template, headers, sender info) but a different recipient and a small personalization block. You need to create 10,000 `EmailTemplate` objects per campaign. Write the construction code.
-
-Try it before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Prototype Pattern]
-├── Problem It Solves
-│   ├── 10,000 EmailTemplate objects each loading 50KB HTML from disk + DB
-│   ├── Construction is expensive: I/O, parsing, network calls
-│   └── Objects differ only in recipient + small personalization block
-├── Core Structure
-│   ├── Cloneable interface with clone() method
-│   ├── EmailTemplate.clone() copies expensive fields from prototype
-│   ├── Client mutates only the variable fields on the clone
-│   └── Prototype registry: map of named templates to pre-built instances
-├── Deep vs Shallow Clone
-│   ├── Shallow clone: nested objects are shared (mutable references copied)
-│   ├── Deep clone: nested objects are also duplicated (safe mutation)
-│   └── Rule: if cloned object will mutate nested state, must deep clone
-├── EmailTemplate Registry
-│   ├── EmailTemplateRegistry.get("WELCOME") → clone of pre-built prototype
-│   ├── Pre-built once at startup; each clone is O(field copy) not O(I/O)
-│   └── Register new templates without changing client code
-├── Analogy
-│   ├── Word document template: create template once, duplicate for each doc
-│   └── Cell mitosis: new cell is a copy of parent, then specializes
-├── When to Use
-│   ├── Object creation is expensive (I/O, network, parsing)
-│   ├── Objects are structurally similar with small variations
-│   └── Need many copies quickly (bulk campaign, game entities)
-├── When NOT to Use
-│   ├── Object creation is cheap (simple constructor) — just use new
-│   └── Deep clone is complex and error-prone — consider factory instead
-├── Trade-offs
-│   ├── Deep cloning complex object graphs is tricky
-│   ├── Circular references in object graph can break naive clone
-│   └── Registry adds indirection but simplifies client code significantly
-└── Interview Angles
-    ├── When would you choose Prototype over Factory?
-    ├── What is the difference between deep and shallow clone?
-    └── How does a prototype registry work?
+```mermaid
+classDiagram
+    class EmailTemplate {
+        #String subject
+        #String htmlBody
+        #List~String~ attachments
+        +EmailTemplate(EmailTemplate source)
+        +cloneCopy() EmailTemplate
+        +setPersonalization(String content)
+        +send(String to)
+    }
+    class WelcomeEmail {
+        +WelcomeEmail()
+    }
+    class DiscountEmail {
+        +DiscountEmail()
+    }
+    class EmailTemplateRegistry {
+        -Map~String, EmailTemplate~ templates
+        +getTemplate(String key)$ EmailTemplate
+    }
+    EmailTemplate <|-- WelcomeEmail
+    EmailTemplate <|-- DiscountEmail
+    EmailTemplateRegistry o-- EmailTemplate : "stores prototypes"
+    Main ..> EmailTemplateRegistry : "requests clone"
+    Main ..> EmailTemplate : "customizes clone"
 ```
 
-## Problem Without the Pattern
+## 1. The Problem & Intuition
 
-The obvious approach: construct each one from scratch.
+Imagine sending a marketing campaign of 10,000 `EmailTemplate` objects. Each email shares the same 50 KB HTML layout loaded from disk, parsed header configuration from `email.cfg`, and sender metadata queried from the database, differing only in `recipient` and a short personalization line. Constructing every instance with `new` repeats the heavy initialization 10,000 times:
 
 ```java
-class EmailTemplate {
-    String htmlBody;
-    Map<String, String> headers;
-    String senderInfo;
-    String recipient;
-    String personalization;
-
-    EmailTemplate(String recipient, String personalization) {
-        this.htmlBody = FileLoader.load("template.html");        // disk I/O
-        this.headers = ConfigParser.parse("email.cfg");          // file parse
-        this.senderInfo = Db.query("SELECT sender FROM config"); // DB call
-        this.recipient = recipient;
-        this.personalization = personalization;
-    }
-}
-
-// Sending to 10,000 users:
 for (String user : users) {
-    EmailTemplate t = new EmailTemplate(user, "Hi " + user);  // 10,000 disk + DB calls
+    // Repeats disk I/O, config parsing, and DB query 10,000 times!
+    EmailTemplate t = new EmailTemplate(user, "Hi " + user);
+    t.send();
 }
 ```
 
-**What breaks**:
-1. **Performance**: 10,000 disk reads and DB queries for data that never changes between emails.
-2. **Initialization cost is constant but paid every time**: The heavy work (loading HTML, parsing config) is identical for every instance.
-3. **No sharing of invariant state**: Each of 10,000 instances holds its own copy of the same 50KB HTML.
+Three issues emerge immediately:
 
----
+1. **Redundant initialization cost.** You pay the I/O, parsing, and DB latency on every instance even though 99% of the object's state is identical.
+2. **Tight coupling to concrete construction.** Callers must know how to assemble the complex object (or invoke every subclass constructor directly), even when they only want "another one like that, with a different recipient."
+3. **Copying encapsulated state.** If a caller receives an already-configured object through an interface, external code cannot read its `private` fields to duplicate it from scratch.
 
-## Derive the Minimal Fix
+The constraint that solves all three is **pay the expensive setup once, store the configured instance as a prototype, and clone it cheaply when creating variants**. The mental model is a Word document template or cell mitosis: you craft formatting, headers, and styles once in a master template, then duplicate it and edit only the specific numbers or recipient line for each new report.
 
-The constraint: **do the expensive initialization once, then copy the result**.
+## 2. First-Principles Mechanics
 
-Step 1 — do the expensive initialization once and store it as a prototype:
-```java
-EmailTemplate prototype = new EmailTemplate();  // one disk read, one DB call
-```
+Prototype delegates object creation to the object itself (or a copy constructor/factory), usually paired with a **Prototype Registry** that caches pre-initialized base instances by key.
 
-Step 2 — for each new instance, clone the prototype and only set what differs:
-```java
-EmailTemplate forAlice = prototype.clone();
-forAlice.recipient       = "alice@example.com";
-forAlice.personalization = "Hi Alice";
-```
+### Participants
 
-Step 3 — the `clone()` implementation must decide: shallow copy (share the 50KB HTML reference — fine if it's immutable) or deep copy (create independent mutable copies):
-```java
-class EmailTemplate implements Cloneable {
-    String htmlBody;
-    Map<String, String> headers;
-    String senderInfo;
-    String recipient;
-    String personalization;
+- **Prototype (`EmailTemplate`)**: declares a cloning contract (`cloneCopy()` or `clone()`) so callers can duplicate an instance without coupling to its concrete subclass.
+- **Concrete Prototypes (`WelcomeEmail`, `DiscountEmail`)**: run the expensive initialization once in their primary constructor and know how to copy their own fields cleanly.
+- **Prototype Registry (`EmailTemplateRegistry`)**: a `Map<String, EmailTemplate>` built once at startup. Calling `getTemplate("welcome")` looks up the prototype and **always returns a fresh copy**, never the original reference.
 
-    @Override
-    public EmailTemplate clone() {
-        try {
-            EmailTemplate copy = (EmailTemplate) super.clone(); // shallow copy primitives + strings
-            copy.headers = new HashMap<>(this.headers);         // deep copy mutable field
-            return copy;
-        } catch (CloneNotSupportedException e) {
-            throw new AssertionError(e); // can't happen, we implement Cloneable
-        }
-    }
-}
-```
+### Shallow Copy vs. Deep Copy (The Core Trap)
 
-Now 10,000 emails = 1 expensive initialization + 10,000 cheap clones. That's the pattern.
+- **Shallow copy:** duplicates primitive fields (`int`, `boolean`) and copies **references** for object fields. Immutable fields like Java `String` are safe to share, but **mutable nested fields** (`List<String> attachments`, `Map<String, String> headers`) are shared between the prototype and every clone. Mutating `clone.attachments.add("coupon.pdf")` silently corrupts the prototype and every future clone.
+- **Deep copy:** duplicates mutable nested objects recursively so the clone's mutable state is completely independent of the prototype.
 
----
+### Java Idiom: Why `Object.clone()` Is Avoided in Production
 
-> **Purpose**: Create new objects by cloning an existing object (the prototype) instead of constructing from scratch. Efficient when initialization is complex or costly.
+Java's built-in `Cloneable` + `Object.clone()` is widely regarded as a flawed legacy API: `Cloneable` is an empty marker interface (it declares no `clone()` method), `Object.clone()` is `protected`, it throws a checked `CloneNotSupportedException`, it performs only a field-by-field shallow copy, and it **bypasses constructors** (breaking `final` field guarantees or object invariants). In modern Java, prefer a **copy constructor** (`public EmailTemplate(EmailTemplate other)`) or a static `copyOf(...)` factory method; if you implement `Cloneable`, make `clone()` `public`, call `super.clone()`, and manually deep-copy every mutable nested collection or object. Python avoids this friction with `copy.copy()` and `copy.deepcopy()` from the standard library.
 
-> **Analogy**: A Word document template. Instead of creating every new quarterly report from scratch — formatting, headers, fonts, structure — you clone the template and fill in the specific numbers. Same structure, different content.
+| Creation Strategy | Setup cost per $N$ instances | Subclass coupling | Handles private state | Risk |
+|---|---|---|---|---|
+| Direct `new` in loop | $N \times C_{\text{init}}$ | High | N/A | Slow when initialization hits I/O, DB, or heavy parsing |
+| [Factory Pattern](factory-pattern.md) | $N \times C_{\text{init}}$ (unless cached) | Low | N/A | Still rebuilds complex runtime state from scratch |
+| Prototype (Shallow) | $1 \times C_{\text{init}} + N \times C_{\text{ptr}}$ | Low (via registry) | Yes | **Shared mutable nested objects corrupt original** |
+| **Prototype (Deep / Copy Constructor)** | **$1 \times C_{\text{init}} + N \times C_{\text{deep}}$** | **Low (via registry)** | **Yes** | Must maintain deep-copy logic when new mutable fields are added; cycles need visited map |
 
----
+## 3. Worked Numerical / Trace Example
 
-## The Core Idea
+### Cost trace: 10,000-email campaign
 
-When object creation is expensive (heavy DB lookups, complex configuration, deep initialization), creating from scratch every time is wasteful. Instead, keep a well-configured prototype and clone it. Modify the clone, not the original.
+Suppose constructing one `EmailTemplate` from scratch takes **15 ms** (5 ms disk read for 50 KB HTML, 2 ms config parse, 8 ms DB query), whereas cloning an in-memory template (sharing immutable `htmlBody` string reference and copying a small `headers` map + `attachments` list) takes **0.002 ms** ($2\,\mu\text{s}$):
 
-**Key question**: Is this object expensive to create, and do many instances share the same base structure with small variations? If yes, Prototype fits.
+- **Without Prototype:** $10{,}000 \times 15\text{ ms} = 150{,}000\text{ ms} = \mathbf{150\text{ seconds}}$ (plus 10,000 DB queries).
+- **With Prototype Registry:** $15\text{ ms (startup)} + 10{,}000 \times 0.002\text{ ms} = \mathbf{35\text{ ms}}$ total (~4,200x faster, and 1 DB query instead of 10,000).
 
----
+### Memory & mutation trace: Shallow vs. Deep Copy
 
-## The Problem: Repetitive Instantiation
+Suppose `WelcomeEmail` prototype `P` sits at address `0x100` with `attachments` pointing to `ArrayList@0x900` (`["guide.pdf"]`):
+
+| Step | Action | Shallow `clone()` result | Deep copy constructor result |
+|---|---|---|---|
+| 1 | `e1 = Registry.get("welcome")` | `e1` at `0x200`; `e1.attachments` $\rightarrow$ **`0x900`** (shared!) | `e1` at `0x200`; `e1.attachments` $\rightarrow$ **`0xA00`** (new list `["guide.pdf"]`) |
+| 2 | `e1.attachments.add("vip.pdf")` | `0x900` becomes `["guide.pdf", "vip.pdf"]` | `0xA00` becomes `["guide.pdf", "vip.pdf"]`; `0x900` unchanged |
+| 3 | `e2 = Registry.get("welcome")` | `e2.attachments` $\rightarrow$ `0x900` — **Bob unexpectedly receives `vip.pdf`!** | `e2.attachments` $\rightarrow$ `0xB00` (`["guide.pdf"]`) — **isolated and clean** |
+
+## 4. Minimal Code / Config / Execution Pattern
+
+### Java: Prototype Registry with Copy Constructor (Deep Copy)
 
 ```java
-// Bad: Every email is created from scratch
-abstract class EmailTemplate {
-    abstract void setContent(String content);
-    abstract void send(String to);
-}
-
-class WelcomeEmail extends EmailTemplate {
-    String subject;
-    String content;
-
-    WelcomeEmail() {
-        this.subject = "Welcome to TUF+";
-        this.content = "Hi there! Thanks for joining us.";
-        // Imagine this also loads config, validates templates, sets up formatting — expensive
-    }
-
-    @Override
-    void setContent(String content) {
-        this.content = content;
-    }
-
-    @Override
-    void send(String to) {
-        System.out.println("Sending to " + to + ": [" + subject + "] " + content);
-    }
-}
-
-public class Main {
-    public static void main(String[] args) {
-        // Creating a new instance every time — redundant re-initialization
-        WelcomeEmail email1 = new WelcomeEmail();
-        email1.send("user1@example.com");
-
-        WelcomeEmail email2 = new WelcomeEmail();  // Same expensive constructor again
-        email2.setContent("Hi there! Welcome to TUF Premium.");
-        email2.send("user2@example.com");
-
-        WelcomeEmail email3 = new WelcomeEmail();  // And again
-        email3.setContent("Thanks for signing up. Let's get started!");
-        email3.send("user3@example.com");
-    }
-}
-```
-
-**Issues:**
-- Tight coupling to concrete class — `WelcomeEmail()` everywhere
-- Repetitive re-initialization for mostly-identical objects
-- Violates DRY — same base setup repeated for every instance
-- No reuse of a pre-configured base object
-
----
-
-## The Solution: Prototype Pattern
-
-```java
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
-// 1. Prototype interface
-interface EmailTemplateProto extends Cloneable {
-    EmailTemplate clone();
+abstract class EmailTemplate {
+    protected String subject;
+    protected String htmlBody;                // Immutable String: safe to share reference
+    protected Map<String, String> headers;    // Mutable: must deep-copy
+    protected List<String> attachments;       // Mutable: must deep-copy
+    protected String personalization = "";
+
+    protected EmailTemplate(String subject, String htmlBody,
+                            Map<String, String> headers, List<String> attachments) {
+        this.subject = subject;
+        this.htmlBody = htmlBody;
+        this.headers = new HashMap<>(headers);
+        this.attachments = new ArrayList<>(attachments);
+    }
+
+    // Copy constructor avoids Cloneable pitfalls and guarantees deep copy of mutable fields
+    protected EmailTemplate(EmailTemplate source) {
+        this.subject = source.subject;
+        this.htmlBody = source.htmlBody;
+        this.headers = new HashMap<>(source.headers);
+        this.attachments = new ArrayList<>(source.attachments);
+        this.personalization = source.personalization;
+    }
+
+    public abstract EmailTemplate copy();
+
+    public void setPersonalization(String text) { this.personalization = text; }
+    public void addAttachment(String file) { this.attachments.add(file); }
+
+    public void send(String to) {
+        System.out.println("To=" + to + " | [" + subject + "] " + personalization
+                + " | attachments=" + attachments);
+    }
 }
 
-// 2. Base class with clone support
-abstract class EmailTemplate implements EmailTemplateProto {
-    protected String subject = "";
-    protected String content = "";
+class WelcomeEmail extends EmailTemplate {
+    public WelcomeEmail() {
+        // Expensive disk/DB setup runs ONCE here
+        super("Welcome!", "<html>...50KB...</html>",
+              Map.of("From", "noreply@example.com"), List.of("guide.pdf"));
+    }
+
+    private WelcomeEmail(WelcomeEmail source) {
+        super(source);
+    }
 
     @Override
-    public EmailTemplate clone() {
-        try {
-            return (EmailTemplate) super.clone();  // Shallow copy
-        } catch (CloneNotSupportedException e) {
-            throw new AssertionError(e);
-        }
-    }
-
-    void setContent(String content) {
-        this.content = content;
-    }
-
-    void send(String to) {
-        System.out.println("Sending to " + to + ": [" + subject + "] " + content);
-    }
-}
-
-// 3. Concrete prototypes — expensive setup happens ONCE in the constructor
-class WelcomeEmail extends EmailTemplate {
-    WelcomeEmail() {
-        this.subject = "Welcome to TUF+";
-        this.content = "Hi there! Thanks for joining us.";
-        // Expensive initialization happens only once here
+    public EmailTemplate copy() {
+        return new WelcomeEmail(this);
     }
 }
 
 class DiscountEmail extends EmailTemplate {
-    DiscountEmail() {
-        this.subject = "Special Offer — 30% Off!";
-        this.content = "Hi! Use code SAVE30 at checkout.";
-    }
-}
-
-// 4. Registry — stores and serves clones of pre-configured prototypes
-class EmailTemplateRegistry {
-    private static final Map<String, EmailTemplate> TEMPLATES = new HashMap<>();
-    static {
-        TEMPLATES.put("welcome", new WelcomeEmail());    // Created ONCE
-        TEMPLATES.put("discount", new DiscountEmail());  // Created ONCE
+    public DiscountEmail() {
+        super("30% Off Today", "<html>...50KB...</html>",
+              Map.of("From", "offers@example.com"), List.of());
     }
 
-    static EmailTemplate getTemplate(String type) {
-        EmailTemplate template = TEMPLATES.get(type);
-        if (template == null) {
-            throw new IllegalArgumentException("Unknown template: " + type);
-        }
-        return template.clone();  // Return a clone, never the original
+    private DiscountEmail(DiscountEmail source) {
+        super(source);
     }
-}
-
-// 5. Client — clones templates, modifies only what's needed
-public class Main {
-    public static void main(String[] args) {
-        EmailTemplate email1 = EmailTemplateRegistry.getTemplate("welcome");
-        email1.setContent("Hi Alice, welcome to TUF Premium!");
-        email1.send("alice@example.com");
-
-        EmailTemplate email2 = EmailTemplateRegistry.getTemplate("welcome");
-        email2.setContent("Hi Bob, thanks for joining!");
-        email2.send("bob@example.com");
-
-        // Original prototype is unchanged — both emails were cloned independently
-        EmailTemplate discount = EmailTemplateRegistry.getTemplate("discount");
-        discount.send("carol@example.com");  // Use as-is
-    }
-}
-```
-
-### Class Diagram
-
-```mermaid
-classDiagram
-    class Cloneable {
-        <<interface>>
-        +clone() EmailTemplate
-    }
-
-    class EmailTemplate {
-        #String subject
-        #String content
-        +clone() EmailTemplate
-        +setContent(String content)
-        +send(String to)
-    }
-
-    class WelcomeEmail {
-        +WelcomeEmail()
-    }
-
-    class DiscountEmail {
-        +DiscountEmail()
-    }
-
-    class EmailTemplateRegistry {
-        -Map~String, EmailTemplate~ templates
-        +getTemplate(String type)$ EmailTemplate
-    }
-
-    class Main {
-        +main(String[] args)
-    }
-
-    Cloneable <|.. EmailTemplate
-    EmailTemplate <|-- WelcomeEmail
-    EmailTemplate <|-- DiscountEmail
-    EmailTemplateRegistry o-- EmailTemplate : stores
-    Main ..> EmailTemplateRegistry : uses
-    Main ..> EmailTemplate : uses
-```
-
----
-
-## Deep Cloning vs Shallow Cloning
-
-**Shallow Clone**: Copies primitive fields by value; copies object references (not the objects themselves). Changes to nested objects in the clone affect the original.
-
-**Deep Clone**: Copies everything recursively. Each clone is fully independent.
-
-```java
-import java.util.ArrayList;
-import java.util.List;
-
-// Deep clone example — for objects with nested mutable state
-class EmailTemplate implements Cloneable {
-    String subject = "";
-    List<String> attachments = new ArrayList<>();  // Mutable nested field
 
     @Override
-    public EmailTemplate clone() {
-        try {
-            EmailTemplate copy = (EmailTemplate) super.clone();
-            copy.attachments = new ArrayList<>(this.attachments);  // Deep copy the list
-            return copy;
-        } catch (CloneNotSupportedException e) {
-            throw new AssertionError(e);
-        }
+    public EmailTemplate copy() {
+        return new DiscountEmail(this);
+    }
+}
+
+class EmailTemplateRegistry {
+    private static final Map<String, EmailTemplate> TEMPLATES = new HashMap<>();
+
+    static {
+        TEMPLATES.put("welcome", new WelcomeEmail());
+        TEMPLATES.put("discount", new DiscountEmail());
     }
 
-    // For arbitrarily nested mutable objects, deep-clone each nested field by hand
-    // (Java has no built-in equivalent of Python's copy.deepcopy)
-    public EmailTemplate deepClone() {
-        EmailTemplate copy = clone();
-        // ... recursively clone any further nested mutable objects here
-        return copy;
+    public static EmailTemplate getTemplate(String type) {
+        EmailTemplate proto = TEMPLATES.get(type);
+        if (proto == null) {
+            throw new IllegalArgumentException("Unknown template: " + type);
+        }
+        return proto.copy(); // Always return a copy, never the original prototype
+    }
+}
+
+public class Main {
+    public static void main(String[] args) {
+        EmailTemplate alice = EmailTemplateRegistry.getTemplate("welcome");
+        alice.setPersonalization("Hi Alice!");
+        alice.addAttachment("vip-voucher.pdf");
+        alice.send("alice@example.com");
+
+        EmailTemplate bob = EmailTemplateRegistry.getTemplate("welcome");
+        bob.setPersonalization("Hi Bob!");
+        bob.send("bob@example.com"); // Does NOT include vip-voucher.pdf
     }
 }
 ```
 
-Use deep cloning when the prototype contains mutable nested objects. Otherwise, clones share state and modifying one affects all others.
+### Python 3.9 equivalent (`copy.deepcopy` + Registry)
 
----
+```python
+import copy
+from dataclasses import dataclass, field
+from typing import Dict, List
 
-## When to Use in Interviews
 
-- When object initialization is expensive and many instances share the same structure: "I'd use Prototype — initialize once, clone many times."
-- When building a game with many similar entities (enemies, tiles): "Each enemy type is a prototype; spawning clones the prototype instead of re-creating from scratch."
-- When describing configuration objects: "Configuration is loaded once from file/DB and stored as a prototype. New service instances clone the config."
+@dataclass
+class EmailTemplate:
+    subject: str
+    html_body: str
+    headers: Dict[str, str] = field(default_factory=dict)
+    attachments: List[str] = field(default_factory=list)
+    personalization: str = ""
 
----
+    def clone(self) -> "EmailTemplate":
+        return copy.deepcopy(self)
 
-## Common Violations
+    def send(self, recipient: str) -> None:
+        print(
+            f"To={recipient} | [{self.subject}] {self.personalization} "
+            f"| attachments={self.attachments}"
+        )
 
-| Violation | Symptom | Fix |
-|---|---|---|
-| Modifying original prototype | `get_template()` returns original, not clone | Always return a clone from the registry |
-| Shallow copy of mutable fields | Clone shares `list` with original; modifications bleed through | Deep copy all mutable nested objects |
-| No registry | `WelcomeEmail()` everywhere despite expensive init | Centralize in a `TemplateRegistry` |
-| Using Prototype for cheap objects | Simple data class with 2 fields uses clone | Just use a constructor — no need for Prototype |
 
----
+class EmailTemplateRegistry:
+    def __init__(self) -> None:
+        self._prototypes: Dict[str, EmailTemplate] = {}
 
-## Pros and Cons
+    def register(self, key: str, prototype: EmailTemplate) -> None:
+        self._prototypes[key] = prototype
 
-**Pros:**
-- Faster object creation — no need to reinitialize from scratch
-- Reduces subclassing — no need to create subclasses for each variation
-- Runtime flexibility — modify a clone on the fly without touching the prototype
-- Clean decoupling — client doesn't depend on how `WelcomeEmail` is constructed
+    def get(self, key: str) -> EmailTemplate:
+        if key not in self._prototypes:
+            raise KeyError(f"Unknown template: {key}")
+        return self._prototypes[key].clone()
 
-**Cons:**
-- Deep cloning can be complex — circular references are hard to handle
-- Easy to forget to deep copy mutable fields — subtle bugs
-- Potential confusion if the clone/original distinction isn't clear
 
----
+registry = EmailTemplateRegistry()
+registry.register(
+    "welcome",
+    EmailTemplate(
+        subject="Welcome!",
+        html_body="<html>...50KB...</html>",
+        headers={"From": "noreply@example.com"},
+        attachments=["guide.pdf"],
+    ),
+)
 
-## Interview Tips
+alice = registry.get("welcome")
+alice.personalization = "Hi Alice!"
+alice.attachments.append("vip-voucher.pdf")
+alice.send("alice@example.com")
 
-**Q: "When would you use Prototype over just calling the constructor?"**
-- "When object creation is expensive — like loading a template from DB, parsing a config file, or setting up a complex graph. You pay that cost once, then clone cheaply. Prototypes are also useful when you need many similar objects with slight variations."
+bob = registry.get("welcome")
+bob.personalization = "Hi Bob!"
+bob.send("bob@example.com")
+```
 
-**Q: "What's the risk of Prototype Pattern?"**
-- "Shallow cloning. If the prototype has mutable nested objects (lists, dicts, other entities), the clone shares those references. Modifying the clone's nested state corrupts the prototype. Always deep copy mutable fields."
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Production Fix |
+|---|---|---|---|
+| Returning the prototype itself | Mutating `e1` changes `e2` and all future lookups | Registry returns `TEMPLATES.get(type)` directly without cloning | Always call `proto.copy()` / `.clone()` inside the registry getter |
+| Shallow copy on mutable nested objects | `e1.attachments.add(...)` leaks into `e2` | Using default `super.clone()` or `copy.copy()` on objects holding lists/maps | Deep-copy mutable fields in a copy constructor or `copy.deepcopy()` |
+| Circular references during deep clone | `StackOverflowError` (Java) or infinite recursion | Object graph `A -> B -> A` cloned naively | Track cloned nodes in an `IdentityHashMap<Object, Object>` (Python `deepcopy` handles `memo` automatically) |
+| Java `Cloneable` constructor bypass | `final` fields or invariant checks skipped; checked exception clutter | Implementing `java.lang.Cloneable` and calling `super.clone()` | Prefer a copy constructor `new Foo(other)` or static `copyOf` factory |
+| Shared `50 MB` payload duplicated needlessly | Heap explodes when cloning 10,000 instances | Blindly deep-copying *immutable* blobs like `htmlBody` or read-only textures | Share immutable state (Flyweight style) and deep-copy only mutable fields |
+| Prototype for cheap objects | Boilerplate `copy()` on a 2-field POJO | Pattern applied where constructor takes nanoseconds | Use `new` or a simple factory until creation cost is measurably expensive |
+
+**What breaks first in practice:** Half-deep copies when a class evolves. Version 1 of `EmailTemplate` has only `String` fields, so `super.clone()` works cleanly; six months later someone adds `List<String> attachments` or `Metadata config` and forgets to update `clone()` / the copy constructor. Adding a unit test that mutates every collection on a clone and asserts the prototype remained unchanged catches this immediately.
+
+## 6. Interview Angles
+
+**[Easy] When would you choose Prototype over a Factory or plain constructor?**
+Choose Prototype when creating an object from scratch is expensive (DB lookups, file I/O, heavy parsing, complex runtime graph assembly) and you need many similar instances with minor per-instance edits—or when you need to copy an object at runtime knowing only its interface, without coupling to its concrete class.
+
+**Cross-questions:** Give two real-world examples (game enemy spawners, email/document templates, pre-warmed config objects). When is Prototype overkill?
+**Trap:** Using Prototype for trivial value objects; copying takes almost as long as `new` while adding cloning bugs.
+
+**[Medium] Explain shallow vs. deep copy and why Java's `Cloneable` is considered broken.**
+Shallow copy copies primitives by value and object fields by reference, so mutable nested objects (`List`, `Map`, child entities) are shared between original and clone. Deep copy recursively duplicates mutable nested objects so clones are isolated. Java's `Cloneable` is considered broken because it is an empty marker interface, `Object.clone()` is `protected`, it throws a checked exception, it defaults to shallow copy, and it bypasses constructors. A **copy constructor** (`copy()`) is cleaner and type-safe.
+
+**Cross-questions:** How would you avoid duplicating a 10 MB read-only asset during deep cloning? What happens if a class has `final` mutable fields in `Object.clone()`?
+**Trap:** Claiming Java serialization (`ObjectOutputStream`) is a great general deep-clone trick—it is orders of magnitude slower than copy constructors and requires every nested class to implement `Serializable`.
+
+**[Hard] How do you deep-clone an object graph that contains cycles (e.g., a doubly-linked workflow graph or social nodes) without infinite recursion?**
+Maintain a `visited` map keyed by **object identity** (`IdentityHashMap<Node, Node>` in Java, `memo` dict by `id(obj)` in Python), never by `.equals()`. Before cloning a node, check `visited.get(original)`: if present, return the existing clone immediately; otherwise create the empty clone, **insert `(original, clone)` into `visited` before recursing on children**, and then populate its references.
+
+**Cross-questions:** Why `IdentityHashMap` instead of `HashMap`? How do you make a Prototype Registry thread-safe if templates can be hot-reloaded?
+**Trap:** Using a standard `HashMap`, which calls `.hashCode()`/`.equals()` on partially initialized clones or treats two distinct equal objects as the same graph node.
+
+## 7. Takeaways & Connections
+
+- Prototype creates new objects by **cloning a pre-configured instance** rather than repeating expensive I/O, parsing, or DB initialization.
+- Pair it with a **Prototype Registry** (`getTemplate(key)` returns `proto.copy()`, never the stored original).
+- Always **deep-copy mutable nested fields** and **share immutable fields**; in Java, prefer copy constructors over `Object.clone()`.
+- Sibling creational patterns: [Factory Pattern](factory-pattern.md) (build from scratch by subtype), [Abstract Factory](abstract-factory-pattern.md) (build matched families), [Builder Pattern](builder-pattern.md) (step-by-step construction of optional fields), [Singleton Pattern](singleton.md) (exactly one instance).
+- Related structural pattern for shared immutable state: [Flyweight Pattern](../02-structural/flyweight-pattern.md).
+- Methodology & overview: [Creational Patterns Overview](README.md), [Spotting the Pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

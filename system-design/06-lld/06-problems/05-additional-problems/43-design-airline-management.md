@@ -1,603 +1,91 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "airline-management", "flight-booking", "state-pattern", "strategy", "concurrency", "seat-locking"]
+topic: "Design an Airline Management System"
+subtopic: "Two-phase seat hold with TTL expiry, per-flight locking, Itinerary multi-leg rollback, and fare Strategy"
+prerequisites: ["../../03-design-patterns/03-behavioral/state-pattern.md", "../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../04-concurrency/concurrency-patterns.md"]
+difficulty: "hard"
+tags: ["06-lld", "lld", "airline-management", "flight-booking", "state-pattern", "concurrency"]
 status: "unread"
 ---
 
 # Design an Airline Management System
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design an Airline Management / Flight Booking System — a seat-inventory problem structurally identical to BookMyShow: many concurrent passengers competing for a small, fixed set of seats on a single flight leg.
->
-> **Key concepts:**
-> - Core Entities: `Flight` (owns seat inventory), `Seat` (state: AVAILABLE, HELD, BOOKED), `SeatClass` (Enum: ECONOMY, BUSINESS), `SeatHold` (temporary lock with TTL), `Booking`, `Passenger`, `PaymentTransaction`.
-> - The problem: atomically reserving a seat so two passengers never get confirmed onto the same seat, using a hold-then-confirm flow instead of instant booking.
-> - Patterns:
->   - State: `Seat` transitions between Available, Held, and Booked.
->   - Strategy: pluggable fare/pricing calculation per seat class.
->   - Factory: constructing seat maps per aircraft configuration.
-> - Concurrency: `holdSeat()` must be atomic per-flight (a lock scoped to the `Flight`), with holds expiring after a TTL (e.g., 10 minutes) if payment isn't completed — mirrors BookMyShow's `SeatLock` mechanism.
->
-> **Key takeaway:** This is a seat-locking / inventory-allocation problem. The interesting design decision is separating "hold" (soft, temporary, reversible) from "book" (hard, confirmed, tied to payment) — this two-phase flow is the standard pattern for any perishable-inventory booking system (flights, movies, hotel rooms, event tickets).
-
-
-> **Difficulty**: Medium-Hard
-> **Asked at**: Amazon, Google, Uber, Expedia
-> **Key Patterns**: State (Seat lifecycle), Strategy (fare pricing), Factory (seat map construction), Observer (waitlist notification)
-
----
-
-## Understanding the Problem
-
-Design the core booking engine of an airline management system: search flights, hold a seat temporarily while the passenger enters payment details, confirm the booking once payment succeeds, and release the hold if payment doesn't complete in time. The system must guarantee that no two passengers are ever confirmed onto the same seat, even under heavy concurrent demand (e.g., a popular route going on sale).
-
----
-
-## Clarifying Questions
-
-**You**: "Do we need to support connecting flights / multi-leg itineraries, or just a single flight leg?"
-**Interviewer**: "Keep it to a single leg for this session — one origin, one destination, one flight number. Mention how you'd extend to connections if we have time."
-
-**You**: "What seat classes do we need — just economy, or also business/first?"
-**Interviewer**: "Support economy and business. Each class has its own price and its own block of seats on the aircraft."
-
-**You**: "Does the passenger pick a specific seat, or is it auto-assigned at booking and seat selection happens later (like at check-in)?"
-**Interviewer**: "Let's support explicit seat selection at booking time — the passenger picks seat 14C, for example. That's the harder version and it's what most airline systems actually do for paid fares."
-
-**You**: "Should we support overbooking, since airlines routinely oversell based on historical no-show rates?"
-**Interviewer**: "Not in the base design — keep bookings strictly bounded by physical seat count. But be ready to discuss how you'd add overbooking with a waitlist as an extension."
-
-**You**: "What's the cancellation and refund policy?"
-**Interviewer**: "A confirmed booking can be cancelled before departure. On cancellation, the seat becomes available again and the payment is refunded. No partial refunds or fare-rules complexity — full refund on cancel."
-
-**You**: "How long should a seat hold last before it expires if payment isn't completed?"
-**Interviewer**: "10 minutes is standard — use that as the default, but make it configurable."
-
-**You**: "Is thread safety a concern — multiple passengers hitting the same flight's seat map concurrently?"
-**Interviewer**: "Yes, assume high concurrent load on popular flights, especially right when a sale opens."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Search flights by origin, destination, and date
-2. View seat map for a flight with availability per seat class
-3. Hold a seat temporarily (TTL-based lock) while the passenger completes payment
-4. Confirm a booking — convert a valid hold into a confirmed booking backed by a successful payment
-5. Automatically expire and release holds that aren't confirmed within the TTL window
-6. Cancel a confirmed booking — refund payment, free the seat
-7. Support ECONOMY and BUSINESS seat classes with independent pricing
-8. Thread-safe seat hold/confirm/release under concurrent access
-
-**Out of scope:**
-- Connecting / multi-leg itineraries (discussed as an extension)
-- Overbooking and waitlists (discussed as an extension)
-- Dynamic/surge pricing, loyalty miles, baggage, check-in, boarding passes
-- Real payment gateway integration (mocked `PaymentTransaction`)
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| Flight | Owns the seat inventory for one scheduled leg; drives hold/confirm/release/cancel flow |
-| Seat | Represents one physical seat; tracks state (AVAILABLE, HELD, BOOKED) and class |
-| SeatClass | Enum — ECONOMY, BUSINESS — determines fare and seat map partition |
-| SeatHold | Temporary, TTL-bound reservation of a seat by a passenger, pending payment |
-| Booking | Confirmed reservation linking passenger, seat, flight, and payment |
-| Passenger | Identity and contact info of the traveler |
-| PaymentTransaction | Records payment amount, status, and links to the Booking |
-
-`Flight` owns the seat inventory and is the single point of synchronization — all hold/confirm/release operations for a given flight go through a lock scoped to that `Flight`. `SeatHold` is the anti-double-booking mechanism: a seat is available only if it has no active (non-expired) hold and no confirmed booking. `Booking` is only created once payment succeeds, at which point the hold is destroyed and the seat transitions to BOOKED. Cancelling a `Booking` triggers a refund and returns the seat to AVAILABLE.
-
----
-
-## Class Design
-
-### Seat
-
-| Requirement | What Seat must track |
-|-------------|----------------------|
-| Which class it belongs to | seatClass: SeatClass |
-| Current lifecycle state | status: SeatStatus (AVAILABLE, HELD, BOOKED) |
-| Physical location for seat map display | seatNumber: str (e.g. "14C") |
-
-```
-class Seat:
-- seat_number: str
-- seat_class: SeatClass       # ECONOMY, BUSINESS
-- status: SeatStatus          # AVAILABLE, HELD, BOOKED
-
-+ is_available() -> bool
-+ mark_held() -> None
-+ mark_booked() -> None
-+ mark_available() -> None
+```mermaid
+flowchart LR
+    Search["FlightSearchService"] --> Flight["Flight (ReentrantLock + SeatHolds Map)"]
+    Flight -->|"holdSeat(14C, P1)"| Hold["SeatHold (10-min TTL)"]
+    Seat["Seat (AVAILABLE -> HELD -> BOOKED)"] --> Flight
+    Hold -->|"confirmBooking + Payment"| Booking["Booking (CONFIRMED / CANCELLED)"]
+    Flight -->|"uses"| Fare["FarePricingStrategy (Economy / Business / Dynamic)"]
+    Itin["Itinerary (Sorted Lock Order)"] -->|"atomic holdAllLegs / rollback"| Flight
 ```
 
-### SeatHold
-
-```
-class SeatHold:
-- hold_id: str
-- flight_id: str
-- seat_number: str
-- passenger_id: str
-- created_at: datetime
-- expires_at: datetime
-
-+ is_expired() -> bool
-```
-
-### SeatClass / FarePricing
-
-```
-enum SeatClass:
-- ECONOMY
-- BUSINESS
-
-class FarePricingStrategy:          # abstract
-+ get_fare(seat_class: SeatClass) -> float
-
-class FixedFarePricing(FarePricingStrategy):
-- fares: dict[SeatClass, float]
-```
-
-### Flight
-
-| Requirement | What Flight must track |
-|-------------|------------------------|
-| Full seat inventory | seats: dict[str, Seat]        # seatNumber -> Seat |
-| Active holds | seatHolds: dict[str, SeatHold] # seatNumber -> hold |
-| Atomic hold/confirm/release | lock: ReentrantLock (per-flight) |
-| Route/schedule metadata | flightNumber, origin, destination, departureTime |
-
-```
-class Flight:
-- flight_id: str
-- flight_number: str
-- origin: str
-- destination: str
-- departure_time: datetime
-- seats: dict[str, Seat]
-- seat_holds: dict[str, SeatHold]
-- lock: ReentrantLock
-- hold_ttl: Duration            # default 10 minutes
-
-+ get_available_seats(seat_class: SeatClass | None) -> list[Seat]
-+ hold_seat(seat_number: str, passenger_id: str) -> SeatHold
-+ confirm_booking(hold_id: str, payment: PaymentTransaction) -> Booking
-+ release_expired_holds() -> int
-+ release_seat(seat_number: str) -> None
-```
-
-### Booking
-
-```
-class Booking:
-- booking_id: str
-- flight: Flight
-- seat: Seat
-- passenger: Passenger
-- payment: PaymentTransaction
-- status: BookingStatus          # CONFIRMED, CANCELLED
-- booked_at: datetime
-```
-
-### PaymentTransaction
-
-```
-class PaymentTransaction:
-- transaction_id: str
-- amount: float
-- status: PaymentStatus          # SUCCESS, FAILED, REFUNDED
-```
-
-### FlightSearchService
-
-```
-class FlightSearchService:
-- flights: dict[str, Flight]
-
-+ search(origin: str, destination: str, date: date) -> list[Flight]
-+ get_flight(flight_id: str) -> Flight
-```
-
----
-
-## Implementation
-
-### Core Method: searchFlights
-
-**Core logic:**
-1. Filter the flight index by origin, destination, and date
-2. Return matching flights with available-seat counts per class (read-only, no locking needed)
-
-```java
-public List<Flight> searchFlights(String origin, String destination, LocalDate date) {
-    List<Flight> results = new ArrayList<>();
-    for (Flight flight : flightsById.values()) {
-        boolean matchesRoute = flight.getOrigin().equalsIgnoreCase(origin)
-            && flight.getDestination().equalsIgnoreCase(destination);
-        boolean matchesDate = flight.getDepartureTime().toLocalDate().equals(date);
-        if (matchesRoute && matchesDate) {
-            results.add(flight);
-        }
-    }
-    return results;
-}
-```
-
-### Core Method: holdSeat
-
-**Core logic:**
-1. Acquire the flight's lock (atomic per-flight — avoids a global bottleneck across unrelated flights)
-2. Lazily evict expired holds so a stale hold doesn't block a fresh request
-3. Check the seat is AVAILABLE and has no active hold
-4. Create a `SeatHold` with `expiresAt = now + holdTtl`, mark seat HELD
-5. Release lock, return the hold
-
-**Edge cases:**
-- Seat already booked — reject
-- Seat currently held by someone else and not yet expired — reject
-- Seat number doesn't exist on this flight — reject
-
-```java
-public SeatHold holdSeat(String seatNumber, String passengerId) {
-    lock.lock();
-    try {
-        evictExpiredHolds();
-
-        Seat seat = seats.get(seatNumber);
-        if (seat == null) {
-            throw new NoSuchElementException("No such seat: " + seatNumber);
-        }
-        if (!seat.isAvailable()) {
-            throw new SeatUnavailableException("Seat " + seatNumber + " is not available");
-        }
-
-        Instant now = Instant.now();
-        SeatHold hold = new SeatHold(
-            UUID.randomUUID().toString(),
-            flightId,
-            seatNumber,
-            passengerId,
-            now,
-            now.plus(holdTtl)
-        );
-        seat.markHeld();
-        seatHolds.put(seatNumber, hold);
-        return hold;
-    } finally {
-        lock.unlock();
-    }
-}
-
-private void evictExpiredHolds() {
-    Iterator<Map.Entry<String, SeatHold>> it = seatHolds.entrySet().iterator();
-    while (it.hasNext()) {
-        Map.Entry<String, SeatHold> entry = it.next();
-        if (entry.getValue().isExpired()) {
-            Seat seat = seats.get(entry.getKey());
-            if (seat != null && seat.getStatus() == SeatStatus.HELD) {
-                seat.markAvailable();
-            }
-            it.remove();
-        }
-    }
-}
-```
-
-### Core Method: confirmBooking
-
-**Core logic:**
-1. Acquire the flight's lock
-2. Look up the hold by `holdId`; if missing or expired, fail cleanly (payment should not have been attempted)
-3. Validate the payment succeeded
-4. Mark the seat BOOKED, remove the hold, create and return a `Booking`
-
-**Edge cases:**
-- Hold expired between `holdSeat` and `confirmBooking` — payment hasn't happened yet from the airline's perspective; release and fail with a retryable error
-- Payment failed — leave the hold intact so the passenger can retry within the TTL window
-- Double confirm on the same hold — hold already removed on first call, second call fails
-
-```java
-public Booking confirmBooking(String holdId, PaymentTransaction payment) {
-    lock.lock();
-    try {
-        SeatHold hold = findHoldById(holdId);
-        if (hold == null) {
-            throw new NoSuchElementException("No such hold: " + holdId);
-        }
-        if (hold.isExpired()) {
-            seatHolds.remove(hold.getSeatNumber());
-            Seat seat = seats.get(hold.getSeatNumber());
-            if (seat != null) {
-                seat.markAvailable();
-            }
-            throw new HoldExpiredException("Seat hold expired. Please select a seat again.");
-        }
-        if (payment.getStatus() != PaymentStatus.SUCCESS) {
-            throw new PaymentFailedException("Payment did not succeed; hold retained until expiry");
-        }
-
-        Seat seat = seats.get(hold.getSeatNumber());
-        seat.markBooked();
-        seatHolds.remove(hold.getSeatNumber());
-
-        return new Booking(
-            UUID.randomUUID().toString(),
-            this,
-            seat,
-            hold.getPassengerId(),
-            payment,
-            BookingStatus.CONFIRMED,
-            Instant.now()
-        );
-    } finally {
-        lock.unlock();
-    }
-}
-
-private SeatHold findHoldById(String holdId) {
-    for (SeatHold hold : seatHolds.values()) {
-        if (hold.getHoldId().equals(holdId)) {
-            return hold;
-        }
-    }
-    return null;
-}
-```
-
-### Core Method: releaseExpiredHolds
-
-**Core logic:**
-1. Acquire the flight's lock
-2. Scan `seatHolds`, remove entries where `isExpired()` is true, flip those seats back to AVAILABLE
-3. Return count released (useful for metrics / testing)
-
-```java
-public int releaseExpiredHolds() {
-    lock.lock();
-    try {
-        List<String> expiredSeatNumbers = new ArrayList<>();
-        for (Map.Entry<String, SeatHold> entry : seatHolds.entrySet()) {
-            if (entry.getValue().isExpired()) {
-                expiredSeatNumbers.add(entry.getKey());
-            }
-        }
-        for (String seatNumber : expiredSeatNumbers) {
-            seatHolds.remove(seatNumber);
-            Seat seat = seats.get(seatNumber);
-            if (seat != null && seat.getStatus() == SeatStatus.HELD) {
-                seat.markAvailable();
-            }
-        }
-        return expiredSeatNumbers.size();
-    } finally {
-        lock.unlock();
-    }
-}
-```
-
-A scheduled background thread (or a `ScheduledExecutorService` tick every 30-60 seconds) calls this per active flight, in addition to the lazy eviction inside `holdSeat` — belt and suspenders, so a flight with no new hold requests doesn't leak held seats indefinitely.
-
-### Core Method: cancelBooking
-
-**Core logic:**
-1. Acquire the flight's lock
-2. Validate the booking belongs to this flight and is CONFIRMED
-3. Refund the payment (mark `PaymentTransaction` as REFUNDED)
-4. Mark the seat AVAILABLE, mark the booking CANCELLED
-
-```java
-public void cancelBooking(Booking booking) {
-    lock.lock();
-    try {
-        if (booking.getStatus() != BookingStatus.CONFIRMED) {
-            throw new IllegalStateException("Only confirmed bookings can be cancelled");
-        }
-        booking.getPayment().setStatus(PaymentStatus.REFUNDED);
-        booking.getSeat().markAvailable();
-        booking.setStatus(BookingStatus.CANCELLED);
-    } finally {
-        lock.unlock();
-    }
-}
-```
-
-### Pricing: FixedFarePricing
-
-```java
-public class FixedFarePricing implements FarePricingStrategy {
-    private final Map<SeatClass, Double> fares;
-
-    public FixedFarePricing() {
-        this.fares = Map.of(
-            SeatClass.ECONOMY, 250.0,
-            SeatClass.BUSINESS, 900.0
-        );
-    }
-
-    @Override
-    public double getFare(SeatClass seatClass) {
-        return fares.get(seatClass);
-    }
-}
-```
-
----
-
-## Verification
-
-**Scenario**: Passenger P1 books seat 14C (economy) on flight AA100.
-
-1. `searchFlights("JFK", "LAX", 2026-09-01)` returns `AA100` among matches
-2. `holdSeat("14C", "P1")` — lock acquired, `evictExpiredHolds()` finds nothing stale, seat 14C is AVAILABLE
-3. `SeatHold H001` created: `createdAt=10:00:00`, `expiresAt=10:10:00` (10-minute TTL); seat 14C -> HELD
-4. Passenger enters payment; at `10:03:00`, `confirmBooking("H001", payment)` is called
-5. Hold H001 found, not expired (`10:03:00 < 10:10:00`); `payment.status == SUCCESS`
-6. Seat 14C -> BOOKED; hold H001 removed from `seatHolds`
-7. `Booking B001` returned: `status=CONFIRMED`, fare = `FixedFarePricing.getFare(ECONOMY) = $250.00`
-
-**Cancellation at a later time**:
-1. `cancelBooking(B001)` — booking is CONFIRMED, proceeds
-2. `payment.status -> REFUNDED`
-3. Seat 14C -> AVAILABLE
-4. `B001.status -> CANCELLED`
-
-**Contrast — hold that expires unused**:
-1. Passenger P2 calls `holdSeat("14D", "P2")` at `11:00:00` -> `SeatHold H002` expires at `11:10:00`
-2. P2 abandons checkout; no `confirmBooking` call
-3. At `11:11:00`, P3 calls `holdSeat("14D", "P3")` — `evictExpiredHolds()` inside the call finds H002 expired (`11:10:00 < 11:11:00`), removes it, flips seat 14D back to AVAILABLE
-4. Seat 14D is now free; P3's hold succeeds and creates `SeatHold H003`
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "How do you prevent two passengers from booking the same seat concurrently?"
-
-The `Flight`-scoped lock makes `holdSeat` atomic: check-availability and mark-held happen inside a single critical section, so two threads racing on the same seat cannot both observe AVAILABLE. One thread wins, marks the seat HELD, and the second thread's check fails against the now-HELD seat.
-
-```java
-public SeatHold holdSeat(String seatNumber, String passengerId) {
-    lock.lock();
-    try {
-        evictExpiredHolds();
-        Seat seat = seats.get(seatNumber);
-        if (seat == null || !seat.isAvailable()) {
-            throw new SeatUnavailableException("Seat " + seatNumber + " is not available");
-        }
-        seat.markHeld();
-        SeatHold hold = new SeatHold(UUID.randomUUID().toString(), flightId, seatNumber,
-            passengerId, Instant.now(), Instant.now().plus(holdTtl));
-        seatHolds.put(seatNumber, hold);
-        return hold;
-    } finally {
-        lock.unlock();
-    }
-}
-```
-
-A single lock per flight (not global) gives parallelism across flights — booking seats on `AA100` never blocks booking seats on `UA200`. For very high-traffic flights, this could be refined to per-seat locks or a compare-and-swap on seat state, but a flight has at most a few hundred seats, so one lock per flight is more than adequate and far simpler to reason about than fine-grained locking.
-
-### 2. "How would you implement overbooking with a waitlist?"
-
-Airlines oversell based on historical no-show rates. Introduce an `overbookLimit` per flight — the number of holds/bookings allowed to exceed physical seat count — and a `Waitlist` for passengers who can't get an immediate confirmed seat.
-
-```java
-class Flight {
-    private int overbookLimit;              // e.g., 5 extra bookings allowed beyond seats.size()
-    private final List<WaitlistEntry> waitlist = new ArrayList<>();
-
-    public Booking bookOrWaitlist(String seatClass, Passenger passenger, PaymentTransaction payment) {
-        lock.lock();
-        try {
-            int bookedCount = countBookedInClass(seatClass);
-            int classCapacity = countSeatsInClass(seatClass);
-            if (bookedCount < classCapacity + overbookLimit) {
-                return createConfirmedBooking(seatClass, passenger, payment);
-            }
-            WaitlistEntry entry = new WaitlistEntry(passenger, seatClass, Instant.now());
-            waitlist.add(entry);
-            return null; // caller checks waitlist position instead of a Booking
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    public void onCancellation(String seatClass) {
-        lock.lock();
-        try {
-            for (Iterator<WaitlistEntry> it = waitlist.iterator(); it.hasNext(); ) {
-                WaitlistEntry entry = it.next();
-                if (entry.getSeatClass().equals(seatClass)) {
-                    it.remove();
-                    notifyPassengerSeatAvailable(entry.getPassenger());
-                    break;
-                }
-            }
-        } finally {
-            lock.unlock();
-        }
-    }
-}
-```
-
-This is the Observer pattern: `onCancellation` notifies the next waitlisted passenger (email/push) that a seat opened up, giving them a fresh short-TTL hold to complete booking. The overbook limit itself is typically computed offline from historical no-show statistics and fed in as configuration, not derived at request time.
-
-### 3. "How would you support connecting flights / multi-leg itineraries?"
-
-Introduce an `Itinerary` that composes multiple `Flight` legs, and make holding/booking atomic across all legs — a passenger should never end up with a confirmed seat on leg 1 but a failed hold on leg 2.
-
-```java
-class Itinerary {
-    private final List<Flight> legs;         // e.g., JFK->ORD, ORD->LAX
-
-    public List<SeatHold> holdAllLegs(Map<Flight, String> seatBySelectedLeg, String passengerId) {
-        List<SeatHold> acquired = new ArrayList<>();
-        try {
-            for (Flight leg : legs) {
-                String seatNumber = seatBySelectedLeg.get(leg);
-                acquired.add(leg.holdSeat(seatNumber, passengerId));
-            }
-            return acquired;
-        } catch (SeatUnavailableException e) {
-            // Roll back any holds already acquired on earlier legs
-            for (SeatHold hold : acquired) {
-                Flight ownerFlight = findFlightForHold(hold);
-                ownerFlight.releaseSeat(hold.getSeatNumber());
-            }
-            throw new ItineraryUnavailableException("Could not hold seats for full itinerary", e);
-        }
-    }
-}
-```
-
-Legs are locked in a fixed, globally consistent order (e.g., by `flightId`) to avoid deadlock when two passengers book overlapping itineraries in opposite leg order — the same ordering discipline used to avoid deadlock with any multi-lock acquisition. Search also changes: `FlightSearchService.search` needs to enumerate valid leg combinations (same-day connection windows, minimum connection time) rather than a single direct match.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: Define the `Seat` and `SeatHold` classes and explain the three seat states. Describe why booking is two steps (hold, then confirm) instead of one. Can sketch a basic class diagram of Flight/Seat/Booking.
-
-**Mid-level**: Implement `holdSeat` and `confirmBooking` with correct per-flight locking. Explain why a hold has a TTL and what happens if it expires mid-payment. Implement `FixedFarePricing` via Strategy. Handle the double-confirm and expired-hold edge cases correctly.
-
-**Senior**: Justify per-flight locking over a global lock or per-seat locks. Design the overbooking + waitlist extension and explain the Observer-based notification flow. Design atomic multi-leg holding for connecting itineraries, including deadlock avoidance via consistent lock ordering. Discuss trade-offs between lazy hold-expiry (checked on next access) vs. a background sweep thread.
-
-**Staff (SDE-3)**: Irregular operations are the real problem: one cancelled flight cascades into thousands of rebookings. Design the rebooking engine and its prioritization policy, and defend how you'd make that policy auditable and fair. Then explain the seat-inventory consistency model across GDS partners who cache your availability, and what you do about the resulting oversell.
-
----
-
-## Common Interview Questions
-
-- Q: Why not book the seat directly instead of holding it first? A: Payment takes time (redirects, 3D-Secure, retries). Without a hold, another passenger could book the same seat while the first is still entering card details. The hold reserves the seat for a bounded window so payment can complete safely.
-- Q: What happens if the hold expires exactly while `confirmBooking` is executing? A: Both operations happen inside the same per-flight lock, so `isExpired()` is checked atomically with the state transition — either the hold is still valid and confirmation proceeds, or it's expired and confirmation fails cleanly with `HoldExpiredException`. There's no window where both can be true.
-- Q: Why is the lock scoped to `Flight` and not global? A: Two passengers booking different flights share no state — a global lock would serialize unrelated bookings for no reason. Per-flight locking gives full parallelism across flights while still serializing operations on the same flight's seat map.
-- Q: How do you avoid leaking held seats if a passenger just abandons checkout? A: Lazy eviction inside `holdSeat` (and `confirmBooking`) catches it the next time anyone touches that flight's holds; a scheduled sweep (`releaseExpiredHolds`) catches it even if no one else requests that flight for a while.
-- Q: How would you test for double-booking under concurrency? A: Spin up N threads all calling `holdSeat("14C", ...)` for the same seat simultaneously. Assert exactly one succeeds and N-1 throw `SeatUnavailableException`, and that the seat ends in HELD (not some inconsistent state) with exactly one hold record.
-- Q: What's the difference between cancelling a hold and cancelling a booking? A: A hold is soft and expires on its own — no explicit cancel API is strictly required, though one can be added to free the seat early. A booking is a committed, paid reservation — cancelling it requires a refund and is a business event, not just inventory cleanup.
-- Q: How would overbooking change the seat-availability check? A: `isAvailable` becomes capacity-based rather than per-seat: compare confirmed-plus-held count in a class against `classCapacity + overbookLimit` instead of checking a single seat's status, and route excess demand to a waitlist instead of rejecting outright.
-
----
-
-## Concurrency Test Harness
-
-Runnable tests that verify thread-safety invariants. No external deps — uses `java.util.concurrent` and stdlib only.
+## 1. The Problem & Intuition
+
+**Prompt:** Design the core booking engine of an airline management system: search flights by route and date, view the seat map by class (`ECONOMY`, `BUSINESS`), temporarily hold a specific seat (e.g., `14C`) while the passenger pays, confirm the booking once payment succeeds, expire abandoned holds automatically after a TTL (default 10 minutes), and cancel confirmed bookings with refunds.
+
+### Clarifying Questions & Scope
+
+- **Single vs. connecting flights:** Focus on a single flight leg (`origin`, `destination`, `flightNumber`), then extend to multi-leg `Itinerary` bookings.
+- **Seat classes:** `ECONOMY` and `BUSINESS` with distinct seat blocks and pricing.
+- **Seat assignment:** Explicit seat selection at booking time (`14C`).
+- **Overbooking:** Strictly bounded by physical seat count in base design; cover overbooking + waitlist as an extension.
+- **Cancellation & hold TTL:** Full refund on cancellation before departure; default 10-minute configurable hold TTL.
+- **Concurrency:** High concurrent traffic on popular flights when a sale opens.
+
+**In scope:** Flight search, seat map, atomic TTL-bound `holdSeat`, `confirmBooking`, lazy + scheduled `releaseExpiredHolds`, `cancelBooking`, `FarePricingStrategy`, multi-leg `Itinerary` rollback. **Out of scope:** Loyalty miles, baggage check-in, boarding passes, live payment gateway HTTP integration.
+
+### The Core Naive Bug
+
+Confirming a seat directly on click—or checking `seat.isAvailable()` while the user spends 2 minutes entering card details and 3D-Secure OTP—creates two opposite bugs: either another passenger steals seat `14C` mid-checkout, or locking the seat indefinitely without a TTL permanently leaks inventory whenever a user closes their browser tab. The canonical fix for perishable inventory (flights, concerts, hotels) is **two-phase reservation**: a soft, TTL-bounded `SeatHold` followed by atomic `confirmBooking` (or automatic expiry).
+
+## 2. First-Principles Mechanics
+
+### Core Entities & Ownership
+
+| Entity | Responsibility | Key Fields / Invariants |
+|---|---|---|
+| `Flight` | Owns seat map (`seats`), active `seatHolds`, and a per-flight `ReentrantLock` | Single synchronization boundary for `holdSeat`, `confirmBooking`, `releaseExpiredHolds`, `cancelBooking` |
+| `Seat` | Physical seat (`seatNumber`, `seatClass`, `status`) | Transitions cleanly: `AVAILABLE -> HELD -> BOOKED` (and back to `AVAILABLE` on expiry/cancel) |
+| `SeatHold` | Soft reservation with `holdId`, `passengerId`, `createdAt`, `expiresAt` | Valid only while `now <= expiresAt` |
+| `Booking` | Confirmed PNR/booking linking `flight`, `seat`, `passengerId`, `payment`, `status` | Created only after `PaymentStatus.SUCCESS` |
+| `PaymentTransaction` | Records `amount`, `status` (`SUCCESS`, `FAILED`, `REFUNDED`) | Updated on booking or cancellation |
+| `FarePricingStrategy` | Strategy interface returning fare by `SeatClass` (extensible to dynamic demand) | `FixedFarePricing` |
+| `FlightSearchService` | Indexes flights by `flightId` and filters `(origin, destination, date)` | Read-only search across flights |
+
+### Patterns Justified vs. Rejected
+
+- **State (`SeatStatus` transitions on `Seat`):** Justified to govern `AVAILABLE`, `HELD`, and `BOOKED` transitions inside `Flight`'s lock without leaky flags.
+- **Strategy (`FarePricingStrategy`):** Justified because cabin fares and dynamic/seasonal demand rules vary independently of booking mechanics.
+- **Factory (Optional for aircraft seat-map templates):** Justified if `Boeing737Factory` vs `A350Factory` instantiate different cabin row layouts.
+- **Observer (Extension for Waitlist):** Justified when `cancelBooking` notifies the next waitlisted passenger to claim a newly freed seat.
+- **Singleton (Rejected for `Flight` / `Booking`):** Thousands of active flights run concurrently; scope locks per `Flight`.
+
+## 3. Worked Numerical / Trace Example
+
+Flight `AA100` (`JFK -> LAX`, `2026-09-01`), `holdTtl = 10 minutes`. `FixedFarePricing`: `ECONOMY = \$250.00`, `BUSINESS = \$900.00`.
+
+| Step | Time | Call / Event | Lock & TTL Evaluation | Seat State |
+|---|---|---|---|---|
+| 1 | `10:00:00` | `holdSeat("14C", "P1")` | Acquires `AA100.lock`, `evictExpiredHolds()`, `14C` is `AVAILABLE` | `14C = HELD` (`H001`, expires `10:10:00`) |
+| 2 | `10:01:00` | `holdSeat("14C", "P2")` | `14C` is `HELD` and `10:01 < 10:10` | Throws `SeatUnavailableException` |
+| 3 | `10:03:00` | `confirmBooking("H001", txnSUCCESS)` | `10:03 < 10:10` (valid), `PaymentStatus.SUCCESS` | `14C = BOOKED`; `Booking B001` (`\$250.00`) |
+| 4 | `10:20:00` | `cancelBooking(B001)` | `B001` is `CONFIRMED`; `txn -> REFUNDED` | `14C = AVAILABLE`, `B001 = CANCELLED` |
+| 5 | `11:00:00` | `holdSeat("14D", "P2")` (abandoned) | `H002` expires `11:10:00` | `14D = HELD` |
+| 6 | `11:11:00` | `holdSeat("14D", "P3")` | `evictExpiredHolds()` sees `11:11 > 11:10` $\rightarrow$ frees `14D` | `14D = HELD` by `P3` (`H003`); `H002` rejected if retried |
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Self-contained compilable Java implementation including `FlightSearchService`, `FixedFarePricing`, `Itinerary` multi-leg sorted-lock rollback, scenario verification, and all 3 concurrency tests:
 
 ```java
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.*;
 import java.util.concurrent.locks.ReentrantLock;
-
-// --- Minimal stubs to make the harness self-contained ---
 
 enum SeatStatus { AVAILABLE, HELD, BOOKED }
 enum SeatClass { ECONOMY, BUSINESS }
@@ -616,6 +104,24 @@ class PaymentFailedException extends RuntimeException {
     public PaymentFailedException(String message) { super(message); }
 }
 
+class ItineraryUnavailableException extends RuntimeException {
+    public ItineraryUnavailableException(String message, Throwable cause) { super(message, cause); }
+}
+
+interface FarePricingStrategy {
+    double getFare(SeatClass seatClass);
+}
+
+class FixedFarePricing implements FarePricingStrategy {
+    private final Map<SeatClass, Double> fares = Map.of(
+        SeatClass.ECONOMY, 250.0,
+        SeatClass.BUSINESS, 900.0
+    );
+
+    @Override
+    public double getFare(SeatClass seatClass) { return fares.get(seatClass); }
+}
+
 class Seat {
     private final String seatNumber;
     private final SeatClass seatClass;
@@ -630,7 +136,6 @@ class Seat {
     public void markHeld() { status = SeatStatus.HELD; }
     public void markBooked() { status = SeatStatus.BOOKED; }
     public void markAvailable() { status = SeatStatus.AVAILABLE; }
-
     public String getSeatNumber() { return seatNumber; }
     public SeatClass getSeatClass() { return seatClass; }
     public SeatStatus getStatus() { return status; }
@@ -645,7 +150,7 @@ class SeatHold {
     private final Instant expiresAt;
 
     public SeatHold(String holdId, String flightId, String seatNumber, String passengerId,
-                     Instant createdAt, Instant expiresAt) {
+                    Instant createdAt, Instant expiresAt) {
         this.holdId = holdId;
         this.flightId = flightId;
         this.seatNumber = seatNumber;
@@ -655,11 +160,10 @@ class SeatHold {
     }
 
     public boolean isExpired() { return Instant.now().isAfter(expiresAt); }
-
     public String getHoldId() { return holdId; }
+    public String getFlightId() { return flightId; }
     public String getSeatNumber() { return seatNumber; }
     public String getPassengerId() { return passengerId; }
-    public Instant getExpiresAt() { return expiresAt; }
 }
 
 class PaymentTransaction {
@@ -673,6 +177,7 @@ class PaymentTransaction {
         this.status = status;
     }
 
+    public double getAmount() { return amount; }
     public PaymentStatus getStatus() { return status; }
     public void setStatus(PaymentStatus status) { this.status = status; }
 }
@@ -687,7 +192,7 @@ class Booking {
     private final Instant bookedAt;
 
     public Booking(String bookingId, Flight flight, Seat seat, String passengerId,
-                    PaymentTransaction payment, BookingStatus status, Instant bookedAt) {
+                   PaymentTransaction payment, BookingStatus status, Instant bookedAt) {
         this.bookingId = bookingId;
         this.flight = flight;
         this.seat = seat;
@@ -705,18 +210,29 @@ class Booking {
 
 class Flight {
     private final String flightId;
+    private final String origin;
+    private final String destination;
+    private final LocalDateTime departureTime;
     final Map<String, Seat> seats = new HashMap<>();
     final Map<String, SeatHold> seatHolds = new HashMap<>();
     private final ReentrantLock lock = new ReentrantLock();
     private final Duration holdTtl;
 
-    public Flight(String flightId, List<Seat> seatList, Duration holdTtl) {
+    public Flight(String flightId, String origin, String destination, LocalDateTime departureTime,
+                  List<Seat> seatList, Duration holdTtl) {
         this.flightId = flightId;
+        this.origin = origin;
+        this.destination = destination;
+        this.departureTime = departureTime;
         this.holdTtl = holdTtl;
-        for (Seat s : seatList) {
-            seats.put(s.getSeatNumber(), s);
-        }
+        for (Seat s : seatList) seats.put(s.getSeatNumber(), s);
     }
+
+    public String getFlightId() { return flightId; }
+    public String getOrigin() { return origin; }
+    public String getDestination() { return destination; }
+    public LocalDateTime getDepartureTime() { return departureTime; }
+    public Seat getSeat(String seatNumber) { return seats.get(seatNumber); }
 
     private void evictExpiredHolds() {
         Iterator<Map.Entry<String, SeatHold>> it = seatHolds.entrySet().iterator();
@@ -724,9 +240,7 @@ class Flight {
             Map.Entry<String, SeatHold> entry = it.next();
             if (entry.getValue().isExpired()) {
                 Seat seat = seats.get(entry.getKey());
-                if (seat != null && seat.getStatus() == SeatStatus.HELD) {
-                    seat.markAvailable();
-                }
+                if (seat != null && seat.getStatus() == SeatStatus.HELD) seat.markAvailable();
                 it.remove();
             }
         }
@@ -737,15 +251,11 @@ class Flight {
         try {
             evictExpiredHolds();
             Seat seat = seats.get(seatNumber);
-            if (seat == null) {
-                throw new NoSuchElementException("No such seat: " + seatNumber);
-            }
-            if (!seat.isAvailable()) {
-                throw new SeatUnavailableException("Seat " + seatNumber + " is not available");
-            }
+            if (seat == null) throw new NoSuchElementException("No such seat: " + seatNumber);
+            if (!seat.isAvailable()) throw new SeatUnavailableException("Seat " + seatNumber + " is not available");
             Instant now = Instant.now();
-            SeatHold hold = new SeatHold(UUID.randomUUID().toString(), flightId, seatNumber,
-                passengerId, now, now.plus(holdTtl));
+            SeatHold hold = new SeatHold(
+                UUID.randomUUID().toString(), flightId, seatNumber, passengerId, now, now.plus(holdTtl));
             seat.markHeld();
             seatHolds.put(seatNumber, hold);
             return hold;
@@ -754,11 +264,20 @@ class Flight {
         }
     }
 
+    public void releaseSeat(String seatNumber) {
+        lock.lock();
+        try {
+            seatHolds.remove(seatNumber);
+            Seat seat = seats.get(seatNumber);
+            if (seat != null && seat.getStatus() == SeatStatus.HELD) seat.markAvailable();
+        } finally {
+            lock.unlock();
+        }
+    }
+
     private SeatHold findHoldById(String holdId) {
         for (SeatHold hold : seatHolds.values()) {
-            if (hold.getHoldId().equals(holdId)) {
-                return hold;
-            }
+            if (hold.getHoldId().equals(holdId)) return hold;
         }
         return null;
     }
@@ -767,15 +286,11 @@ class Flight {
         lock.lock();
         try {
             SeatHold hold = findHoldById(holdId);
-            if (hold == null) {
-                throw new NoSuchElementException("No such hold: " + holdId);
-            }
+            if (hold == null) throw new NoSuchElementException("No such hold: " + holdId);
             if (hold.isExpired()) {
                 seatHolds.remove(hold.getSeatNumber());
                 Seat seat = seats.get(hold.getSeatNumber());
-                if (seat != null) {
-                    seat.markAvailable();
-                }
+                if (seat != null) seat.markAvailable();
                 throw new HoldExpiredException("Seat hold expired");
             }
             if (payment.getStatus() != PaymentStatus.SUCCESS) {
@@ -796,16 +311,12 @@ class Flight {
         try {
             List<String> expired = new ArrayList<>();
             for (Map.Entry<String, SeatHold> entry : seatHolds.entrySet()) {
-                if (entry.getValue().isExpired()) {
-                    expired.add(entry.getKey());
-                }
+                if (entry.getValue().isExpired()) expired.add(entry.getKey());
             }
             for (String seatNumber : expired) {
                 seatHolds.remove(seatNumber);
                 Seat seat = seats.get(seatNumber);
-                if (seat != null && seat.getStatus() == SeatStatus.HELD) {
-                    seat.markAvailable();
-                }
+                if (seat != null && seat.getStatus() == SeatStatus.HELD) seat.markAvailable();
             }
             return expired.size();
         } finally {
@@ -813,39 +324,101 @@ class Flight {
         }
     }
 
-    public Seat getSeat(String seatNumber) { return seats.get(seatNumber); }
+    public void cancelBooking(Booking booking) {
+        lock.lock();
+        try {
+            if (booking.getStatus() != BookingStatus.CONFIRMED) {
+                throw new IllegalStateException("Only confirmed bookings can be cancelled");
+            }
+            booking.getPayment().setStatus(PaymentStatus.REFUNDED);
+            booking.getSeat().markAvailable();
+            booking.setStatus(BookingStatus.CANCELLED);
+        } finally {
+            lock.unlock();
+        }
+    }
 }
 
-// --- Test harness ---
+class FlightSearchService {
+    private final Map<String, Flight> flightsById = new HashMap<>();
 
-class AirlineConcurrencyTest {
+    public void addFlight(Flight flight) { flightsById.put(flight.getFlightId(), flight); }
 
+    public List<Flight> searchFlights(String origin, String destination, LocalDate date) {
+        List<Flight> results = new ArrayList<>();
+        for (Flight f : flightsById.values()) {
+            if (f.getOrigin().equalsIgnoreCase(origin)
+                    && f.getDestination().equalsIgnoreCase(destination)
+                    && f.getDepartureTime().toLocalDate().equals(date)) {
+                results.add(f);
+            }
+        }
+        return results;
+    }
+}
+
+class Itinerary {
+    private final List<Flight> legs;
+
+    public Itinerary(List<Flight> legs) {
+        this.legs = new ArrayList<>(legs);
+        // Canonical ordering avoids deadlocks if legs acquire concurrent locks
+        this.legs.sort(Comparator.comparing(Flight::getFlightId));
+    }
+
+    public List<SeatHold> holdAllLegs(Map<String, String> seatByFlightId, String passengerId) {
+        List<SeatHold> acquired = new ArrayList<>();
+        Map<String, Flight> byId = new HashMap<>();
+        for (Flight f : legs) byId.put(f.getFlightId(), f);
+        try {
+            for (Flight leg : legs) {
+                acquired.add(leg.holdSeat(seatByFlightId.get(leg.getFlightId()), passengerId));
+            }
+            return acquired;
+        } catch (SeatUnavailableException e) {
+            for (SeatHold hold : acquired) {
+                byId.get(hold.getFlightId()).releaseSeat(hold.getSeatNumber());
+            }
+            throw new ItineraryUnavailableException("Could not hold seats for full itinerary", e);
+        }
+    }
+}
+
+public class AirlineDemo {
     static Flight makeFlight(Duration ttl) {
         List<Seat> seats = new ArrayList<>();
         seats.add(new Seat("14C", SeatClass.ECONOMY));
-        for (int i = 0; i < 20; i++) {
-            seats.add(new Seat("R" + i, SeatClass.ECONOMY));
-        }
-        return new Flight("AA100", seats, ttl);
+        for (int i = 0; i < 20; i++) seats.add(new Seat("R" + i, SeatClass.ECONOMY));
+        return new Flight("AA100", "JFK", "LAX", LocalDateTime.of(2026, 9, 1, 9, 0), seats, ttl);
     }
 
-    // ─────────────────────────────────────────────────────────────
-    // TEST 1: Exactly one thread wins the hold on a contested seat.
-    // 50 threads race to hold seat "14C". Exactly 1 must succeed;
-    // 49 must throw SeatUnavailableException.
-    // ─────────────────────────────────────────────────────────────
+    static void testWorkedScenario() {
+        FlightSearchService search = new FlightSearchService();
+        Flight f = makeFlight(Duration.ofMinutes(10));
+        search.addFlight(f);
+        if (search.searchFlights("JFK", "LAX", LocalDate.of(2026, 9, 1)).size() != 1) {
+            throw new AssertionError("Expected 1 flight");
+        }
+        SeatHold hold = f.holdSeat("14C", "P1");
+        double fare = new FixedFarePricing().getFare(SeatClass.ECONOMY);
+        Booking b = f.confirmBooking(hold.getHoldId(), new PaymentTransaction("T1", fare, PaymentStatus.SUCCESS));
+        if (f.getSeat("14C").getStatus() != SeatStatus.BOOKED) throw new AssertionError("Expected BOOKED");
+        f.cancelBooking(b);
+        if (f.getSeat("14C").getStatus() != SeatStatus.AVAILABLE || b.getPayment().getStatus() != PaymentStatus.REFUNDED) {
+            throw new AssertionError("Cancel/refund failed");
+        }
+    }
+
     static void testExactlyOneHoldWins() throws InterruptedException {
         Flight flight = makeFlight(Duration.ofMinutes(10));
         List<SeatHold> succeeded = Collections.synchronizedList(new ArrayList<>());
         List<Integer> failed = Collections.synchronizedList(new ArrayList<>());
-
         List<Thread> threads = new ArrayList<>();
         for (int i = 0; i < 50; i++) {
             final int idx = i;
             threads.add(new Thread(() -> {
                 try {
-                    SeatHold hold = flight.holdSeat("14C", "PASSENGER-" + idx);
-                    succeeded.add(hold);
+                    succeeded.add(flight.holdSeat("14C", "PASSENGER-" + idx));
                 } catch (SeatUnavailableException e) {
                     failed.add(idx);
                 }
@@ -853,118 +426,92 @@ class AirlineConcurrencyTest {
         }
         for (Thread t : threads) t.start();
         for (Thread t : threads) t.join();
-
-        if (succeeded.size() != 1) throw new AssertionError("Expected exactly 1 success, got " + succeeded.size());
-        if (failed.size() != 49) throw new AssertionError("Expected 49 failures, got " + failed.size());
-        if (flight.getSeat("14C").getStatus() != SeatStatus.HELD) {
-            throw new AssertionError("Seat 14C should be HELD");
+        if (succeeded.size() != 1 || failed.size() != 49 || flight.getSeat("14C").getStatus() != SeatStatus.HELD) {
+            throw new AssertionError("Hold race failed");
         }
-
-        System.out.println("PASS: testExactlyOneHoldWins");
     }
 
-    // ─────────────────────────────────────────────────────────────
-    // TEST 2: Expired holds are released and the seat becomes
-    // available again for a new passenger.
-    // ─────────────────────────────────────────────────────────────
     static void testExpiredHoldReleasesSeat() throws InterruptedException {
-        Flight flight = makeFlight(Duration.ofMillis(200)); // short TTL for the test
-
+        Flight flight = makeFlight(Duration.ofMillis(150));
         SeatHold hold = flight.holdSeat("R0", "PASSENGER-A");
-        if (flight.getSeat("R0").getStatus() != SeatStatus.HELD) {
-            throw new AssertionError("Seat R0 should be HELD immediately after hold");
+        Thread.sleep(250);
+        if (flight.releaseExpiredHolds() != 1 || flight.getSeat("R0").getStatus() != SeatStatus.AVAILABLE) {
+            throw new AssertionError("Expiry sweep failed");
         }
-
-        Thread.sleep(400); // let the hold expire
-
-        int releasedCount = flight.releaseExpiredHolds();
-        if (releasedCount != 1) throw new AssertionError("Expected 1 hold released, got " + releasedCount);
-        if (flight.getSeat("R0").getStatus() != SeatStatus.AVAILABLE) {
-            throw new AssertionError("Seat R0 should be AVAILABLE after expiry sweep");
-        }
-
-        // A new passenger can now successfully hold the same seat.
         SeatHold newHold = flight.holdSeat("R0", "PASSENGER-B");
-        if (newHold == null) throw new AssertionError("Expected new hold to succeed");
-        if (flight.getSeat("R0").getStatus() != SeatStatus.HELD) {
-            throw new AssertionError("Seat R0 should be HELD by the new passenger");
+        if (newHold == null || flight.getSeat("R0").getStatus() != SeatStatus.HELD) {
+            throw new AssertionError("Re-hold failed");
         }
-
-        // Confirming the stale original hold must fail — it was already evicted.
-        boolean staleConfirmRejected = false;
+        boolean rejected = false;
         try {
             flight.confirmBooking(hold.getHoldId(), new PaymentTransaction("TXN-1", 250.0, PaymentStatus.SUCCESS));
         } catch (NoSuchElementException | HoldExpiredException e) {
-            staleConfirmRejected = true;
+            rejected = true;
         }
-        if (!staleConfirmRejected) throw new AssertionError("Stale hold should not be confirmable");
-
-        System.out.println("PASS: testExpiredHoldReleasesSeat");
+        if (!rejected) throw new AssertionError("Stale hold should be rejected");
     }
 
-    // ─────────────────────────────────────────────────────────────
-    // TEST 3: Concurrent hold + confirm across many distinct seats
-    // all succeed independently — no cross-seat interference.
-    // ─────────────────────────────────────────────────────────────
     static void testConcurrentHoldAndConfirmDistinctSeats() throws InterruptedException {
         Flight flight = makeFlight(Duration.ofMinutes(10));
         List<Booking> bookings = Collections.synchronizedList(new ArrayList<>());
-
         List<Thread> threads = new ArrayList<>();
         for (int i = 0; i < 20; i++) {
-            final String seatNumber = "R" + i;
+            final String seatNo = "R" + i;
             threads.add(new Thread(() -> {
-                SeatHold hold = flight.holdSeat(seatNumber, "PASSENGER-" + seatNumber);
-                PaymentTransaction payment = new PaymentTransaction("TXN-" + seatNumber, 250.0, PaymentStatus.SUCCESS);
-                Booking booking = flight.confirmBooking(hold.getHoldId(), payment);
-                bookings.add(booking);
+                SeatHold h = flight.holdSeat(seatNo, "P-" + seatNo);
+                bookings.add(flight.confirmBooking(h.getHoldId(),
+                    new PaymentTransaction("TXN-" + seatNo, 250.0, PaymentStatus.SUCCESS)));
             }));
         }
         for (Thread t : threads) t.start();
         for (Thread t : threads) t.join();
-
-        if (bookings.size() != 20) throw new AssertionError("Expected 20 bookings, got " + bookings.size());
-        for (Booking b : bookings) {
-            if (b.getSeat().getStatus() != SeatStatus.BOOKED) {
-                throw new AssertionError("Seat " + b.getSeat().getSeatNumber() + " should be BOOKED");
-            }
-        }
-
-        System.out.println("PASS: testConcurrentHoldAndConfirmDistinctSeats");
+        if (bookings.size() != 20) throw new AssertionError("Expected 20 bookings");
     }
 
     public static void main(String[] args) throws InterruptedException {
+        testWorkedScenario();
         testExactlyOneHoldWins();
         testExpiredHoldReleasesSeat();
         testConcurrentHoldAndConfirmDistinctSeats();
-        System.out.println("All concurrency tests passed.");
+        System.out.println("AirlineDemo: all scenario & concurrency tests passed.");
     }
 }
 ```
 
-**What each test verifies:**
-- `testExactlyOneHoldWins`: The per-flight lock makes check-then-mark atomic in `holdSeat`, so 50 threads racing on the same seat produce exactly one winner — no double-hold, no lost update.
-- `testExpiredHoldReleasesSeat`: TTL expiry is honored both by the explicit sweep (`releaseExpiredHolds`) and lazily inside the next `holdSeat` call; a stale hold cannot later be confirmed once evicted.
-- `testConcurrentHoldAndConfirmDistinctSeats`: Locking is correctly scoped — concurrent operations on different seats within the same flight don't spuriously block or interfere with each other, only true contention on the same seat is serialized.
+## 5. Failure Modes, Tradeoffs & Production Reality
 
----
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Instant booking without hold | Seat stolen during 3D-Secure card prompt | No temporary `HELD` reservation state | Two-phase `holdSeat` (10-min TTL) $\rightarrow$ `confirmBooking` |
+| Abandoned holds leak seats | Unpaid holds stay `HELD` forever on quiet flights | Relying only on lazy eviction during next `holdSeat` | Pair lazy eviction (`evictExpiredHolds()`) with a scheduled background sweeper (`releaseExpiredHolds()`) |
+| Confirming at exact TTL boundary | Race between expiry sweeper and `confirmBooking` | `isExpired()` checked outside the flight lock | Check expiry and flip `SeatStatus` inside the same per-flight lock (or atomic DB `UPDATE ... WHERE expires_at > NOW()`) |
+| Multi-leg itinerary partial booking | Passenger booked on `JFK->ORD`, fails on `ORD->LAX` | Holding legs sequentially without rollback | Wrap legs in `Itinerary.holdAllLegs()`, lock in sorted `flightId` order, and roll back acquired holds on failure |
+| Payment fails on confirm | Hold destroyed prematurely, forcing user to lose seat | Removing `SeatHold` before checking `PaymentStatus.SUCCESS` | Retain `SeatHold` on payment failure until TTL expires so user can retry card |
+| Stale GDS cache oversell | Partner travel agencies sell already-booked seats | External GDS caches availability asynchronously | Enforce authoritative inventory commit on the airline PSS (`confirm` against live DB) + bounded overbooking/reaccommodation policy |
 
-## Related
+**What breaks first in practice:** Irregular operations (IROPS) and GDS cache staleness. When one storm cancels a 200-seat flight, rebooking 200 passengers onto scarce remaining flights simultaneously exposes any lack of deterministic priority policies (cabin class, loyalty tier, connecting-flight urgency) and causes thundering-herd seat contention across partner GDS channels.
 
-**Patterns applied here**
+## 6. Interview Angles
 
-- [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md)
-- [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md)
+**[Easy] Why use two-phase `holdSeat` + `confirmBooking` instead of booking in one call, and how does cancelling a hold differ from cancelling a booking?**
+Payment flows (card entry, 3D-Secure, retries) take tens of seconds or minutes; without a TTL-bounded `SeatHold`, another passenger can snatch the seat mid-checkout, or a crashed client can lock a seat forever. Cancelling/expiring a hold is pure inventory cleanup with no money moved, whereas cancelling a confirmed `Booking` is a business event that triggers a `PaymentTransaction` refund and waitlist notification.
+**Cross-questions to expect:** What happens if payment fails during `confirmBooking`? (Keep the hold alive until its TTL expires so the user can retry another card.)
+**Trap:** Removing the `SeatHold` before verifying `PaymentStatus.SUCCESS`.
 
-**SOLID focus**: [Open/Closed](../../02-solid-principles/02-open-closed.md)
+**[Medium] Explain per-flight locking, the TTL boundary race, and lazy vs. background hold expiry.**
+Scoping `ReentrantLock` per `Flight` lets thousands of flights run concurrently without blocking each other while making `holdSeat`, `confirmBooking`, and `releaseExpiredHolds` mutually atomic on a single flight's seat map. Because `confirmBooking` checks `hold.isExpired()` inside that same lock, a hold can never both expire and confirm simultaneously. Lazy eviction inside `holdSeat` prevents stale holds from blocking new callers, while a periodic `ScheduledExecutorService` sweep cleans up quiet flights with no incoming requests.
+**Cross-questions to expect:** How would you add overbooking + a waitlist? (Compare `bookedCount < classCapacity + overbookLimit` and notify waitlisted passengers via Observer on `cancelBooking`.)
+**Trap:** Using a global lock across all flights, or relying solely on lazy eviction without a background sweeper.
 
-**Concurrency**: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md)
+**[Hard] Design multi-leg connecting itineraries without deadlocks, and handle irregular operations (mass flight cancellation) + stale GDS caches.**
+For connecting flights (`Itinerary`), acquire holds across all legs in a globally consistent sorted order (`flightId`) and roll back any already-acquired `SeatHold`s inside a `catch` block if any downstream leg fails—or use a Saga with short holds in distributed microservices. For IROPS (one cancelled flight rebooking 200+ passengers), run an auditable priority-queue rebooking engine scoring passengers deterministically (tight connection $\rightarrow$ cabin/tier $\rightarrow$ check-in time) with an immutable audit log of seat assignments. For third-party GDS partners reading cached availability, treat GDS search as advisory only and enforce authoritative atomic CAS / `SELECT FOR UPDATE` at the airline core during `hold`/`confirm`, absorbing rare race oversells via configured overbooking buffers and automated upgrade/compensation rules.
+**Cross-questions to expect:** Why sort legs by `flightId` before holding? (Eliminates circular wait deadlocks when two users book `A->B` and `B->A` concurrently.)
+**Trap:** Leaving leg 1 `CONFIRMED` when leg 2 fails, stranding the traveler at a layover airport.
 
-**Practice next**
+## 7. Takeaways & Connections
 
-- [Design BookMyShow](../02-frequent-problems/06-design-bookmyshow.md)
-- [Design Elevator System](../02-frequent-problems/09-design-elevator-system.md)
-
-Both reuse the temporary-hold-then-confirm inventory-locking shape central to this problem.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+- **Two-phase inventory locking:** `holdSeat` (soft, TTL-bound) $\rightarrow$ `confirmBooking` (hard, payment-backed) protects seats during slow checkout without leaking abandoned inventory.
+- **Dual expiry cleanup:** Combine lazy eviction on `holdSeat` with a background `releaseExpiredHolds()` sweep, both serialized under `Flight`'s lock.
+- **Multi-leg & scaling:** Sort connecting legs by `flightId` with rollback on partial failure, and enforce authoritative DB/PSS atomic checks against stale partner caches.
+- Patterns & concurrency: [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
+- Companion lessons & problems: [Design BookMyShow](../02-frequent-problems/06-design-bookmyshow.md), [Design Elevator System](../02-frequent-problems/09-design-elevator-system.md), [Database Schema Design](../../05-architecture-and-data/03-database-schema-design.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

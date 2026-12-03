@@ -1,388 +1,308 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Design Patterns"
-subtopic: "Behavioral"
-tags: ["06-lld", "system-design", "design-patterns"]
+topic: "Memento Pattern"
+subtopic: "Opaque state snapshots without breaking encapsulation; full snapshot vs delta vs Command"
+prerequisites: ["../../02-solid-principles/01-single-responsibility.md", "command-pattern.md"]
+difficulty: "intermediate"
+tags: ["lld", "design-patterns", "behavioral", "memento", "undo-redo", "java"]
 status: "unread"
 ---
 
 # Memento Pattern
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Memento Pattern — captures and externalizes an object's internal state so it can be restored later, **without violating encapsulation**.
->
-> **Key concepts:**
-> - The problem: implementing undo/redo needs to save/restore an object's state, but exposing its private fields to a history manager breaks encapsulation.
-> - Three roles: **Originator** (the object whose state we snapshot), **Memento** (an opaque state snapshot), **Caretaker** (holds the mementos, e.g., an undo stack — but can't read inside them).
-> - The Originator creates mementos (`save()`) and restores from them (`restore(m)`). The Caretaker only *stores* mementos; it never inspects their contents.
-> - The Memento is opaque to everyone except the Originator that made it — that's what preserves encapsulation.
->
-> **Key takeaway:** Memento is the correct answer for "add undo/redo" — text editors, drawing apps, game save points, transactional rollback. It differs from Command-based undo: Command re-computes the reverse action; Memento restores a saved snapshot.
-
-
-> 🔵 **Java idiom:** The Memento is best a `private static` nested class of the Originator (or exposes only a narrow interface to the Caretaker) so its state stays encapsulated — the Caretaker holds mementos but can't read/mutate their internals. **Interview gotcha:** encapsulation is the *entire point* — the Caretaker (e.g. an undo stack, `Deque<Memento>`) stores opaque snapshots without knowing their structure, so `save()`/`restore()` don't leak the Originator's fields. Watch memory: deep snapshots are expensive, so real systems use command-based undo or copy-on-write deltas instead of full mementos. Java `Serializable` gives a quick-and-dirty deep memento but couples you to serialization gotchas.
-
-## Question
-
-You are building a text editor. The user types, then presses **Ctrl+Z** repeatedly to undo. Design an undo mechanism that can restore the editor's previous states — **without exposing the editor's internal buffer/cursor fields to the undo manager**.
-
-Try it before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Memento Pattern]
-├── Problem It Solves
-│   ├── Undo/redo needs to save & restore object state over time
-│   ├── Naive fix: expose private fields to a history manager → breaks encapsulation
-│   └── Rolling back a failed multi-step operation to a known-good snapshot
-├── Core Structure
-│   ├── Originator: the object with state (Editor) — creates and consumes mementos
-│   ├── Memento: opaque snapshot of Originator state (immutable)
-│   ├── Caretaker: stores mementos (undo stack) but never looks inside them
-│   ├── Originator.save() → returns a new Memento
-│   └── Originator.restore(memento) → sets its state from the Memento
-├── Encapsulation Boundary
-│   ├── Only the Originator can read a Memento's contents
-│   ├── Caretaker treats Memento as a black box (store/retrieve only)
-│   └── In Java: nested private class / narrow interface enforces this
-├── Analogy
-│   ├── A video game save point: save() writes a save file, load() restores it
-│   └── The save file is opaque — you don't hand-edit it, you just load it
-├── When to Use
-│   ├── Undo/redo, snapshots, checkpoints, transactional rollback
-│   ├── You must restore state without breaking encapsulation
-│   └── State capture must not leak the object's internal representation
-├── Memento vs Command
-│   ├── Memento: store a full snapshot, restore by loading it
-│   ├── Command: store the operation, undo by computing the inverse
-│   └── Command is memory-cheap for reversible ops; Memento handles irreversible ones
-├── Trade-offs
-│   ├── Memory: full snapshots are expensive → use incremental/diff mementos
-│   ├── Caretaker must manage lifetime (bound the history size)
-│   └── Deep vs shallow copy: a snapshot must not alias mutable live state
-└── Interview Angles
-    ├── How do you avoid unbounded memory growth?
-    ├── Memento vs Command for undo — when each?
-    └── How do you snapshot huge state cheaply (incremental / copy-on-write)?
-```
-
-## Problem Without the Pattern
-
-```java
-class Editor {
-    public String content = "";
-    public int cursor = 0;
-}
-
-
-class UndoManager {
-    private final Deque<Object[]> history = new ArrayDeque<>();
-
-    public void backup(Editor editor) {
-        // Reaches directly into the editor's private fields
-        history.push(new Object[] { editor.content, editor.cursor });
-    }
-
-    public void undo(Editor editor) {
-        Object[] snapshot = history.pop();
-        editor.content = (String) snapshot[0];
-        editor.cursor = (int) snapshot[1];
-    }
-}
-```
-
-**What breaks**:
-1. **Encapsulation violation**: `UndoManager` knows the editor's exact internal shape (`content`, `cursor`). Add a `selection` field or rename `content`, and every caller that snapshots state breaks.
-2. **Fragile coupling**: The history format is welded to the editor's private representation. The two classes can no longer evolve independently.
-3. **No integrity guarantee**: Anyone holding the history tuple can mutate it, silently corrupting a "past" state.
-4. **Aliasing bugs**: If a field is a mutable object (a list buffer), storing the reference means later edits mutate the "saved" snapshot too.
-
----
-
-## Derive the Minimal Fix
-
-The constraint: **only the object itself should be able to read/write its own saved state; the history holder must treat snapshots as opaque.**
-
-Step 1 — the snapshot (Memento) is an opaque, immutable value the Originator produces and consumes:
-```java
-class EditorMemento {
-    // Opaque to everyone except the Editor that created it (package-private access).
-    final String content;
-    final int cursor;
-
-    EditorMemento(String content, int cursor) {
-        this.content = content;
-        this.cursor = cursor;
-    }
-}
-```
-
-Step 2 — the Originator owns `save()` and `restore()`; it deep-copies to avoid aliasing:
-```java
-class Editor {
-    private String content = "";
-    private int cursor = 0;
-
-    public EditorMemento save() {
-        return new EditorMemento(content, cursor);   // snapshot my own state
-    }
-
-    public void restore(EditorMemento memento) {
-        this.content = memento.content;               // only I read the memento
-        this.cursor = memento.cursor;
-    }
-}
-```
-
-Step 3 — the Caretaker just holds mementos; it never opens them:
-```java
-class History {
-    private final Deque<EditorMemento> stack = new ArrayDeque<>();
-
-    public void push(EditorMemento memento) {
-        stack.push(memento);
-    }
-
-    public EditorMemento pop() {
-        return stack.isEmpty() ? null : stack.pop();
-    }
-}
-```
-
-Now adding a `selection` field changes only `Editor` and `EditorMemento`. `History` is untouched — it never knew the internals.
-
----
-
-> **Category**: Behavioral Pattern
-> **Purpose**: Capture and externalize an object's internal state so it can be restored later, without violating encapsulation.
-
-## Real-Life Analogy
-
-**A video game save point.**
-
-When you reach a checkpoint, you hit "Save". The game writes a **save file** that captures your position, health, inventory, and quest progress. Later, if you die, you "Load" that save file and the game restores exactly where you were.
-
-- The **game** is the *Originator* — only it knows how to write and read its own save format.
-- The **save file** is the *Memento* — an opaque blob. You don't open it in a text editor and hand-tune your health; you just load it.
-- The **save slot / menu** is the *Caretaker* — it lists and stores your saves but has no idea what's inside them.
-
-**The key insight**: The save file is a sealed snapshot. Only the game can interpret it — which is exactly why you can add new stats to the game later without the save menu needing to change.
-
----
-
-## When to Use
-
-- You need **undo/redo**, checkpoints, or snapshots of an object's state.
-- You must **restore prior state without exposing** the object's internal representation.
-- You want **transactional rollback** — take a snapshot, attempt a risky multi-step change, and roll back to the snapshot on failure.
-- The set of state to save is well-defined and the object should own how it's captured/restored.
-
----
-
-## Understanding the Problem
-
-Bad code — the caretaker reaches into private state and aliases mutable data:
-
-```java
-class Canvas {
-    List<Shape> shapes = new ArrayList<>();   // mutable list
-}
-
-// elsewhere:
-history.add(canvas.shapes);       // stores a REFERENCE, not a copy
-canvas.shapes.add(circle);        // oops — also mutated the "saved" snapshot
-```
-
-**Problems**: The history now shares the live list, so "undo" restores a list that kept changing. And any code holding the reference can corrupt past states. Encapsulation and integrity are both gone.
-
----
-
-## Solution: Memento Pattern
-
-```java
-import java.util.*;
-
-
-// 1. Memento — opaque snapshot. Only the Originator interprets its contents.
-class Memento {
-    private final List<String> content;   // defensive copy — no aliasing
-    private final int cursor;
-
-    Memento(List<String> content, int cursor) {
-        this.content = new ArrayList<>(content);   // defensive deep copy — no aliasing
-        this.cursor = cursor;
-    }
-
-    private List<String> getContent() {    // package-private-style — for the Originator only
-        return new ArrayList<>(content);
-    }
-
-    private int getCursor() {
-        return cursor;
-    }
-}
-
-
-// 2. Originator — the object whose state we snapshot and restore
-class TextDocument {
-    private List<String> content = new ArrayList<>();
-    private int cursor = 0;
-
-    public void type(String text) {
-        content.add(text);
-        cursor += text.length();
-    }
-
-    public String render() {
-        return String.join("", content);
-    }
-
-    public Memento save() {
-        return new Memento(content, cursor);
-    }
-
-    public void restore(Memento memento) {
-        this.content = memento.getContent();
-        this.cursor = memento.getCursor();
-    }
-}
-
-
-// 3. Caretaker — holds mementos (undo stack). Never inspects them.
-class History {
-    private final Deque<Memento> undoStack = new ArrayDeque<>();
-
-    public void backup(Memento memento) {
-        undoStack.push(memento);
-    }
-
-    public Memento undo() {
-        return undoStack.isEmpty() ? null : undoStack.pop();
-    }
-}
-
-
-// Client
-public class Main {
-    public static void main(String[] args) {
-        TextDocument doc = new TextDocument();
-        History history = new History();
-
-        doc.type("Hello ");
-        history.backup(doc.save());      // checkpoint 1
-
-        doc.type("World");
-        history.backup(doc.save());      // checkpoint 2
-
-        doc.type("!!!");
-        System.out.println(doc.render());   // "Hello World!!!"
-
-        doc.restore(history.undo());     // back to checkpoint 2
-        System.out.println(doc.render());   // "Hello World"
-
-        doc.restore(history.undo());     // back to checkpoint 1
-        System.out.println(doc.render());   // "Hello "
-    }
-}
-```
-
-### Class Diagram
-
 ```mermaid
 classDiagram
+    class Memento {
+        <<interface>>
+    }
     class TextDocument {
         -List~String~ content
         -int cursor
         +type(String text)
-        +render() String
         +save() Memento
-        +restore(Memento)
+        +restore(Memento m)
     }
-
-    class Memento {
+    class Snapshot {
         -List~String~ content
         -int cursor
-        -getContent() List~String~
-        -getCursor() int
     }
-
     class History {
         -Deque~Memento~ undoStack
-        +backup(Memento)
+        +backup(Memento m)
         +undo() Memento
     }
-
-    class Main {
-        +main(String[] args)
-    }
-
-    TextDocument ..> Memento : creates & reads
-    History o-- Memento : stores (opaque)
-    Main ..> TextDocument : uses
-    Main ..> History : uses
+    Memento <|.. Snapshot
+    TextDocument +-- Snapshot : "private nested"
+    TextDocument ..> Snapshot : "creates & reads"
+    History o-- Memento : "stores (opaque)"
 ```
 
----
+## 1. The Problem & Intuition
 
-## How Memento Pattern Resolves the Issues
+You are building a text editor or vector canvas with **Ctrl+Z** undo and transactional checkpoints. The naive design lets an `UndoManager` read and mutate the editor's fields directly—or stores references to internal mutable collections:
 
-| Issue | Solution |
-|---|---|
-| **Caretaker knows internal fields** | Caretaker only stores `Memento` objects — it never reads their contents. Internals stay hidden. |
-| **History coupled to representation** | Only `Originator` + `Memento` know the state shape. Adding a field touches just those two. |
-| **Aliasing mutable state** | `Memento` deep-copies on capture and on restore, so snapshots never share live objects. |
-| **Snapshot integrity** | The `Memento` exposes no public setters; its state can't be tampered with after capture. |
+```java
+class Canvas {
+    public List<Shape> shapes = new ArrayList<>();
+    public int cursor = 0;
+}
 
----
+class NaiveUndoManager {
+    private final Deque<Object[]> history = new ArrayDeque<>();
 
-## Memento vs. Command (both do undo)
+    public void backup(Canvas canvas) {
+        // 1. Breaks encapsulation (reads internals)
+        // 2. Aliasing bug: stores live reference to mutable list!
+        history.push(new Object[] { canvas.shapes, canvas.cursor });
+    }
+}
+```
 
-| Aspect | Memento | Command |
+Four things break here. **Encapsulation vanishes:** `UndoManager` is welded to the exact field names and types of `Canvas`, so adding a `selection` field or refactoring `shapes` breaks every caller. **Aliasing silently corrupts history:** `canvas.shapes.add(circle)` mutates the *live* list inside the saved `Object[]` tuple, so undo restores the broken future state. **Integrity is lost:** any holder of the tuple can mutate a past checkpoint. And **version history logic pollutes the domain model** if pushed back into `Canvas`.
+
+The constraint is that **state snapshots must be created, read, and restored exclusively by the owning object, while the history manager stores them as opaque black boxes**. The **Memento** pattern externalizes a snapshot without exposing internal representation. Mental model: a video game save file. The game (Originator) writes and loads its own binary save format; the save-slot menu (Caretaker) stores, lists, and deletes save files (Mementos) without knowing or editing the bytes inside.
+
+## 2. First-Principles Mechanics
+
+Three participants enforce this encapsulation boundary:
+
+| Participant | Role | Visibility rule |
 |---|---|---|
-| **How undo works** | Restore a saved **snapshot** of prior state. | Re-execute the **inverse operation**. |
-| **Memory** | Stores full/partial state per step (can be heavy). | Stores just the operation + params (light). |
-| **Best when** | State is small/snapshottable, or the op is **irreversible** (can't compute an inverse). | Operations are cleanly reversible (`add` ↔ `remove`). |
-| **Example** | Game save, document snapshot, DB savepoint. | Editor typing where each keystroke has an obvious inverse. |
+| **Originator** (`TextDocument`) | Owns live state; creates mementos via `save()` and restores via `restore(m)` | Full access to its own Memento internals |
+| **Memento** (`Snapshot`) | Immutable, defensively copied state capture | **Opaque** to everyone except the Originator |
+| **Caretaker** (`History`) | Holds undo/redo stacks of mementos and decides *when* to save or restore | Sees only a narrow marker interface (`Memento`); cannot read or mutate fields |
 
-Many real editors combine them: Command for cheap reversible edits, Memento snapshots every N steps as safety checkpoints.
+In Java, the cleanest idiom is a **narrow marker interface** (`interface Memento {}`) implemented by a **`private static final class Snapshot`** nested inside the Originator. Outside `TextDocument`, `History` only holds `Memento` references—it cannot even cast to `Snapshot`! If the Originator owns mutable collections (`List`, `Map`, `byte[]`), both `save()` and `restore()` must make defensive copies (or use immutable snapshots) so live edits never alias saved history. Avoid raw Java `Serializable` for long-lived mementos unless you explicitly version schemas, because class changes break old serialized bytes.
 
----
+### Memento versus its neighbours
 
-## When NOT to Use
+| Pattern / Variant | How rollback works | Memory cost per step | Best when |
+|---|---|---|---|
+| **Memento (Full Snapshot)** | Replace Originator state from saved snapshot | $O(\text{state size})$ | State is compact or operations are irreversible (e.g., pixel filter, game save) |
+| **Memento (Incremental / Delta)** | Store diffs between keyframes | $O(\text{change size})$ | Large state with small localized edits |
+| **[Command](command-pattern.md)** | Execute inverse operation (`insert` <-> `delete`) | $O(\text{op args})$ | Operations have clean, deterministic inverses |
+| **[Prototype](../01-creational/prototype-pattern.md)** | Clone object into a new independent instance | $O(\text{object size})$ | You want a second live object, not historical rollback of the same object |
 
-- If snapshots are **huge** and taken frequently — naive full copies blow up memory. Use incremental/diff mementos or copy-on-write instead.
-- If the operations are cheaply reversible, **Command-based undo** is lighter than storing full state.
-- If nothing outside the object ever needs to store its state, you don't need the pattern at all.
+In production editors and databases, **Command + Memento** work together: record lightweight Commands per edit, and take a periodic Memento keyframe every $N$ steps for fast bounded rollback.
 
----
+## 3. Worked Numerical / Trace Example
 
-## Pros & Cons
+Trace of `TextDocument` with `History` (`save()`, `type()`, `undo()`):
 
-**Pros**
-- Preserves encapsulation — the object's internals never leak to the caretaker.
-- Cleanly separates snapshot storage (Caretaker) from snapshot creation (Originator).
-- Enables undo/redo, checkpoints, and transactional rollback with a clear boundary.
-- Simplifies the Originator — it isn't cluttered with version-history bookkeeping.
+| Step | Operation | Document text | `cursor` | `undoStack` (top first) | Snapshot content |
+|---|---|---|---|---|---|
+| 1 | `doc.type("Hello ")` | `"Hello "` | 6 | `[]` | - |
+| 2 | `history.backup(doc.save())` | `"Hello "` | 6 | `[M1]` | `content=["Hello "], cursor=6` |
+| 3 | `doc.type("World")` | `"Hello World"` | 11 | `[M1]` | - |
+| 4 | `history.backup(doc.save())` | `"Hello World"` | 11 | `[M2, M1]` | `content=["Hello ", "World"], cursor=11` |
+| 5 | `doc.type("!!!")` | `"Hello World!!!"` | 14 | `[M2, M1]` | - |
+| 6 | `doc.restore(history.undo())` | `"Hello World"` | 11 | `[M1]` | Restored from `M2` |
+| 7 | `doc.restore(history.undo())` | `"Hello "` | 6 | `[]` | Restored from `M1` |
 
-**Cons**
-- Full snapshots can be memory-expensive; the Caretaker must bound history size.
-- If the Originator's state is large or changes often, snapshotting is costly (mitigate with incremental mementos).
-- In languages without nested/friend access, keeping the Memento truly opaque takes discipline.
+**Memory sizing (Full vs Incremental + Bounded):** Suppose a document buffer is `10 MB` and a user makes `500` small `200-byte` edits:
+- **Naive full snapshot per edit:** $500 \times 10\text{ MB} = 5{,}000\text{ MB}$ ($\approx 5\text{ GB}$) -> immediate OOM.
+- **Keyframe every 50 edits + delta mementos:** $(10 \times 10\text{ MB}) + (500 \times 200\text{ B}) = 100.1\text{ MB}$ — a **98% memory reduction** while bounding recovery to at most 49 delta steps.
+- **Bounded ring buffer (`maxHistory = 50`):** caps worst-case retained history deterministically regardless of session length.
 
----
+## 4. Minimal Code / Config / Execution Pattern
 
-## Applied In
+Java implementation using a `private static` nested `Snapshot` behind an empty `Memento` interface—enforcing true compile-time opacity for the Caretaker:
 
-This concept is used by several problems in this repo:
+```java
+import java.util.*;
 
-**Low-Level Design**
+// Narrow public marker interface — Caretaker cannot read or mutate internals
+interface Memento {}
 
-- [Design a Text Editor](../../06-problems/04-advanced-niche/31-design-text-editor.md)
-- [Design a Version Control System](../../06-problems/04-advanced-niche/29-design-version-control.md)
-- [Design Chess](../../06-problems/02-frequent-problems/07-design-chess.md)
-- [Design Tic-Tac-Toe](../../06-problems/01-core-problems/03-design-tic-tac-toe.md)
+class TextDocument {
+    private List<String> chunks = new ArrayList<>();
+    private int cursor = 0;
+
+    // Private nested class: ONLY TextDocument can construct or inspect Snapshot
+    private static final class Snapshot implements Memento {
+        private final List<String> chunks;
+        private final int cursor;
+
+        private Snapshot(List<String> chunks, int cursor) {
+            this.chunks = List.copyOf(chunks); // immutable defensive copy
+            this.cursor = cursor;
+        }
+    }
+
+    public void type(String text) {
+        chunks.add(text);
+        cursor += text.length();
+    }
+
+    public String render() {
+        return String.join("", chunks);
+    }
+
+    public Memento save() {
+        return new Snapshot(chunks, cursor);
+    }
+
+    public void restore(Memento memento) {
+        if (!(memento instanceof Snapshot s)) {
+            throw new IllegalArgumentException("Foreign memento");
+        }
+        this.chunks = new ArrayList<>(s.chunks); // fresh mutable copy for live edits
+        this.cursor = s.cursor;
+    }
+}
+
+class History {
+    private final Deque<Memento> undoStack = new ArrayDeque<>();
+    private final int maxCapacity;
+
+    History(int maxCapacity) { this.maxCapacity = maxCapacity; }
+
+    public void backup(Memento memento) {
+        if (undoStack.size() == maxCapacity) {
+            undoStack.removeLast(); // evict oldest checkpoint
+        }
+        undoStack.push(memento);
+    }
+
+    public Optional<Memento> pop() {
+        return undoStack.isEmpty() ? Optional.empty() : Optional.of(undoStack.pop());
+    }
+}
+
+public class Main {
+    public static void main(String[] args) {
+        TextDocument doc = new TextDocument();
+        History history = new History(50);
+
+        doc.type("Hello ");
+        history.backup(doc.save());
+
+        doc.type("World");
+        history.backup(doc.save());
+
+        doc.type("!!!");
+        System.out.println(doc.render()); // Hello World!!!
+
+        history.pop().ifPresent(doc::restore);
+        System.out.println(doc.render()); // Hello World
+
+        history.pop().ifPresent(doc::restore);
+        System.out.println(doc.render()); // Hello 
+    }
+}
+```
+
+Python equivalent with frozen dataclass snapshots, defensive tuple copying, and a bounded `History` caretaker:
+
+```python
+from collections import deque
+from dataclasses import dataclass
+from typing import Protocol
+
+
+class Memento(Protocol):
+    pass
+
+
+@dataclass(frozen=True)
+class _DocSnapshot:
+    chunks: tuple[str, ...]
+    cursor: int
+
+
+class TextEditor:
+    def __init__(self) -> None:
+        self._chunks: list[str] = []
+        self._cursor: int = 0
+
+    def type_text(self, text: str) -> None:
+        self._chunks.append(text)
+        self._cursor += len(text)
+
+    def render(self) -> str:
+        return "".join(self._chunks)
+
+    def save(self) -> Memento:
+        return _DocSnapshot(chunks=tuple(self._chunks), cursor=self._cursor)
+
+    def restore(self, memento: Memento) -> None:
+        if not isinstance(memento, _DocSnapshot):
+            raise TypeError("Invalid memento for TextEditor")
+        self._chunks = list(memento.chunks)
+        self._cursor = memento.cursor
+
+
+class CaretakerHistory:
+    def __init__(self, limit: int = 50) -> None:
+        self._undo: deque[Memento] = deque(maxlen=limit)
+        self._redo: list[Memento] = []
+
+    def checkpoint(self, editor: TextEditor) -> None:
+        self._undo.append(editor.save())
+        self._redo.clear()
+
+    def undo(self, editor: TextEditor) -> bool:
+        if not self._undo:
+            return False
+        self._redo.append(editor.save())
+        editor.restore(self._undo.pop())
+        return True
+
+    def redo(self, editor: TextEditor) -> bool:
+        if not self._redo:
+            return False
+        self._undo.append(editor.save())
+        editor.restore(self._redo.pop())
+        return True
+
+
+editor = TextEditor()
+history = CaretakerHistory(limit=10)
+editor.type_text("Hello ")
+history.checkpoint(editor)
+editor.type_text("World")
+print(editor.render())          # Hello World
+history.undo(editor)
+print(editor.render())          # Hello 
+history.redo(editor)
+print(editor.render())          # Hello World
+```
+
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Mutable aliasing bug** | Undoing restores the *mutated* current list | Snapshot stored a reference to a live `List`/`Map` instead of a copy | Copy deeply / freeze into immutable collections on both `save()` and `restore()` |
+| **Unbounded heap growth** | OOM after thousands of edits | Caretaker keeps every full snapshot forever | Cap stack (`maxlen`), store delta mementos, or use Copy-on-Write / persistent trees |
+| **Encapsulation leak** | Caretaker inspects or mutates snapshot fields | Memento exposes public getters/setters | Use a narrow marker interface + `private static` nested class inside Originator |
+| **Foreign memento mismatch** | `ClassCastException` on `restore()` | Memento from `EditorA` passed to `EditorB` | Check `instanceof Snapshot` (or origin ID) in `restore()` |
+| **Fragile Java serialization** | Saved checkpoints fail after class refactor | Using `Serializable` without schema versioning | Serialize explicit DTOs with `schemaVersion` instead of raw binary object graphs |
+| **Stale redo stack** | Redo jumps to overwritten history | `redoStack` not cleared on fresh checkpoint after undo | Clear `redoStack` whenever a new edit/checkpoint occurs |
+
+**What breaks first in practice:** **mutable aliasing** (copying object references instead of cloning mutable nested state) and **unbounded full-state snapshots** blowing out heap memory under long editing sessions.
+
+## 6. Interview Angles
+
+**[Easy] What is the Memento pattern and why does encapsulation matter here?**
+Memento captures an object's internal state as an opaque snapshot so a caretaker (like an undo stack) can store and restore it later without ever seeing or depending on the object's private fields. Without that boundary, refactoring the Originator's internals breaks the history manager.
+**Cross-questions:** Who are the three roles? How do you enforce opacity in Java?
+**Trap:** Exposing `getContent()`/`getCursor()` publicly on the Memento, which turns it into a plain DTO and breaks the encapsulation goal.
+
+**[Medium] Memento vs Command for implementing Undo/Redo?**
+Command stores the *operation* and undoes by running its inverse (`$O(1)$` memory per step), which works when actions are cleanly reversible (`insert`/`delete`, `deposit`/`withdraw`). Memento stores a *state snapshot*, which works even for irreversible or complex multi-field changes (canvas filters, physics frames, game saves) at higher memory cost. Many systems combine both: Command for fine edits, Memento keyframes every $N$ steps.
+**Cross-questions:** How do you support both Undo and Redo with Memento? What happens if the Originator contains mutable nested objects?
+**Trap:** Claiming Memento always copies the entire application state, ignoring incremental/delta mementos and Copy-on-Write persistent structures.
+
+**[Hard] Design undo/redo for a large 50 MB canvas/document editor without running out of memory.**
+Avoid cloning 50 MB on every edit. Use **immutable structural sharing (Copy-on-Write / persistent trees)** for document blocks or canvas layers so unchanged subtrees are shared safely across snapshots in $O(\log N)$ or $O(1)$ space. Pair lightweight inverse Commands for local edits with periodic compressed delta Mementos (keyframes every 50 steps) inside a bounded ring buffer. For collaborative multi-user editing, distinguish **local undo** (inverting only your own operations via OT/CRDT operation logs) from naive global snapshot restoration, which would clobber other users' concurrent edits.
+**Cross-questions:** Why does global Memento rollback break in Google Docs-style multiplayer editing? How do you evict old history cleanly?
+**Trap:** Proposing naive full deep-copy snapshots per keystroke on a 50 MB document, or restoring whole-document snapshots over concurrent collaborators' edits.
+
+## 7. Takeaways & Connections
+
+- Memento = Originator (`save`/`restore`) + opaque immutable Memento + Caretaker (`History` stack that never peeks inside).
+- Always deep-copy or freeze mutable collections on both capture and restore to prevent aliasing bugs.
+- Bound history size and switch to deltas, structural sharing, or Command + keyframe hybrids when state is large.
+- Sibling behavioral patterns: [Command](command-pattern.md), [State](state-pattern.md), [Strategy](strategy-pattern.md), [Observer](observer-pattern.md), [Mediator](mediator-pattern.md), [Chain of Responsibility](chain-of-responsibility.md), [Iterator](iterator-pattern.md), [Template Method](template-method-pattern.md), [Visitor](visitor-pattern.md), [Interpreter](interpreter-pattern.md).
+- Creational cousin: [Prototype](../01-creational/prototype-pattern.md); principles: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Applied in: [Design a Text Editor](../../06-problems/04-advanced-niche/31-design-text-editor.md), [Design a Version Control System](../../06-problems/04-advanced-niche/29-design-version-control.md), [Design Chess](../../06-problems/02-frequent-problems/07-design-chess.md), [Design Tic-Tac-Toe](../../06-problems/01-core-problems/03-design-tic-tac-toe.md).

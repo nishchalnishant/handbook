@@ -33,8 +33,7 @@ This directory contains deep-dive guides into the internals of popular distribut
 
 ### Cross-Cutting Concepts
 - **[Index Structures](./01-index-structures.md)** - How databases search billions of rows instantly (B-tree vs LSM-tree)
-- **[Consensus Protocols](./02-consensus-protocols.md)** - The math behind agreement despite failures
-- **[Raft & Paxos (Conceptual)](./11-raft-paxos-conceptual.md)** - Leader election, log replication, quorums — the two dominant consensus algorithms
+- **[Consensus Algorithms (Raft & Paxos)](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md)** - Leader election, log replication, quorums, and failure safety
 - **[Stream vs Batch Processing](./12-stream-vs-batch.md)** - Continuous vs discrete-chunk data processing paradigms
 
 ### Message Queues & Streaming

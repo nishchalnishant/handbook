@@ -1,406 +1,14 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Design Patterns"
-subtopic: "Structural"
-tags: ["06-lld", "system-design", "design-patterns"]
+topic: "Composite Pattern"
+subtopic: "Part-whole tree hierarchies treating leaves and recursive containers through one uniform Component contract"
+prerequisites: ["../../02-solid-principles/02-open-closed.md", "../../02-solid-principles/03-liskov-substitution.md"]
+difficulty: "beginner"
+tags: ["lld", "design-patterns", "structural", "composite", "tree-hierarchy"]
 status: "unread"
 ---
 
 # Composite Pattern
-
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Composite Pattern — composes objects into tree structures to represent part-whole hierarchies, allowing clients to treat individual objects and compositions uniformly.
->
-> **Key concepts:**
-> - The problem: operating on trees of objects where leaves and branches have different interfaces. E.g., getting the total price of a shopping cart containing loose Items and bundled Boxes (which contain more items/boxes).
-> - The fix: define a common interface (`Component`) for both leaf nodes and composite nodes (e.g., `FileSystemNode` with `getSize()`).
-> - Leaf: represents end objects (e.g., `File`). `getSize()` returns its own size.
-> - Composite: represents complex objects (e.g., `Folder`). Contains a list of `Component`s. Its `getSize()` iterates through children and sums their sizes.
-> - Client usage: The client calls `getSize()` on the root. It doesn't care if it's looking at a single file or a folder with a million nested files.
->
-> **Key takeaway:** If an interview problem involves a tree structure (File System, Organization Chart, UI DOM Tree, Nested Tasks), you must immediately think of the Composite pattern.
-
-
-> 🔵 **Java idiom:** A shared `Component` interface (`interface FileSystemNode { int size(); }`) implemented by both leaves (`File`) and composites (`Directory` holding `List<FileSystemNode>`), so clients treat one and many uniformly. **JDK equivalent:** the Swing/AWT container tree (`Component`/`Container`), `javax.swing.JComponent`, the DOM. **Interview gotcha:** the design tension is *transparency vs safety* — do you put `add(child)`/`remove(child)` on the base `Component` (transparent: uniform, but leaves must throw `UnsupportedOperationException`) or only on `Composite` (safe, but clients must type-check)? State the tradeoff explicitly; GoF favors transparency. Recursive traversal is naturally a `default` method or template.
-
-## Question
-
-You are building a shopping cart. A cart can contain individual `Product` items. It can also contain `Bundle` (a gift set containing multiple products). `Bundle` can contain other `Bundle`s. You need `getPrice()` to work uniformly for both. Write the code.
-
-Try it before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Composite Pattern]
-├── Problem It Solves
-│   ├── Cart contains Product and Bundle (bundle may contain bundles)
-│   ├── instanceof chains to calculate price — breaks on every new type
-│   └── Recursive tree traversal is reimplemented everywhere
-├── Core Structure
-│   ├── Component interface: CartItem with getPrice() and getDescription()
-│   ├── Leaf: Product — implements CartItem, returns own price
-│   ├── Composite: ProductBundle — contains List<CartItem>
-│   │   └── getPrice() = sum of all children.getPrice() (recursive)
-│   └── Client: calls getPrice() on root — never cares about depth
-├── Tree Structure
-│   ├── Cart → [Product, Bundle → [Product, Bundle → [Product, Product]]]
-│   ├── Leaf and composite implement same interface
-│   └── Recursive getPrice() traverses the entire tree transparently
-├── File System Analogy
-│   ├── File (leaf): getSize() returns own size
-│   ├── Directory (composite): getSize() = sum of children sizes
-│   └── Client calls getSize() on any node — works for both
-├── When to Use
-│   ├── Part-whole hierarchies: tree structures where leaves and branches behave uniformly
-│   ├── UI component trees: Panel contains Button, Label, Panel
-│   └── Org charts, DOM trees, file systems
-├── When NOT to Use
-│   ├── Structure is flat — no nesting — direct list is simpler
-│   └── Leaf vs Composite must behave differently in important ways
-├── Trade-offs
-│   ├── Uniform treatment: client code is simpler (no instanceof)
-│   ├── Hard to restrict: nothing prevents invalid children in composite
-│   └── Walking the tree is O(N) — deep trees can be slow if not cached
-└── Interview Angles
-    ├── What makes Composite different from a simple recursive data structure?
-    ├── How does Composite relate to the Visitor pattern?
-    └── When does the Composite tree need a parent reference?
-```
-
-## Problem Without the Pattern
-
-The `instanceof` approach:
-
-```java
-class Cart {
-    double totalPrice(List<Object> items) {
-        double total = 0;
-        for (Object item : items) {
-            if (item instanceof Product product) {
-                total += product.getPrice();
-            } else if (item instanceof Bundle bundle) {
-                for (Object inner : bundle.getItems()) {
-                    if (inner instanceof Product innerProduct) {
-                        total += innerProduct.getPrice();
-                    } else if (inner instanceof Bundle) {
-                        // recurse manually again...
-                    }
-                }
-            }
-        }
-        return total;
-    }
-}
-```
-
-**What breaks**:
-1. **`instanceof` chains break on new types**: Adding `DigitalProduct` requires editing `totalPrice()`.
-2. **Manual recursion**: The caller must know that `Bundle` can nest, and must replicate the recursion logic everywhere it handles items.
-3. **No uniform interface**: You cannot call `.getPrice()` on both `Product` and `Bundle` — they require different code paths.
-4. **SRP violation**: `Cart` knows the internal structure of `Bundle`.
-
----
-
-## Derive the Minimal Fix
-
-The constraint: **treat individual objects and compositions uniformly through a common interface**.
-
-Step 1 — define a common interface:
-```java
-interface CartItem {
-    double getPrice();
-}
-```
-
-Step 2 — leaf (individual item) implements the interface directly:
-```java
-class Product implements CartItem {
-    private final double price;
-
-    Product(double price) {
-        this.price = price;
-    }
-
-    @Override
-    public double getPrice() {
-        return price;
-    }
-}
-```
-
-Step 3 — composite (bundle) implements the same interface and delegates to its children:
-```java
-class Bundle implements CartItem {
-    private final List<CartItem> items = new ArrayList<>();
-
-    void add(CartItem item) {
-        items.add(item);
-    }
-
-    @Override
-    public double getPrice() {
-        double total = 0;
-        for (CartItem item : items) {
-            total += item.getPrice();
-            // recursion happens automatically — a Bundle inside a Bundle just delegates again
-        }
-        return total;
-    }
-}
-```
-
-Step 4 — the caller is identical for both:
-```java
-Product singleProduct = new Product(10.0);
-Bundle giftBundle = new Bundle();
-giftBundle.add(new Product(5.0));
-giftBundle.add(new Product(3.0));
-
-System.out.println(singleProduct.getPrice()); // 10.0
-System.out.println(giftBundle.getPrice());    // 8.0 — recursion is automatic
-```
-
----
-
-## Real-Life Analogy
-
-A **file system** is the perfect example of Composite Pattern.
-
-- A **File** is a leaf: it has a size and you can `getSize()` on it.
-- A **Folder** is a composite: it can contain Files *or* other Folders. When you call `getSize()` on a folder, it adds up the sizes of everything inside — recursively.
-
-The critical insight: you don't need to know whether you're dealing with a single file or a folder containing 1,000 nested files. **You call the same `getSize()` either way.**
-
-```
-Documents/                    <- Folder (composite)
-  ├── resume.pdf              <- File (leaf)    100 KB
-  ├── photos/                 <- Folder (composite)
-  │   ├── vacation.jpg        <- File (leaf)    2 MB
-  │   └── family.png          <- File (leaf)    1.5 MB
-  └── projects/               <- Folder (composite)
-      └── code.zip            <- File (leaf)    500 KB
-```
-
-`Documents.getSize()` returns 4.1 MB without you caring about the nesting structure.
-
----
-
-## What Problem Does It Solve?
-
-When your objects form a **tree (part-whole hierarchy)** and you want to treat individual objects (leaves) and groups of objects (composites) through the **same interface**.
-
-Without Composite, client code must constantly check types:
-```java
-if (item instanceof Product) { ... }
-else if (item instanceof ProductBundle) { ... }
-```
-
-This is fragile, breaks polymorphism, and makes recursive structures impossible.
-
----
-
-## Understanding the Problem
-
-Consider an e-commerce checkout system:
-
-```java
-import java.util.ArrayList;
-import java.util.List;
-
-// Represents a single product
-class Product {
-    private final String name;
-    private final double price;
-
-    Product(String name, double price) {
-        this.name = name;
-        this.price = price;
-    }
-
-    double getPrice() {
-        return price;
-    }
-
-    void display(String indent) {
-        System.out.println(indent + "Product: " + name + " - Rs" + price);
-    }
-}
-
-// Represents a bundle of products
-class ProductBundle {
-    private final String bundleName;
-    private final List<Product> products = new ArrayList<>();
-
-    ProductBundle(String bundleName) {
-        this.bundleName = bundleName;
-    }
-
-    void addProduct(Product product) {
-        products.add(product);
-    }
-
-    double getPrice() {
-        double total = 0;
-        for (Product p : products) {
-            total += p.getPrice();
-        }
-        return total;
-    }
-
-    void display(String indent) {
-        System.out.println(indent + "Bundle: " + bundleName);
-        for (Product product : products) {
-            product.display(indent + "  ");
-        }
-    }
-}
-
-// Main logic
-public class Main {
-    public static void main(String[] args) {
-        Product book = new Product("Book", 500);
-        Product headphones = new Product("Headphones", 1500);
-        Product charger = new Product("Charger", 800);
-
-        ProductBundle iphoneCombo = new ProductBundle("iPhone Combo Pack");
-        iphoneCombo.addProduct(headphones);
-        iphoneCombo.addProduct(charger);
-
-        // Cart must use plain list of Object — no shared interface
-        List<Object> cart = List.of(book, iphoneCombo);
-
-        double total = 0;
-        for (Object item : cart) {
-            if (item instanceof Product product) {          // Type checking everywhere
-                product.display("  ");
-                total += product.getPrice();
-            } else if (item instanceof ProductBundle bundle) {
-                bundle.display("  ");
-                total += bundle.getPrice();
-            }
-        }
-
-        System.out.println("\nTotal Price: Rs" + total);
-    }
-}
-```
-
-**Problems**:
-- `instanceof` checks scattered throughout client code.
-- `ProductBundle` cannot contain another `ProductBundle` (no recursive structure, so "bundle of bundles" is impossible).
-- Any new item type requires changing every piece of client code.
-
----
-
-## Solution: Composite Pattern
-
-```java
-import java.util.ArrayList;
-import java.util.List;
-
-// Interface for items that can be added to the cart — the Component
-interface CartItem {
-    double getPrice();
-
-    void display(String indent);
-}
-
-// Product class implementing CartItem — the LEAF
-class Product implements CartItem {
-    private final String name;
-    private final double price;
-
-    Product(String name, double price) {
-        this.name = name;
-        this.price = price;
-    }
-
-    @Override
-    public double getPrice() {
-        return price;
-    }
-
-    @Override
-    public void display(String indent) {
-        System.out.println(indent + "Product: " + name + " - Rs" + price);
-    }
-}
-
-// ProductBundle class implementing CartItem — the COMPOSITE
-class ProductBundle implements CartItem {
-    private final String bundleName;
-    private final List<CartItem> items = new ArrayList<>(); // Contains CartItems, which can be Products OR other Bundles
-
-    ProductBundle(String bundleName) {
-        this.bundleName = bundleName;
-    }
-
-    void addItem(CartItem item) {
-        items.add(item);
-    }
-
-    @Override
-    public double getPrice() {
-        double total = 0;
-        for (CartItem item : items) {
-            total += item.getPrice(); // Recursive
-        }
-        return total;
-    }
-
-    @Override
-    public void display(String indent) {
-        System.out.println(indent + "Bundle: " + bundleName);
-        for (CartItem item : items) {
-            item.display(indent + "  "); // Polymorphism handles the rest
-        }
-    }
-}
-
-// Main logic
-public class Main {
-    public static void main(String[] args) {
-        // Individual Products (Leaves)
-        Product book = new Product("Atomic Habits", 499);
-        Product phone = new Product("iPhone 15", 79999);
-        Product earbuds = new Product("AirPods", 15999);
-        Product charger = new Product("20W Charger", 1999);
-
-        // Bundle contains individual products
-        ProductBundle iphoneCombo = new ProductBundle("iPhone Essentials Combo");
-        iphoneCombo.addItem(phone);
-        iphoneCombo.addItem(earbuds);
-        iphoneCombo.addItem(charger);
-
-        // Bundle can also contain another bundle — recursive composition
-        ProductBundle schoolKit = new ProductBundle("Back to School Kit");
-        schoolKit.addItem(new Product("Notebook Pack", 249));
-        schoolKit.addItem(new Product("Pen Set", 99));
-        schoolKit.addItem(new Product("Highlighter", 149));
-
-        // Cart is simply List<CartItem> — both products and bundles treated uniformly
-        List<CartItem> cart = List.of(book, iphoneCombo, schoolKit);
-
-        System.out.println("Your Amazon Cart:");
-        double total = 0;
-        for (CartItem item : cart) {
-            item.display("  ");        // No instanceof. No casting. Pure polymorphism.
-            total += item.getPrice();
-        }
-
-        System.out.println("\nTotal: Rs" + total);
-    }
-}
-```
-
----
-
-## Class Diagram
 
 ```mermaid
 classDiagram
@@ -409,92 +17,212 @@ classDiagram
         +getPrice() double
         +display(String indent)
     }
-
     class Product {
         -String name
         -double price
-        +Product(String name, double price)
         +getPrice() double
         +display(String indent)
     }
-
     class ProductBundle {
         -String bundleName
         -List~CartItem~ items
-        +ProductBundle(String bundleName)
         +addItem(CartItem item)
         +getPrice() double
         +display(String indent)
     }
-
-    class Main {
-        +main(String[] args)
-    }
-
     CartItem <|.. Product
     CartItem <|.. ProductBundle
-    ProductBundle o-- CartItem : contains (recursive)
-    Main ..> CartItem : uses
-    Main ..> ProductBundle : uses
+    ProductBundle o-- CartItem : "contains (recursive)"
 ```
 
----
+## 1. The Problem & Intuition
 
-## Leaf vs Composite
+An e-commerce cart holds single `Product` items and `ProductBundle` gift sets—and a bundle can contain nested bundles to arbitrary depth. Without a common contract, client loops devolve into `instanceof` branching and hand-rolled recursion:
 
-| Concept | Role | Example |
-|---|---|---|
-| **Leaf** | Simple, atomic object. No children. | `Product` |
-| **Composite** | Container that holds Leaves or other Composites. Delegates operations to children. | `ProductBundle` |
-| **Component** | The common interface both implement. | `CartItem` |
+```java
+for (Object item : cart) {
+    if (item instanceof Product p) {
+        total += p.getPrice();
+    } else if (item instanceof ProductBundle b) {
+        for (Object inner : b.getItems()) {
+            // manual recursion repeated everywhere...
+        }
+    }
+}
+```
 
-The composite's `getPrice()` is recursive: it calls `getPrice()` on each child, and if a child is itself a `ProductBundle`, it recurses again. This works to any depth.
+Three things break. Every caller duplicates tree-traversal logic, adding a new item type (`DigitalBundle` or `SubscriptionBox`) breaks every `instanceof` chain across the codebase, and `List<Object>` discards compile-time type safety.
 
----
+The **Composite pattern** models part-whole hierarchies as a tree where both **Leaf** objects (`Product`, `File`) and **Composite** containers (`ProductBundle`, `Folder`) implement the exact same `Component` interface (`CartItem`, `FileSystemNode`). Calling `getPrice()` or `getSize()` on any node executes uniformly without callers caring whether they hold one leaf or a nested subtree of a thousand nodes.
 
-## When to Use Composite Pattern
+## 2. First-Principles Mechanics
 
-- You have a **tree/hierarchical structure**: folders in folders, departments in departments, UI components in containers.
-- You want to treat **leaves and composites uniformly** so client code doesn't distinguish them.
-- You need **recursive operations**: total size, total price, rendering, serialization.
-- You want to avoid `instanceof` chains in client code.
+Three roles define the pattern:
 
----
+- **Component (`CartItem`)**: common interface declaring shared operations (`getPrice()`, `display()`).
+- **Leaf (`Product`)**: atomic node with no children; implements operations directly.
+- **Composite (`ProductBundle`)**: holds `List<CartItem>` (leaves or nested composites) and implements each operation by delegating recursively across its children.
 
-## How Composite Solves the Issues
+### The core design tension: Transparency vs Safety
 
-| Issue | Solution |
-|---|---|
-| **`instanceof` everywhere** | Both `Product` and `ProductBundle` implement `CartItem`. The loop calls `item.getPrice()` directly — no type checking needed. |
-| **Unsafe cart list** | Cart is now `List<CartItem>`. Type-safe. |
-| **Bundle can't contain Bundle** | `ProductBundle` holds `List<CartItem>`. Any `CartItem` (including another `ProductBundle`) can be added. |
-| **Code duplication** | `getPrice()` and `display()` logic written once per class. The loop is written once. |
+Where should child-management methods (`add(CartItem)`, `remove(CartItem)`) live?
 
----
+| Design Choice | Where `add()` Lives | Pros | Cons |
+|---|---|---|---|
+| **Transparency** (GoF default) | On `Component` (`CartItem`) | Clients treat leaves and composites 100% identically (`item.add(...)`) | Leaves must throw `UnsupportedOperationException` or no-op (mild LSP friction) |
+| **Type Safety** | Only on `Composite` (`ProductBundle`) | Compile-time error if someone tries `product.add(...)` | Callers building trees must hold/cast to `ProductBundle` |
 
-## Advantages
+State this tradeoff explicitly in interviews: **safety** prevents illegal `product.add()` calls at compile time, while **transparency** keeps traversal and manipulation completely uniform. In practice, put read/compute operations (`getPrice()`, `getSize()`) on `Component` and keep `addItem()` on `ProductBundle` unless clients manipulate arbitrary subtrees uniformly.
 
-- **Uniform treatment**: Single interface for leaves and composites eliminates special-casing.
-- **Recursive composition**: Tree structures of arbitrary depth supported naturally.
-- **Open/Closed Principle**: Add new item types by implementing `CartItem` — no existing code changes.
-- **Cleaner client code**: Client never needs to know the internal structure.
+JDK & real-world equivalents: Swing/AWT (`Component` / `Container` / `JPanel`), HTML DOM trees, file systems (`File` / `Directory`), and nested comment threads or rule engines.
 
-## Disadvantages
+## 3. Worked Numerical / Trace Example
 
-- **Overkill for flat structures**: If you never need nesting, the interface adds unnecessary abstraction.
-- **Type safety concerns**: Sometimes you genuinely need to distinguish leaves from composites (e.g., you can only call `addItem()` on bundles, not products). The common interface hides this.
-- **SRP strain at scale**: The composite manages both its children and the business logic, which can grow complex.
+Consider a cart holding `book (499)`, `iphoneCombo` (`phone 79999 + earbuds 15999 + charger 1999`), and a nested `holidayBox` containing `iphoneCombo` plus `giftWrap (100)`:
 
----
+| Step | Call | Node Type | Action | Returned Value |
+|---|---|---|---|---|
+| 1 | `book.getPrice()` | Leaf | Returns own field | `499` |
+| 2 | `holidayBox.getPrice()` | Composite | Loops over `[iphoneCombo, giftWrap]` | Delegates |
+| 3 | `iphoneCombo.getPrice()` | Composite | Sums `79999 + 15999 + 1999` | `97997` |
+| 4 | `giftWrap.getPrice()` | Leaf | Returns own field | `100` |
+| 5 | `holidayBox.getPrice()` finishes | Composite | `97997 + 100` | `98097` |
 
-## Applied In
+Total cart calculation runs one 3-line loop over `List<CartItem>` with **zero `instanceof` checks**, regardless of nesting depth.
 
-This concept is used by **4 problems** in this repo:
+## 4. Minimal Code / Config / Execution Pattern
 
-**Low-Level Design**
+```java
+import java.util.ArrayList;
+import java.util.List;
 
-- [Design a Nested Comment System](../../06-problems/02-frequent-problems/10-design-comment-system.md)
-- [Design Coupon System](../../06-problems/02-frequent-problems/17-design-coupon-system.md)
-- [Design S3 Object Storage / File System](../../06-problems/04-advanced-niche/26-design-s3-object-storage.md)
-- [Design Version Control System](../../06-problems/04-advanced-niche/29-design-version-control.md)
+// 1. Component — uniform contract for leaves and composites
+interface CartItem {
+    double getPrice();
+    void display(String indent);
+}
 
+// 2. Leaf — atomic item with no children
+class Product implements CartItem {
+    private final String name;
+    private final double price;
+
+    Product(String name, double price) {
+        this.name = name;
+        this.price = price;
+    }
+
+    @Override
+    public double getPrice() { return price; }
+
+    @Override
+    public void display(String indent) {
+        System.out.println(indent + "Product: " + name + " (" + price + ")");
+    }
+}
+
+// 3. Composite — contains CartItems (Products or nested ProductBundles)
+class ProductBundle implements CartItem {
+    private final String bundleName;
+    private final List<CartItem> items = new ArrayList<>();
+
+    ProductBundle(String bundleName) {
+        this.bundleName = bundleName;
+    }
+
+    public void addItem(CartItem item) {
+        if (item == this) {
+            throw new IllegalArgumentException("Cannot add bundle to itself");
+        }
+        items.add(item);
+    }
+
+    @Override
+    public double getPrice() {
+        double total = 0;
+        for (CartItem item : items) {
+            total += item.getPrice(); // recursive polymorphism
+        }
+        return total;
+    }
+
+    @Override
+    public void display(String indent) {
+        System.out.println(indent + "Bundle: " + bundleName);
+        for (CartItem item : items) {
+            item.display(indent + "  ");
+        }
+    }
+}
+```
+
+Python equivalent using `Protocol`:
+
+```python
+from typing import List, Protocol
+
+
+class CartItem(Protocol):
+    def get_price(self) -> float: ...
+
+
+class Product:
+    def __init__(self, name: str, price: float) -> None:
+        self.name = name
+        self.price = price
+
+    def get_price(self) -> float:
+        return self.price
+
+
+class ProductBundle:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self._items: List[CartItem] = []
+
+    def add(self, item: CartItem) -> None:
+        if item is self:
+            raise ValueError("Cycle detected: cannot add bundle to itself")
+        self._items.append(item)
+
+    def get_price(self) -> float:
+        return sum(item.get_price() for item in self._items)
+```
+
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Cycle in graph (`A -> B -> A`) | `StackOverflowError` on `getPrice()` | Adding an ancestor composite inside a descendant | Track parent pointers or visited set; reject ancestor insertion |
+| O(N) recomputation on deep trees | `getSize()` or `getPrice()` lags on large directories | Every call traverses millions of unchanged nodes | Cache/memoize aggregate on composite and invalidate upward on edit |
+| Overly general `Component` | Leaves throw `UnsupportedOperationException` on 10 methods | Forcing child-mutation methods onto leaf classes | Prefer type-safe child methods on `Composite`, or minimal shared interface |
+| Overkill on flat lists | Extra interface boilerplate when nesting never happens | Applying Composite to a 1-level `Order -> OrderLine` list | Use a plain collection until recursive nesting is an actual requirement |
+| Visitor coupling omission | Adding a new tree operation forces editing every leaf & composite | Operations multiply faster than node types | Pair Composite with [Visitor](../03-behavioral/visitor-pattern.md) when node types are stable |
+
+**What breaks first in practice:** **cyclic compositions** (a user moving folder A into its own subfolder B, triggering infinite recursion) and **O(N) un-cached traversals** on huge file trees. Always enforce cycle detection on `add()` and cache rollups with dirty-flag invalidation upward when subtrees grow deep.
+
+## 6. Interview Angles
+
+**[Easy] What is the Composite pattern and when do you reach for it?**
+Composite organizes part-whole tree structures so clients treat single objects (`Leaf`) and nested containers (`Composite`) through the exact same interface (`Component`), eliminating `instanceof` chains. Reach for it immediately whenever an interview mentions file systems, org charts, nested comments, product bundles, or UI component trees.
+**Cross-questions to expect:** Walk through how `Directory.getSize()` works recursively. When is Composite overkill?
+**Trap:** Using Composite for a flat 1-to-many list where containers never contain other containers.
+
+**[Medium] Explain the Transparency vs Safety tradeoff, and how Composite differs from Decorator.**
+Transparency puts `add()`/`remove()` on the base `Component` interface so all nodes share one API, forcing leaves to throw `UnsupportedOperationException` (violating strict LSP). Safety puts `add()`/`remove()` only on `Composite`, keeping types clean at the cost of callers distinguishing composites when building the tree. Structurally Composite and Decorator both recurse via composition, but Composite models a *1-to-many part-whole tree* aggregating children (`sum`), whereas Decorator wraps *1 object* to layer additional responsibilities.
+**Cross-questions to expect:** How do you guard against cycles? When do you add a `parent` reference to `Component`?
+**Trap:** Putting `add()` on `Component` without explaining why leaves throw or how that relates to LSP.
+
+**[Hard] Design a scalable file system or coupon-expression tree where trees reach 1M nodes and need new operations (XML export, tax audit) frequently.**
+Keep `FileSystemNode` minimal and safe (`getSize()`, `accept(Visitor)`). Maintain a `parent` pointer on each node to prevent cycles on `move()` (`O(depth)` ancestor check) and to propagate dirty-bit cache invalidation upward when a leaf size changes, making repeated `getSize()` calls `O(1)` when clean. When operations (`export`, `audit`, `search`) change more often than node types (`File`, `Folder`, `Symlink`), pair Composite with [Visitor](../03-behavioral/visitor-pattern.md) so new operations add one visitor class instead of modifying every node class.
+**Cross-questions to expect:** How do you handle symlinks (which turn a tree into a DAG)? How would you iterate lazily without overflowing the call stack?
+**Trap:** Recursive DFS without a visited set when symlinks exist, or un-memoized `getSize()` on a 1M-node root directory.
+
+## 7. Takeaways & Connections
+
+- Composite eliminates `instanceof` branching by giving `Leaf` and `Composite` one shared `Component` interface.
+- Know the **transparency vs safety** tradeoff (`add()` on `Component` vs `Composite`), and guard `add()`/`move()` against cycles.
+- Memoize aggregates on large trees (invalidate upward via `parent` pointers) and combine with [Visitor](../03-behavioral/visitor-pattern.md) when adding frequent new tree operations.
+- Siblings: [Decorator](decorator-pattern.md) (1-to-1 wrapper adding behavior), [Flyweight](flyweight-pattern.md) (sharing immutable leaves across many tree nodes).
+- Principles & method: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Liskov Substitution](../../02-solid-principles/03-liskov-substitution.md), [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Applied in: [Nested Comment System](../../06-problems/02-frequent-problems/10-design-comment-system.md), [Coupon System](../../06-problems/02-frequent-problems/17-design-coupon-system.md), [S3 Object Storage](../../06-problems/04-advanced-niche/26-design-s3-object-storage.md), [Version Control](../../06-problems/04-advanced-niche/29-design-version-control.md).

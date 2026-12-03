@@ -1,216 +1,117 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Design Patterns"
-subtopic: "Structural"
-tags: ["06-lld", "system-design", "design-patterns"]
+topic: "Proxy Pattern"
+subtopic: "Interposing a same-interface surrogate for lazy loading, access control, caching, and remote/AOP stubs"
+prerequisites: ["../../02-solid-principles/02-open-closed.md", "../../02-solid-principles/01-single-responsibility.md"]
+difficulty: "intermediate"
+tags: ["lld", "design-patterns", "structural", "proxy", "lazy-loading", "aop", "caching"]
 status: "unread"
 ---
 
 # Proxy Pattern
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Proxy Pattern — provides a surrogate or placeholder for another object to control access to it.
->
-> **Key concepts:**
-> - The problem: you want to add access control, lazy loading, caching, or logging to an object, but you can't or shouldn't modify the object's code itself.
-> - The fix: create a Proxy class that implements the same interface as the real object.
-> - The intercept: the client talks to the Proxy. The Proxy performs its duty (e.g., checks permissions, checks the cache, or initializes the heavy object) and then delegates the work to the real object.
-> - Types of Proxies: Virtual Proxy (lazy loads heavy objects, e.g., high-res images), Protection Proxy (access control/auth), Cache Proxy (returns cached results), Remote Proxy (hides network calls, e.g., gRPC stubs).
-> - Difference from Decorator: Decorator *adds behavior* (like toppings). Proxy *controls access* to the object.
->
-> **Key takeaway:** Proxy is heavily used under the hood in modern frameworks (e.g., Spring AOP, Hibernate lazy-loading). If an interview asks you to add caching or auth to an existing service without modifying it, use a Proxy.
-
-
-> 🔵 **Java idiom:** The proxy `implements` the subject interface and holds the real subject, interposing on each call. Java has first-class **dynamic proxies** (`java.lang.reflect.Proxy` + `InvocationHandler`) and CGLIB, which is exactly how **Spring AOP** implements `@Transactional`, `@Cacheable`, and security checks — the "bean" you inject is a generated proxy. **JDK equivalent:** RMI stubs, `Collections.unmodifiableXxx` (protection proxy), Hibernate lazy-loading proxies (virtual proxy). **Interview gotcha:** name the proxy *variant* — virtual (lazy/expensive init), protection (access control), remote (network stub), caching. Distinguish from Decorator: same structure, but Proxy *controls/manages access* to an object it may create itself, whereas Decorator *adds behavior* to an object handed in from outside.
-
-## Question
-
-You have a `HeavyReportGenerator` that loads 500MB of data on construction and takes 3 seconds to initialize. Most users open the app but never actually run a report. Also, some users should not be allowed to run reports at all. How do you handle both problems without modifying `HeavyReportGenerator`?
-
-Try it before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Proxy Pattern]
-├── Problem It Solves
-│   ├── HeavyReportGenerator: 500MB + 3 seconds to initialize
-│   ├── Most users never run a report — eager init wastes resources
-│   └── Some users must be blocked — access control before real call
-├── Core Structure
-│   ├── Subject interface: ReportGenerator with generateReport()
-│   ├── Real subject: HeavyReportGenerator (expensive)
-│   ├── Proxy: implements same interface, holds/creates real subject
-│   └── Client: calls proxy — cannot tell if it is talking to proxy or real
-├── Proxy Types
-│   ├── Virtual Proxy: lazy init — create real object only on first use
-│   ├── Protection Proxy: check permissions before delegating
-│   ├── Caching Proxy: return cached result if available
-│   ├── Remote Proxy: represent object in another address space (RMI, gRPC stub)
-│   └── Logging Proxy: record calls for audit/debugging
-├── LazyReportProxy
-│   ├── generator field starts None
-│   ├── On first generateReport(): check generator is None, create and assign
-│   └── Subsequent calls: delegate immediately (no re-init)
-├── SecureReportProxy
-│   ├── Check user role before delegating
-│   ├── Throw UnauthorizedException if no permission
-│   └── Real generator only created if access is granted
-├── Analogy
-│   ├── Celebrity manager: all requests go through manager (proxy)
-│   └── Manager decides what to forward, what to block, what to log
-├── Real-World Usage
-│   ├── Hibernate lazy loading: @OneToMany collection is a proxy — loaded on access
-│   ├── Spring AOP: transaction and security proxies wrap beans
-│   └── Java dynamic proxy: Proxy.newProxyInstance() for generic interception
-├── Proxy vs Decorator vs Adapter
-│   ├── Proxy: same interface, controls access to real object
-│   ├── Decorator: same interface, adds behavior, client knows it's decorated
-│   └── Adapter: different interface, translates between incompatible APIs
-└── Interview Angles
-    ├── How does Hibernate use Virtual Proxy for lazy loading?
-    ├── Difference between Proxy and Decorator?
-    └── What is a dynamic proxy and how does Spring use it?
+```mermaid
+classDiagram
+    class Image {
+        <<interface>>
+        +display()
+    }
+    class RealImage {
+        -String filename
+        +RealImage(String filename)
+        +display()
+        -loadFromDisk()
+    }
+    class ProxyImage {
+        -String filename
+        -RealImage realImage
+        +ProxyImage(String filename)
+        +display()
+    }
+    class Client {
+        +render(Image img)
+    }
+    Image <|.. RealImage
+    Image <|.. ProxyImage
+    ProxyImage o-- RealImage : "controls access / lazy-inits"
+    Client ..> Image : "uses"
 ```
 
-## Problem Without the Pattern
+## 1. The Problem & Intuition
 
-Eager initialization wastes resources:
+You have a `HeavyReportGenerator` (or `RealImage`) that allocates 500 MB and takes 3 seconds to load on construction. Most users open the dashboard without running a report, and non-admins must be blocked from running or deleting sensitive documents at all. Wiring both directly into `ReportService` fails fast:
+
 ```java
 class ReportService {
-    private final HeavyReportGenerator generator = new HeavyReportGenerator(); // 3 seconds, 500MB — on every startup
+    private final HeavyReportGenerator generator = new HeavyReportGenerator(); // 3s + 500MB on boot
 
     void generateReport(User user) {
+        if (!user.hasRole("ADMIN")) throw new SecurityException("Denied"); // mixed concerns
         generator.generate();
     }
 }
 ```
 
-Access control added inline violates SRP:
-```java
-void generateReport(User user) {
-    if (!user.hasRole("ADMIN")) {
-        throw new SecurityException("Denied");
-    }
-    generator.generate(); // now ReportService mixes generation + authorization
-}
-```
+Three things break immediately. Every user pays the 3-second, 500 MB initialization penalty even when the feature goes unused. `ReportService` violates Single Responsibility by mixing report execution with RBAC authorization, caching, and audit logging. And you cannot modify third-party or generated classes directly without breaking callers.
 
-**What breaks**:
-1. **Eager load cost**: Every user pays the 3-second init cost even if they never use the feature.
-2. **SRP violation**: `ReportService` now knows authorization rules. Every new rule requires editing `ReportService`.
-3. **Cannot unit-test generator logic without auth logic activating**, and vice versa.
+The **Proxy pattern** places a surrogate (`ProxyImage`, `SecureDocumentProxy`, `CachingWeatherProxy`) implementing the exact same interface (`Subject`) between the caller and the real object—like a celebrity's manager who screens calls, handles press requests from a prepared FAQ cache, and only wakes the celebrity when a vetted call actually gets through.
 
----
+## 2. First-Principles Mechanics
 
-## Derive the Minimal Fix
+Three participants carry the pattern:
 
-The constraint: **intercept the call before it reaches the real object — without the caller knowing**.
+- **Subject (`Image`, `DocumentService`, `WeatherService`)**: common interface so callers cannot tell proxy from real subject.
+- **RealSubject (`RealImage`, `RealDocumentService`)**: the heavy, remote, or sensitive object performing real work.
+- **Proxy (`ProxyImage`, `SecureDocumentProxy`, `CachingWeatherProxy`)**: implements `Subject`, controls lifecycle/access, and forwards permitted calls to `RealSubject`.
 
-Step 1 — define the interface both the real object and proxy implement:
-```java
-interface ReportGenerator {
-    void generate();
-}
-```
+### Proxy variants
 
-Step 2a — **Virtual Proxy** (lazy init): defer construction until first use:
-```java
-class LazyReportProxy implements ReportGenerator {
-    private HeavyReportGenerator real;
+| Variant | What It Controls | Typical Production Example |
+|---|---|---|
+| **Virtual Proxy** | *When* a heavy object initializes (lazy load) | Thumbnail placeholder before 4K image loads; Hibernate `@OneToMany` lazy proxy |
+| **Protection Proxy** | *Who* may call specific methods (RBAC/auth) | `SecureDocumentProxy` blocking non-admins; `Collections.unmodifiableList()` |
+| **Caching Proxy** | *Whether* the real call executes or returns cached result | `CachingWeatherProxy`; Spring `@Cacheable` |
+| **Remote Proxy** | *Where* the target lives across process/network boundaries | gRPC / RMI client stubs serializing RPCs |
+| **Logging / AOP Proxy** | Cross-cutting audit, metrics, or transaction boundaries | Java `Proxy.newProxyInstance` / CGLIB powering Spring `@Transactional` |
 
-    @Override
-    public void generate() {
-        if (real == null) {
-            real = new HeavyReportGenerator(); // init on first call only
-        }
-        real.generate();
-    }
-}
-```
+### Proxy vs Decorator vs Adapter
 
-Step 2b — **Protection Proxy** (access control): check permissions before delegating:
-```java
-class SecureReportProxy implements ReportGenerator {
-    private final HeavyReportGenerator real = new HeavyReportGenerator();
-    private final User currentUser;
+| Pattern | Interface Changed? | Target Ownership | Core Intent |
+|---|---|---|---|
+| **Proxy** | No | Often creates/manages `RealSubject` internally | **Control access** (may block, cache, or defer creation) |
+| [Decorator](decorator-pattern.md) | No | Receives wrapped `Component` from caller | **Add behavior** (always delegates through stack) |
+| [Adapter](adapter-pattern.md) | **Yes** | Wraps `Adaptee` | **Translate** incompatible signatures |
 
-    SecureReportProxy(User currentUser) {
-        this.currentUser = currentUser;
-    }
+## 3. Worked Numerical / Trace Example
 
-    @Override
-    public void generate() {
-        if (!currentUser.hasRole("ADMIN")) {
-            throw new SecurityException("Denied");
-        }
-        real.generate();
-    }
-}
-```
+Trace `ProxyImage("photo_4k.jpg")` when a page renders 20 image placeholders but the user only scrolls to 2 of them (`loadFromDisk()` costs `1,000 ms` + `50 MB`):
 
-Step 3 — the client holds `ReportGenerator` (the interface), never the concrete class:
-```java
-ReportGenerator generator = new LazyReportProxy();
-generator.generate(); // real object created here, not at startup
-```
+| Step | Call | `realImage` State | Cost | Output |
+|---|---|---|---|---|
+| 1 | `new ProxyImage("photo_4k.jpg")` (x20) | `null` | `0 ms`, `~0 B` | Placeholder created instantly |
+| 2 | `img1.display()` (1st access) | `null -> new RealImage(...)` | `1,000 ms`, `50 MB` | Loads from disk & displays |
+| 3 | `img1.display()` (2nd access) | Cached non-null | `< 1 ms`, `0 B` | Reuses loaded image |
+| 4 | Unviewed 18 images | Remain `null` | `0 ms`, `0 B` | Saved `18 s` & `900 MB` |
 
-`HeavyReportGenerator` is never modified. The proxy is transparent to the caller.
+Notice how **Protection + Virtual** composition avoids initializing a 500 MB report engine for unauthorized callers: `SecureProxy` checks `ADMIN` role *first* and throws `SecurityException` before `LazyProxy` ever touches disk.
 
----
-
-> **Type**: Structural
-> **Purpose**: Provides a placeholder or surrogate for another object to control access to it — adding lazy loading, access control, logging, or caching without modifying the real object.
-
-> **Analogy**: A celebrity's manager. All requests to the celebrity go through the manager (proxy). The manager screens calls, logs who contacted them, enforces access control ("no interviews before 10am"), and can cache responses ("same answer as last time — here's the press release"). The celebrity's work is unchanged; the manager controls the interface.
-
----
-
-## The Core Idea
-
-The Proxy sits between the client and the real object. It implements the same interface as the real object, so the client doesn't know it's talking to a proxy. The proxy decides: when to load the real object, whether to allow the call, what to log, and whether to cache the result.
-
-**Three roles:**
-- **Subject (interface)**: Common interface for Proxy and RealObject
-- **RealSubject**: The actual object doing the real work
-- **Proxy**: Controls access to RealSubject
-
----
-
-## Problem Statement
-
-Loading a high-res image from disk is expensive (1-2 seconds). We want the object to exist cheaply, but defer the expensive disk load until `display()` is actually called. On repeated calls, we want to reuse the already-loaded image.
-
----
-
-## Implementation: Virtual Proxy (Lazy Loading)
+## 4. Minimal Code / Config / Execution Pattern
 
 ```java
-// Interface — Proxy and RealImage both implement this
+import java.util.HashMap;
+import java.util.Map;
+
+// 1. Virtual Proxy (Lazy Loading)
 interface Image {
     void display();
 }
 
-// Real Object — expensive to create
 class RealImage implements Image {
     private final String filename;
 
     RealImage(String filename) {
         this.filename = filename;
-        loadFromDisk(); // Expensive operation runs at construction
-    }
-
-    private void loadFromDisk() {
-        System.out.println("Loading " + filename + " from disk... (Heavy IO)");
-        try {
-            Thread.sleep(1000); // Simulates disk latency
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        System.out.println("Loading " + filename + " from disk (Heavy I/O)");
     }
 
     @Override
@@ -219,11 +120,9 @@ class RealImage implements Image {
     }
 }
 
-// Proxy — lightweight, defers loading until needed
 class ProxyImage implements Image {
     private final String filename;
-    private RealImage realImage; // null until actually needed
-    // No disk IO here — cheap to create
+    private RealImage realImage;
 
     ProxyImage(String filename) {
         this.filename = filename;
@@ -232,218 +131,141 @@ class ProxyImage implements Image {
     @Override
     public void display() {
         if (realImage == null) {
-            realImage = new RealImage(filename); // Load on first access
+            realImage = new RealImage(filename);
         }
-        realImage.display(); // Second call: reuses cached RealImage
+        realImage.display();
     }
 }
 
-// Client
-public class Main {
-    public static void main(String[] args) {
-        Image img = new ProxyImage("photo_4k.jpg");
-        System.out.println("Image object created (no disk IO yet)");
-
-        img.display(); // First call: loads from disk, then displays
-        img.display(); // Second call: reuses cached object — no disk IO
-    }
-}
-
-// Output:
-// Image object created (no disk IO yet)
-// Loading photo_4k.jpg from disk... (Heavy IO)
-// Displaying photo_4k.jpg
-// Displaying photo_4k.jpg
-```
-
-### Class Diagram
-
-```mermaid
-classDiagram
-    class Image {
-        <<interface>>
-        +display()
-    }
-
-    class RealImage {
-        -String filename
-        +RealImage(String filename)
-        +display()
-        -loadFromDisk()
-    }
-
-    class ProxyImage {
-        -String filename
-        -RealImage realImage
-        +ProxyImage(String filename)
-        +display()
-    }
-
-    class Main {
-        +main(String[] args)
-    }
-
-    Image <|.. RealImage
-    Image <|.. ProxyImage
-    ProxyImage o-- RealImage : controls access
-    Main ..> Image : uses
-```
-
----
-
-## Protection Proxy: Access Control
-
-```java
+// 2. Protection Proxy (Access Control)
 interface DocumentService {
     void readDocument(String docId);
-
     void deleteDocument(String docId);
 }
 
 class RealDocumentService implements DocumentService {
-    @Override
-    public void readDocument(String docId) {
-        System.out.println("Reading document: " + docId);
-    }
-
-    @Override
-    public void deleteDocument(String docId) {
-        System.out.println("Deleting document: " + docId);
-    }
+    public void readDocument(String docId)   { System.out.println("Reading " + docId); }
+    public void deleteDocument(String docId) { System.out.println("Deleting " + docId); }
 }
 
-// Proxy that enforces role-based access
 class SecureDocumentProxy implements DocumentService {
-    private final RealDocumentService realService = new RealDocumentService();
+    private final DocumentService realService;
     private final String userRole;
 
-    SecureDocumentProxy(String userRole) {
+    SecureDocumentProxy(DocumentService realService, String userRole) {
+        this.realService = realService;
         this.userRole = userRole;
     }
 
     @Override
     public void readDocument(String docId) {
-        // Everyone can read
-        System.out.println("[LOG] " + userRole + " reading " + docId);
+        System.out.println("[AUDIT] " + userRole + " read " + docId);
         realService.readDocument(docId);
     }
 
     @Override
     public void deleteDocument(String docId) {
-        // Only admins can delete
-        if (!userRole.equals("ADMIN")) {
-            throw new SecurityException("Only admins can delete documents");
+        if (!"ADMIN".equals(userRole)) {
+            throw new SecurityException("Only ADMIN can delete documents");
         }
-        System.out.println("[LOG] ADMIN deleting " + docId);
+        System.out.println("[AUDIT] ADMIN deleted " + docId);
         realService.deleteDocument(docId);
     }
 }
 
-// Usage
-SecureDocumentProxy adminProxy = new SecureDocumentProxy("ADMIN");
-adminProxy.deleteDocument("doc-001"); // Allowed
-
-SecureDocumentProxy userProxy = new SecureDocumentProxy("USER");
-userProxy.readDocument("doc-001");    // Allowed
-userProxy.deleteDocument("doc-001");  // SecurityException thrown
-```
-
----
-
-## Caching Proxy
-
-```java
-import java.util.HashMap;
-import java.util.Map;
-
+// 3. Caching Proxy
 interface WeatherService {
     String getWeather(String city);
 }
 
-class RealWeatherService implements WeatherService {
-    @Override
-    public String getWeather(String city) {
-        System.out.println("Fetching weather from API for: " + city);
-        // Expensive API call
-        return "Sunny, 25C";
-    }
-}
-
 class CachingWeatherProxy implements WeatherService {
-    private final RealWeatherService realService = new RealWeatherService();
+    private final WeatherService realService;
     private final Map<String, String> cache = new HashMap<>();
 
+    CachingWeatherProxy(WeatherService realService) {
+        this.realService = realService;
+    }
+
     @Override
     public String getWeather(String city) {
-        if (cache.containsKey(city)) {
-            System.out.println("[CACHE HIT] " + city);
-            return cache.get(city);
-        }
-        String result = realService.getWeather(city);
-        cache.put(city, result);
-        return result;
+        return cache.computeIfAbsent(city, realService::getWeather);
     }
 }
 ```
 
----
+Python equivalent showing Virtual + Protection + Caching proxies sharing the same `Protocol` (and thread-safe lazy init with `threading.Lock`):
 
-## Proxy Variations
+```python
+import threading
+from typing import Callable, Dict, Optional, Protocol
 
-| Type | What it Controls | Real-World Example |
-|---|---|---|
-| Virtual Proxy | When to load the real object (lazy init) | Thumbnail before full image loads |
-| Protection Proxy | Who can access the real object | Admin-only API endpoints |
-| Remote Proxy | Where the real object lives (local rep of remote) | gRPC stub, RMI proxy |
-| Caching Proxy | Whether to call real object or return cached result | API response cache |
-| Logging Proxy | Records all calls before/after delegating | Audit trails, debugging |
 
----
+class ReportGenerator(Protocol):
+    def generate(self, user_role: str) -> str: ...
 
-## When to Use in Interviews
 
-- When designing an API gateway: "The gateway is a Proxy — it adds auth, rate limiting, and logging before forwarding to the real service."
-- When discussing lazy loading (e.g., ORM): "Hibernate uses Virtual Proxies for lazy-loaded relations — the `Address` field on `User` is a proxy until you actually call `getAddress()`."
-- When building a caching layer: "I'd add a Caching Proxy in front of the DB service. Same interface, but it intercepts calls and returns cached results when available."
+class HeavyReportGenerator:
+    def __init__(self) -> None:
+        self.loaded = True  # simulates 500MB + 3s load
 
----
+    def generate(self, user_role: str) -> str:
+        return f"report_data_for_{user_role}"
 
-## Common Violations
 
-| Violation | Symptom | Fix |
-|---|---|---|
-| Proxy adds unrelated behavior | Proxy transforms data, not just controls access | Keep proxy concerns to access control / logging / caching |
-| Proxy vs Decorator confusion | Using Proxy to add behavior instead of control access | Use Decorator to add behavior; Proxy to control access |
-| No interface | Client holds `RealImage` directly — can't swap in Proxy | Always program to interface so Proxy can be swapped in |
+class SecureLazyReportProxy:
+    def __init__(self, factory: Callable[[], ReportGenerator]) -> None:
+        self._factory = factory
+        self._real: Optional[ReportGenerator] = None
+        self._lock = threading.Lock()
+        self._cache: Dict[str, str] = {}
 
----
+    def generate(self, user_role: str) -> str:
+        if user_role != "ADMIN":
+            raise PermissionError("ADMIN role required")
+        if user_role in self._cache:
+            return self._cache[user_role]
+        with self._lock:
+            if self._real is None:
+                self._real = self._factory()
+        result = self._real.generate(user_role)
+        self._cache[user_role] = result
+        return result
+```
 
-## Proxy vs Decorator
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-| | Proxy | Decorator |
-|---|---|---|
-| Purpose | Control access to real object | Add behavior to object |
-| Knows RealObject? | Usually creates it internally | Receives it from outside |
-| Same interface? | Yes | Yes |
-| Intent | Access control, lazy load, cache | Enrich functionality |
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Unsynchronized lazy-init race | Two threads both construct 500 MB `RealImage` | Non-atomic `if (real == null) real = new ...` | Use double-checked locking (`volatile`), `synchronized`, or holder idiom |
+| Self-invocation bypass (Spring AOP) | `@Transactional` / `@Cacheable` silently ignored inside same bean | `this.helperMethod()` calls target directly, skipping proxy | Extract into separate bean or invoke via injected self-proxy |
+| Hibernate `LazyInitializationException` | `getOrders()` crashes after DB session closes | Virtual proxy accessed outside active transaction scope | Eager fetch (`JOIN FETCH`) or map DTO inside transaction boundary |
+| Unbounded caching proxy leak | JVM/process heap grows until OOM | `HashMap` cache in `CachingProxy` has no TTL or max size | Use bounded LRU/TTL cache (`Caffeine` / `functools.lru_cache`) |
+| Concrete class coupling | Caller injects `RealDocumentService` directly | Programming to concrete class instead of `Subject` interface | Program strictly to interface so proxy swaps transparently |
 
----
+**What breaks first in practice:** **Spring AOP self-invocation bypass** and **Hibernate `LazyInitializationException`**—not proxy method overhead. Because Java/Spring proxies sit *outside* the target object, an internal `this.method()` call bypasses the proxy completely; and a virtual lazy-loading proxy fails loudly if accessed after its backing DB connection closes.
 
-## Interview Tips
+## 6. Interview Angles
 
-**Q: "Proxy vs Decorator?"**
-- "Both wrap an object and implement the same interface. But Proxy controls access — it decides IF and WHEN to forward a call. Decorator adds behavior — it always forwards and adds something before/after. A security proxy might block the call; a decorator never does."
+**[Easy] What is the Proxy pattern, and name three common types.**
+Proxy provides a surrogate implementing the same interface as a real object to control access to it. Three core types: **Virtual Proxy** (defers expensive creation until first use, like Hibernate lazy loading), **Protection Proxy** (enforces RBAC permissions before forwarding), and **Caching Proxy** (serves repeated calls from a cache without hitting the real service).
+**Cross-questions to expect:** Why must Proxy and RealSubject share an interface? Give a real-world analogy (celebrity manager, API gateway).
+**Trap:** Letting the client depend on `RealImage` directly so a `ProxyImage` cannot be swapped in seamlessly.
 
-**Q: "Give a real-world Proxy example"**
-- "Hibernate's lazy loading. When you load a `User`, the `orders` field isn't fetched from DB immediately — it's a Proxy. The first time you call `user.get_orders()`, the proxy fetches the real data. This saves DB calls when you don't need the related data."
+**[Medium] Proxy vs Decorator vs Adapter?**
+All wrap another object: **Adapter** *changes* the interface to fix incompatibility. **Decorator** keeps the *same* interface to *add* stackable behaviors from outside and always forwards down the chain. **Proxy** keeps the *same* interface to *control access* (it may instantiate `RealSubject` lazily, return a cached response, or throw `SecurityException` without ever calling `RealSubject`).
+**Cross-questions to expect:** How do dynamic proxies (`InvocationHandler` / CGLIB) power Spring AOP? What happens on `this.foo()` self-invocation?
+**Trap:** Explaining Proxy as "just another name for Decorator"—miss the *access control / lifecycle ownership* distinction and interviewers flag it immediately.
 
----
+**[Hard] Design a thread-safe Virtual + Caching + Remote Proxy for an external pricing API with latency spikes and stampeding misses.**
+Wrap the remote client (`RemoteProxy` stub) inside a `CachingProxy` implementing the domain `PricingService` interface. Guard cold cache misses with singleflight/per-key coalescing (so 500 concurrent requests for `"SKU-42"` trigger **1** upstream RPC instead of 500), bound the cache with LRU + TTL + jittered expiration, and add circuit-breaking / stale-while-revalidate fallback inside the proxy so upstream timeouts fail gracefully without modifying caller code.
+**Cross-questions to expect:** How does Java `Proxy.newProxyInstance` differ from CGLIB subclass proxies when a target has no interface or `final` methods?
+**Trap:** Using plain `HashMap` + `if (real == null)` in a multi-threaded proxy, causing race-condition double initialization and `ConcurrentModificationException`.
 
-## Applied In
+## 7. Takeaways & Connections
 
-This concept is used by **1 problem** in this repo:
-
-**Low-Level Design**
-
-- [Design HTTP Tunneling Service](../../06-problems/04-advanced-niche/30-design-tunneling-service.md)
-
+- Proxy keeps the **same interface** as `RealSubject` to **control access**: when to create (Virtual), who can call (Protection), whether to call (Caching), or where it lives (Remote).
+- Always synchronize lazy initialization (`volatile` + lock) and bound caching proxies with TTL/LRU eviction.
+- Watch out for AOP self-invocation bypasses (`this.method()`) and closed-session lazy proxy traps.
+- Siblings: [Decorator](decorator-pattern.md) (adds stackable behavior), [Adapter](adapter-pattern.md) (translates incompatible interface), [Facade](facade-pattern.md) (simplifies multi-class subsystem).
+- Principles & method: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Applied in: [Design HTTP Tunneling Service](../../06-problems/04-advanced-niche/30-design-tunneling-service.md).

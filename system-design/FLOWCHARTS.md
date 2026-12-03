@@ -912,7 +912,7 @@ status: "unread"
 ### Interview Framework
 
 ```
-SYSTEM_DESIGN_INTERVIEW_FRAMEWORK.md
+07-interview-templates/01-frameworks/01-hld-template.md
 │
 ├── Phase 1: Clarify (5 min)        → Nail scope: who, what scale, consistency level, latency SLA, read/write ratio
 ├── Phase 2: Estimate (5 min)       → QPS = DAU × actions / 86400; storage = QPS × size × retention

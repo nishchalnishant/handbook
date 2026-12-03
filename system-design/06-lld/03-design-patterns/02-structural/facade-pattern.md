@@ -1,147 +1,49 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Design Patterns"
-subtopic: "Structural"
-tags: ["06-lld", "system-design", "design-patterns"]
+topic: "Facade Pattern"
+subtopic: "Coarse-grained orchestration entry point hiding multi-subsystem coordination without locking out power users"
+prerequisites: ["../../02-solid-principles/01-single-responsibility.md", "../../02-solid-principles/05-dependency-inversion.md"]
+difficulty: "beginner"
+tags: ["lld", "design-patterns", "structural", "facade", "orchestration"]
 status: "unread"
 ---
 
 # Facade Pattern
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Facade Pattern — provides a simplified, higher-level interface to a complex subsystem of classes.
->
-> **Key concepts:**
-> - The problem: a client needs to perform a common task (e.g., "Checkout"), but doing so requires orchestrating 5 different complex subsystems (Inventory, Payment, Shipping, Loyalty, Email).
-> - The fix: create a `CheckoutFacade` class that exposes a single `placeOrder()` method.
-> - The facade handles the complexity: inside `placeOrder()`, it coordinates the 5 subsystems in the correct order, handling errors and passing data between them.
-> - Benefits: isolates clients from subsystem changes. If the Payment system upgrades from v1 to v2, only the Facade changes; the client UI stays the same.
-> - Difference from Adapter: Adapter changes an existing interface to match another interface. Facade creates a new, simpler interface for an entire complex system.
->
-> **Key takeaway:** Use Facade to hide "spaghetti" coordination logic from the client. In Spring/Java, @Service classes often act as facades orchestrating multiple Repositories.
-
-
-> 🔵 **Java idiom:** A single class exposing coarse-grained methods that orchestrate several subsystem classes — often a Spring `@Service` layer coordinating repositories, mappers, and clients so controllers see one simple API. **JDK equivalent:** `javax.faces.context.FacesContext`, `java.net.URL.openConnection()` hiding sockets/streams, SLF4J over logging backends. **Interview gotcha:** a Facade *simplifies* but must not *forbid* — subsystem classes stay accessible for power users; it adds convenience, not a hard wall (that's a different concern). Contrast with Adapter (Facade defines a *new simpler* interface over many classes; Adapter matches *one existing* interface). It reduces coupling: clients depend on the facade, not the subsystem graph.
-
-## Question
-
-To place an order, a client must: validate inventory, charge the payment, generate an invoice, send a shipping notification, and update the loyalty points. Each of these is a separate service. Write the client code that calls all five services to place one order.
-
-Try it before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Facade Pattern]
-├── Problem It Solves
-│   ├── Client must coordinate 5 services: inventory, payment, invoice, shipping, loyalty
-│   ├── Controller knows too much — violates SRP, hard to test
-│   └── Any subsystem change requires updating every client
-├── Core Structure
-│   ├── Facade: OrderFacade with placeOrder(order, user)
-│   ├── Orchestrates: InventoryService, PaymentService, InvoiceService, ShippingService, LoyaltyService
-│   ├── Client: calls facade.placeOrder() — one method, five subsystems hidden
-│   └── Subsystems: unchanged, still independently usable
-├── OrderFacade.placeOrder()
-│   ├── inventoryService.isAvailable() → throw if not
-│   ├── paymentService.charge()
-│   ├── invoiceService.generate()
-│   ├── shippingService.notifyShipment()
-│   └── loyaltyService.addPoints()
-├── HomeTheaterFacade Example
-│   ├── watchMovie() hides: projector.on(), speakers.setVolume(), dvd.play()...
-│   └── Client calls one method instead of six
-├── Analogy
-│   ├── Hotel concierge: one person handles reservations, taxis, room service
-│   └── You do not call each department — the concierge orchestrates
-├── When to Use
-│   ├── Subsystem is complex and clients only need a simple workflow
-│   ├── You want to decouple clients from subsystem internals
-│   └── Building a service layer on top of infrastructure components
-├── Facade vs Adapter vs Proxy
-│   ├── Facade: simplifies a complex subsystem (new simplified interface)
-│   ├── Adapter: translates one interface to another (same functionality)
-│   └── Proxy: controls access to a single object (same interface)
-├── Trade-offs
-│   ├── Facade can become a God Object if it orchestrates too much logic
-│   ├── Facade does not prevent direct subsystem access — just provides convenience
-│   └── Easy to test: mock the facade in client tests; test subsystems independently
-└── Interview Angles
-    ├── When would you introduce a Facade vs calling services directly?
-    ├── How is Facade different from a God Class?
-    └── Can Facade violate SRP? How do you prevent it?
+```mermaid
+classDiagram
+    class OrderController {
+        -OrderFacade orderFacade
+        +placeOrder(Order order, User user)
+    }
+    class OrderFacade {
+        -InventoryService inventory
+        -PaymentService payment
+        -InvoiceService invoice
+        -ShippingService shipping
+        -LoyaltyService loyalty
+        +placeOrder(Order order, User user)
+    }
+    class InventoryService
+    class PaymentService
+    class InvoiceService
+    class ShippingService
+    class LoyaltyService
+    OrderController ..> OrderFacade : "calls 1 method"
+    OrderFacade o-- InventoryService
+    OrderFacade o-- PaymentService
+    OrderFacade o-- InvoiceService
+    OrderFacade o-- ShippingService
+    OrderFacade o-- LoyaltyService
 ```
 
-## Problem Without the Pattern
+## 1. The Problem & Intuition
 
-The client knows and orchestrates every subsystem:
+Placing a single order requires calling five separate services in exact sequence: reserve inventory, charge payment, generate an invoice, schedule shipping, and award loyalty points. Putting that coordination directly inside the web controller forces every entry point to own the workflow:
 
 ```java
-// In the client (e.g., an HTTP controller):
 public class OrderController {
-    private final InventoryService inventoryService;
-    private final PaymentService paymentService;
-    private final InvoiceService invoiceService;
-    private final ShippingService shippingService;
-    private final LoyaltyService loyaltyService;
-
     public void placeOrder(Order order, User user) {
-        if (!inventoryService.isAvailable(order.getProductId(), order.getQty())) {
-            throw new OutOfStockException();
-        }
-        inventoryService.reserve(order.getProductId(), order.getQty());
-
-        PaymentResult result = paymentService.charge(user.getPaymentMethod(), order.getTotal());
-        if (!result.isSuccess()) {
-            throw new PaymentFailedException();
-        }
-
-        String invoiceId = invoiceService.generate(order, user);
-
-        shippingService.scheduleDelivery(order, user.getAddress());
-
-        loyaltyService.addPoints(user.getId(), order.getTotal());
-    }
-}
-```
-
-**What breaks**:
-1. **Client is tightly coupled to 5 subsystems**: The HTTP controller must import `InventoryService`, `PaymentService`, `InvoiceService`, `ShippingService`, `LoyaltyService`.
-2. **SRP violation**: The controller knows the orchestration sequence. If the sequence changes (e.g., loyalty points before invoice), you edit the controller.
-3. **Duplication**: Every entry point (web, mobile, batch job) that places orders must repeat this sequence.
-4. **Untestable**: Testing an order requires constructing or mocking all 5 services in every test.
-
----
-
-## Derive the Minimal Fix
-
-The constraint: **the client should call one method; the orchestration sequence lives behind a single entry point**.
-
-Step 1 — create a `Facade` class that knows all the subsystems and the correct sequence:
-```java
-public class OrderFacade {
-    private final InventoryService inventoryService;
-    private final PaymentService paymentService;
-    private final InvoiceService invoiceService;
-    private final ShippingService shippingService;
-    private final LoyaltyService loyaltyService;
-
-    public OrderFacade(InventoryService inventoryService, PaymentService paymentService,
-                        InvoiceService invoiceService, ShippingService shippingService,
-                        LoyaltyService loyaltyService) {
-        this.inventoryService = inventoryService;
-        this.paymentService = paymentService;
-        this.invoiceService = invoiceService;
-        this.shippingService = shippingService;
-        this.loyaltyService = loyaltyService;
-    }
-
-    public void placeOrder(Order order, User user) {
-        // full orchestration lives here, not in the controller
         inventoryService.reserve(order.getProductId(), order.getQty());
         paymentService.charge(user.getPaymentMethod(), order.getTotal());
         invoiceService.generate(order, user);
@@ -151,89 +53,86 @@ public class OrderFacade {
 }
 ```
 
-Step 2 — the client calls one method:
+Four things break as the system grows. The controller imports and couples directly to five downstream subsystems. It violates Single Responsibility by owning checkout orchestration alongside HTTP parsing. Mobile, CLI, and batch callers duplicate the exact five-step sequence (and drift when step order changes). And unit-testing the controller requires mocking five services instead of one.
+
+The **Facade pattern** introduces one coarse-grained entry point (`OrderFacade.placeOrder()` or `HomeTheaterFacade.watchMovie()`) that coordinates the subsystem sequence internally—just like a hotel concierge who books the restaurant, calls the cab, and schedules room service from one phone call while still letting guests call departments directly when needed.
+
+## 2. First-Principles Mechanics
+
+Three participants carry the pattern:
+
+- **Facade (`OrderFacade`, `HomeTheaterFacade`)**: exposes a small set of high-level workflow methods and holds references to the subsystem collaborators.
+- **Subsystem classes (`InventoryService`, `PaymentService`, `Amplifier`, `Projector`)**: implement the actual domain work and know nothing about the facade.
+- **Clients (`OrderController`)**: call the facade instead of orchestrating subsystem calls directly.
+
+Crucially, a Facade **simplifies without forbidding**: subsystem classes remain public and independently usable for advanced or low-level callers. In Java/Spring, `@Service` orchestration classes and logging facades like SLF4J (`LoggerFactory` hiding Logback/Log4j2 backends) or `java.net.URL.openConnection()` (hiding sockets and protocol handlers) are everyday facades.
+
+### Facade vs Adapter vs Proxy
+
+| Pattern | Interface Changed? | Objects Wrapped | Primary Intent |
+|---|---|---|---|
+| **Facade** | Yes (new simpler API) | Many subsystem classes | Simplify multi-step subsystem coordination |
+| [Adapter](adapter-pattern.md) | Yes (existing -> expected) | Usually 1 | Translate an incompatible API into a target contract |
+| [Proxy](proxy-pattern.md) | No (identical contract) | 1 | Control access (lazy init, auth, caching, RPC) |
+
+## 3. Worked Numerical / Trace Example
+
+Compare `OrderController` coupling and edit blast radius when loyalty points must move *before* invoice generation (or when `HomeTheaterFacade.watchMovie("Inception")` runs 8 subsystem steps):
+
+| Metric | Direct Controller Orchestration | Via `OrderFacade` |
+|---|---|---|
+| Subsystem imports in Web + Mobile + Batch callers | `3 callers x 5 services = 15 edges` | `3 callers x 1 facade = 3 edges` |
+| Files edited to reorder `invoice` & `loyalty` | 3 controller/job files | **1 file (`OrderFacade`)** |
+| Mock objects needed in `OrderController` unit test | 5 mocks | 1 mock (`OrderFacade`) |
+
+**Trace (`homeTheater.watchMovie("Inception")`):**
+
+1. Client invokes 1 method: `homeTheater.watchMovie("Inception")`.
+2. Facade executes 8 ordered subsystem calls: `lights.dim(10)` -> `proj.on()` -> `proj.setInput("HDMI-1")` -> `proj.setResolution("4K")` -> `amp.on()` -> `amp.setVolume(5)` -> `streaming.connect()` -> `streaming.play("Inception")`.
+3. Client receives playback with zero imports of `Lights`, `Projector`, `Amplifier`, or `StreamingService`.
+
+## 4. Minimal Code / Config / Execution Pattern
+
 ```java
-// In the HTTP controller (and the mobile controller, and the batch job):
-orderFacade.placeOrder(order, user);
-```
-
-The controller now imports only `OrderFacade`. The subsystems are hidden. Changing the sequence means editing one class.
-
----
-
-> **Type**: Structural
-> **Purpose**: Provides a simplified interface to a complex subsystem, hiding the complexity behind a single entry point.
-
-> **Analogy**: A hotel. Instead of calling housekeeping, room service, the front desk, and the concierge separately, you call ONE number — the hotel operator — who coordinates everything. The Facade hides complexity behind a simple interface.
-
----
-
-## The Core Idea
-
-A complex system has many moving parts. Clients shouldn't need to know about each subsystem and the correct order to call them. The Facade provides a single, clean interface that orchestrates the subsystems internally.
-
-**What changes**: The client API gets simpler. The subsystems stay intact.
-
----
-
-## Problem Statement
-
-A `HomeTheater` system requires:
-1. Dimming the lights
-2. Turning on the projector
-3. Setting projector input to Netflix
-4. Turning on the amplifier
-5. Setting the volume
-
-The client just wants `watchMovie()`. They shouldn't need to know the correct sequence of 5 subsystem calls.
-
----
-
-## Implementation
-
-```java
-// Subsystem Components — each has its own complex interface
 class Amplifier {
-    public void on()                    { System.out.println("Amp ON"); }
-    public void off()                   { System.out.println("Amp OFF"); }
-    public void setVolume(int level)    { System.out.println("Amp Volume: " + level); }
+    public void on()                 { System.out.println("Amp ON"); }
+    public void off()                { System.out.println("Amp OFF"); }
+    public void setVolume(int level) { System.out.println("Amp Volume: " + level); }
 }
 
 class Projector {
-    public void on()                        { System.out.println("Projector ON"); }
-    public void off()                       { System.out.println("Projector OFF"); }
-    public void setInput(String src)        { System.out.println("Projector Input: " + src); }
-    public void setResolution(String r)     { System.out.println("Projector Resolution: " + r); }
+    public void on()                     { System.out.println("Projector ON"); }
+    public void off()                    { System.out.println("Projector OFF"); }
+    public void setInput(String src)     { System.out.println("Projector Input: " + src); }
+    public void setResolution(String r)  { System.out.println("Projector Resolution: " + r); }
 }
 
 class Lights {
-    public void on()             { System.out.println("Lights ON"); }
-    public void dim(int level)   { System.out.println("Lights dimmed to " + level + "%"); }
+    public void on()           { System.out.println("Lights ON"); }
+    public void dim(int level) { System.out.println("Lights dimmed to " + level + "%"); }
 }
 
 class StreamingService {
-    public void connect()             { System.out.println("Streaming service connected"); }
-    public void play(String movie)    { System.out.println("Playing: " + movie); }
-    public void stop()                { System.out.println("Streaming stopped"); }
+    public void connect()          { System.out.println("Streaming connected"); }
+    public void play(String movie) { System.out.println("Playing: " + movie); }
+    public void stop()             { System.out.println("Streaming stopped"); }
 }
 
-// Facade — one entry point, hides all the complexity
+// Facade — orchestrates subsystems behind coarse-grained workflows
 class HomeTheaterFacade {
     private final Amplifier amp;
     private final Projector proj;
     private final Lights lights;
     private final StreamingService streaming;
 
-    public HomeTheaterFacade() {
-        this.amp = new Amplifier();
-        this.proj = new Projector();
-        this.lights = new Lights();
-        this.streaming = new StreamingService();
+    public HomeTheaterFacade(Amplifier amp, Projector proj, Lights lights, StreamingService streaming) {
+        this.amp = amp;
+        this.proj = proj;
+        this.lights = lights;
+        this.streaming = streaming;
     }
 
-    // Simple interface for a complex sequence
     public void watchMovie(String movie) {
-        System.out.println("--- Preparing to watch " + movie + " ---");
         lights.dim(10);
         proj.on();
         proj.setInput("HDMI-1");
@@ -245,163 +144,78 @@ class HomeTheaterFacade {
     }
 
     public void endMovie() {
-        System.out.println("--- Shutting down theater ---");
         streaming.stop();
         amp.off();
         proj.off();
         lights.on();
     }
 }
-
-// Client — calls ONE method, knows nothing about subsystems
-public class Main {
-    public static void main(String[] args) {
-        HomeTheaterFacade homeTheater = new HomeTheaterFacade();
-
-        homeTheater.watchMovie("Inception");
-        // ... movie plays ...
-        homeTheater.endMovie();
-    }
-}
 ```
 
-### Class Diagram
+Python equivalent showing `OrderFacade` coordinating five services cleanly:
 
-```mermaid
-classDiagram
-    class Amplifier {
-        +on()
-        +off()
-        +setVolume(int level)
-    }
+```python
+from typing import Protocol
 
-    class Projector {
-        +on()
-        +off()
-        +setInput(String src)
-        +setResolution(String r)
-    }
 
-    class Lights {
-        +on()
-        +dim(int level)
-    }
+class InventoryService(Protocol):
+    def reserve(self, item_id: str, qty: int) -> None: ...
 
-    class StreamingService {
-        +connect()
-        +play(String movie)
-        +stop()
-    }
 
-    class HomeTheaterFacade {
-        -Amplifier amp
-        -Projector proj
-        -Lights lights
-        -StreamingService streaming
-        +watchMovie(String movie)
-        +endMovie()
-    }
+class PaymentService(Protocol):
+    def charge(self, user_id: str, amount: float) -> str: ...
 
-    class Main {
-        +main(String[] args)
-    }
 
-    HomeTheaterFacade o-- Amplifier
-    HomeTheaterFacade o-- Projector
-    HomeTheaterFacade o-- Lights
-    HomeTheaterFacade o-- StreamingService
-    Main ..> HomeTheaterFacade : uses
+class ShippingService(Protocol):
+    def schedule(self, order_id: str, address: str) -> None: ...
+
+
+class OrderFacade:
+    def __init__(self, inventory: InventoryService, payment: PaymentService, shipping: ShippingService) -> None:
+        self._inventory = inventory
+        self._payment = payment
+        self._shipping = shipping
+
+    def place_order(self, order_id: str, user_id: str, item_id: str, qty: int, amount: float, address: str) -> str:
+        self._inventory.reserve(item_id, qty)
+        receipt = self._payment.charge(user_id, amount)
+        self._shipping.schedule(order_id, address)
+        return receipt
 ```
 
----
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-## Real-World Example: Order Fulfillment
-
-```java
-// Without Facade — client knows too much
-class OrderController {
-    public void placeOrder(Order order) {
-        inventoryService.checkStock(order);
-        paymentService.charge(order.getCustomer(), order.getTotal());
-        warehouseService.pickAndPack(order);
-        shippingService.schedulePickup(order);
-        notificationService.sendConfirmation(order);
-        loyaltyService.addPoints(order.getCustomer(), order.getTotal());
-    }
-}
-
-// With Facade — controller stays thin
-class OrderFacade {
-    // Orchestrates all subsystems internally
-    public void placeOrder(Order order) {
-        inventoryService.checkStock(order);
-        paymentService.charge(order.getCustomer(), order.getTotal());
-        warehouseService.pickAndPack(order);
-        shippingService.schedulePickup(order);
-        notificationService.sendConfirmation(order);
-        loyaltyService.addPoints(order.getCustomer(), order.getTotal());
-    }
-}
-
-class OrderController {
-    private final OrderFacade orderFacade;
-
-    public OrderController(OrderFacade orderFacade) {
-        this.orderFacade = orderFacade;
-    }
-
-    public void placeOrder(Order order) {
-        orderFacade.placeOrder(order);  // One call
-    }
-}
-```
-
----
-
-## When to Use in Interviews
-
-- When designing a service layer above complex subsystems: "I'd add a Facade so the API layer calls one method without knowing how 6 downstream services coordinate."
-- When building an SDK or library: "The Facade hides internal complexity — users get a clean API, not a manual for 10 internal classes."
-- When dealing with legacy systems: "A Facade wraps the legacy system, giving new code a clean entry point without touching the old code."
-
----
-
-## Common Violations
-
-| Violation | Symptom | Fix |
-|---|---|---|
-| Facade does business logic | Facade validates, transforms, and decides | Facade should only coordinate; logic stays in subsystems |
-| Facade exposes all subsystem methods | One-to-one passthrough — no simplification | If every call is forwarded, there's no benefit; aggregate into meaningful operations |
-| Skipping the Facade | Controllers/clients directly calling 5+ subsystems | Introduce a Facade to centralize orchestration |
-
----
-
-## Facade vs Other Patterns
-
-| | Facade | Adapter | Proxy |
+| Failure Mode | Symptom | Root Cause | Fix |
 |---|---|---|---|
-| Purpose | Simplify complex subsystem | Translate incompatible interface | Control access to one object |
-| Number of subsystems | Many | One (Adaptee) | One (Real Object) |
-| Changes interface? | Yes — simpler | Yes — different | No — same |
-| Hides complexity? | Yes | No | Partially |
+| God Object Facade | `AppFacade` grows to 2,000 lines & 25 injected services | Dumping unrelated workflows and business logic into one facade | Split into bounded facades (`OrderFacade`, `BillingFacade`); keep domain rules inside subsystems |
+| 1-to-1 passthrough wrapper | Facade exposes 30 methods forwarding 1:1 to subsystems | Wrapping without simplifying or orchestrating workflows | Expose coarse-grained use cases (`placeOrder`), not fine-grained passthroughs |
+| Facade hides failures silently | Payment fails after inventory reserved, leaving leaked stock | No rollback/compensation around multi-step orchestration | Handle error propagation / compensating rollback (or Saga) explicitly |
+| Concrete `new` inside Facade | Impossible to unit-test `HomeTheaterFacade` with mocks | Facade instantiates `new Amplifier()` in constructor | Inject subsystems via constructor (Dependency Inversion) |
+| Blocking power users | Callers forced to add weird boolean flags to `watchMovie()` | Hiding subsystems as package-private when advanced tweaks are needed | Keep subsystem classes accessible or layer smaller sub-facades |
 
----
+**What breaks first in practice:** the facade turning into a **God Object** and **partial-failure inconsistency** during multi-step workflows. Teams start with a clean `OrderFacade`, keep adding every feature (`refundOrder`, `applyPromo`, `generateTaxReport`) into the same class, and forget that orchestrating 5 services means step 3 failing requires compensating steps 1–2.
 
-## Interview Tips
+## 6. Interview Angles
 
-**Q: "Facade vs Adapter?"**
-- "Facade simplifies a complex subsystem into a single clean interface — it coordinates many classes. Adapter translates one interface to another — it wraps one class. Facade is about simplification; Adapter is about compatibility."
+**[Easy] What is the Facade pattern and how does it differ from Adapter?**
+Facade creates a new, simplified, coarse-grained interface over a complex subsystem of many classes (like `OrderFacade.placeOrder()` coordinating inventory, payment, and shipping). Adapter translates *one* existing incompatible interface into another target interface your code expects. Facade is about simplification; Adapter is about compatibility.
+**Cross-questions to expect:** Give a real-world or Spring/JDK example (Spring `@Service` layer, SLF4J, `URL.openConnection()`).
+**Trap:** Saying Facade forbids callers from touching the underlying subsystems—it offers convenience, not mandatory encapsulation.
 
-**Q: "Real-world Facade example?"**
-- "A hotel operator. Instead of you calling housekeeping, room service, and the front desk separately, you call one number. The hotel operator coordinates everything. Similarly, `CheckoutFacade.checkout(order)` coordinates payment, inventory, shipping, and notification internally."
+**[Medium] How do you prevent a Facade from becoming a God Class that violates SRP?**
+Keep the Facade focused on *one cohesive workflow boundary* (e.g., `OrderFacade` for order placement, not entire user management) and restrict it strictly to **coordination**—validation, pricing, and inventory locking logic stay inside their respective domain services. Inject subsystem interfaces via constructor so the Facade remains testable and obeys Dependency Inversion.
+**Cross-questions to expect:** When is a Facade just pointless boilerplate? How does Facade compare to Mediator?
+**Trap:** Building a 1-to-1 passthrough facade where every method just forwards a single call with zero orchestration.
 
----
+**[Hard] In `OrderFacade.placeOrder()`, `paymentService.charge()` succeeds but `shippingService.schedule()` throws. How does Facade handle partial failure?**
+A naive sequential Facade leaves inventory reserved and money charged without a shipment. Keep the Facade clean by either wrapping steps in explicit compensating actions (e.g., `try/catch` calling `payment.refund()` and `inventory.release()`), or delegating asynchronous multi-service consistency to an explicit Saga / Outbox workflow while the Facade remains the thin synchronous API entry point returning `ACCEPTED` + `order_id`.
+**Cross-questions to expect:** When do you split one Facade into multiple sub-facades? How do you evolve subsystem v1 -> v2 behind a Facade without breaking clients?
+**Trap:** Assuming wrapping five remote service calls inside one Facade method gives transactional atomicity for free.
 
-## Applied In
+## 7. Takeaways & Connections
 
-This concept is used by **1 problem** in this repo:
-
-**Low-Level Design**
-
-- [Design S3 Object Storage / File System](../../06-problems/04-advanced-niche/26-design-s3-object-storage.md)
-
+- Facade hides multi-subsystem coordination behind a small, cohesive workflow API (`placeOrder()`, `watchMovie()`) while keeping subsystems accessible for advanced callers.
+- Inject dependencies into the Facade and keep business rules inside the subsystems so the Facade does not rot into a God Object.
+- Facade *simplifies many* classes with a new API; [Adapter](adapter-pattern.md) *translates one* incompatible API; [Proxy](proxy-pattern.md) *controls access* through the same API.
+- Principles & method: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md), [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Applied in: [S3 Object Storage](../../06-problems/04-advanced-niche/26-design-s3-object-storage.md).

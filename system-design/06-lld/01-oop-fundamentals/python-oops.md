@@ -1,725 +1,287 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Oop Fundamentals"
-tags: ["06-lld", "system-design", "oop-fundamentals"]
+topic: "Python OOP Mechanics"
+subtopic: "Classes, dataclasses, @property, ABC vs Protocol, C3 MRO and super(), context managers, equality/hashing, mutable defaults"
+prerequisites: ["introduction.md", "four-pillars.md"]
+difficulty: "beginner"
+tags: ["lld", "python", "dataclasses", "protocol", "mro", "property", "context-manager"]
 status: "unread"
 ---
 
-# Java OOPs
+# Python OOP Mechanics
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Java OOP syntax reference for LLD interviews — classes, records, interfaces, abstract classes, getters/setters, `equals()`/`hashCode()`, and Java-specific patterns.
->
-> **Key topics:**
-> - Class structure: explicit constructors; `this` refers to the current instance; `private`/`protected`/`public` access modifiers enforced by the compiler
-> - Encapsulation: private fields with public getters/setters; validation logic lives in the setter — the Java equivalent of Python's `@property`
-> - Static vs instance members: `static` methods/fields belong to the class; instance methods/fields belong to each object; static factory methods as alternative constructors
-> - Interfaces & abstract classes: `interface Shape { double area(); }` or `abstract class Shape { abstract double area(); }`; enforce a contract that concrete subclasses must implement
-> - Object methods: `toString()` (string representation), `equals()`/`hashCode()` (equality contract), `compareTo()` (ordering via `Comparable`), iteration via `Iterable`/`Iterator`
-> - Records: `record Point(int x, int y) {}` auto-generates constructor, accessors, `equals()`, `hashCode()`, `toString()`; great for immutable value objects
-> - Multiple inheritance: Java disallows multiple class inheritance; a class can implement multiple interfaces instead; prefer composition over deep hierarchies
->
-> **Key takeaway:** Java interfaces + abstract classes define contracts for LLD; use `record` for immutable value objects and DTOs; private fields with public getters/setters give controlled encapsulation without exposing internal state.
-
-
-Here is a Java OOPs Revision Guide focused on the absolute fundamentals: Syntax, Classes, and Objects. Use this as your cheat sheet to understand how a Java OOP file is structured and how to bring your LLD code to life.
-
----
-
-## Topic Mindmap
-
-```
-[Java OOPs — Syntax Reference]
-├── Part 1: Class and Object
-│   ├── Class: blueprint; Object: instance
-│   ├── Constructor: initializes state, same name as the class
-│   ├── this keyword: refers to current object instance
-│   └── class vs static members: static, instance, or constructor
-├── Part 2: Collections and Strings
-│   ├── Lists: ArrayList (dynamic arrays), streams for functional-style transforms
-│   ├── Maps: HashMap key-value store, fast O(1) lookups
-│   ├── Sets: HashSet unique collections, O(1) membership check
-│   └── Strings: immutable; formatting with String.format / text blocks
-├── Part 3: Methods and Control Flow
-│   ├── Method signature: returnType name(paramType param)
-│   ├── Variable arguments: varargs (Type... args)
-│   └── Control flow: if/else if/else, for/while, switch expressions
-├── Part 4: Access Modifiers & Key Mechanics
-│   ├── public / protected / private (compiler-enforced)
-│   ├── Pass-by-value: object references are passed by value
-│   └── Object methods: toString(), equals(), hashCode()
-└── Part 5: Inheritance & Relationships
-    ├── IS-A (inheritance): subclass extends parent
-    ├── HAS-A — two forms:
-    │   ├── Composition (strong): owner creates the part; part dies with the owner
-    │   └── Aggregation (weak): owner receives the part; part lives independently
-    ├── Abstract class + abstract method / interface
-    ├── Method overriding: subclass replaces parent's implementation
-    └── Method overloading: same name, different parameter signatures (compile-time)
+```mermaid
+flowchart LR
+    A["Call obj.attr or obj.method()"] --> B["Instance __dict__ or __slots__"]
+    B --> C["Descriptor check (@property)"]
+    C --> D["Class & C3 __mro__ chain"]
+    E["abc.ABC (nominal inheritance)"] -.->|"runtime TypeError if missing"| D
+    F["typing.Protocol (structural check)"] -.->|"duck typing + static safety"| D
 ```
 
-## Part 1: Class and Object
+This lesson covers the Python-specific OOP mechanics behind [four-pillars.md](four-pillars.md): how objects store attributes, how descriptors and protocols replace Java boilerplate, how `super()` walks the C3 MRO, and the Python traps that surface in LLD interviews.
 
-### 1. The Core Concept: Class vs. Object
+## 1. The Problem & Intuition
 
-* **Class (The Blueprint)**: A logical template defining fields and actions.
-* **Object (The Instance)**: A physical instantiation of the class occupying memory and containing state.
+Translating Java OOP line-for-line into Python produces clunky, error-prone code—and misses traps unique to Python's runtime model. Five concrete mistakes account for most Python LLD bugs:
 
-```java
-class Student {
-    // Class (static) attribute (shared by all instances)
-    static String schoolName = "Tech University";
+1. **Mutable default arguments.** Writing `def __init__(self, items=[]):` evaluates `[]` once at function definition time, so every instance silently shares the same list.
+2. **Boilerplate getters and setters.** Writing `get_balance()` and `set_balance()` everywhere fights Python's attribute model, whereas `@property` lets you start with plain attributes and add validation later without breaking callers.
+3. **Broken hashing after `__eq__`.** Defining `__eq__` without `__hash__` automatically sets `__hash__ = None`, crashing `set` and `dict` lookups with `TypeError: unhashable type`.
+4. **Diamond inheritance skipping or duplicating `__init__`.** Calling `Parent.__init__(self)` directly in multiple inheritance runs the shared grandparent constructor twice; `super()` avoids this only when every class participates cooperatively.
+5. **Unnecessary inheritance hierarchies.** Forcing unrelated classes to inherit from an `ABC` creates tight coupling when a structural `typing.Protocol` expresses the capability cleanly.
 
-    // Instance attributes (unique to each instance)
-    String name;
-    int age;
+Mental model: in Python, an object is a dynamic namespace (`__dict__`, or a fixed-slot struct via `__slots__`) backed by a class lookup chain (`__mro__`), where interfaces are checked by *capabilities* (`Protocol`) or *explicit contracts* (`ABC`) rather than compiler access modifiers.
 
-    // Constructor
-    Student(String name, int age) {
-        this.name = name;
-        this.age = age;
-    }
+## 2. First-Principles Mechanics
 
-    // Instance method
-    void study() {
-        System.out.println(name + " is studying.");
-    }
-}
+### Object construction, `__dict__`, and `__slots__`
 
-// Creating objects (instances)
-Student student1 = new Student("Alice", 20);
-Student student2 = new Student("Bob", 22);
+Python splits creation into two hooks: `__new__(cls, ...)` allocates and returns the instance (rarely overridden except for immutable subclasses or singletons), while `__init__(self, ...)` initializes attributes on `self`. By default, every instance stores attributes in a per-object hash table (`__dict__`), allowing dynamic attributes at runtime at the cost of extra memory.
 
-student1.study();  // Alice is studying.
-```
+Defining `__slots__ = ("x", "y")` replaces `__dict__` with fixed pointer slots on the instance, cutting memory overhead on high-volume value objects and preventing accidental attribute typos. Note that Python has no compiler-enforced `private`: `_name` signals internal convention, and `__name` triggers name mangling (`_ClassName__name`) to avoid subclass collisions, not true security.
 
-***
+### `@dataclass` and mutable defaults
 
-### 2. The `this` Keyword
+`@dataclass` generates `__init__`, `__repr__`, and `__eq__` from type-annotated fields.
 
-The `this` keyword refers to the specific instance of the class you are calling. Java resolves `this` implicitly inside instance methods — you only need it explicitly when a parameter name shadows a field.
+- `frozen=True` blocks attribute reassignment after construction (`FrozenInstanceError`) and auto-generates `__hash__` so the object works safely as a `dict` key or `set` element.
+- `field(default_factory=list)` creates a fresh list per instance instead of sharing one mutable default.
+- `slots=True` (available in **Python 3.10+**) generates `__slots__` automatically; on **Python 3.9**, declare `__slots__` manually on standard classes or combine it carefully with `@dataclass`.
 
-```java
-class Car {
-    private String model;
+### `@property`, `@classmethod`, and `@staticmethod`
 
-    Car(String model) {
-        this.model = model;  // this.model binds the value to this instance
-    }
-
-    String getModel() {
-        return this.model;
-    }
-}
-```
-
-***
-
-### 3. Static and Instance Methods
-
-* **Instance Methods**: Access and modify instance state via the implicit `this`.
-* **Static Methods**: Access class-level state, called on the class itself without an instance. Often used for factory or utility methods.
-
-```java
-class Calculator {
-    static String name = "Standard Calculator";
-
-    private String brand;
-
-    Calculator(String brand) {
-        this.brand = brand;
-    }
-
-    // Instance method
-    String getBrand() {
-        return brand;
-    }
-
-    // Static "class-level" accessor
-    static String getCalculatorName() {
-        return name;
-    }
-
-    // Static method
-    static int add(int a, int b) {
-        return a + b;
-    }
-}
-```
-
----
-
-## Part 2: Collections and Strings
-
-Java's Collections Framework provides typed, generic collection classes.
-
-### 1. Lists, Maps, and Sets
-
-```java
-// Lists (Dynamic Arrays)
-List<String> fruits = new ArrayList<>(List.of("apple", "banana"));
-fruits.add("cherry");
-
-// Maps (Hash Maps)
-Map<String, Integer> userAges = new HashMap<>();
-userAges.put("alice", 25);
-userAges.put("bob", 30);
-userAges.put("charlie", 35);
-
-// Sets (Hash Sets, Unique items)
-Set<Integer> uniqueIds = new HashSet<>(Set.of(101, 102, 103));
-uniqueIds.add(101);  // Duplicate, ignored
-```
-
-### 2. String Manipulation and Formatting
-
-Java strings are immutable. For building text with variables, `String.format` or text blocks are preferred over concatenation.
-
-```java
-String name = "Alice";
-String greeting = String.format("Hello, %s!", name);  // Preferred formatted interpolation
-```
-
----
-
-## Part 3: Methods and Control Flow
-
-### 1. Overloaded and Variable Method Arguments
-
-Java has no default parameters — the idiomatic equivalents are method overloading and varargs.
-
-```java
-class Logger {
-    // Overload to simulate a "default parameter"
-    void log(String message) {
-        log(message, "INFO");
-    }
-
-    void log(String message, String level) {
-        System.out.println("[" + level + "] " + message);
-    }
-
-    // Varargs (variable number of arguments)
-    void logMultiple(String... messages) {
-        for (String msg : messages) {
-            System.out.println(msg);
-        }
-    }
-}
-```
-
-### 2. Control Flow and Switch Expressions
-
-Java supports standard loops and switch expressions (a modern, cleaner alternative to chained if/else).
-
-```java
-static String getHttpStatus(int statusCode) {
-    // Switch expression — Java's built-in alternative to a lookup map
-    return switch (statusCode) {
-        case 200 -> "OK";
-        case 404 -> "Not Found";
-        case 500 -> "Internal Server Error";
-        default -> "Unknown Status";
-    };
-}
-```
-
----
-
-## Part 4: Access Modifiers & Key Mechanics
-
-### 1. Access Modifiers (Compiler-Enforced)
-
-* **Public**: accessible from anywhere.
-* **Protected**: accessible within the same package and by subclasses.
-* **Private**: accessible only within the declaring class; enforced by the compiler, not just convention.
-
-```java
-class Account {
-    public String holder;      // Public
-    protected String id;       // Protected
-    private double balance;    // Private
-
-    Account(String holder, double balance) {
-        this.holder = holder;
-        this.id = "ACC123";
-        this.balance = balance;
-    }
-
-    public double getBalance() {
-        return balance;
-    }
-}
-```
-
-### 2. Pass-by-Value (of the Reference)
-
-In Java, all arguments are passed by value. For objects, the *value* being passed is the reference itself.
-* Modifications made **through** the reference (like mutating a list's contents) affect the caller.
-* Reassigning the parameter itself inside the method does not affect the caller's variable.
-
-```java
-static void modify(List<Integer> list, int val) {
-    list.add(val);  // Mutates the original list's contents
-}
-
-List<Integer> myList = new ArrayList<>(List.of(1, 2));
-modify(myList, 3);
-System.out.println(myList);  // [1, 2, 3]
-```
-
-### 3. Object Methods (`toString`, `equals`, `hashCode`)
-
-Java uses well-known methods inherited from `Object` to override built-in operations — the equivalent of Python's dunder methods.
-
-```java
-class Book {
-    private final String title;
-    private final int pages;
-
-    Book(String title, int pages) {
-        this.title = title;
-        this.pages = pages;
-    }
-
-    // String representation (equivalent of Python's __str__)
-    @Override
-    public String toString() {
-        return "'" + title + "' (" + pages + " pages)";
-    }
-
-    // "Length" equivalent — Java has no operator overloading, so expose a method
-    public int length() {
-        return pages;
-    }
-}
-```
-
----
-
-## Part 5: Inheritance & Relationships
-
-All examples in this section use the same `Vehicle / PetrolCar / ElectricCar / Truck` hierarchy so the concepts chain together.
-
----
-
-### 1. IS-A Relationship (Inheritance)
-
-`PetrolCar IS-A Vehicle`. The child class `extends` the parent — it inherits all fields and methods, and can add or override behaviour.
-
-```java
-class Vehicle {
-    protected String make;
-    protected String model;
-    protected int speed = 0;          // protected: accessible in subclasses
-
-    Vehicle(String make, String model) {
-        this.make = make;
-        this.model = model;
-    }
-
-    String brake(int kmh) {
-        speed = Math.max(0, speed - kmh);
-        return make + " " + model + " slowed to " + speed + " km/h";
-    }
-
-    int getSpeed() {
-        return speed;
-    }
-}
-
-
-class PetrolCar extends Vehicle {                // PetrolCar IS-A Vehicle
-    private double fuel;                         // private: only PetrolCar can touch it
-
-    PetrolCar(String make, String model, double fuel) {
-        super(make, model);                      // delegate to Vehicle's constructor
-        this.fuel = fuel;
-    }
-
-    String accelerate(int kmh) {
-        if (fuel <= 0) {
-            return "Out of fuel";
-        }
-        speed += kmh;
-        fuel -= kmh * 0.05;
-        return make + " " + model + " now at " + speed + " km/h";
-    }
-}
-
-
-class ElectricCar extends Vehicle {              // ElectricCar IS-A Vehicle
-    private double battery;
-
-    ElectricCar(String make, String model, double batteryKwh) {
-        super(make, model);
-        this.battery = batteryKwh;
-    }
-
-    String accelerate(int kmh) {
-        if (battery <= 0) {
-            return "Battery dead";
-        }
-        speed += kmh;
-        battery -= kmh * 0.02;    // EVs are more efficient
-        return make + " " + model + " now at " + speed + " km/h (silent)";
-    }
-}
-
-
-// instanceof confirms IS-A at runtime
-ElectricCar tesla = new ElectricCar("Tesla", "Model 3", 75);
-System.out.println(tesla instanceof ElectricCar);   // true
-System.out.println(tesla instanceof Vehicle);       // true — IS-A relationship confirmed
-```
-
-**Rule of thumb**: use `obj instanceof ParentClass` to verify an IS-A relationship at runtime.
-
----
-
-### 2. HAS-A Relationship — Composition vs Aggregation
-
-HAS-A has two forms that differ on **who owns the lifetime** of the inner object.
-
-| | Composition (strong HAS-A) | Aggregation (weak HAS-A) |
-|---|---|---|
-| Part created by | The owner (created with `new` inside the constructor) | An external caller (passed in via constructor) |
-| Part lifetime | Dies when the owner dies | Lives independently; can be shared |
-| Dependency direction | Owner is fully responsible | Owner uses but does not own |
-| Java signal | `this.engine = new Engine(...)` inside the constructor | `this.driver = driver` where `driver` is a parameter |
-
----
-
-#### 2a. Composition (Strong HAS-A) — owner creates and owns the part
-
-A `Car` creates its own `Engine` internally. The `Engine` has no meaning outside that `Car` — when the `Car` is gone, so is the `Engine`.
-
-```java
-class Engine {
-    private final int horsepower;
-    private final String fuelType;
-
-    Engine(int horsepower, String fuelType) {
-        this.horsepower = horsepower;
-        this.fuelType = fuelType;
-    }
-
-    String start() {
-        return fuelType + " engine (" + horsepower + " hp) started";
-    }
-
-    String stop() {
-        return fuelType + " engine stopped";
-    }
-}
-
-
-class Car {                              // Car COMPOSES Engine (strong HAS-A)
-    private final String make;
-    private final String model;
-    private final Engine engine;         // Car creates Engine; caller never sees it
-
-    Car(String make, String model, int horsepower, String fuelType) {
-        this.make = make;
-        this.model = model;
-        this.engine = new Engine(horsepower, fuelType);
-    }
-
-    String start() {
-        return make + " " + model + ": " + engine.start();
-    }
-
-    String stop() {
-        return make + " " + model + ": " + engine.stop();
-    }
-}
-
-
-Car camry = new Car("Toyota", "Camry", 150, "petrol");
-System.out.println(camry.start());   // Toyota Camry: petrol engine (150 hp) started
-// The Engine object is hidden inside Car — no external reference to it exists.
-// When `camry` becomes unreachable, the Engine is also garbage-collected.
-```
-
-**Lifetime rule**: destroy the `Car` → its `Engine` is also destroyed. The `Engine` cannot exist without its owning `Car`.
-
----
-
-#### 2b. Aggregation (Weak HAS-A) — owner uses the part, but doesn't own it
-
-A `Fleet` aggregates `Driver` objects. Drivers exist independently — the same driver can be in multiple fleets, and drivers outlive any single fleet.
-
-```java
-class Driver {
-    private final String name;
-    private final String licenseId;
-
-    public Driver(String name, String licenseId) {
-        this.name = name;
-        this.licenseId = licenseId;
-    }
-
-    public String details() {
-        return String.format("Driver(%s, license=%s)", name, licenseId);
-    }
-}
-
-class Fleet {                                  // Fleet AGGREGATES Drivers (weak HAS-A)
-    private final String fleetName;
-    private final List<Driver> drivers = new ArrayList<>();   // holds references, not ownership
-
-    public Fleet(String fleetName) {
-        this.fleetName = fleetName;
-    }
-
-    public void addDriver(Driver driver) {
-        drivers.add(driver);                    // Driver passed in from outside
-    }
-
-    public void removeDriver(Driver driver) {
-        drivers.remove(driver);
-    }
-
-    public List<String> listDrivers() {
-        List<String> result = new ArrayList<>();
-        for (Driver d : drivers) {
-            result.add(d.details());
-        }
-        return result;
-    }
-}
-
-// Drivers exist independently
-Driver alice = new Driver("Alice", "DL-001");
-Driver bob   = new Driver("Bob",   "DL-002");
-
-Fleet amazonFleet = new Fleet("Amazon Delivery");
-amazonFleet.addDriver(alice);
-amazonFleet.addDriver(bob);
-
-Fleet uberFleet = new Fleet("Uber");
-uberFleet.addDriver(alice);              // Alice is in BOTH fleets simultaneously
-
-System.out.println(amazonFleet.listDrivers());
-// [Driver(Alice, license=DL-001), Driver(Bob, license=DL-002)]
-
-// Dissolving the fleet does NOT delete the drivers
-amazonFleet = null;                      // no more references from that fleet
-System.out.println(alice.details());     // Driver(Alice, license=DL-001) — still alive
-```
-
-**Lifetime rule**: destroy the `Fleet` → the `Driver` objects continue to exist. Drivers can be shared across multiple fleets.
-
----
-
-**IS-A vs HAS-A quick test**:
-- "Is a Car an Engine?" → No → HAS-A. Does the Car create the Engine internally? → Composition. Is it passed in from outside? → Aggregation.
-- "Is a PetrolCar a Vehicle?" → Yes → IS-A (inheritance).
-
----
-
-### 3. Abstract Class and Abstract Method
-
-An abstract class defines a **contract** — it lists what subclasses must implement, but provides no concrete implementation for those methods. You cannot instantiate an abstract class directly.
-
-```java
-abstract class Vehicle {                // abstract class = cannot be instantiated
-    protected final String make;
-    protected final String model;
-
-    public Vehicle(String make, String model) {
-        this.make = make;
-        this.model = model;
-    }
-
-    public abstract String start();                     // subclass MUST implement this
-    public abstract String refuelOrCharge(double amount); // subclass MUST implement this
-
-    public String describe() {              // concrete method — inherited as-is
-        return make + " " + model;
-    }
-}
-
-class PetrolCar extends Vehicle {
-    private double fuel;
-
-    public PetrolCar(String make, String model, double fuel) {
-        super(make, model);
-        this.fuel = fuel;
-    }
-
-    @Override
-    public String start() {                 // fulfils abstract contract
-        return describe() + " ignites combustion engine — vroom!";
-    }
-
-    @Override
-    public String refuelOrCharge(double litres) {
-        fuel += litres;
-        return String.format("Refuelled %.1fL. Tank: %.1fL", litres, fuel);
-    }
-}
-
-class ElectricCar extends Vehicle {
-    private double battery;
-
-    public ElectricCar(String make, String model, double batteryKwh) {
-        super(make, model);
-        this.battery = batteryKwh;
-    }
-
-    @Override
-    public String start() {
-        return describe() + " powers up electric motor — silent launch.";
-    }
-
-    @Override
-    public String refuelOrCharge(double kwh) {
-        battery += kwh;
-        return String.format("Charged %.1f kWh. Battery: %.1f kWh", kwh, battery);
-    }
-}
-
-// new Vehicle("x","y")   // compile error: Vehicle is abstract; cannot be instantiated
-Vehicle pc = new PetrolCar("Toyota", "Camry", 50);
-System.out.println(pc.start());     // Toyota Camry ignites combustion engine — vroom!
-```
-
-**Interview rule**: declare every method that varies per subclass as `abstract` on the base class. Leave shared logic (like `describe()`) as a concrete method on the base. If a subclass misses even one abstract method, the compiler refuses to compile it unless the subclass is also declared `abstract`.
-
----
-
-### 4. Method Overriding
-
-A subclass **replaces** the parent's implementation of a method with the same signature. Java resolves to the subclass version at runtime (dynamic dispatch / virtual method invocation).
-
-```java
-class Vehicle {
-    public String start() {
-        return "Generic vehicle starting...";           // default behaviour
-    }
-
-    public String describe() {
-        return "Vehicle(" + getClass().getSimpleName() + ")";
-    }
-}
-
-class PetrolCar extends Vehicle {
-    @Override
-    public String start() {                              // overrides Vehicle.start
-        return "PetrolCar ignites combustion engine — vroom!";
-    }
-}
-
-class ElectricCar extends Vehicle {
-    @Override
-    public String start() {                              // overrides Vehicle.start
-        return "ElectricCar powers up silently.";
-    }
-}
-
-class Truck extends Vehicle {
-    @Override
-    public String start() {                              // overrides Vehicle.start
-        return "Truck rumbles to life — heavy diesel ignition.";
-    }
-
-    public String startWithChecklist() {
-        String parentResult = super.start();              // call parent's version if needed
-        return "[Pre-check done] " + parentResult;
-    }
-}
-
-// Runtime dispatch — same call, different behaviour based on actual type
-List<Vehicle> fleet = List.of(new PetrolCar(), new ElectricCar(), new Truck());
-for (Vehicle v : fleet) {
-    System.out.println(v.start());
-}
-// PetrolCar ignites combustion engine — vroom!
-// ElectricCar powers up silently.
-// Truck rumbles to life — heavy diesel ignition.
-```
-
-**Key point**: `super.start()` lets you extend the parent's behaviour rather than replace it entirely — useful when you want to add to the parent, not overwrite it.
-
----
-
-### 5. Method Overloading
-
-Java **does** support true method overloading — multiple methods with the same name but different parameter lists (different count and/or types) can coexist in the same class. The compiler picks the matching overload at compile time based on the argument types (static/compile-time polymorphism).
-
-```java
-class FuelStation {
-
-    // --- Approach 1: overload with fewer parameters (acts like a "default" argument) ---
-    public String refuel(double litres) {
-        return refuel(litres, "91");
-    }
-
-    public String refuel(double litres, String grade) {
-        return String.format("Dispensed %.0fL of grade-%s fuel", litres, grade);
-    }
-
-    // Usage:
-    // station.refuel(40)          -> "Dispensed 40L of grade-91 fuel"
-    // station.refuel(40, "95")    -> "Dispensed 40L of grade-95 fuel"
-
-    // --- Approach 2: varargs for variable number of arguments ---
-    public String logVehicles(String... vehicleIds) {
-        return "Serviced: " + String.join(", ", vehicleIds);
-    }
-
-    // Usage:
-    // station.logVehicles("V1")             -> "Serviced: V1"
-    // station.logVehicles("V1", "V2", "V3") -> "Serviced: V1, V2, V3"
-
-    // --- Approach 3: true overloads with different parameter types/counts ---
-    public double calculateCost(double litres) {
-        return calculateCost(litres, 0.0);
-    }
-
-    public double calculateCost(double litres, double discountPct) {
-        double base = litres * 1.5;                  // Rs 1.5 per litre
-        return base * (1 - discountPct / 100);
-    }
-
-    // Usage:
-    // station.calculateCost(40)        -> 60.0
-    // station.calculateCost(40, 10)    -> 54.0   (10% discount)
-}
-```
-
-**Interview answer**: "Java resolves overloads at compile time based on the number and types of arguments (static polymorphism) — this is distinct from overriding, which is resolved at runtime based on the actual object type (dynamic polymorphism). When no exact match exists, the compiler applies widening/boxing conversions before failing; ambiguous calls are a compile error, not a runtime one."
-
----
-
-### 6. Quick Reference — IS-A vs HAS-A vs Abstract
-
-| Concept | Java syntax | Lifetime of the part | Example |
+| Construct | Receiver | Typical Use | Key Property |
 |---|---|---|---|
-| IS-A (inheritance) | `class PetrolCar extends Vehicle` | n/a | `PetrolCar IS-A Vehicle` |
-| Composition (strong HAS-A) | `private final Engine engine = new Engine(...);` inside constructor | Part dies with owner | `Car` creates its own `Engine` |
-| Aggregation (weak HAS-A) | `private List<Driver> drivers = new ArrayList<>();`, drivers passed in | Part outlives owner; can be shared | `Fleet` holds `Driver` refs; drivers exist independently |
-| Abstract class | `abstract class Vehicle` | n/a | Cannot instantiate; defines contract |
-| Abstract method | `abstract String start();` | n/a | Subclass must implement or fails to compile (unless also `abstract`) |
-| Method overriding | Same signature in subclass | n/a | `ElectricCar.start()` replaces `Vehicle.start()` |
-| Method overloading | Default args / `*args` / `@overload` | n/a | `calculate_cost(litres)` vs `calculate_cost(litres, discount)` |
-| `super()` | `super().__init__(...)` | n/a | Delegate to parent; follows MRO |
+| Instance method | `self` | Reads/mutates object state | Bound via descriptor on instance |
+| `@classmethod` | `cls` | Alternative constructors (`from_json`) | Respects subclassing (`cls` is child) |
+| `@staticmethod` | None | Pure helper namespaced on class | No access to `self` or `cls` |
+| `@property` | `self` | Computed fields, validated writes | Attribute syntax (`acc.balance = 50`) |
 
----
+`@property` is a **data descriptor**: callers write `acc.balance` and `acc.balance = 50`, so you can ship plain attributes today and add validation behind `@balance.setter` tomorrow without changing any call site.
 
-## Interviewer Follow-Up Questions
+### `abc.ABC` vs `typing.Protocol`
 
-- "What is the difference between IS-A and HAS-A?" → IS-A is inheritance: `PetrolCar IS-A Vehicle` — the child extends the parent and inherits its fields and methods. HAS-A is when a class holds another class as a field — it comes in two forms. **Composition (strong HAS-A)**: the owner creates the part internally (`self.__engine = Engine(...)`); the part has no independent existence and is destroyed with the owner. **Aggregation (weak HAS-A)**: the part is passed in from outside (`fleet.add_driver(alice)`); it lives independently, can be shared across owners, and outlives any single owner. Rule of thumb: if the inner object makes no sense without the outer, it's composition. If the inner object can stand alone and be reused elsewhere, it's aggregation.
-- "What is the difference between composition and aggregation?" → Both are forms of HAS-A. Composition: owner **creates** the part — `Car.__init__` calls `Engine(...)` directly; caller never gets a reference to the engine. The engine's lifetime is bound to the car. Aggregation: owner **receives** the part — `Fleet.add_driver(driver)` accepts an externally created `Driver`. The driver can belong to multiple fleets and survives after the fleet is deleted. Python signal: if the inner object is instantiated inside `__init__`, it's composition; if it's injected via a parameter, it's aggregation.
-- "What happens if a subclass doesn't implement all abstract methods?" → Python raises `TypeError` at instantiation time: `TypeError: Can't instantiate abstract class PetrolCar with abstract method refuel_or_charge`. The abstract contract is enforced by Python's `ABCMeta` metaclass — it checks at class creation that all `@abstractmethod` methods have concrete implementations in the subclass. If even one is missing, instantiation fails. This is Python's compile-time safety net for abstract contracts.
-- "Does Python support method overloading?" → Not natively. If you define two methods with the same name, the second replaces the first. Achieve overload-like behaviour with: (1) default arguments — `def start(self, mode: str = "normal")`; (2) `*args` / `**kwargs` — handle variable inputs in one body; (3) `typing.overload` decorator — type hints only, no runtime effect. In interviews: mention `typing.overload` exists but clarify it's for IDE/type-checker support, not actual dispatch.
-- "What is the difference between method overriding and method overloading?" → Overriding: same method signature in a subclass replaces the parent's implementation — resolved at **runtime** based on actual object type (dynamic dispatch). Polymorphism is built on overriding. Overloading: same method name with different parameter signatures in the **same class** — resolved at **compile time** in Java/C++. Python doesn't have true overloading (last definition wins). Key: overriding is a runtime concept that enables polymorphism; overloading is a compile-time convenience for callers.
-- "When would you use `super()` inside an overridden method?" → When you want to **extend** the parent's behaviour rather than replace it. `super().start()` calls the parent's `start()` first, then you add extra behaviour after. Common pattern in `__init__`: `super().__init__(make, model)` initializes the parent's fields before adding subclass-specific ones. If you don't call `super().__init__()`, the parent's fields are never set — `self.make` would be undefined. In multiple inheritance, `super()` follows the MRO chain, not just the immediate parent.
-- "What is `__init__` vs `__new__` in Python?" → `__new__` allocates and returns the new object (rarely overridden — used for immutable types like `int`, `str`, or implementing singletons). `__init__` initializes the already-created object (the common override point). Normal classes only need `__init__`. Override `__new__` when you need to control object creation itself (e.g., return a cached instance for a singleton or flyweight pattern).
-- "What does `@staticmethod` vs `@classmethod` vs instance method mean? When do you use each?" → Instance method: receives `self` — accesses instance state. `@classmethod`: receives `cls` — accesses class-level state, used for factory methods (`Date.from_string("2024-01-01")`). `@staticmethod`: receives neither — a pure function namespaced under the class, no access to instance or class state. Use when the function logically belongs to the class but doesn't need any class data.
-- "How does Python's MRO (Method Resolution Order) work for multiple inheritance?" → C3 linearization. For `class C(A, B)`, Python builds the MRO as: C → A → B → object (roughly left-to-right, depth-first, but respecting the order). Call `C.__mro__` to inspect. `super()` follows the MRO — it doesn't call the parent directly, it calls the next class in the MRO. This is why cooperative multiple inheritance works in Python but requires all classes in the chain to use `super()`.
-- "What is a `@property` and why is it better than a plain getter method?" → `@property` exposes an attribute-like interface while executing a getter under the hood: `obj.name` instead of `obj.get_name()`. The API looks like a plain attribute access (clean), but you can add validation, computation, or lazy-loading behind it later without changing callers. Combine with `@name.setter` for validation on assignment. The value: you can start with a plain public attribute, then add `@property` later to intercept reads/writes — backward-compatible refactoring.
-- "What's the difference between `__str__` and `__repr__`?" → `__repr__`: unambiguous representation for developers — should ideally be valid Python to recreate the object: `Point(x=3, y=4)`. Used in the REPL and `repr()`. `__str__`: human-readable representation for display: `"(3, 4)"`. Used by `print()` and `str()`. Fallback: if `__str__` is not defined, Python uses `__repr__`. Always define `__repr__`; define `__str__` only when you need a different display format.
+| Dimension | `abc.ABC` (Nominal Subtyping) | `typing.Protocol` (Structural Subtyping) |
+|---|---|---|
+| Coupling | Subclass must explicitly inherit `ABC` | Class only needs matching method signatures |
+| Enforcement time | Runtime `TypeError` on instantiation if `@abstractmethod` missing | Static type checkers (`mypy`/`pyright`); optional `@runtime_checkable` |
+| Shared code | Can mix concrete helper methods + state | Best as pure behavioral contract |
+| Best fit in LLD | Template Method, shared base state | Strategy, Repository, Plugin boundaries |
+
+### Multiple inheritance and C3 MRO
+
+When a class inherits from multiple parents (`class D(B, C)`), Python computes a deterministic linear search order called the **C3 linearization** (`D.__mro__`). C3 guarantees two invariants: (1) every child precedes all of its parents, and (2) left-to-right base order (`B` before `C`) is preserved.
+
+Crucially, `super()` does **not** mean "call my parent class"—it means "call the next class after me in `type(self).__mro__`." Cooperative multiple inheritance works only if every class in the hierarchy calls `super().__init__(**kwargs)` and forwards unused keyword arguments.
+
+### Equality, hashing, and context managers
+
+- **`__repr__` vs `__str__`**: `__repr__` targets developers (unambiguous, e.g. `Money(amount=100, currency='USD')`); `__str__` targets user display. If `__str__` is omitted, Python falls back to `__repr__`.
+- **`__eq__` and `__hash__`**: Equal objects must produce equal hashes ($a = b \implies \text{hash}(a) = \text{hash}(b)$). Overriding `__eq__` disables hashing (`__hash__ = None`) unless you also implement `__hash__` from immutable fields.
+- **Context managers (`with`)**: Implementing `__enter__` and `__exit__(self, exc_type, exc, tb)` guarantees deterministic cleanup (locks, DB connections, files) even when exceptions occur, matching Java's `try-with-resources`.
+
+## 3. Worked Numerical / Trace Example
+
+### Trace 1: C3 MRO linearization on a diamond hierarchy
+
+Consider `class A`, `class B(A)`, `class C(A)`, and `class D(B, C)`. Computing $L[D]$ via C3 merge:
+
+1. $L[A] = [A, \text{object}]$
+2. $L[B] = [B, A, \text{object}]$
+3. $L[C] = [C, A, \text{object}]$
+4. $L[D] = [D] + \text{merge}([B, A, \text{object}], [C, A, \text{object}], [B, C])$
+   - Head `B` is not in the tail of any other list $\rightarrow$ pick `B`: `[D, B] + merge([A, object], [C, A, object], [C])`
+   - Head `A` is in the tail of `[C, A, object]`, so skip it; head `C` is not in any tail $\rightarrow$ pick `C`: `[D, B, C] + merge([A, object], [A, object])`
+   - Pick `A`, then `object` $\rightarrow$ **`D.__mro__ = (D, B, C, A, object)`**.
+
+When `D()` runs cooperative `super().__init__()`: `D` calls `B`, `B` calls `C` (not `A` directly!), `C` calls `A`, and `A` calls `object`. `A.__init__` executes **1 time**, not 2.
+
+### Trace 2: Mutable default trap vs `default_factory`
+
+Suppose `class BadCart` has `def __init__(self, items=[]): self.items = items`:
+
+| Step | Action | `id(c1.items)` vs `id(c2.items)` | `c1.items` | `c2.items` |
+|---|---|---|---|---|
+| 1 | `c1 = BadCart()` | `id = 0x100` | `[]` | - |
+| 2 | `c1.items.append("book")` | `id = 0x100` | `["book"]` | - |
+| 3 | `c2 = BadCart()` | both `0x100` (same list!) | `["book"]` | `["book"]` |
+
+With `items: list[str] = field(default_factory=list)`, step 3 allocates a brand-new list at a distinct address (`0x200`), keeping `c2.items == []`.
+
+### Trace 3: Memory & hash check on `__slots__` and `__eq__`
+
+On 64-bit CPython 3.9, a bare instance carrying a `__dict__` pays roughly ~48–56 bytes for the object header plus ~104 bytes for its empty/small `__dict__` (~152+ bytes per object). Replacing `__dict__` with `__slots__ = ("x", "y")` stores 2 pointers directly in the object struct (~48–56 bytes total), saving ~100 bytes per instance across 1,000,000 objects (~100 MB saved). Meanwhile, defining `__eq__` alone sets `Point.__hash__ = None`, so `len({Point(1, 2)})` immediately raises `TypeError`; using `@dataclass(frozen=True)` preserves both value equality and hashing so `{Point(1, 2), Point(1, 2)}` collapses to length `1`.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+The snippet below targets **Python 3.9+** (`from __future__ import annotations`) and demonstrates immutable value objects (`@dataclass(frozen=True)`), `@property` validation, `abc.ABC` vs `typing.Protocol`, cooperative C3 MRO with `super()`, and a context manager:
+
+```python
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import Protocol, runtime_checkable
+
+
+# 1. Immutable, hashable value object (safe for sets/dicts) + default_factory
+@dataclass(frozen=True)
+class Money:
+    amount_cents: int
+    currency: str = "USD"
+
+    def add(self, other: Money) -> Money:
+        if self.currency != other.currency:
+            raise ValueError("Currency mismatch")
+        return Money(self.amount_cents + other.amount_cents, self.currency)
+
+
+@dataclass
+class Order:
+    order_id: str
+    items: list[str] = field(default_factory=list)  # never use items=[]
+
+
+# 2. Encapsulation with @property validation + __slots__ (3.9+ compatible)
+class Wallet:
+    __slots__ = ("_balance_cents",)
+
+    def __init__(self, initial_cents: int = 0) -> None:
+        self._balance_cents = 0
+        self.balance_cents = initial_cents
+
+    @property
+    def balance_cents(self) -> int:
+        return self._balance_cents
+
+    @balance_cents.setter
+    def balance_cents(self, value: int) -> None:
+        if value < 0:
+            raise ValueError("Balance cannot be negative")
+        self._balance_cents = value
+
+
+# 3. Structural contract (typing.Protocol) vs nominal contract (abc.ABC)
+@runtime_checkable
+class PaymentGateway(Protocol):
+    def charge(self, money: Money) -> str: ...
+
+
+class StripeGateway:  # No inheritance needed; satisfies PaymentGateway structurally
+    def charge(self, money: Money) -> str:
+        return f"stripe:{money.amount_cents}:{money.currency}"
+
+
+class BaseNotifier(ABC):
+    @abstractmethod
+    def notify(self, message: str) -> None:
+        ...
+
+
+class ConsoleNotifier(BaseNotifier):
+    def notify(self, message: str) -> None:
+        print(f"[NOTIFY] {message}")
+
+
+def checkout(gateway: PaymentGateway, notifier: BaseNotifier, total: Money) -> str:
+    receipt = gateway.charge(total)
+    notifier.notify(receipt)
+    return receipt
+
+
+# 4. Cooperative multiple inheritance (C3 MRO)
+class Loggable:
+    def __init__(self, **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self.logs: list[str] = []
+
+
+class Timestamped(Loggable):
+    def __init__(self, created_at: str, **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self.created_at = created_at
+
+
+class Auditable(Loggable):
+    def __init__(self, actor: str, **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self.actor = actor
+
+
+class AuditEvent(Timestamped, Auditable):
+    def __init__(self, event_name: str, created_at: str, actor: str) -> None:
+        super().__init__(created_at=created_at, actor=actor)
+        self.event_name = event_name
+
+
+# 5. Deterministic resource cleanup via Context Manager
+class LockGuard:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.locked = False
+
+    def __enter__(self) -> LockGuard:
+        self.locked = True
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> bool:
+        self.locked = False
+        return False  # never swallow exceptions silently
+
+
+if __name__ == "__main__":
+    p1, p2 = Money(500), Money(500)
+    assert len({p1, p2}) == 1
+    assert [c.__name__ for c in AuditEvent.__mro__] == [
+        "AuditEvent", "Timestamped", "Auditable", "Loggable", "object"
+    ]
+    evt = AuditEvent("PAID", "2026-01-01", "alice")
+    assert evt.actor == "alice" and evt.created_at == "2026-01-01"
+
+    guard = LockGuard("inventory")
+    with guard:
+        assert guard.locked is True
+        receipt = checkout(StripeGateway(), ConsoleNotifier(), p1.add(p2))
+        assert receipt == "stripe:1000:USD"
+    assert guard.locked is False
+```
+
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Production Fix |
+|---|---|---|---|
+| Mutable default argument | Instances share list/dict state across calls | Default evaluated once at `def` time | Use `None` sentinel or `field(default_factory=list)` |
+| `__eq__` without `__hash__` | `TypeError: unhashable type` in `set`/`dict` | Python sets `__hash__ = None` when `__eq__` is defined | Use `@dataclass(frozen=True)` or define `__hash__` on immutable fields |
+| Mutating object while in `set` | Key appears "lost" during lookup | Mutating hashed field moves it out of its bucket | Freeze keys (`frozen=True`) before inserting into sets/dicts |
+| Breaking `super()` chain | Diamond grandparent `__init__` runs twice or never | Calling `Parent.__init__(self)` directly or skipping `super()` | Use `super().__init__(**kwargs)` in every mixin |
+| Inconsistent MRO | `TypeError: Cannot create a consistent MRO` | Conflicting base order across subclasses (`(A, B)` vs `(B, A)`) | Keep inheritance shallow; prefer composition over mixins |
+| `@dataclass(slots=True)` on 3.9 | `TypeError` at import time | `slots=True` on `@dataclass` added in Python 3.10 | Declare `__slots__` manually on 3.9 or target 3.10+ |
+| Over-trusting `@runtime_checkable` | `isinstance(x, Proto)` returns `True` on wrong types | Runtime check inspects method names only, not parameter/return types | Run `mypy` / `pyright` in CI for signature enforcement |
+
+What breaks first in practice: **mutable defaults and hidden shared state**. Because Python has no compiler-enforced `private` or `final`, leaking a mutable list attribute or mutating a shared class variable causes subtle cross-request contamination in web workers. Prefer `@dataclass(frozen=True)` for value objects and explicit `typing.Protocol` boundaries for services.
+
+## 6. Interview Angles
+
+**[Easy] Why does Python forbid `items: list[str] = []` in a `@dataclass`, and how do you fix it?**
+Default values in Python function signatures are evaluated once when the class or function is defined, not on each instantiation, so every object would alias the same list in memory. `@dataclass` catches this at decoration time with a `ValueError`. Fix it with `field(default_factory=list)` (or `items=None` inside a manual `__init__`).
+**Cross-questions:** Does this trap also apply to immutable defaults like `int` or `str`? What about `dict` or `set`?
+**Trap:** Writing `def __init__(self, items=[]):` manually without `@dataclass`, which Python silently accepts and corrupts across instances.
+
+**[Medium] When would you choose `typing.Protocol` over `abc.ABC` in a Python LLD interview?**
+Choose `typing.Protocol` when modeling a capability (`PaymentGateway`, `CacheBackend`, `Notifier`) that third-party or unrelated classes should satisfy without inheriting from a shared base class—this avoids tight coupling and preserves Pythonic duck typing with static type checking. Choose `abc.ABC` when subclasses genuinely share concrete template methods or state and you want instantiation to fail immediately (`TypeError`) if a required method is omitted.
+**Cross-questions:** What does `@runtime_checkable` actually check at runtime? How does `ABCMeta` enforce `@abstractmethod`?
+**Trap:** Claiming `isinstance(obj, MyProtocol)` validates argument and return types at runtime; it only checks attribute/method presence.
+
+**[Hard] Walk through how `super()` resolves a diamond hierarchy `D(B, C)` where both `B` and `C` inherit from `A`.**
+Python computes a C3 linearization `D -> B -> C -> A -> object` at class creation. `super()` inside `B` does not jump straight to `A`; it delegates to the next class in `D.__mro__`, which is `C`, and `C`'s `super()` delegates to `A`, ensuring `A.__init__` runs once. For cooperative multiple inheritance to accept differing constructor arguments cleanly, each class must accept `**kwargs` and forward unconsumed arguments via `super().__init__(**kwargs)`.
+**Cross-questions:** What happens if `C` forgets to call `super().__init__`? Why can `class E(A, B)` raise `TypeError` when `B(A)`?
+**Trap:** Saying "`super()` calls the immediate parent class"—in multiple inheritance, `super()` calls the next class in the *instance's* MRO, which can be a sibling branch.
+
+## 7. Takeaways & Connections
+
+- Prefer `@dataclass(frozen=True)` for immutable, hashable value objects, and always use `field(default_factory=...)` for mutable fields.
+- Use `@property` to keep attribute syntax while preserving the freedom to add validation later.
+- Default to `typing.Protocol` for decoupled LLD service contracts and `abc.ABC` when sharing template logic or enforcing runtime instantiation checks.
+- Understand `super()` as MRO-driven cooperative dispatch, not direct parent lookup, and keep hierarchies shallow via composition.
+- Concepts: [four-pillars.md](four-pillars.md), [principles.md](principles.md). Java counterpart: [java-oops.md](java-oops.md). Next: [SOLID principles](../02-solid-principles/README.md), [design patterns](../03-design-patterns/README.md), and the [LLD template](../../07-interview-templates/01-frameworks/02-lld-template.md).

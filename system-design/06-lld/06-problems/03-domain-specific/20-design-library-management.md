@@ -1,644 +1,446 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "library", "state-pattern", "observer", "strategy"]
+topic: "Design a Library Management System"
+subtopic: "Book vs BookCopy separation, checkout/return state transitions, FIFO reservation holds, tier limits, and Strategy fine calculation"
+prerequisites: ["../../03-design-patterns/03-behavioral/state-pattern.md", "../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../03-design-patterns/03-behavioral/observer-pattern.md"]
+difficulty: "intermediate"
+tags: ["06-lld", "lld", "library", "state-pattern", "strategy", "observer", "concurrency"]
 status: "unread"
 ---
 
 # Design a Library Management System
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Library Management System — a comprehensive OOP modeling exercise testing inheritance, state management, and business rule enforcement.
->
-> **Key concepts:**
-> - Core Entities: `Library`, `Book`, `BookItem` (a specific physical copy), `Member`, `Librarian`.
-> - Inheritance: Differentiate between a `Book` (the abstract concept: Harry Potter, ISBN 123) and a `BookItem` (the physical copy: Barcode 999, placed on Rack 5).
-> - State Pattern: `BookItem` transitions between `AVAILABLE`, `LOANED`, `LOST`, `RESERVED`.
-> - Enforcement Rules: Max 5 books per user, max 10 days checkout. These are business rules that must be checked before a state transition.
-> - Fine Calculation: Use the Strategy pattern if fines vary by book type or member type.
->
-> **Key takeaway:** The biggest mistake candidates make is conflating `Book` and `BookItem`. A library has one `Book` record for "The Hobbit", but might own five physical `BookItem` copies. You checkout a `BookItem`, not a `Book`.
-
-
-> **Difficulty**: Medium  
-> **Asked at**: Amazon, TCS  
-> **Key Patterns**: State (book copy status), Strategy (fine calculation), Observer (reservation notifications)
-
----
-
-## Understanding the Problem
-
-Design a library management system where members can search for books, borrow and return physical copies, receive fines for late returns, and reserve books when all copies are checked out.
-
----
-
-## Clarifying Questions
-
-**You**: "Does the library have multiple copies of the same book?"  
-**Interviewer**: "Yes — track copies independently from the book title record."
-
-**You**: "How are fines calculated?"  
-**Interviewer**: "Per-day rate for overdue copies; there's a maximum cap."
-
-**You**: "When a member returns a book that others have reserved, what happens?"  
-**Interviewer**: "The first member in the reservation queue should be notified and given a window to pick it up."
-
-**You**: "Are there membership tiers with different borrowing limits?"  
-**Interviewer**: "Yes — standard members can borrow 3 books, premium members can borrow 10."
-
-**You**: "Can a member with overdue books borrow new ones?"  
-**Interviewer**: "No — block borrowing until all fines are paid and overdue books returned."
-
-**You**: "Do we need to handle book search by multiple attributes?"  
-**Interviewer**: "Yes — by title, author, and ISBN."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Catalog: books with multiple physical copies per title
-2. Members borrow copies; each copy tracks its own status (AVAILABLE, CHECKED_OUT, RESERVED, LOST)
-3. Return triggers fine calculation for overdue copies
-4. Reservation queue per book; first reserver notified on return
-5. Membership tiers: standard (3 books) and premium (10 books)
-6. Block borrowing if member has overdue books or unpaid fines
-
-**Out of scope:**
-- Digital/e-book lending
-- Inter-library transfers
-- Payment processing for fines
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|----------------|
-| Library | Facade; coordinates search, borrow, return, reserve |
-| Book | Title-level record (isbn, title, author, genre) |
-| BookCopy | One physical copy; tracks CopyStatus and current borrowal |
-| CopyStatus | Enum: AVAILABLE, CHECKED_OUT, RESERVED, LOST |
-| Member | Library member; tracks tier, active borrowals, fines |
-| MemberTier | Enum: STANDARD (limit=3), PREMIUM (limit=10) |
-| Borrowal | Links member + copy; records dueDate, returnDate |
-| Reservation | Queued request; links member + book (title-level) |
-| FineCalculator | Strategy: computes fine from overdue days |
-
----
-
-## Class Design
-
-### Book
-
-| Requirement | What Book must track |
-|-------------|----------------------|
-| Identity | isbn, title, author, genre |
-| Copies | list of BookCopy objects |
-
+```mermaid
+classDiagram
+    class Library {
+        -books: dict~str, Book~
+        -members: dict~str, Member~
+        -reservations: dict~str, deque~Reservation~~
+        -fine_policy: FineStrategy
+        +search_books(query, field) list~Book~
+        +borrow_book(member_id, isbn) Borrowal
+        +return_book(borrowal_id) int
+        +reserve_book(member_id, isbn) Reservation
+    }
+    class Book {
+        +isbn: str
+        +title: str
+        +author: str
+        -copies: list~BookCopy~
+        +available_copies() list~BookCopy~
+    }
+    class BookCopy {
+        +copy_id: str
+        +status: CopyStatus
+        +active_borrowal: Borrowal
+    }
+    class Member {
+        +member_id: str
+        +tier: MemberTier
+        +pending_fine_cents: int
+        +can_borrow(today) bool
+    }
+    class Borrowal {
+        +borrowal_id: str
+        +borrow_date: date
+        +due_date: date
+        +return_date: date
+        +overdue_days(today) int
+    }
+    class FineStrategy {
+        <<interface>>
+        +calculate_cents(borrowal) int
+    }
+    Library "1" *-- "0..*" Book
+    Book "1" *-- "1..*" BookCopy
+    Library "1" o-- "0..*" Member
+    Borrowal "0..*" --> "1" Member
+    Borrowal "0..*" --> "1" BookCopy
+    Library --> FineStrategy : "computes fines"
 ```
+
+## 1. The Problem & Intuition
+
+Asked at Amazon and TCS. Design a library management system where members search a catalog by title, author, or ISBN, borrow and return physical book copies within membership limits, accrue capped late fines, and join a FIFO reservation queue when all copies are checked out.
+
+**Clarifying Q&A and scope:**
+
+- *Multiple physical copies per title?* Yes—track physical copies independently from the abstract title/ISBN record.
+- *Membership tiers & eligibility?* `STANDARD` (3 active books) and `PREMIUM` (10 active books); block borrowing if the member has any overdue book or unpaid fines.
+- *Fines?* Per-day rate (e.g., 100 cents/day) up to a maximum cap (e.g., 2,500 cents); must support alternative policies (e.g., weekday-only fines).
+- *Reservations?* Per-ISBN FIFO queue; when a copy is returned and a reservation exists, hold the copy as `RESERVED` and notify the earliest reserver instead of letting walk-ins grab it.
+- *Out of scope:* Digital e-books, inter-library transfers, and payment gateway settlement for fines.
+
+**Why naive designs break.** Conflating `Book` (the catalog title) with `BookCopy` (the physical item) makes it impossible to represent "5 copies of *Clean Code*: 3 loaned, 1 reserved, 1 available." Returning a copy straight to `AVAILABLE` when a waitlist exists lets a concurrent walk-in borrower steal the copy ahead of the first person in the reservation queue. And without per-ISBN/per-copy locking, two members can check out the last copy simultaneously.
+
+## 2. First-Principles Mechanics
+
+### Core entities and ownership
+
+| Entity | Classification | Responsibility & Ownership |
+|---|---|---|
+| `Library` | Facade | Owns catalog (`books`), `members`, `borrowals`, per-ISBN `reservations`, and per-ISBN locks |
+| `Book` | Entity | Title-level catalog record (`isbn`, `title`, `author`, `genre`) owning `BookCopy` items |
+| `BookCopy` | Entity | Physical item (`copy_id`, `CopyStatus`: `AVAILABLE`, `CHECKED_OUT`, `RESERVED`, `LOST`) |
+| `Member` | Entity | Borrower profile, `MemberTier` (`STANDARD=3`, `PREMIUM=10`), `active_borrowals`, `pending_fine_cents` |
+| `Borrowal` | Entity | Loan join record (`member`, `copy`, `borrow_date`, `due_date`, `return_date`) |
+| `Reservation` | Entity | Queued title-level request (`member`, `isbn`, `reserved_date`, `hold_expires_at`) |
+| `FineStrategy` | Interface | Swappable late-fee policy returning integer cents (`CappedDailyFine`, `WeekdayFine`) |
+| `LibraryObserver` | Interface | Receives pickup and overdue notifications |
+
+### GoF patterns applied and rejected
+
+- **Strategy (`FineStrategy`):** Isolates late-fee math (`CappedDailyFine` vs `WeekdayFine`) so new fine rules never modify `Library.return_book()`.
+- **Observer (`LibraryObserver`):** Decouples reservation-ready pickup alerts and daily overdue reminders from core loan transitions.
+- **Facade (`Library`):** Coordinates search, borrow validation, return fine posting, and reservation handoff through one clean API.
+- **State Enum (`CopyStatus`):** Used instead of heavy State subclasses because transitions are straightforward guards on `AVAILABLE -> CHECKED_OUT -> RESERVED/AVAILABLE` (plus `LOST`).
+- **Rejected (`Factory`, `Singleton`):** `BookCopy` and `Borrowal` have uniform constructors without polymorphic families, and avoiding a global `Singleton` keeps `Library` easily testable across parallel suites.
+
+## 3. Worked Numerical / Trace Example
+
+Catalog holds 1 `Book("978-0132350884", "Clean Code")` with 1 physical copy `C1`. `FineStrategy` charges `100` cents/day capped at `2500` cents. Both `Alice` and `Bob` are `STANDARD` (limit = 3):
+
+| Step | Date | Actor | Action & Guard Check | Resulting State |
+|---|---|---|---|---|
+| 1 | `2026-07-01` | `Alice` | `borrow_book("alice", isbn, loan_days=14)` | `C1: AVAILABLE -> CHECKED_OUT`; `B1` due `2026-07-15`; Alice active $= 1$ |
+| 2 | `2026-07-03` | `Caro` & `Bob` | `Bob` calls `borrow_book(...)` $\rightarrow$ fails (`0 available`). `Bob` calls `reserve_book("bob", isbn)` | `reservations[isbn] = [R_bob]` |
+| 3 | `2026-07-20` | `Alice` | `return_book(B1)` (`5` days overdue: `07-20 - 07-15`) | Fine $= \min(5 \times 100, 2500) = 500$ cents; Alice `pending_fine_cents = 500`; `reservations[isbn]` pops `R_bob` $\rightarrow$ `C1: CHECKED_OUT -> RESERVED` (not `AVAILABLE`!), Bob notified |
+| 4 | `2026-07-20` | `Dave` | `borrow_book("dave", isbn)` | `available_copies()` ignores `RESERVED` $\rightarrow$ **rejected** (`C1` held for Bob) |
+| 5 | `2026-07-21` | `Alice` | `borrow_book("alice", other_isbn)` | `Alice.can_borrow()` sees `pending_fine_cents == 500 > 0` $\rightarrow$ **rejected** |
+| 6 | `2026-07-21` | `Bob` | `claim_reserved_copy("bob", isbn)` | Matches `C1.reserved_for == "bob"` $\rightarrow$ `C1: RESERVED -> CHECKED_OUT`, `B2` issued |
+
+## 4. Minimal Code / Schema / Execution Pattern
+
+```python
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from enum import Enum, IntEnum, auto
+import threading
+from typing import Protocol
+import uuid
+
+
+class CopyStatus(Enum):
+    AVAILABLE = auto()
+    CHECKED_OUT = auto()
+    RESERVED = auto()
+    LOST = auto()
+
+
+class MemberTier(IntEnum):
+    STANDARD = 3
+    PREMIUM = 10
+
+
+class FineStrategy(Protocol):
+    def calculate_cents(self, borrowal: Borrowal, as_of: date) -> int: ...
+
+
+class CappedDailyFine:
+    def __init__(self, daily_cents: int = 100, max_cents: int = 2500) -> None:
+        self._daily_cents = daily_cents
+        self._max_cents = max_cents
+
+    def calculate_cents(self, borrowal: Borrowal, as_of: date) -> int:
+        days = borrowal.overdue_days(as_of)
+        return min(days * self._daily_cents, self._max_cents)
+
+
+class WeekdayFine:
+    def __init__(self, daily_cents: int = 100, max_cents: int = 2500) -> None:
+        self._daily_cents = daily_cents
+        self._max_cents = max_cents
+
+    def calculate_cents(self, borrowal: Borrowal, as_of: date) -> int:
+        end = borrowal.return_date or as_of
+        if end <= borrowal.due_date:
+            return 0
+        total_days = (end - borrowal.due_date).days
+        weekdays = sum(
+            1
+            for offset in range(total_days)
+            if (borrowal.due_date + timedelta(days=offset)).weekday() < 5
+        )
+        return min(weekdays * self._daily_cents, self._max_cents)
+
+
+class LibraryObserver(Protocol):
+    def notify(self, member: Member, message: str) -> None: ...
+
+
+@dataclass
 class Book:
-- isbn: String
-- title: String
-- author: String
-- genre: String
-- copies: List<BookCopy>
-+ availableCopies(): List<BookCopy>
-```
+    isbn: str
+    title: str
+    author: str
+    genre: str
+    copies: list[BookCopy] = field(default_factory=list)
 
-### BookCopy
+    def add_copy(self, copy_id: str) -> BookCopy:
+        copy = BookCopy(copy_id=copy_id, book=self)
+        self.copies.append(copy)
+        return copy
 
-| Requirement | What BookCopy must track |
-|-------------|--------------------------|
-| Physical identity | copyId, book reference |
-| Availability | status: CopyStatus |
-| Current loan | activeBorrowal: Optional[Borrowal] |
+    def available_copies(self) -> list[BookCopy]:
+        return [c for c in self.copies if c.status == CopyStatus.AVAILABLE]
 
-```
+
+@dataclass
 class BookCopy:
-- copyId: String
-- book: Book
-- status: CopyStatus
-- activeBorrowal: Borrowal (nullable)
-```
+    copy_id: str
+    book: Book
+    status: CopyStatus = CopyStatus.AVAILABLE
+    active_borrowal: Borrowal | None = None
+    reserved_for_member_id: str | None = None
+    hold_expires_on: date | None = None
 
-### Member
 
-| Requirement | What Member must track |
-|-------------|------------------------|
-| Identity | memberId, name, email |
-| Tier | tier: MemberTier → borrow limit |
-| Activity | activeBorrowals: list[Borrowal], pendingFines: float |
-
-```
+@dataclass
 class Member:
-- memberId: String
-- name: String
-- email: String
-- tier: MemberTier
-- activeBorrowals: List<Borrowal>
-- pendingFines: double
-+ borrowLimit(): int
-+ canBorrow(): boolean
-```
+    member_id: str
+    name: str
+    tier: MemberTier = MemberTier.STANDARD
+    active_borrowals: list[Borrowal] = field(default_factory=list)
+    pending_fine_cents: int = 0
 
-### Borrowal
+    def borrow_limit(self) -> int:
+        return int(self.tier)
 
-| Requirement | What Borrowal must track |
-|-------------|--------------------------|
-| Loan record | borrowalId, member, copy, borrowDate, dueDate |
-| Return | returnDate (None until returned) |
+    def can_borrow(self, today: date) -> bool:
+        has_overdue = any(b.is_overdue(today) for b in self.active_borrowals)
+        return (
+            not has_overdue
+            and self.pending_fine_cents == 0
+            and len(self.active_borrowals) < self.borrow_limit()
+        )
 
-```
+
+@dataclass
 class Borrowal:
-- borrowalId: String
-- member: Member
-- copy: BookCopy
-- borrowDate: LocalDate
-- dueDate: LocalDate
-- returnDate: LocalDate (nullable)
-+ isOverdue(): boolean
-+ overdueDays(): int
-```
+    borrowal_id: str
+    member: Member
+    copy: BookCopy
+    borrow_date: date
+    due_date: date
+    return_date: date | None = None
 
-### Library
+    def is_overdue(self, today: date) -> bool:
+        check = self.return_date or today
+        return check > self.due_date
 
-```
+    def overdue_days(self, today: date) -> int:
+        if not self.is_overdue(today):
+            return 0
+        check = self.return_date or today
+        return (check - self.due_date).days
+
+
+@dataclass(frozen=True)
+class Reservation:
+    reservation_id: str
+    member: Member
+    isbn: str
+    reserved_date: date
+
+
 class Library:
-- books: Map<String, Book>            // isbn -> Book
-- members: Map<String, Member>        // memberId -> Member
-- reservations: Map<String, Deque<Reservation>>  // isbn -> queue
-- fineCalculator: FineCalculator
-+ searchBooks(query: String, field: String): List<Book>
-+ borrowBook(memberId: String, isbn: String): Borrowal
-+ returnBook(borrowalId: String): double
-+ reserveBook(memberId: String, isbn: String): Reservation
+    def __init__(self, fine_policy: FineStrategy | None = None, hold_days: int = 3) -> None:
+        self._books: dict[str, Book] = {}
+        self._members: dict[str, Member] = {}
+        self._borrowals: dict[str, Borrowal] = {}
+        self._reservations: dict[str, deque[Reservation]] = {}
+        self._fine_policy: FineStrategy = fine_policy or CappedDailyFine()
+        self._hold_days = hold_days
+        self._isbn_locks: dict[str, threading.Lock] = {}
+        self._global_lock = threading.Lock()
+        self._observers: list[LibraryObserver] = []
+
+    def add_observer(self, obs: LibraryObserver) -> None:
+        self._observers.append(obs)
+
+    def _lock_for_isbn(self, isbn: str) -> threading.Lock:
+        with self._global_lock:
+            return self._isbn_locks.setdefault(isbn, threading.Lock())
+
+    def add_book(self, book: Book) -> None:
+        self._books[book.isbn] = book
+        self._reservations.setdefault(book.isbn, deque())
+
+    def add_member(self, member: Member) -> None:
+        self._members[member.member_id] = member
+
+    def search_books(self, query: str, field_name: str = "title") -> list[Book]:
+        q = query.lower()
+        matches: list[Book] = []
+        for book in self._books.values():
+            val = getattr(book, field_name, "")
+            if q in str(val).lower():
+                matches.append(book)
+        return matches
+
+    def borrow_book(self, member_id: str, isbn: str, today: date, loan_days: int = 14) -> Borrowal:
+        member = self._members[member_id]
+        book = self._books[isbn]
+        with self._lock_for_isbn(isbn):
+            if not member.can_borrow(today):
+                raise RuntimeError("Member ineligible to borrow (limit, overdue, or unpaid fine)")
+            # Prefer a copy held specifically for this member first, then any AVAILABLE copy
+            held = [
+                c for c in book.copies
+                if c.status == CopyStatus.RESERVED and c.reserved_for_member_id == member_id
+            ]
+            candidates = held or book.available_copies()
+            if not candidates:
+                raise RuntimeError("No available copies; join reservation queue")
+            copy = candidates[0]
+            copy.reserved_for_member_id = None
+            copy.hold_expires_on = None
+            borrowal = Borrowal(
+                borrowal_id=str(uuid.uuid4()),
+                member=member,
+                copy=copy,
+                borrow_date=today,
+                due_date=today + timedelta(days=loan_days),
+            )
+            copy.status = CopyStatus.CHECKED_OUT
+            copy.active_borrowal = borrowal
+            member.active_borrowals.append(borrowal)
+            self._borrowals[borrowal.borrowal_id] = borrowal
+            return borrowal
+
+    def return_book(self, borrowal_id: str, today: date) -> int:
+        borrowal = self._borrowals[borrowal_id]
+        isbn = borrowal.copy.book.isbn
+        notify_target: tuple[Member, str] | None = None
+        with self._lock_for_isbn(isbn):
+            if borrowal.return_date is not None:
+                raise RuntimeError("Copy already returned")
+            borrowal.return_date = today
+            fine_cents = self._fine_policy.calculate_cents(borrowal, today)
+            if fine_cents > 0:
+                borrowal.member.pending_fine_cents += fine_cents
+            borrowal.member.active_borrowals.remove(borrowal)
+            copy = borrowal.copy
+            copy.active_borrowal = None
+
+            q = self._reservations[isbn]
+            if q:
+                nxt = q.popleft()
+                copy.status = CopyStatus.RESERVED
+                copy.reserved_for_member_id = nxt.member.member_id
+                copy.hold_expires_on = today + timedelta(days=self._hold_days)
+                notify_target = (nxt.member, f"Copy {copy.copy_id} of '{copy.book.title}' is held for pickup")
+            else:
+                copy.status = CopyStatus.AVAILABLE
+
+        if notify_target is not None:
+            for obs in self._observers:
+                obs.notify(*notify_target)
+        return fine_cents
+
+    def reserve_book(self, member_id: str, isbn: str, today: date) -> Reservation:
+        member = self._members[member_id]
+        with self._lock_for_isbn(isbn):
+            if isbn not in self._books:
+                raise KeyError("Unknown ISBN")
+            res = Reservation(str(uuid.uuid4()), member, isbn, today)
+            self._reservations[isbn].append(res)
+            return res
+
+    def expire_holds(self, today: date) -> int:
+        released = 0
+        for isbn, book in self._books.items():
+            with self._lock_for_isbn(isbn):
+                for copy in book.copies:
+                    if copy.status == CopyStatus.RESERVED and copy.hold_expires_on and today > copy.hold_expires_on:
+                        q = self._reservations[isbn]
+                        if q:
+                            nxt = q.popleft()
+                            copy.reserved_for_member_id = nxt.member.member_id
+                            copy.hold_expires_on = today + timedelta(days=self._hold_days)
+                        else:
+                            copy.status = CopyStatus.AVAILABLE
+                            copy.reserved_for_member_id = None
+                            copy.hold_expires_on = None
+                        released += 1
+        return released
+
+
+if __name__ == "__main__":
+    alerts: list[str] = []
+
+    class CaptureObserver:
+        def notify(self, member: Member, message: str) -> None:
+            alerts.append(f"{member.member_id}:{message}")
+
+    lib = Library()
+    lib.add_observer(CaptureObserver())
+    book = Book("978-0132350884", "Clean Code", "Robert Martin", "Software")
+    book.add_copy("C1")
+    lib.add_book(book)
+    alice = Member("alice", "Alice", MemberTier.STANDARD)
+    bob = Member("bob", "Bob", MemberTier.STANDARD)
+    dave = Member("dave", "Dave", MemberTier.STANDARD)
+    for m in (alice, bob, dave):
+        lib.add_member(m)
+
+    b1 = lib.borrow_book("alice", book.isbn, date(2026, 7, 1), loan_days=14)
+    lib.reserve_book("bob", book.isbn, date(2026, 7, 3))
+    fine = lib.return_book(b1.borrowal_id, date(2026, 7, 20))
+    assert fine == 500
+    assert alice.pending_fine_cents == 500
+    assert book.copies[0].status == CopyStatus.RESERVED
+    assert len(alerts) == 1 and alerts[0].startswith("bob:")
+
+    # Walk-in Dave cannot steal Bob's held copy, and Alice is blocked by unpaid fine
+    try:
+        lib.borrow_book("dave", book.isbn, date(2026, 7, 20))
+        raise AssertionError("Should reject walk-in on reserved copy")
+    except RuntimeError:
+        pass
+    assert not alice.can_borrow(date(2026, 7, 21))
+
+    # Bob claims his reserved copy cleanly
+    b2 = lib.borrow_book("bob", book.isbn, date(2026, 7, 21))
+    assert b2.copy.copy_id == "C1" and book.copies[0].status == CopyStatus.CHECKED_OUT
 ```
 
----
-
-## Implementation
-
-### Core Method: `returnBook`
-
-**Core logic:**
-1. Look up the Borrowal by id.
-2. Mark `returnDate = today`.
-3. Compute fine if overdue; add to member's `pendingFines`.
-4. Set copy status back to AVAILABLE; detach `activeBorrowal`.
-5. Remove borrowal from member's `activeBorrowals`.
-6. Check reservation queue for this book's isbn; if non-empty, pop the first reservation, set copy status to RESERVED, and notify that member.
-
-**Edge cases:**
-- Copy already returned — raise `ValueError`.
-- Reservation queue empty on return — copy becomes AVAILABLE.
-- Member has multiple overdue copies — fine applies per copy independently.
-
-```java
-import java.time.LocalDate;
-import java.util.*;
-
-enum CopyStatus {
-    AVAILABLE,
-    CHECKED_OUT,
-    RESERVED,
-    LOST
-}
-
-enum MemberTier {
-    STANDARD(3),
-    PREMIUM(10);
-
-    private final int limit;
-
-    MemberTier(int limit) {
-        this.limit = limit;
-    }
-
-    public int getLimit() {
-        return limit;
-    }
-}
-
-class Book {
-    private final String isbn;
-    private final String title;
-    private final String author;
-    private final String genre;
-    private final List<BookCopy> copies = new ArrayList<>();
-
-    public Book(String isbn, String title, String author, String genre) {
-        this.isbn = isbn;
-        this.title = title;
-        this.author = author;
-        this.genre = genre;
-    }
-
-    public List<BookCopy> availableCopies() {
-        List<BookCopy> result = new ArrayList<>();
-        for (BookCopy c : copies) {
-            if (c.getStatus() == CopyStatus.AVAILABLE) {
-                result.add(c);
-            }
-        }
-        return result;
-    }
-
-    public String getIsbn() { return isbn; }
-    public String getTitle() { return title; }
-    public String getAuthor() { return author; }
-    public String getGenre() { return genre; }
-    public List<BookCopy> getCopies() { return copies; }
-}
-
-class BookCopy {
-    private final String copyId;
-    private final Book book;
-    private CopyStatus status;
-    private Borrowal activeBorrowal;
-
-    public BookCopy(String copyId, Book book) {
-        this.copyId = copyId;
-        this.book = book;
-        this.status = CopyStatus.AVAILABLE;
-        this.activeBorrowal = null;
-    }
-
-    public String getCopyId() { return copyId; }
-    public Book getBook() { return book; }
-    public CopyStatus getStatus() { return status; }
-    public void setStatus(CopyStatus status) { this.status = status; }
-    public Borrowal getActiveBorrowal() { return activeBorrowal; }
-    public void setActiveBorrowal(Borrowal activeBorrowal) { this.activeBorrowal = activeBorrowal; }
-}
-
-class Member {
-    private final String memberId;
-    private final String name;
-    private final String email;
-    private MemberTier tier;
-    private final List<Borrowal> activeBorrowals = new ArrayList<>();
-    private double pendingFines;
-
-    public Member(String memberId, String name, String email, MemberTier tier) {
-        this.memberId = memberId;
-        this.name = name;
-        this.email = email;
-        this.tier = tier;
-        this.pendingFines = 0.0;
-    }
-
-    public int borrowLimit() {
-        return tier.getLimit();
-    }
-
-    public boolean canBorrow() {
-        boolean overdue = activeBorrowals.stream().anyMatch(Borrowal::isOverdue);
-        return !overdue
-                && pendingFines == 0.0
-                && activeBorrowals.size() < borrowLimit();
-    }
-
-    public String getMemberId() { return memberId; }
-    public String getName() { return name; }
-    public String getEmail() { return email; }
-    public MemberTier getTier() { return tier; }
-    public void setTier(MemberTier tier) { this.tier = tier; }
-    public List<Borrowal> getActiveBorrowals() { return activeBorrowals; }
-    public double getPendingFines() { return pendingFines; }
-    public void setPendingFines(double pendingFines) { this.pendingFines = pendingFines; }
-}
-
-class Borrowal {
-    private final String borrowalId;
-    private final Member member;
-    private final BookCopy copy;
-    private final LocalDate borrowDate;
-    private final LocalDate dueDate;
-    private LocalDate returnDate;
-
-    public Borrowal(String borrowalId, Member member, BookCopy copy,
-                     LocalDate borrowDate, LocalDate dueDate) {
-        this.borrowalId = borrowalId;
-        this.member = member;
-        this.copy = copy;
-        this.borrowDate = borrowDate;
-        this.dueDate = dueDate;
-        this.returnDate = null;
-    }
-
-    public boolean isOverdue() {
-        LocalDate check = (returnDate != null) ? returnDate : LocalDate.now();
-        return check.isAfter(dueDate);
-    }
-
-    public int overdueDays() {
-        if (!isOverdue()) {
-            return 0;
-        }
-        LocalDate check = (returnDate != null) ? returnDate : LocalDate.now();
-        return (int) java.time.temporal.ChronoUnit.DAYS.between(dueDate, check);
-    }
-
-    public String getBorrowalId() { return borrowalId; }
-    public Member getMember() { return member; }
-    public BookCopy getCopy() { return copy; }
-    public LocalDate getBorrowDate() { return borrowDate; }
-    public LocalDate getDueDate() { return dueDate; }
-    public LocalDate getReturnDate() { return returnDate; }
-    public void setReturnDate(LocalDate returnDate) { this.returnDate = returnDate; }
-}
-
-class Reservation {
-    private final String reservationId;
-    private final Member member;
-    private final Book book;
-    private final LocalDate reservedDate;
-
-    public Reservation(String reservationId, Member member, Book book, LocalDate reservedDate) {
-        this.reservationId = reservationId;
-        this.member = member;
-        this.book = book;
-        this.reservedDate = reservedDate;
-    }
-
-    public String getReservationId() { return reservationId; }
-    public Member getMember() { return member; }
-    public Book getBook() { return book; }
-    public LocalDate getReservedDate() { return reservedDate; }
-}
-
-class FineCalculator {
-    static final double DAILY_RATE = 1.0;   // dollars per day
-    static final double MAX_FINE = 25.0;
-
-    public double calculate(Borrowal borrowal) {
-        int days = borrowal.overdueDays();
-        return Math.min(days * DAILY_RATE, MAX_FINE);
-    }
-}
-
-class Library {
-    private final Map<String, Book> books = new HashMap<>();
-    private final Map<String, Member> members = new HashMap<>();
-    private final Map<String, Borrowal> borrowals = new HashMap<>();
-    private final Map<String, Deque<Reservation>> reservations = new HashMap<>();
-    private final FineCalculator fineCalculator = new FineCalculator();
-
-    public void addBook(Book book) {
-        books.put(book.getIsbn(), book);
-        reservations.put(book.getIsbn(), new ArrayDeque<>());
-    }
-
-    public void addMember(Member member) {
-        members.put(member.getMemberId(), member);
-    }
-
-    public List<Book> searchBooks(String query, String field) {
-        String q = query.toLowerCase();
-        List<Book> result = new ArrayList<>();
-        for (Book b : books.values()) {
-            String value = switch (field) {
-                case "title" -> b.getTitle();
-                case "author" -> b.getAuthor();
-                case "isbn" -> b.getIsbn();
-                case "genre" -> b.getGenre();
-                default -> "";
-            };
-            if (value.toLowerCase().contains(q)) {
-                result.add(b);
-            }
-        }
-        return result;
-    }
-
-    public Borrowal borrowBook(String memberId, String isbn, int loanDays) {
-        Member member = members.get(memberId);
-        Book book = books.get(isbn);
-
-        if (!member.canBorrow()) {
-            throw new IllegalStateException("Member cannot borrow: overdue books or fines outstanding");
-        }
-
-        List<BookCopy> available = book.availableCopies();
-        if (available.isEmpty()) {
-            throw new IllegalStateException("No available copies; consider reserving");
-        }
-
-        BookCopy copy = available.get(0);
-        LocalDate today = LocalDate.now();
-        Borrowal borrowal = new Borrowal(
-                UUID.randomUUID().toString(),
-                member,
-                copy,
-                today,
-                today.plusDays(loanDays)
-        );
-        copy.setStatus(CopyStatus.CHECKED_OUT);
-        copy.setActiveBorrowal(borrowal);
-        member.getActiveBorrowals().add(borrowal);
-        borrowals.put(borrowal.getBorrowalId(), borrowal);
-        return borrowal;
-    }
-
-    public Borrowal borrowBook(String memberId, String isbn) {
-        return borrowBook(memberId, isbn, 14);
-    }
-
-    public double returnBook(String borrowalId) {
-        Borrowal borrowal = borrowals.get(borrowalId);
-        if (borrowal.getReturnDate() != null) {
-            throw new IllegalStateException("Book already returned");
-        }
-
-        borrowal.setReturnDate(LocalDate.now());
-        double fine = fineCalculator.calculate(borrowal);
-        if (fine > 0) {
-            borrowal.getMember().setPendingFines(borrowal.getMember().getPendingFines() + fine);
-        }
-
-        BookCopy copy = borrowal.getCopy();
-        Member member = borrowal.getMember();
-        member.getActiveBorrowals().remove(borrowal);
-
-        String isbn = copy.getBook().getIsbn();
-        Deque<Reservation> queue = reservations.getOrDefault(isbn, new ArrayDeque<>());
-        if (!queue.isEmpty()) {
-            Reservation reservation = queue.pollFirst();
-            copy.setStatus(CopyStatus.RESERVED);
-            notify(reservation.getMember(), copy);
-        } else {
-            copy.setStatus(CopyStatus.AVAILABLE);
-        }
-
-        copy.setActiveBorrowal(null);
-        return fine;
-    }
-
-    public Reservation reserveBook(String memberId, String isbn) {
-        Member member = members.get(memberId);
-        Book book = books.get(isbn);
-        Reservation reservation = new Reservation(
-                UUID.randomUUID().toString(),
-                member,
-                book,
-                LocalDate.now()
-        );
-        reservations.get(isbn).addLast(reservation);
-        return reservation;
-    }
-
-    private void notify(Member member, BookCopy copy) {
-        System.out.println(String.format(
-                "Notification: %s, copy %s of '%s' is ready for pickup.",
-                member.getName(), copy.getCopyId(), copy.getBook().getTitle()));
-    }
-
-    public Map<String, Borrowal> getBorrowals() { return borrowals; }
-}
-```
-
----
-
-## Verification
-
-Scenario: Alice (STANDARD) borrows "Clean Code"; Bob reserves it; Alice returns it late.
-
-1. `library.borrowBook("alice", isbn)` — available copy found, status → CHECKED_OUT, borrowal created.
-2. Bob calls `reserveBook("bob", isbn)` — queued in `reservations[isbn]`.
-3. Alice calls `returnBook(borrowalId)` 5 days overdue → fine = 5.0, added to Alice's `pendingFines`.
-4. Reservation queue non-empty → copy status → RESERVED, Bob notified.
-5. Next `borrowBook` attempt by Alice fails (`pendingFines > 0`).
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "Why distinguish Book from BookCopy?"
-
-Book is a logical title record (isbn, metadata). BookCopy is one physical item that can be checked out independently. Without this split you cannot express "3 copies of Clean Code: one checked out, two available."
-
-```java
-// Adding a copy to an existing book title
-BookCopy newCopy = new BookCopy(UUID.randomUUID().toString(), book);
-book.getCopies().add(newCopy);
-```
-
-### 2. "How does fine calculation work with a cap?"
-
-Strategy pattern: `FineCalculator.calculate(borrowal)` computes `min(days * rate, maxFine)`. To change the policy (weekend exclusion, per-genre rates), subclass `FineCalculator` and swap it in Library.
-
-```java
-class WeekdayFineCalculator extends FineCalculator {
-    @Override
-    public double calculate(Borrowal borrowal) {
-        // count only weekdays between due_date and return_date
-        LocalDate due = borrowal.getDueDate();
-        LocalDate ret = (borrowal.getReturnDate() != null) ? borrowal.getReturnDate() : LocalDate.now();
-        long totalDays = java.time.temporal.ChronoUnit.DAYS.between(due, ret);
-        int days = 0;
-        for (long i = 0; i < totalDays; i++) {
-            LocalDate d = due.plusDays(i);
-            java.time.DayOfWeek dow = d.getDayOfWeek();
-            if (dow != java.time.DayOfWeek.SATURDAY && dow != java.time.DayOfWeek.SUNDAY) {
-                days++;
-            }
-        }
-        return Math.min(days * DAILY_RATE, MAX_FINE);
-    }
-}
-```
-
-### 3. "How does the reservation queue work?"
-
-Per-isbn `deque` of `Reservation` objects ordered by `reservedDate`. On return, `popleft()` gives the earliest reserver. The copy is set to RESERVED (not AVAILABLE) so it cannot be grabbed by a walk-in borrower before the notified member arrives.
-
-```java
-// Hold period: if reserver doesn't pick up within N days, release
-public void expireReservations() {
-    LocalDate today = LocalDate.now();
-    for (Deque<Reservation> queue : reservations.values()) {
-        while (!queue.isEmpty()) {
-            Reservation r = queue.peekFirst();
-            long daysWaiting = java.time.temporal.ChronoUnit.DAYS.between(r.getReservedDate(), today);
-            if (daysWaiting > 3) {
-                queue.pollFirst();
-            } else {
-                break;
-            }
-        }
-    }
-}
-```
-
-### 4. "How do membership tiers set borrow limits?"
-
-`MemberTier` enum stores the limit as its value (`STANDARD=3, PREMIUM=10`). `Member.borrowLimit()` returns `this.tier.value`. Upgrading a member is a single assignment: `member.tier = MemberTier.PREMIUM`.
-
-### 5. "How would you send overdue reminders?"
-
-Observer pattern: register an `OverdueObserver` that the Library calls on a daily scheduler task. The observer iterates all active borrowals and emails members whose dueDate has passed.
-
-```java
-class OverdueObserver {
-    public void check(Library library) {
-        for (Borrowal borrowal : library.getBorrowals().values()) {
-            if (borrowal.getReturnDate() == null && borrowal.isOverdue()) {
-                sendReminder(borrowal.getMember(), borrowal);
-            }
-        }
-    }
-
-    private void sendReminder(Member member, Borrowal borrowal) {
-        System.out.println(String.format(
-                "Reminder to %s: return '%s'",
-                member.getEmail(), borrowal.getCopy().getBook().getTitle()));
-    }
-}
-```
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: Why do we need BookCopy separate from Book?  
-**Mid-level**: How does the reservation queue prevent a walk-in borrower from taking a reserved copy?  
-**Senior**: How would you scale fine calculation to support per-genre, per-member-tier, and time-window policies without modifying Library?
-
-**Staff (SDE-3)**: Policy complexity is now the product: per-genre, per-tier, per-window, plus promotional overrides that stack. Design the rules engine and defend it against the alternative (hardcoded strategies) with a maintenance-cost argument. Then explain how a librarian — a non-engineer — safely authors and tests a new policy without a deploy.
-
----
-
-## Common Interview Questions
-
-- **Q: Why Book vs BookCopy?** A: Book is a catalog entry (one record per title); BookCopy is a physical item that can be independently checked out, lost, or reserved.
-- **Q: How does the reservation queue work?** A: Per-isbn FIFO deque; on return the copy is set to RESERVED and the first reserver is notified, blocking other borrowers until the hold expires.
-- **Q: What are the fine calculation edge cases?** A: Cap at maxFine, weekends/holidays excluded if policy requires, zero fine if returned on dueDate, fine added to member balance not collected immediately.
-- **Q: What if a member with overdue books tries to borrow?** A: `canBorrow()` returns False if any active borrowal is overdue or `pendingFines > 0`; the borrow call raises ValueError.
-- **Q: ISBN vs internal ID — which do you use as the key?** A: ISBN for external search (standard, human-readable); internal UUID for copies to handle re-acquisitions of the same edition.
-- **Q: How do you handle a copy going LOST?** A: Staff marks it LOST via `copy.status = CopyStatus.LOST`; it no longer appears in `availableCopies()`; the borrowal may accrue a replacement charge.
-- **Q: How would you support book renewal?** A: Add `renewBorrowal(borrowalId, extraDays)` that extends `dueDate` if no reservation is pending for that isbn.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md)
-- [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md)
-- [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md)
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
-
-**SOLID focus**: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md) · [Open/Closed](../../02-solid-principles/02-open-closed.md)
-
-**Practice next**
-
-- [Design Hotel Management](../02-frequent-problems/11-design-hotel-management.md)
-- [Design Inventory Management](24-design-inventory-management.md)
-
-Lending is reservation plus stock tracking.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Production Fix |
+|---|---|---|---|
+| Conflating `Book` and `BookCopy` | Cannot track individual barcode status or lost copies | Storing only `quantity: int` on `Book` | Separate title-level `Book` from physical `BookCopy` |
+| Walk-in steals reserved copy | Queued reserver arrives to empty shelf | `return_book()` sets copy `AVAILABLE` instead of `RESERVED` | Transition directly to `RESERVED` with `reserved_for_member_id` and `hold_expires_on` |
+| Last-copy race condition | Two members check out the same `BookCopy` | Unsynchronized `available_copies()` scan + status write | Lock per `isbn` in memory (or `SELECT ... FOR UPDATE SKIP LOCKED` on copy rows) |
+| Floating-point fine drift | `\$0.01` mismatches when summing daily/fractional fees | Storing money in `float` | Store `pending_fine_cents` as exact integers |
+| Zombie holds forever | Copy stays `RESERVED` indefinitely if reserver never picks it up | Missing hold-TTL reaper | Periodic `expire_holds()` promotes next reserver or marks `AVAILABLE` |
+
+What breaks first in practice: **walk-in vs reservation races and uncollected holds**. If `return_book()` sets a copy to `AVAILABLE` and sends an async email, another borrower checks out the copy milliseconds later; setting `RESERVED` atomically in the return transaction plus running `expire_holds()` closes both gaps.
+
+## 6. Interview Angles
+
+**[Easy] Why separate `Book` from `BookCopy`, and why use internal UUIDs/copy IDs alongside ISBN?**
+`Book` represents the bibliographic title (title, author, ISBN) while `BookCopy` represents one physical copy on a shelf that can be independently loaned, reserved, damaged, or marked `LOST`. ISBN identifies an edition, not individual physical barcodes; tracking distinct `copy_id`s lets the library retire a damaged copy or buy a new copy of the same edition cleanly.
+**Cross-questions to expect:** How do you support searching by title, author, and ISBN? (Maintain secondary inverted/prefix indexes instead of scanning `books.values()` at scale.)
+**Trap:** Putting `is_borrowed` directly on `Book`, which breaks as soon as the library owns two copies of the same book.
+
+**[Medium] How do you prevent a walk-in borrower from taking a returned copy that someone else reserved?**
+Inside the same per-ISBN critical section in `return_book()`, check the FIFO reservation queue before releasing the copy. If a reservation exists, pop it and transition the `BookCopy` directly from `CHECKED_OUT` to `RESERVED` tagged with `reserved_for_member_id` and a pickup deadline (`hold_expires_on`)—never passing through `AVAILABLE`—and notify that member after releasing the lock.
+**Cross-questions to expect:** What happens if the notified reserver never picks it up? (Background `expire_holds` passes the hold to the next waiter or releases to `AVAILABLE`.)
+**Trap:** Returning the copy to `AVAILABLE` first and relying on the reserver to race in and borrow it after reading an email.
+
+**[Hard] Fine policies now vary by genre, member tier, holiday calendars, and promotional caps. How do you evolve `FineStrategy` without a class explosion or deploys per tweak?**
+Replace hardcoded strategy subclasses with a **declarative rule/policy engine** where rules are stored as versioned data (`(genre, tier, daily_cents, grace_days, cap_cents, exclude_weekends)`), evaluated in deterministic priority order by a single `RuleBasedFineEvaluator` implementing `FineStrategy`. Librarians author changes in an admin UI that runs dry-run replay tests against historical closed borrowals and validates bounds (non-negative, capped) before promoting a rule version live.
+**Cross-questions to expect:** How do you prevent a member from borrowing while a renewal is requested and a reservation is pending? (Block `renew()` whenever `len(reservations[isbn]) > 0`.)
+**Trap:** Creating 24 subclasses like `PremiumSciFiHolidayFineCalculator` instead of composing rules or data-driven policy tables.
+
+## 7. Takeaways & Connections
+
+- Always model **Title (`Book`)** vs **Physical Copy (`BookCopy`)** separately so status and loans attach to physical items.
+- Hold the per-ISBN lock across `return_book()` $\rightarrow$ reservation pop $\rightarrow$ `RESERVED` transition so walk-ins never jump the queue.
+- Use integer cents for fines and run periodic hold expiration so `RESERVED` copies never stall indefinitely.
+- Patterns & SOLID: [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [Open/Closed](../../02-solid-principles/02-open-closed.md).
+- Practice next: [Design Hotel Management](../02-frequent-problems/11-design-hotel-management.md), [Design Inventory Management](24-design-inventory-management.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

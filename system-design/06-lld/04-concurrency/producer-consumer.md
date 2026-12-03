@@ -1,278 +1,298 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Concurrency"
-tags: ["06-lld", "system-design", "concurrency"]
+topic: "Producer-Consumer Pattern"
+subtopic: "Bounded queue, while vs if around Condition.wait() (Mesa semantics), poison-pill shutdown, backpressure"
+prerequisites: ["README.md", "concurrency-patterns.md"]
+difficulty: "intermediate"
+tags: ["lld", "concurrency", "producer-consumer", "blocking-queue", "backpressure", "java", "python"]
 status: "unread"
 ---
 
 # Producer-Consumer Pattern
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Producer-Consumer Pattern — the fundamental concurrency pattern where one or more threads produce data and put it in a shared queue, while one or more threads consume it.
->
-> **Key concepts:**
-> - The problem: Producers generating data faster than consumers can process it causes OutOfMemory (if queue is unbounded). If they share an `ArrayList` without locking, race conditions corrupt the data.
-> - The primitive fix: `wait()` and `notifyAll()`. Lock a shared object. If the queue is full, the producer calls `wait()`. If empty, the consumer calls `wait()`. They `notifyAll()` each other after adding/removing items.
-> - The modern fix: use a `BlockingQueue` (like `ArrayBlockingQueue`). It handles all the locking, waiting, and notifying internally.
-> - Bounded Buffers: always use a fixed-size queue (bounded buffer). This applies backpressure to producers if consumers are too slow, preventing the system from crashing.
-> - Poison Pill: how to gracefully shut down consumer threads. The producer sends a special "poison pill" object. When the consumer reads it, it terminates its loop.
->
-> **Key takeaway:** Never implement `wait()/notify()` manually in an interview unless explicitly asked. Say "I will use an `ArrayBlockingQueue` for thread-safe producer-consumer communication."
-
-
-## Question
-
-Two threads share a fixed-size `ArrayList<Task> buffer`. Thread A adds tasks to the buffer as fast as it can. Thread B reads and processes tasks from the buffer. Both run concurrently, no synchronization. What happens?
-
-Try to identify every failure mode before reading on.
-
----
-
-## Topic Mindmap
-
-```
-[Producer-Consumer Pattern]
-├── Problem It Solves
-│   ├── Thread A adds to ArrayList; Thread B removes — no synchronization
-│   ├── ConcurrentModificationException on concurrent structural modification
-│   ├── Lost tasks: isEmpty() then remove() not atomic
-│   ├── Buffer overflow: producer adds faster → heap exhaustion
-│   └── Busy-wait: consumer spins on isEmpty() at 100% CPU
-├── Root Constraints
-│   ├── isEmpty() + remove() must be a single atomic operation
-│   ├── Consumer must block (not spin) when buffer is empty
-│   └── Producer must block when buffer is at capacity
-├── Solution 1: BlockingQueue (Best)
-│   ├── ArrayBlockingQueue<Integer>(capacity)
-│   ├── put(): blocks if full — automatic backpressure
-│   ├── take(): blocks if empty — no busy-wait
-│   └── Both are thread-safe internally — no external locking needed
-├── Poison Pill Shutdown
-│   ├── Producer puts sentinel value (-1, null, STOP_SIGNAL)
-│   ├── Consumer checks for sentinel → exits loop gracefully
-│   └── One sentinel per consumer thread for clean multi-consumer shutdown
-├── Solution 2: wait()/notify() Low-Level
-│   ├── synchronized produce(): while(full) wait(); add; notifyAll()
-│   ├── synchronized consume(): while(empty) wait(); remove; notifyAll()
-│   ├── while loop required — spurious wakeups can happen
-│   └── notifyAll() preferred over notify() when multiple waiters exist
-├── Real-World Examples
-│   ├── Web server: listener thread (producer) → worker thread pool (consumer)
-│   ├── Logger: application threads (producer) → background disk writer (consumer)
-│   └── Print spooler: apps submit docs (producer) → printer hardware (consumer)
-├── When to Use
-│   ├── Decoupling production rate from consumption rate
-│   ├── Batching slow consumers behind fast producers
-│   └── Thread pool task queues, async pipelines
-└── Interview Angles
-    ├── Why use while() not if() around wait()?
-    ├── What is a poison pill and why is it needed?
-    └── BlockingQueue vs wait/notify — when do you use each?
+```mermaid
+flowchart LR
+    P1["Producer 1"] -->|"put() blocks if full (backpressure)"| Q["Bounded Queue (Capacity = N)"]
+    P2["Producer 2"] -->|"enqueue N poison pills on stop"| Q
+    Q -->|"take() blocks if empty"| C1["Consumer 1 (exits on pill)"]
+    Q -->|"take() blocks if empty"| C2["Consumer 2 (exits on pill)"]
 ```
 
-## Race Conditions Without Synchronization
+This lesson explains how bounded queues decouple producer and consumer rates, why Mesa condition semantics require a `while` loop around `wait()`, and how poison pills shut down multi-consumer pipelines cleanly.
 
-```java
-List<Task> buffer = new ArrayList<>();  // shared, unsynchronized
+## 1. The Problem & Intuition
 
-// Thread A — Producer:
-while (true) {
-    buffer.add(generate());  // no check on size
-}
+Suppose a producer thread appends tasks into an unsynchronized `ArrayList` while a consumer thread checks `if (!list.isEmpty()) list.remove(0)`. Four failures hit under concurrency:
 
-// Thread B — Consumer:
-while (true) {
-    if (!buffer.isEmpty()) {
-        Task t = buffer.remove(0);  // concurrent modification — race condition
-        process(t);
-    }
-}
-```
+1. **Corrupted structure (`ConcurrentModificationException` / race):** Resizing the array while another thread reads index `0` corrupts state or crashes.
+2. **Check-then-act lost task:** Consumer A sees `isEmpty() == false`, gets preempted, Consumer B removes the last element, and Consumer A crashes on `remove(0)`.
+3. **Unbounded memory exhaustion (`OutOfMemoryError`):** If producers generate 200 items/s and consumers drain 120 items/s, an unbounded buffer grows forever until the process OOMs.
+4. **Busy-wait spin:** Polling `while (list.isEmpty()) {}` burns 100% of a CPU core checking an empty buffer.
 
-**Concrete failures**:
+Mental model: a **fixed-capacity conveyor belt** between a baker and a packager. When the belt is full, the baker pauses automatically (**backpressure**); when it is empty, the packager sleeps until a bell rings.
 
-1. **`ConcurrentModificationException`**: Thread B calls `buffer.isEmpty()` → returns false → Thread A also calls `buffer.add()` mid-structural-modification → `ArrayList`'s internal array is being resized → Thread B's `remove(0)` reads a partially-updated array → exception.
+## 2. First-Principles Mechanics
 
-2. **Lost tasks**: Thread B sees `isEmpty() == false`, then Thread A removes the only element before Thread B calls `remove(0)` → `IndexOutOfBoundsException` or Thread B processes stale data.
+Every correct producer-consumer channel enforces three invariants: **mutual exclusion** around buffer reads/writes, **blocking on empty** (no busy-wait), and **blocking on full** (bounded capacity).
 
-3. **Buffer overflow**: Producer adds faster than consumer processes. With no size check on `buffer.add()`, `ArrayList` grows unboundedly → heap exhaustion → `OutOfMemoryError`.
+### Mesa semantics: why `while` is mandatory around `wait()`
 
-4. **Busy-wait**: Consumer loops on `isEmpty()` at 100% CPU even when the buffer is empty — a spinning poll.
+Both Java (`Object.wait()`, `Condition.await()`) and Python (`threading.Condition.wait()`) implement **Mesa monitor semantics**, not Hoare semantics. When a thread calls `notify()`/`notifyAll()`, the waiting thread does **not** run immediately with the lock handed over; it moves to the lock-entry queue and competes with other threads to re-acquire the mutex. Between wakeup and re-acquiring the lock:
+1. **Stolen condition:** Another producer or consumer may grab the lock first and re-fill or re-empty the queue.
+2. **Spurious wakeups:** OS kernels (POSIX `pthread_cond_wait`) are permitted to wake a thread without a signal.
 
-**Root constraints derived from these failures**:
-- **Atomicity**: `isEmpty()` + `remove(0)` must be a single atomic operation.
-- **Blocking on empty**: Consumer must sleep (not spin) when buffer is empty, and wake when producer adds.
-- **Blocking on full**: Producer must sleep when buffer is at capacity, and wake when consumer removes.
+Therefore, you must **always** guard `wait()` with `while (condition_is_false)`, never `if (condition_is_false)`, so the thread re-verifies the invariant after re-acquiring the lock.
 
----
+### Single condition (`notifyAll`) vs dual conditions (`notFull` / `notEmpty`)
 
-## Derive the Fix
+| Primitive | Wakeup Behavior | Risk / Tradeoff |
+|---|---|---|
+| Single lock + `notify()` | Wakes 1 arbitrary waiter | **Deadlock risk:** Producer may wake another sleeping Producer when queue is full |
+| Single lock + `notifyAll()` | Wakes all waiters (`while` re-checks) | Safe, but extra context switches ("thundering herd") |
+| Dual `Condition` (`notFull`, `notEmpty`) | Producers signal `notEmpty`; Consumers signal `notFull` | Targeted wakeups, zero wrong-type wakeups (what `ArrayBlockingQueue` does internally) |
 
-`BlockingQueue` encodes all three constraints atomically:
-- `put()` blocks when full (no size check needed)
-- `take()` blocks when empty (no busy-wait needed)
-- Both operations are thread-safe internally
+### Bounded queues, backpressure, and poison-pill shutdown
 
----
+- **Backpressure:** A bounded queue (`ArrayBlockingQueue(cap)` in Java, `queue.Queue(maxsize=cap)` in Python) blocks `put()` when full, or lets producers fail fast / shed load via timed `offer(item, timeout)` / `put(item, timeout=...)`.
+- **Poison pill:** A dedicated sentinel object placed onto the queue to trigger graceful shutdown after all prior items drain. **Critical rules:** (1) With $K$ consumer threads, enqueue **$K$ poison pills** (one per consumer, or have a consumer re-enqueue the pill before exiting); (2) In Java, `ArrayBlockingQueue` **throws `NullPointerException` on `null`**, so never use `null` as a poison pill—use a dedicated sentinel instance (e.g., `POISON_PILL = new Task(-1)`).
 
-> **Problem**: Coordinate a producer thread generating data and a consumer thread processing it, ensuring they don't overfill buffer or read from empty buffer.
+## 3. Worked Numerical / Trace Example
 
-## The Challenge
+### Trace 1: Why `if` fails on a capacity-1 queue with 2 consumers (`C1`, `C2`)
 
-1. **Buffer Overflow**: Producer must wait if buffer is full.
-2. **Buffer Underflow**: Consumer must wait if buffer is empty.
-3. **Thread Safety**: Concurrent access to buffer must be synchronized.
+| Step | Thread | Queue Size | What Happens (`if` vs `while`) |
+|---|---|---|---|
+| 1 | `C1` | `0` | Calls `wait()`, releases lock, sleeps |
+| 2 | `P1` | `0 -> 1` | Inserts item `X`, calls `notifyAll()`, releases lock |
+| 3 | `C2` | `1 -> 0` | Enters *before* `C1` reacquires lock, consumes `X`, exits |
+| 4 | `C1` | `0` | Reacquires lock and resumes after `wait()` |
+| 5 (`if`) | `C1` | `0` | Skips re-check, calls `removeFirst()` $\rightarrow$ **CRASH (`NoSuchElementException`)** |
+| 5 (`while`) | `C1` | `0` | Re-evaluates `while (queue.isEmpty())`, calls `wait()` safely |
 
-## Implementation
+### Trace 2: Backpressure math under overload
 
-### 1. Using `BlockingQueue` (Simplest & Best in Java)
+Suppose producers emit $\lambda = 200\text{ items/s}$ and 2 consumers process $\mu = 60\text{ items/s}$ each ($120\text{ items/s}$ combined). Net overflow rate is $200 - 120 = +80\text{ items/s}$.
 
-Java's `java.util.concurrent` package solves this automatically.
+- **Unbounded queue:** After $60\text{ s}$, queue depth reaches $80 \times 60 = 4{,}800$ queued items (average queuing wait $= 4{,}800 / 120 = 40\text{ s}$!) and keeps climbing toward OOM.
+- **Bounded queue (capacity $C = 100$):** Queue fills in $100 / 80 = 1.25\text{ s}$. Every subsequent `put()` blocks until a consumer finishes, throttling effective producer throughput to $120\text{ items/s}$ and capping worst-case queue wait at $100 / 120 = 0.83\text{ s}$.
 
-```java
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.BlockingQueue;
+## 4. Minimal Code / Config / Execution Pattern
 
-public class ProducerConsumerDemo {
-
-    private static final Integer POISON_PILL = null;  // sentinel to stop consumer
-
-    static void producer(BlockingQueue<Integer> q) throws InterruptedException {
-        for (int i = 0; i < 20; i++) {
-            System.out.println("Produced: " + i);
-            q.put(i);              // blocks if full
-            Thread.sleep(100);
-        }
-        q.put(POISON_PILL);        // poison pill to stop consumer
-    }
-
-    static void consumer(BlockingQueue<Integer> q) throws InterruptedException {
-        while (true) {
-            Integer value = q.take();   // blocks if empty
-            if (value == POISON_PILL) {
-                break;
-            }
-            System.out.println("Consumed: " + value);
-            Thread.sleep(200);          // simulate slow processing
-        }
-    }
-
-    public static void main(String[] args) throws InterruptedException {
-        // Shared buffer with capacity 10
-        BlockingQueue<Integer> q = new ArrayBlockingQueue<>(10);
-
-        Thread tProducer = new Thread(() -> {
-            try {
-                producer(q);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        });
-        Thread tConsumer = new Thread(() -> {
-            try {
-                consumer(q);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        });
-        tProducer.start();
-        tConsumer.start();
-        tProducer.join();
-        tConsumer.join();
-    }
-}
-```
-
----
-
-### 2. Using `wait()` and `notify()` (Low-Level)
-
-Implementing from scratch to understand under the hood.
+### Java (`ArrayBlockingQueue` + Non-Null Poison Pill + `ReentrantLock` Dual Conditions)
 
 ```java
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
-public class SharedBuffer<T> {
-    private final Deque<T> queue = new ArrayDeque<>();
-    private final int capacity;
-    private final Object lock = new Object();
-
-    public SharedBuffer(int capacity) {
-        this.capacity = capacity;
+public class ProducerConsumerExample {
+    static final class Task {
+        final int id;
+        Task(int id) { this.id = id; }
     }
 
-    public void produce(T value) throws InterruptedException {
-        synchronized (lock) {
-            // while loop crucial — guards against spurious wakeups
-            while (queue.size() == capacity) {
-                lock.wait();          // release lock, wait for space
+    // Never use null in ArrayBlockingQueue (throws NullPointerException)
+    private static final Task POISON_PILL = new Task(-1);
+
+    public static void runWithBlockingQueue(int numConsumers) throws InterruptedException {
+        BlockingQueue<Task> queue = new ArrayBlockingQueue<>(10);
+
+        Thread producer = new Thread(() -> {
+            try {
+                for (int i = 1; i <= 20; i++) {
+                    queue.put(new Task(i)); // blocks when capacity == 10
+                }
+                for (int c = 0; c < numConsumers; c++) {
+                    queue.put(POISON_PILL); // one sentinel per consumer
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
-            queue.addLast(value);
-            System.out.println("Produced: " + value);
-            lock.notifyAll();         // notify waiting consumers
+        });
+
+        Runnable consumerTask = () -> {
+            try {
+                while (true) {
+                    Task t = queue.take(); // blocks when empty
+                    if (t == POISON_PILL) break;
+                    // process t
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+
+        Thread[] consumers = new Thread[numConsumers];
+        producer.start();
+        for (int i = 0; i < numConsumers; i++) {
+            consumers[i] = new Thread(consumerTask);
+            consumers[i].start();
+        }
+        producer.join();
+        for (Thread c : consumers) c.join();
+    }
+}
+
+// Under the hood: ReentrantLock with two targeted Condition queues
+class BoundedBuffer<T> {
+    private final Deque<T> buffer = new ArrayDeque<>();
+    private final int capacity;
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Condition notFull = lock.newCondition();
+    private final Condition notEmpty = lock.newCondition();
+
+    BoundedBuffer(int capacity) { this.capacity = capacity; }
+
+    public void put(T item) throws InterruptedException {
+        lock.lock();
+        try {
+            while (buffer.size() == capacity) { // MUST be while (Mesa semantics)
+                notFull.await();
+            }
+            buffer.addLast(item);
+            notEmpty.signal(); // wakes a consumer specifically
+        } finally {
+            lock.unlock();
         }
     }
 
-    public T consume() throws InterruptedException {
-        synchronized (lock) {
-            while (queue.isEmpty()) {
-                lock.wait();          // release lock, wait for data
+    public T take() throws InterruptedException {
+        lock.lock();
+        try {
+            while (buffer.isEmpty()) { // MUST be while
+                notEmpty.await();
             }
-            T value = queue.removeFirst();
-            System.out.println("Consumed: " + value);
-            lock.notifyAll();         // notify waiting producers
-            return value;
+            T item = buffer.removeFirst();
+            notFull.signal(); // wakes a producer specifically
+            return item;
+        } finally {
+            lock.unlock();
         }
     }
 }
 ```
 
-**Key Concept**: `wait()` releases the lock. `notifyAll()` wakes up threads but doesn't release lock immediately (synch block must exit).
+### Python (`queue.Queue` + `threading.Condition` Bounded Buffer)
 
----
+```python
+from __future__ import annotations
 
-## Real-World Examples
+from collections import deque
+import queue
+import threading
+from typing import Generic, TypeVar
 
-### 1. Web Servant (Request Handling)
-- **Producer**: Listener thread accepts HTTP connections -> puts socket into Queue.
-- **Consumer**: Worker threads (Thread Pool) take socket -> process request.
+T = TypeVar("T")
+_POISON_PILL = object()
 
-### 2. Logger Framework
-- **Producer**: Application threads call `log.info()`.
-- **Consumer**: Background thread writes log messages to disk (batching).
 
-### 3. Print Spooler
-- **Producer**: Applications submit documents.
-- **Consumer**: Printer hardware prints one by one.
+class BoundedBuffer(Generic[T]):
+    """Low-level bounded queue showing Mesa-style while-loops around Condition.wait()."""
 
----
+    def __init__(self, capacity: int) -> None:
+        if capacity <= 0:
+            raise ValueError("capacity must be positive")
+        self._buf: deque[T] = deque()
+        self._capacity = capacity
+        self._lock = threading.Lock()
+        self._not_full = threading.Condition(self._lock)
+        self._not_empty = threading.Condition(self._lock)
 
-## Interview Questions
+    def put(self, item: T) -> None:
+        with self._not_full:
+            while len(self._buf) == self._capacity:
+                self._not_full.wait()
+            self._buf.append(item)
+            self._not_empty.notify()
 
-**Q: Why use `BlockingQueue` instead of `wait()/notify()`?**
-- A: `BlockingQueue` handles synchronization, locking, and condition waiting internally. It's less error-prone and cleaner.
+    def take(self) -> T:
+        with self._not_empty:
+            while not self._buf:
+                self._not_empty.wait()
+            item = self._buf.popleft()
+            self._not_full.notify()
+            return item
 
-**Q: What is a "Poison Pill"?**
-- A: A special object put into the queue to signal consumers to stop (e.g., `-1` or `null`). Used for graceful shutdown.
 
-**Q: What happens if you use `if` instead of `while` in wait() condition?**
-- A: **Spurious Wakeups**: A thread might wake up without being notified. `while` ensures condition is re-checked. Also, another thread might have grabbed the lock and consumed the item/space before you got it.
+def run_stdlib_pipeline(num_items: int = 20, num_consumers: int = 2) -> list[int]:
+    q: queue.Queue[object] = queue.Queue(maxsize=4)
+    results: list[int] = []
+    results_lock = threading.Lock()
 
----
+    def producer() -> None:
+        for i in range(num_items):
+            q.put(i)
+        for _ in range(num_consumers):
+            q.put(_POISON_PILL)
 
-## Applied In
+    def consumer() -> None:
+        while True:
+            item = q.get()
+            try:
+                if item is _POISON_PILL:
+                    return
+                assert isinstance(item, int)
+                with results_lock:
+                    results.append(item)
+            finally:
+                q.task_done()
 
-This concept is used by **6 problems** in this repo:
+    p = threading.Thread(target=producer)
+    cs = [threading.Thread(target=consumer) for _ in range(num_consumers)]
+    p.start()
+    for c in cs:
+        c.start()
+    p.join()
+    for c in cs:
+        c.join()
+    return sorted(results)
 
-**Low-Level Design**
 
-- [Design Elevator System](../06-problems/02-frequent-problems/09-design-elevator-system.md)
-- [Design Notification System](../06-problems/02-frequent-problems/16-design-notification-system.md)
-- [Design a Pub-Sub Messaging System](../06-problems/03-domain-specific/23-design-pub-sub.md)
-- [Design Search Engine (Inverted Index)](../06-problems/04-advanced-niche/27-design-search-engine.md)
-- [Design Download Manager](../06-problems/04-advanced-niche/32-design-download-manager.md)
-- [Design Lock-Free Queue](../06-problems/04-advanced-niche/34-design-lock-free-queue.md)
+if __name__ == "__main__":
+    assert run_stdlib_pipeline() == list(range(20))
+    buf: BoundedBuffer[int] = BoundedBuffer(capacity=2)
+    buf.put(10)
+    buf.put(20)
+    assert buf.take() == 10 and buf.take() == 20
+```
 
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Production Fix |
+|---|---|---|---|
+| `if` instead of `while` around `wait()` | Empty-queue crash or buffer overflow | Stolen condition / spurious wakeup (Mesa semantics) | Always wrap `wait()` / `await()` in `while (!cond)` |
+| `notify()` on single shared lock | Pipeline deadlocks with waiting threads | Producer wakes another Producer instead of Consumer | Use `notifyAll()` or separate `notFull`/`notEmpty` `Condition`s |
+| `null` poison pill in Java `BlockingQueue` | `NullPointerException` on `put(null)` | `ArrayBlockingQueue`/`LinkedBlockingQueue` reject `null` | Use a dedicated non-null `POISON_PILL` sentinel object |
+| 1 pill for $K$ consumers | $K - 1$ consumer threads hang forever | First consumer takes the only pill and exits | Enqueue $K$ pills, or have consumer re-put pill on exit |
+| Unbounded queue | Memory spike, multi-second tail latency, OOM | Producers outpace consumers with no cap | Bound queue (`maxsize`/`capacity`) + apply backpressure or drop policy |
+| Swallowed `InterruptedException` | Thread hangs during shutdown | `catch (InterruptedException)` without restoring flag | Call `Thread.currentThread().interrupt()` and exit cleanly |
+
+What breaks first in practice: **unbounded queues and missing backpressure**. A pipeline that works in staging quietly accumulates tens of thousands of queued jobs when a downstream dependency slows down, exploding latency and triggering OOM crashes. Bound the buffer and decide explicitly what overload does: block (`put`), fail fast (`offer` with timeout / HTTP `429`), or shed oldest items.
+
+## 6. Interview Angles
+
+**[Easy] Why should you use `ArrayBlockingQueue` instead of implementing `wait()`/`notifyAll()` by hand?**
+`BlockingQueue` encapsulates the lock, separate `notFull`/`notEmpty` condition queues, bounded capacity, and interruption handling in battle-tested library code. Hand-rolled `wait()`/`notify()` is prone to `if`-vs-`while` bugs, wrong-waiter wakeups with `notify()`, and forgotten `finally { unlock(); }` blocks.
+**Cross-questions:** When would you choose `LinkedBlockingQueue` vs `ArrayBlockingQueue`? (Contiguous array vs two-lock head/tail node allocation; always pass a capacity to `LinkedBlockingQueue` because its default is `Integer.MAX_VALUE`.)
+**Trap:** Using `Executors.newFixedThreadPool` or `new LinkedBlockingQueue<>()` without an explicit bound and assuming you have backpressure.
+
+**[Medium] Why is a `while` loop mandatory around `wait()`, and why does `notify()` fail with a single condition?**
+Under Mesa semantics, `notifyAll()` does not guarantee the woken thread still sees the condition true when it finally reacquires the lock—another thread can intervene and steal the item or slot, and OSes permit spurious wakeups—so `while` forces a re-check. With a single shared condition and `notify()`, if the buffer is full and two producers and one consumer wait, the consumer might consume one item and call `notify()`, waking a *second consumer* (which sees empty and waits again) or a producer waking another producer, stalling progress.
+**Cross-questions:** How does `ReentrantLock` with two `Condition` instances eliminate wrong-type wakeups?
+**Trap:** Explaining `while` solely as "because of spurious wakeups" without explaining the stolen-condition race between `notifyAll()` and lock re-acquisition.
+
+**[Hard] How do you shut down a multi-producer, multi-consumer bounded pipeline gracefully without losing in-flight tasks or hanging on a full queue?**
+Shut down producers first and wait for them to finish (`join()`), or reject new work at the ingestion boundary. Once all producers have stopped adding real tasks, enqueue $K$ poison pills (one per consumer) so every consumer drains all preceding work and terminates cleanly. If producers might be blocked on a full queue during an emergency abort, interrupt them or switch to `offer(pill, timeout)` while tracking an `AtomicBoolean shuttingDown` flag.
+**Cross-questions:** Why is putting a poison pill unsafe if producers are still active? (Producers could enqueue real work *after* the poison pill, leaving orphaned tasks.)
+**Trap:** Enqueuing 1 poison pill for 4 consumers—3 consumers never wake up—or passing `null` into Java's `ArrayBlockingQueue`.
+
+## 7. Takeaways & Connections
+
+- Always bound your queue (`ArrayBlockingQueue(cap)` / `queue.Queue(maxsize=cap)`) so slow consumers propagate **backpressure** upstream instead of causing OOM.
+- Wrap every `wait()` / `await()` in a **`while` loop** (Mesa semantics) and prefer separate `notFull`/`notEmpty` `Condition`s or standard `BlockingQueue` / `queue.Queue`.
+- Shut down multi-consumer pipelines cleanly with one non-null **poison pill** per consumer after producers stop.
+- Related concurrency lessons: [Concurrency Patterns](concurrency-patterns.md), [Futures & Async Patterns](futures-async-patterns.md), [Concurrency README](README.md).
+- Applied in: [Pub-Sub Messaging System](../06-problems/03-domain-specific/23-design-pub-sub.md), [Download Manager](../06-problems/04-advanced-niche/32-design-download-manager.md), [Lock-Free Queue](../06-problems/04-advanced-niche/34-design-lock-free-queue.md).

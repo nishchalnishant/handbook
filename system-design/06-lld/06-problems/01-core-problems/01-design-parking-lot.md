@@ -1,901 +1,443 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "parking-lot", "singleton", "strategy", "factory"]
+topic: "Design a Parking Lot"
+subtopic: "Per-floor locking, size-compatibility allocation, Singleton + Strategy + Decorator pricing, and double-exit protection"
+prerequisites: ["../../03-design-patterns/01-creational/singleton.md", "../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../04-concurrency/concurrency-patterns.md"]
+difficulty: "intermediate"
+tags: ["06-lld", "lld", "parking-lot", "singleton", "strategy", "concurrency"]
 status: "unread"
 ---
 
 # Design a Parking Lot
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Parking Lot — the quintessential LLD problem that tests your ability to model real-world entities, manage state, and apply design patterns.
->
-> **Key concepts:**
-> - Core Entities: `ParkingLot` (Singleton), `ParkingFloor`, `ParkingSpot` (Enum for size: Compact, Large, Handicapped), `Vehicle` (Enum for type: Car, Truck, Bike), `Ticket`.
-> - The problem: assigning the correct spot based on vehicle type and calculating the fee upon exit.
-> - Patterns: 
->   - Singleton: to ensure only one Parking Lot instance exists.
->   - Strategy: for dynamic pricing calculation (e.g., hourly rate vs flat rate).
->   - Factory: to generate `Vehicle` objects or assign parking spots.
-> - Concurrency: Thread safety is critical when two vehicles try to enter simultaneously. The `assignSpot()` method must use `synchronized` or a `ReentrantLock`, or use concurrent data structures.
->
-> **Key takeaway:** A solid Parking Lot design demonstrates your grasp of OOP fundamentals. Focus on separation of concerns — the `ParkingLot` delegates finding a spot to `ParkingFloor`, which checks its `ParkingSpot`s.
-
-
-> **Difficulty**: Medium  
-> **Asked at**: Amazon, Microsoft, Uber  
-> **Key Patterns**: Singleton (ParkingLot), Strategy (pricing), Factory (spot assignment), Template Method
-
----
-
-## Understanding the Problem
-
-Design a parking lot system that manages multiple floors and spot types (motorcycle, car, truck), issues entry tickets, calculates fees on exit, and tracks real-time availability across concurrent entry and exit operations.
-
----
-
-## Clarifying Questions
-
-**You**: "Should the system handle multiple parking lots or just one?"  
-**Interviewer**: "Just one parking lot with multiple floors."
-
-**You**: "What spot types do we need to support?"  
-**Interviewer**: "Three types: motorcycle, car, and truck. A larger vehicle cannot park in a smaller spot, but a smaller vehicle can park in a larger spot if no appropriate spot is available."
-
-**You**: "How should pricing work?"  
-**Interviewer**: "Hourly pricing for now. Different rates per spot type. Make the pricing strategy pluggable."
-
-**You**: "Do we need to handle reservations, or is it first-come-first-served?"  
-**Interviewer**: "First-come-first-served only. No reservations."
-
-**You**: "What should happen when no spot is available?"  
-**Interviewer**: "Return an error — the vehicle cannot enter."
-
-**You**: "Is thread safety a concern? Multiple entry/exit lanes operating concurrently?"  
-**Interviewer**: "Yes, assume multiple concurrent entry/exit operations."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Park a vehicle — assign the nearest available spot by floor and spot number
-2. Exit a vehicle — calculate fee based on duration, release the spot
-3. Track availability per floor and per spot type
-4. Support motorcycle, car, and truck with size compatibility rules
-5. Pluggable pricing strategy (hourly, flat, weekend)
-6. Thread-safe spot assignment and release
-
-**Out of scope:**
-- Reservations or pre-booking
-- Multiple parking lot management
-- Payment processing integration
-- Physical hardware (barriers, displays)
-
----
-
-## Core Entities and Relationships
-
-| Entity | Responsibility |
-|--------|---------------|
-| ParkingLot | Singleton; owns floors, drives park/exit flow |
-| Floor | Contains ordered list of spots; tracks availability counts |
-| ParkingSpot | Holds spot type, size, occupied status |
-| Vehicle | Carries vehicle type (motorcycle/car/truck) |
-| Ticket | Links vehicle to spot and entry timestamp |
-| PricingStrategy | Computes fee given duration and spot type |
-
-ParkingLot delegates spot finding to each Floor in order. Floor returns the first available compatible spot. Ticket is issued at entry and surrendered at exit. PricingStrategy is injected into ParkingLot and called at exit time.
-
----
-
-## Class Design
-
-### ParkingSpot
-
-| Requirement | What ParkingSpot must track |
-|-------------|----------------------------|
-| Spot size compatibility | spotType: SpotType enum |
-| Occupancy state | isOccupied: bool |
-| Location for nearest-first ordering | floorNumber, spotNumber |
-| Which vehicle is parked | vehicle: Vehicle or None |
-
-```
-class ParkingSpot:
-- spot_id: str
-- spot_type: SpotType        # MOTORCYCLE, CAR, TRUCK
-- floor_number: int
-- spot_number: int
-- is_occupied: bool
-- vehicle: Vehicle | None
-
-+ can_fit(vehicle: Vehicle) -> bool
-+ assign(vehicle: Vehicle) -> None
-+ release() -> None
+```mermaid
+classDiagram
+    class ParkingLot {
+        -floors: list~Floor~
+        -active_tickets: dict~str, Ticket~
+        -pricing_strategy: PricingStrategy
+        +park_vehicle(vehicle) Ticket
+        +exit_vehicle(ticket_id) int
+        +get_availability() dict
+    }
+    class Floor {
+        -floor_number: int
+        -spots: list~ParkingSpot~
+        -availability: dict~SpotType, int~
+        +find_and_assign(vehicle) ParkingSpot
+        +release_spot(spot) None
+    }
+    class ParkingSpot {
+        -spot_id: str
+        -spot_type: SpotType
+        -is_occupied: bool
+        +can_fit(vehicle) bool
+        +assign(vehicle) None
+        +release() None
+    }
+    class Vehicle {
+        -license_plate: str
+        -vehicle_type: VehicleType
+    }
+    class Ticket {
+        -ticket_id: str
+        -entry_ts: int
+        -exit_ts: int
+        -fee_cents: int
+    }
+    class PricingStrategy {
+        <<interface>>
+        +calculate_cents(entry_ts, exit_ts, spot_type) int
+    }
+    ParkingLot "1" *-- "1..*" Floor
+    Floor "1" *-- "1..*" ParkingSpot
+    ParkingLot "1" o-- "0..*" Ticket
+    Ticket "1" --> "1" Vehicle
+    Ticket "1" --> "1" ParkingSpot
+    ParkingLot --> PricingStrategy
+    PricingStrategy <|.. HourlyPricing
+    PricingStrategy <|.. FlatRatePricing
+    PricingStrategy <|.. OccupancySurgePricing
 ```
 
-### Vehicle
+## 1. The Problem & Intuition
 
-```
+Asked at Amazon, Microsoft, and Uber. Design a multi-floor parking lot system that allocates compatible spots to incoming vehicles (motorcycle, car, truck), issues entry tickets, computes fees upon exit, and remains safe under concurrent entry and exit lanes.
+
+**Clarifying Q&A and scope:**
+
+- *One lot or multiple lots?* One physical lot with multiple ordered floors (multi-lot indexing is discussed as a Staff extension).
+- *Size compatibility?* Motorcycle `<` Car `<` Truck: a smaller vehicle may overflow into a larger spot if its native size is full, never the reverse.
+- *Reservations?* Out of scope (first-come, first-served); hardware barriers and payment gateways are also out of scope.
+- *Pricing & concurrency?* Pluggable pricing strategies (hourly, flat, surge); multiple entry/exit gates run concurrently and must never double-book a spot or double-charge a ticket.
+
+**Why naive designs break.** Guarding the entire `ParkingLot` with one coarse lock serializes a car entering Floor 1 behind a truck exiting Floor 4. Checking `if not spot.is_occupied` outside a lock causes classic check-then-act double-booking when two lanes race for the last spot. Hardcoding hourly rates inside `exit_vehicle()` violates the Open/Closed Principle every time weekend or surge pricing is introduced.
+
+## 2. First-Principles Mechanics
+
+### Core entities and ownership
+
+| Entity | Classification | Responsibility & Ownership |
+|---|---|---|
+| `ParkingLot` | Singleton / Facade | Owns `floors`, `active_tickets`, and `pricing_strategy`; coordinates `park_vehicle` and `exit_vehicle` |
+| `Floor` | Entity | Owns ordered `spots`, per-type `availability` counts, and a per-floor `threading.Lock` |
+| `ParkingSpot` | Entity | Tracks `spot_type`, `floor_number`, `spot_number`, `is_occupied`, and parked `Vehicle` |
+| `Vehicle` | Value / Entity | Holds `license_plate` and `VehicleType` (`MOTORCYCLE`, `CAR`, `TRUCK`) |
+| `Ticket` | Entity | Join record linking `Vehicle`, `ParkingSpot`, `entry_ts`, `exit_ts`, and `fee_cents` |
+| `PricingStrategy` | Interface | Computes integer `fee_cents` from duration and `SpotType` |
+
+### GoF patterns applied and rejected
+
+- **Strategy (`PricingStrategy`):** Isolates billing rules (`HourlyPricing`, `FlatRatePricing`) behind a single `calculate_cents()` interface so pricing swaps without editing `ParkingLot`.
+- **Decorator (`OccupancySurgePricing`):** Wraps any base `PricingStrategy` and applies a capped occupancy multiplier at exit time without exploding into `HourlyWeekendSurge` subclasses.
+- **Singleton (`ParkingLot`):** Optional for a single physical lot (or managed via dependency injection in tests so multiple isolated lot instances can run in parallel).
+- **Rejected (`Factory`, `Observer`):** Creating `Vehicle` or `ParkingSpot` objects takes a trivial constructor—wrapping them in a Factory adds boilerplate without polymorphism. Live lobby displays can poll `get_availability()` or attach an Observer later only once multiple independent listeners (LED signs, mobile push, analytics) exist.
+
+### Concurrency design
+
+Lock granularity sits at **two independent levels**: a `Floor._lock` protecting spot scan/assignment/release on that floor, and `ParkingLot._tickets_lock` protecting `active_tickets` (duplicate-plate rejection on entry and atomic `pop` on exit to prevent double-exit). Because `park_vehicle` never holds `_tickets_lock` while iterating floors, and `exit_vehicle` pops the ticket before releasing the floor spot, lock ordering is acyclic and deadlock-free.
+
+## 3. Worked Numerical / Trace Example
+
+Suppose Floor 0 has 1 Motorcycle spot (`M0`) and 1 Car spot (`C0`), and `HourlyPricing` charges `$2.00/hr` (200 cents) for Motorcycle, `$4.00/hr` (400 cents) for Car, and `$8.00/hr` (800 cents) for Truck:
+
+| Step | Caller / Thread | Action | State Change & Lock Path |
+|---|---|---|---|
+| 1 | Gate A (`t=0s`) | `park_vehicle(Car("ABC-123"))` | `_tickets_lock`: no active `"ABC-123"`. Acquires `Floor0._lock`, skips `M0` (`0 < 1`), assigns `C0`. `avail[CAR]: 1 -> 0`. Issues `T1` |
+| 2 | Gate B (`t=10s`) | `park_vehicle(Motorcycle("MOTO-1"))` | Acquires `Floor0._lock`, assigns `M0` (`0 >= 0`). `avail[MOTO]: 1 -> 0`. Issues `T2` |
+| 3 | Gate C (`t=20s`) | `park_vehicle(Motorcycle("MOTO-2"))` | Acquires `Floor0._lock`: `M0` occupied, `C0` occupied -> returns `None` -> raises `ParkingLotFullError` |
+| 4 | Gate D (`t=20s`) | `park_vehicle(Car("ABC-123"))` | `_tickets_lock` detects `"ABC-123"` already active -> raises `ValueError` |
+| 5 | Exit (`t=9000s`, 2.5h) | `exit_vehicle("T1")` | `_tickets_lock` pops `T1` atomically (a concurrent second exit sees missing key -> `KeyError`). Duration 2.5h -> `ceil(2.5) = 3` billable hrs -> `3 x 400 = 1200` cents (`$12.00`). Acquires `Floor0._lock`, frees `C0`, `avail[CAR]: 0 -> 1` |
+
+## 4. Minimal Code / Schema / Execution Pattern
+
+```python
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from enum import IntEnum
+import math
+import threading
+from typing import Optional
+import uuid
+
+
+class VehicleType(IntEnum):
+    MOTORCYCLE = 0
+    CAR = 1
+    TRUCK = 2
+
+
+class SpotType(IntEnum):
+    MOTORCYCLE = 0
+    CAR = 1
+    TRUCK = 2
+
+
+class ParkingLotFullError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
 class Vehicle:
-- license_plate: str
-- vehicle_type: VehicleType  # MOTORCYCLE, CAR, TRUCK
+    license_plate: str
+    vehicle_type: VehicleType
+    needs_charging: bool = False
 
-+ get_type() -> VehicleType
-```
 
-### Floor
+class ParkingSpot:
+    def __init__(
+        self,
+        spot_id: str,
+        spot_type: SpotType,
+        floor_number: int,
+        spot_number: int,
+        has_charger: bool = False,
+    ) -> None:
+        self.spot_id = spot_id
+        self.spot_type = spot_type
+        self.floor_number = floor_number
+        self.spot_number = spot_number
+        self.has_charger = has_charger
+        self.is_occupied = False
+        self.vehicle: Optional[Vehicle] = None
 
-| Requirement | What Floor must track |
-|-------------|----------------------|
-| Available spots by type | availability: dict[SpotType, int] |
-| All spots ordered for nearest-first | spots: list[ParkingSpot] |
+    def can_fit(self, vehicle: Vehicle) -> bool:
+        if self.spot_type.value < vehicle.vehicle_type.value:
+            return False
+        if vehicle.needs_charging and not self.has_charger:
+            return False
+        return True
 
-```
+    def assign(self, vehicle: Vehicle) -> None:
+        self.is_occupied = True
+        self.vehicle = vehicle
+
+    def release(self) -> None:
+        self.is_occupied = False
+        self.vehicle = None
+
+
 class Floor:
-- floor_number: int
-- spots: list[ParkingSpot]
-- availability: dict[SpotType, int]
-- _lock: threading.Lock
+    def __init__(self, floor_number: int, spots: list[ParkingSpot]) -> None:
+        self.floor_number = floor_number
+        self.spots = sorted(spots, key=lambda s: s.spot_number)
+        self.availability: dict[SpotType, int] = {st: 0 for st in SpotType}
+        for spot in self.spots:
+            self.availability[spot.spot_type] += 1
+        self._lock = threading.Lock()
 
-+ find_and_assign(vehicle: Vehicle) -> ParkingSpot | None
-+ release_spot(spot: ParkingSpot) -> None
-```
+    def find_and_assign(self, vehicle: Vehicle) -> Optional[ParkingSpot]:
+        with self._lock:
+            for spot in self.spots:
+                if not spot.is_occupied and spot.can_fit(vehicle):
+                    spot.assign(vehicle)
+                    self.availability[spot.spot_type] -= 1
+                    return spot
+        return None
 
-### Ticket
+    def release_spot(self, spot: ParkingSpot) -> None:
+        with self._lock:
+            if spot.is_occupied:
+                spot.release()
+                self.availability[spot.spot_type] += 1
 
-```
+    def snapshot_availability(self) -> dict[SpotType, int]:
+        with self._lock:
+            return dict(self.availability)
+
+
+@dataclass
 class Ticket:
-- ticket_id: str
-- vehicle: Vehicle
-- spot: ParkingSpot
-- entry_time: datetime
-- exit_time: datetime | None
-- fee: float | None
-```
+    ticket_id: str
+    vehicle: Vehicle
+    spot: ParkingSpot
+    entry_ts: float
+    exit_ts: Optional[float] = None
+    fee_cents: Optional[int] = None
 
-### PricingStrategy
 
-```
-class PricingStrategy:          # abstract
-+ calculate(entry_time, exit_time, spot_type) -> float
+class PricingStrategy(ABC):
+    @abstractmethod
+    def calculate_cents(self, entry_ts: float, exit_ts: float, spot_type: SpotType) -> int:
+        raise NotImplementedError
+
 
 class HourlyPricing(PricingStrategy):
-- rates: dict[SpotType, float]  # per-hour rate per type
+    DEFAULT_RATES = {
+        SpotType.MOTORCYCLE: 200,
+        SpotType.CAR: 400,
+        SpotType.TRUCK: 800,
+    }
+
+    def __init__(self, rates: Optional[dict[SpotType, int]] = None) -> None:
+        self.rates = rates or dict(self.DEFAULT_RATES)
+
+    def calculate_cents(self, entry_ts: float, exit_ts: float, spot_type: SpotType) -> int:
+        duration_hours = max(0.0, exit_ts - entry_ts) / 3600.0
+        billable_hours = max(1, math.ceil(duration_hours))
+        return billable_hours * self.rates[spot_type]
+
 
 class FlatRatePricing(PricingStrategy):
-- flat_fee: float
+    def __init__(self, flat_cents: int = 1500) -> None:
+        self.flat_cents = flat_cents
 
-class WeekendPricing(PricingStrategy):
-- weekday_strategy: PricingStrategy
-- weekend_strategy: PricingStrategy
-```
+    def calculate_cents(self, entry_ts: float, exit_ts: float, spot_type: SpotType) -> int:
+        return self.flat_cents
 
-### ParkingLot (Singleton)
 
-```
+class OccupancySurgePricing(PricingStrategy):
+    """Decorator adding a capped multiplier when lot occupancy exceeds threshold."""
+
+    def __init__(
+        self,
+        lot: ParkingLot,
+        base: PricingStrategy,
+        surge_threshold: float = 0.8,
+        max_multiplier: float = 2.0,
+    ) -> None:
+        self.lot = lot
+        self.base = base
+        self.surge_threshold = surge_threshold
+        self.max_multiplier = max_multiplier
+
+    def calculate_cents(self, entry_ts: float, exit_ts: float, spot_type: SpotType) -> int:
+        base_fee = self.base.calculate_cents(entry_ts, exit_ts, spot_type)
+        occ = self.lot.get_occupancy_rate(spot_type)
+        if occ <= self.surge_threshold:
+            return base_fee
+        surge = 1.0 + (occ - self.surge_threshold) / (1.0 - self.surge_threshold)
+        mult = min(surge, self.max_multiplier)
+        return round(base_fee * mult)
+
+
 class ParkingLot:
-- _instance: ParkingLot         # class-level
-- floors: list[Floor]
-- active_tickets: dict[str, Ticket]
-- pricing_strategy: PricingStrategy
-- _tickets_lock: threading.Lock
+    _instance: Optional[ParkingLot] = None
+    _instance_lock = threading.Lock()
 
-+ get_instance() -> ParkingLot  # classmethod
-+ park_vehicle(vehicle: Vehicle) -> Ticket
-+ exit_vehicle(ticket_id: str) -> float
-+ find_nearest_spot(vehicle: Vehicle) -> ParkingSpot | None
-+ get_availability() -> dict[int, dict[SpotType, int]]
+    def __init__(self, floors: list[Floor], pricing_strategy: PricingStrategy) -> None:
+        self.floors = sorted(floors, key=lambda f: f.floor_number)
+        self.pricing_strategy = pricing_strategy
+        self.active_tickets: dict[str, Ticket] = {}
+        self.active_plates: set[str] = set()
+        self._tickets_lock = threading.Lock()
+
+    @classmethod
+    def get_instance(cls, floors: list[Floor], pricing_strategy: PricingStrategy) -> ParkingLot:
+        if cls._instance is None:
+            with cls._instance_lock:
+                if cls._instance is None:
+                    cls._instance = cls(floors, pricing_strategy)
+        return cls._instance
+
+    def park_vehicle(self, vehicle: Vehicle, now_ts: float = 0.0) -> Ticket:
+        with self._tickets_lock:
+            if vehicle.license_plate in self.active_plates:
+                raise ValueError(f"Vehicle {vehicle.license_plate} already parked")
+            self.active_plates.add(vehicle.license_plate)
+
+        assigned: Optional[ParkingSpot] = None
+        try:
+            for floor in self.floors:
+                assigned = floor.find_and_assign(vehicle)
+                if assigned is not None:
+                    break
+            if assigned is None:
+                raise ParkingLotFullError("No available spot for vehicle")
+            ticket = Ticket(str(uuid.uuid4()), vehicle, assigned, now_ts)
+            with self._tickets_lock:
+                self.active_tickets[ticket.ticket_id] = ticket
+            return ticket
+        except Exception:
+            with self._tickets_lock:
+                self.active_plates.discard(vehicle.license_plate)
+            if assigned is not None:
+                self.floors[assigned.floor_number].release_spot(assigned)
+            raise
+
+    def exit_vehicle(self, ticket_id: str, now_ts: float = 3600.0) -> int:
+        with self._tickets_lock:
+            ticket = self.active_tickets.pop(ticket_id, None)
+            if ticket is None:
+                raise KeyError(f"No active ticket: {ticket_id}")
+            self.active_plates.discard(ticket.vehicle.license_plate)
+
+        ticket.exit_ts = now_ts
+        fee_cents = self.pricing_strategy.calculate_cents(
+            ticket.entry_ts, now_ts, ticket.spot.spot_type
+        )
+        ticket.fee_cents = fee_cents
+        self.floors[ticket.spot.floor_number].release_spot(ticket.spot)
+        return fee_cents
+
+    def get_availability(self) -> dict[int, dict[SpotType, int]]:
+        return {f.floor_number: f.snapshot_availability() for f in self.floors}
+
+    def get_occupancy_rate(self, spot_type: SpotType) -> float:
+        total = sum(1 for f in self.floors for s in f.spots if s.spot_type == spot_type)
+        if total == 0:
+            return 0.0
+        free = sum(f.snapshot_availability()[spot_type] for f in self.floors)
+        return (total - free) / total
+
+
+if __name__ == "__main__":
+    # 1. Concurrency smoke test: 100 threads compete for 50 car spots
+    spots = [ParkingSpot(f"s{i}", SpotType.CAR, 0, i) for i in range(50)]
+    lot = ParkingLot([Floor(0, spots)], HourlyPricing())
+    ok_tickets: list[Ticket] = []
+    full_errors: list[int] = []
+    res_lock = threading.Lock()
+
+    def try_park(idx: int) -> None:
+        v = Vehicle(f"PLATE-{idx}", VehicleType.CAR)
+        try:
+            t = lot.park_vehicle(v, now_ts=0.0)
+            with res_lock:
+                ok_tickets.append(t)
+        except ParkingLotFullError:
+            with res_lock:
+                full_errors.append(idx)
+
+    threads = [threading.Thread(target=try_park, args=(i,)) for i in range(100)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+
+    assert len(ok_tickets) == 50 and len(full_errors) == 50
+    assert len({t.spot.spot_id for t in ok_tickets}) == 50
+
+    # 2. Concurrent exit + spot reuse + pricing check (2.5h -> 3h * 400 = 1200 cents)
+    fees: list[int] = []
+    exit_threads = [
+        threading.Thread(target=lambda tid=t.ticket_id: fees.append(lot.exit_vehicle(tid, 9000.0)))
+        for t in ok_tickets
+    ]
+    for th in exit_threads:
+        th.start()
+    for th in exit_threads:
+        th.join()
+    assert len(fees) == 50 and all(f == 1200 for f in fees)
+    assert lot.get_availability()[0][SpotType.CAR] == 50
+
+    # 3. Duplicate plate race under concurrency
+    dup_results: list[str] = []
+
+    def try_dup() -> None:
+        try:
+            lot.park_vehicle(Vehicle("SAME-1", VehicleType.CAR), now_ts=0.0)
+            with res_lock:
+                dup_results.append("ok")
+        except ValueError:
+            with res_lock:
+                dup_results.append("dup")
+
+    t1, t2 = threading.Thread(target=try_dup), threading.Thread(target=try_dup)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    assert sorted(dup_results) == ["dup", "ok"]
 ```
 
----
-
-## Implementation
-
-### Core Method: parkVehicle
-
-**Core logic:**
-1. Check activeTickets for duplicate license plate (lock the tickets dict)
-2. Scan floors in order; call `floor.findAndAssign(vehicle)` which atomically finds and marks the spot
-3. If no spot found on any floor, raise `ParkingLotFullError`
-4. Create Ticket with entry timestamp, store in activeTickets
-5. Return ticket to caller
-
-**Edge cases:**
-- Lot completely full — raise error
-- Same license plate already parked — detect before assigning
-- Motorcycle in car spot — allowed if no motorcycle spots remain
-
-```java
-public Ticket parkVehicle(Vehicle vehicle) {
-    synchronized (ticketsLock) {
-        for (Ticket ticket : activeTickets.values()) {
-            if (ticket.getVehicle().getLicensePlate().equals(vehicle.getLicensePlate())) {
-                throw new IllegalArgumentException(
-                    "Vehicle " + vehicle.getLicensePlate() + " already parked");
-            }
-        }
-    }
-
-    ParkingSpot spot = null;
-    for (Floor floor : floors) {
-        spot = floor.findAndAssign(vehicle);
-        if (spot != null) {
-            break;
-        }
-    }
-
-    if (spot == null) {
-        throw new ParkingLotFullError("No available spot for this vehicle type");
-    }
-
-    Ticket ticket = new Ticket(
-        UUID.randomUUID().toString(),
-        vehicle,
-        spot,
-        LocalDateTime.now()
-    );
-    synchronized (ticketsLock) {
-        activeTickets.put(ticket.getTicketId(), ticket);
-    }
-    return ticket;
-}
-```
-
-### Core Method: exitVehicle
-
-**Core logic:**
-1. Remove ticket from activeTickets under lock (prevents double-exit)
-2. Record exitTime, compute fee via pricingStrategy
-3. Call `floor.releaseSpot(spot)` to free the spot and update availability counts
-4. Return fee
-
-**Edge cases:**
-- Invalid ticketId — throw new NoSuchElementException
-- Double exit — ticket already removed on first call
-
-```java
-public double exitVehicle(String ticketId) {
-    Ticket ticket;
-    synchronized (ticketsLock) {
-        ticket = activeTickets.remove(ticketId);
-        if (ticket == null) {
-            throw new NoSuchElementException("No active ticket: " + ticketId);
-        }
-    }
-
-    ticket.setExitTime(LocalDateTime.now());
-    double fee = pricingStrategy.calculate(
-        ticket.getEntryTime(), ticket.getExitTime(), ticket.getSpot().getSpotType()
-    );
-    ticket.setFee(fee);
-
-    Floor floor = floors.get(ticket.getSpot().getFloorNumber());
-    floor.releaseSpot(ticket.getSpot());
-    return fee;
-}
-```
-
-### Core Method: Floor.findAndAssign
-
-**Core logic:**
-1. Acquire floor-level lock (per-floor locking avoids global bottleneck)
-2. Iterate spots; for each unoccupied spot, check size compatibility
-3. Assign and update availability atomically, then release lock
-
-```java
-public ParkingSpot findAndAssign(Vehicle vehicle) {
-    Map<VehicleType, Integer> vehicleRank = Map.of(
-        VehicleType.MOTORCYCLE, 0, VehicleType.CAR, 1, VehicleType.TRUCK, 2);
-    Map<SpotType, Integer> spotRank = Map.of(
-        SpotType.MOTORCYCLE, 0, SpotType.CAR, 1, SpotType.TRUCK, 2);
-    int vehicleSize = vehicleRank.get(vehicle.getVehicleType());
-
-    synchronized (lock) {
-        for (ParkingSpot spot : spots) {
-            if (spot.isOccupied()) {
-                continue;
-            }
-            if (spotRank.get(spot.getSpotType()) >= vehicleSize) {
-                spot.assign(vehicle);
-                availability.merge(spot.getSpotType(), -1, Integer::sum);
-                return spot;
-            }
-        }
-    }
-    return null;
-}
-```
-
-### Pricing: HourlyPricing
-
-```java
-public class HourlyPricing implements PricingStrategy {
-    private final Map<SpotType, Double> rates;
-
-    public HourlyPricing() {
-        this.rates = Map.of(
-            SpotType.MOTORCYCLE, 2.0,
-            SpotType.CAR, 4.0,
-            SpotType.TRUCK, 8.0
-        );
-    }
-
-    @Override
-    public double calculate(LocalDateTime entryTime, LocalDateTime exitTime, SpotType spotType) {
-        double durationHours = Duration.between(entryTime, exitTime).getSeconds() / 3600.0;
-        long hours = (long) Math.ceil(durationHours);  // round up to nearest hour
-        return hours * rates.get(spotType);
-    }
-}
-```
-
----
-
-## Verification
-
-**Scenario**: Car parks at 10:00 AM, exits at 12:30 PM.
-
-1. `parkVehicle(Car("ABC123"))` — no existing ticket for ABC123
-2. Floor 0: `findAndAssign` scans, finds CarSpot(floor=0, spot=3) unoccupied, size compatible (car=1 >= car=1)
-3. `spot.assign(car)` — `isOccupied=True`, vehicle=Car("ABC123")
-4. `availability[CAR]`: 10 → 9 on Floor 0
-5. Ticket T001 created with `entryTime=10:00 AM`, stored in activeTickets
-6. T001 returned
-
-**Exit at 12:30 PM**:
-1. `exitVehicle("T001")` — ticket popped from activeTickets atomically
-2. `exitTime = 12:30 PM`; duration = 2.5 hours → `ceil(2.5) = 3` billable hours
-3. Fee = 3 × $4.00 = **$12.00**
-4. `floor.releaseSpot(spot)` — `isOccupied=False`, `availability[CAR]`: 9 → 10
-5. $12.00 returned
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "How would you make this thread-safe for high-concurrency entry/exit?"
-
-A single global lock is the simplest approach but serializes all entry/exit lanes. Better: **per-floor locks**. Floors are independent — two vehicles entering on different floors don't share any state.
-
-```java
-public class Floor {
-    private final Object lock = new Object();
-
-    public ParkingSpot findAndAssign(Vehicle vehicle) {
-        synchronized (lock) {
-            for (ParkingSpot spot : spots) {
-                if (!spot.isOccupied() && spot.canFit(vehicle)) {
-                    spot.assign(vehicle);
-                    availability.merge(spot.getSpotType(), -1, Integer::sum);
-                    return spot;
-                }
-            }
-        }
-        return null;
-    }
-}
-```
-
-The `activeTickets` dict uses its own lock. This gives parallelism proportional to number of floors. For even finer granularity, use per-spot locks with CAS semantics, but that's rarely needed for parking lots (< thousands of spots).
-
-### 2. "How would you add EV charging spots?"
-
-EV charging is an attribute, not a new size category. Add `hasCharger: bool` to `ParkingSpot` and `needsCharging: bool` to `Vehicle`.
-
-```java
-public ParkingSpot findAndAssign(Vehicle vehicle) {
-    synchronized (lock) {
-        for (ParkingSpot spot : spots) {
-            if (spot.isOccupied()) {
-                continue;
-            }
-            if (!spot.canFit(vehicle)) {
-                continue;
-            }
-            if (vehicle.needsCharging() && !spot.hasCharger()) {
-                continue;
-            }
-            spot.assign(vehicle);
-            availability.merge(spot.getSpotType(), -1, Integer::sum);
-            return spot;
-        }
-    }
-    return null;
-}
-```
-
-Pricing: add `chargeStartTime` to ParkingSpot. On exit, compute kWh from duration × charge rate, add to base parking fee. EV spots get a `chargerFeePerKwh` field.
-
-### 3. "How would you add a reservation system?"
-
-Add a `Reservation` entity with a time window:
-
-```java
-public class Reservation {
-    private String reservationId;
-    private Vehicle vehicle;
-    private ParkingSpot spot;
-    private LocalDateTime startTime;
-    private LocalDateTime endTime;
-    private ReservationStatus status;  // PENDING, ACTIVE, CANCELLED, COMPLETED
-}
-```
-
-Each ParkingSpot holds `reservations: list[Reservation]` sorted by startTime. In `findAndAssign`, skip spots that have an overlapping reservation:
-
-```java
-public boolean hasConflict(ParkingSpot spot, LocalDateTime start, LocalDateTime end) {
-    for (Reservation r : spot.getReservations()) {
-        if (r.getStatus() != ReservationStatus.CANCELLED
-                && r.getStatus() != ReservationStatus.COMPLETED) {
-            if (!(!end.isAfter(r.getStartTime()) || !start.isBefore(r.getEndTime()))) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-```
-
-A background job (or lazy cleanup on each `findAndAssign` call) expires reservations whose endTime has passed with no vehicle arrival.
-
-### 4. "How would dynamic pricing based on occupancy work?"
-
-Decorator/wrapper strategy that reads live occupancy at fee calculation time:
-
-```java
-public class OccupancyBasedPricing implements PricingStrategy {
-    private final ParkingLot lot;
-    private final PricingStrategy base;
-    private final double surgeThreshold;
-    private final double maxMultiplier;
-
-    public OccupancyBasedPricing(ParkingLot lot, PricingStrategy base) {
-        this(lot, base, 0.8, 2.0);
-    }
-
-    public OccupancyBasedPricing(ParkingLot lot, PricingStrategy base,
-                                  double surgeThreshold, double maxMultiplier) {
-        this.lot = lot;
-        this.base = base;
-        this.surgeThreshold = surgeThreshold;
-        this.maxMultiplier = maxMultiplier;
-    }
-
-    @Override
-    public double calculate(LocalDateTime entryTime, LocalDateTime exitTime, SpotType spotType) {
-        double baseFee = base.calculate(entryTime, exitTime, spotType);
-        double occupancy = lot.getOccupancyRate(spotType);
-        double multiplier;
-        if (occupancy > surgeThreshold) {
-            double surge = 1.0 + (occupancy - surgeThreshold) / (1 - surgeThreshold);
-            multiplier = Math.min(surge, maxMultiplier);
-        } else {
-            multiplier = 1.0;
-        }
-        return baseFee * multiplier;
-    }
-}
-```
-
-The multiplier is capped to prevent gouging. Occupancy rate = `occupied / total` for that spot type.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: Define the Ticket class and explain what fields it needs. Describe how spot assignment works and which classes are involved. Can sketch a basic class diagram.
-
-**Mid-level**: Implement `parkVehicle` and `exitVehicle` with correct locking. Explain why Singleton for ParkingLot. Implement `HourlyPricing` via Strategy pattern. Handle size compatibility correctly (smaller vehicle in larger spot).
-
-**Senior**: Identify the global lock bottleneck and propose per-floor locking. Design the reservation system with interval overlap detection. Discuss EV charging as an attribute vs. a subclass. Explain why pricing as a Strategy is better than a method on ParkingLot.
-
-**Staff (SDE-3)**: You've shipped this for one lot. Now product wants 500 lots across 12 cities, with a single app showing live availability. What breaks first, and what's your migration path from the in-memory `Floor` maps to a distributed availability index without a maintenance window? Defend eventual consistency on the availability count (a user occasionally sees a spot that's gone) versus strong consistency on the ticket itself (never double-charge). Name the SLO you'd put on each.
-
----
-
-## Common Interview Questions
-
-- Q: Why use Singleton for ParkingLot? A: There is one physical lot — Singleton prevents multiple instances with divergent state. In production, a DI container handles lifecycle; the principle is the same.
-- Q: How does size compatibility work — can a motorcycle park in a car spot? A: Yes, smaller vehicles can use larger spots as a fallback. Assign a numeric size (motorcycle=0, car=1, truck=2); a vehicle parks in any spot with size >= its own.
-- Q: What happens if two threads both see the same spot as available? A: Without a lock they both assign it — double-booking. The per-floor lock makes find-and-assign atomic, so only one thread succeeds.
-- Q: Why store Ticket separately from the Spot? A: Ticket holds time-stamped billing data. A spot only needs occupancy state. Separating them allows ticket history after the spot is released and keeps each class focused.
-- Q: Can a truck park in a car spot? A: No. The size rule is one-directional — smaller in larger is allowed, larger in smaller is not. If no truck spot is available, throw new ParkingLotFullError for the truck.
-- Q: How do you round partial hours in HourlyPricing? A: Round up with `math.ceil`. 2.1 hours = 3 billable hours. This is a business rule — expose it as a configurable rounding strategy if needed.
-- Q: How would you test for double-booking under concurrency? A: Spin up 100 threads simultaneously calling `parkVehicle` on a lot with 50 car spots. Assert that exactly 50 succeed and 50 throw new ParkingLotFullError, and that no spot has two vehicles assigned.
-
----
-
-## Concurrency Test Harness
-
-Runnable tests that verify thread-safety invariants. No external deps — uses stdlib `threading` only.
-
-```java
-import java.time.Duration;
-import java.time.LocalDateTime;
-import java.util.*;
-import java.util.concurrent.atomic.AtomicInteger;
-
-// --- Minimal stubs to make the harness self-contained ---
-
-enum VehicleType { MOTORCYCLE, CAR, TRUCK }
-
-enum SpotType { MOTORCYCLE, CAR, TRUCK }
-
-class ParkingLotFullError extends RuntimeException {
-    public ParkingLotFullError(String message) { super(message); }
-}
-
-class Vehicle {
-    private final String licensePlate;
-    private final VehicleType vehicleType;
-
-    public Vehicle(String licensePlate, VehicleType vehicleType) {
-        this.licensePlate = licensePlate;
-        this.vehicleType = vehicleType;
-    }
-
-    public String getLicensePlate() { return licensePlate; }
-    public VehicleType getVehicleType() { return vehicleType; }
-}
-
-class ParkingSpot {
-    private final String spotId;
-    private final SpotType spotType;
-    private final int floorNumber;
-    private final int spotNumber;
-    private boolean occupied = false;
-    private Vehicle vehicle;
-
-    public ParkingSpot(String spotId, SpotType spotType, int floorNumber, int spotNumber) {
-        this.spotId = spotId;
-        this.spotType = spotType;
-        this.floorNumber = floorNumber;
-        this.spotNumber = spotNumber;
-    }
-
-    public void assign(Vehicle vehicle) {
-        this.occupied = true;
-        this.vehicle = vehicle;
-    }
-
-    public void release() {
-        this.occupied = false;
-        this.vehicle = null;
-    }
-
-    public String getSpotId() { return spotId; }
-    public SpotType getSpotType() { return spotType; }
-    public int getFloorNumber() { return floorNumber; }
-    public int getSpotNumber() { return spotNumber; }
-    public boolean isOccupied() { return occupied; }
-    public Vehicle getVehicle() { return vehicle; }
-}
-
-class Ticket {
-    private final String ticketId;
-    private final Vehicle vehicle;
-    private final ParkingSpot spot;
-    private final LocalDateTime entryTime;
-    private LocalDateTime exitTime;
-    private Double fee;
-
-    public Ticket(String ticketId, Vehicle vehicle, ParkingSpot spot, LocalDateTime entryTime) {
-        this.ticketId = ticketId;
-        this.vehicle = vehicle;
-        this.spot = spot;
-        this.entryTime = entryTime;
-    }
-
-    public String getTicketId() { return ticketId; }
-    public Vehicle getVehicle() { return vehicle; }
-    public ParkingSpot getSpot() { return spot; }
-    public LocalDateTime getEntryTime() { return entryTime; }
-    public LocalDateTime getExitTime() { return exitTime; }
-    public void setExitTime(LocalDateTime exitTime) { this.exitTime = exitTime; }
-    public Double getFee() { return fee; }
-    public void setFee(Double fee) { this.fee = fee; }
-}
-
-class Floor {
-    final int floorNumber;
-    final List<ParkingSpot> spots;
-    final Map<SpotType, Integer> availability = new EnumMap<>(SpotType.class);
-    private final Object lock = new Object();
-
-    public Floor(int floorNumber, List<ParkingSpot> spots) {
-        this.floorNumber = floorNumber;
-        this.spots = spots;
-        for (SpotType st : SpotType.values()) {
-            int count = 0;
-            for (ParkingSpot s : spots) {
-                if (s.getSpotType() == st) count++;
-            }
-            availability.put(st, count);
-        }
-    }
-
-    public ParkingSpot findAndAssign(Vehicle vehicle) {
-        Map<VehicleType, Integer> vehicleRank = Map.of(
-            VehicleType.MOTORCYCLE, 0, VehicleType.CAR, 1, VehicleType.TRUCK, 2);
-        Map<SpotType, Integer> spotRank = Map.of(
-            SpotType.MOTORCYCLE, 0, SpotType.CAR, 1, SpotType.TRUCK, 2);
-        int vehicleSize = vehicleRank.get(vehicle.getVehicleType());
-        synchronized (lock) {
-            for (ParkingSpot spot : spots) {
-                if (spot.isOccupied()) {
-                    continue;
-                }
-                if (spotRank.get(spot.getSpotType()) >= vehicleSize) {
-                    spot.assign(vehicle);
-                    availability.merge(spot.getSpotType(), -1, Integer::sum);
-                    return spot;
-                }
-            }
-        }
-        return null;
-    }
-
-    public void releaseSpot(ParkingSpot spot) {
-        synchronized (lock) {
-            spot.release();
-            availability.merge(spot.getSpotType(), 1, Integer::sum);
-        }
-    }
-}
-
-class ParkingLot {
-    private static volatile ParkingLot instance;
-    private static final Object initLock = new Object();
-
-    final List<Floor> floors;
-    private final PricingStrategy pricingStrategy;
-    final Map<String, Ticket> activeTickets = new HashMap<>();
-    private final Object ticketsLock = new Object();
-
-    public ParkingLot(List<Floor> floors, PricingStrategy pricingStrategy) {
-        this.floors = floors;
-        this.pricingStrategy = pricingStrategy;
-    }
-
-    public static ParkingLot getInstance(List<Floor> floors, PricingStrategy pricingStrategy) {
-        if (instance == null) {
-            synchronized (initLock) {
-                if (instance == null) {
-                    instance = new ParkingLot(floors, pricingStrategy);
-                }
-            }
-        }
-        return instance;
-    }
-
-    public Ticket parkVehicle(Vehicle vehicle) {
-        synchronized (ticketsLock) {
-            for (Ticket t : activeTickets.values()) {
-                if (t.getVehicle().getLicensePlate().equals(vehicle.getLicensePlate())) {
-                    throw new IllegalArgumentException("Already parked: " + vehicle.getLicensePlate());
-                }
-            }
-        }
-        ParkingSpot spot = null;
-        for (Floor floor : floors) {
-            spot = floor.findAndAssign(vehicle);
-            if (spot != null) break;
-        }
-        if (spot == null) {
-            throw new ParkingLotFullError("No spot available");
-        }
-        Ticket ticket = new Ticket(UUID.randomUUID().toString(), vehicle, spot, LocalDateTime.now());
-        synchronized (ticketsLock) {
-            activeTickets.put(ticket.getTicketId(), ticket);
-        }
-        return ticket;
-    }
-
-    public double exitVehicle(String ticketId) {
-        Ticket ticket;
-        synchronized (ticketsLock) {
-            ticket = activeTickets.remove(ticketId);
-            if (ticket == null) {
-                throw new NoSuchElementException("No active ticket: " + ticketId);
-            }
-        }
-        ticket.setExitTime(LocalDateTime.now());
-        double fee = pricingStrategy.calculate(ticket.getEntryTime(), ticket.getExitTime(), ticket.getSpot().getSpotType());
-        ticket.setFee(fee);
-        floors.get(ticket.getSpot().getFloorNumber()).releaseSpot(ticket.getSpot());
-        return fee;
-    }
-}
-
-interface PricingStrategy {
-    double calculate(LocalDateTime entryTime, LocalDateTime exitTime, SpotType spotType);
-}
-
-class HourlyPricing implements PricingStrategy {
-    private static final Map<SpotType, Double> RATES = Map.of(
-        SpotType.MOTORCYCLE, 2.0, SpotType.CAR, 4.0, SpotType.TRUCK, 8.0);
-
-    @Override
-    public double calculate(LocalDateTime entry, LocalDateTime exit, SpotType spotType) {
-        long hours = (long) Math.ceil(Duration.between(entry, exit).getSeconds() / 3600.0);
-        return Math.max(hours, 1) * RATES.get(spotType);
-    }
-}
-
-// --- Helpers ---
-
-class ParkingLotConcurrencyTest {
-
-    static ParkingLot makeLot(int carSpots) {
-        List<ParkingSpot> spots = new ArrayList<>();
-        for (int i = 0; i < carSpots; i++) {
-            spots.add(new ParkingSpot("s" + i, SpotType.CAR, 0, i));
-        }
-        Floor floor = new Floor(0, spots);
-        return new ParkingLot(List.of(floor), new HourlyPricing());
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 1: No double-booking under concurrent entry
-    // 100 threads race to park in a lot with 50 car spots.
-    // Exactly 50 must succeed; exactly 50 must get ParkingLotFullError.
-    // No spot may have two vehicles assigned.
-    // ─────────────────────────────────────────────────────────────
-    static void testNoDoubleBooking() throws InterruptedException {
-        ParkingLot lot = makeLot(50);
-        List<Ticket> succeeded = Collections.synchronizedList(new ArrayList<>());
-        List<Integer> failed = Collections.synchronizedList(new ArrayList<>());
-
-        List<Thread> threads = new ArrayList<>();
-        for (int i = 0; i < 100; i++) {
-            final int idx = i;
-            Thread t = new Thread(() -> {
-                Vehicle v = new Vehicle("PLATE-" + idx, VehicleType.CAR);
-                try {
-                    Ticket ticket = lot.parkVehicle(v);
-                    succeeded.add(ticket);
-                } catch (ParkingLotFullError e) {
-                    failed.add(idx);
-                }
-            });
-            threads.add(t);
-        }
-        for (Thread t : threads) t.start();
-        for (Thread t : threads) t.join();
-
-        if (succeeded.size() != 50) throw new AssertionError("Expected 50 successes, got " + succeeded.size());
-        if (failed.size() != 50) throw new AssertionError("Expected 50 failures, got " + failed.size());
-
-        // No spot double-booked
-        Set<String> occupiedSpots = new HashSet<>();
-        for (Ticket ticket : succeeded) {
-            String sid = ticket.getSpot().getSpotId();
-            if (occupiedSpots.contains(sid)) throw new AssertionError("Double-booking: spot " + sid);
-            occupiedSpots.add(sid);
-        }
-
-        // Every assigned spot is actually occupied
-        for (Ticket ticket : succeeded) {
-            if (!ticket.getSpot().isOccupied()) throw new AssertionError("Spot not occupied");
-            if (!ticket.getSpot().getVehicle().getLicensePlate().equals(ticket.getVehicle().getLicensePlate())) {
-                throw new AssertionError("Vehicle mismatch");
-            }
-        }
-
-        System.out.println("PASS: testNoDoubleBooking");
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 2: Concurrent park + exit — spot recycled correctly
-    // 10 vehicles park; then 10 threads exit them concurrently;
-    // then 10 new vehicles try to park (must all succeed since spots freed).
-    // ─────────────────────────────────────────────────────────────
-    static void testConcurrentParkAndExit() throws InterruptedException {
-        ParkingLot lot = makeLot(10);
-
-        List<Ticket> tickets = new ArrayList<>();
-        for (int i = 0; i < 10; i++) {
-            tickets.add(lot.parkVehicle(new Vehicle("A-" + i, VehicleType.CAR)));
-        }
-
-        // All 10 spots occupied
-        long occupiedCount = lot.floors.get(0).spots.stream().filter(ParkingSpot::isOccupied).count();
-        if (occupiedCount != 10) throw new AssertionError("Expected 10 occupied");
-
-        List<Double> fees = Collections.synchronizedList(new ArrayList<>());
-
-        List<Thread> exitThreads = new ArrayList<>();
-        for (Ticket t : tickets) {
-            Thread th = new Thread(() -> {
-                double fee = lot.exitVehicle(t.getTicketId());
-                fees.add(fee);
-            });
-            exitThreads.add(th);
-        }
-        for (Thread t : exitThreads) t.start();
-        for (Thread t : exitThreads) t.join();
-
-        if (fees.size() != 10) throw new AssertionError("Not all exits completed");
-        occupiedCount = lot.floors.get(0).spots.stream().filter(ParkingSpot::isOccupied).count();
-        if (occupiedCount != 0) throw new AssertionError("Spots not freed");
-
-        // Re-park 10 more vehicles — must succeed
-        List<Ticket> newTickets = new ArrayList<>();
-        for (int i = 0; i < 10; i++) {
-            newTickets.add(lot.parkVehicle(new Vehicle("B-" + i, VehicleType.CAR)));
-        }
-        if (newTickets.size() != 10) throw new AssertionError("Expected 10 new tickets");
-
-        System.out.println("PASS: testConcurrentParkAndExit");
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // TEST 3: Duplicate license plate rejection under concurrency
-    // Two threads simultaneously try to park the same license plate.
-    // Exactly one must succeed; the other must get IllegalArgumentException.
-    // ─────────────────────────────────────────────────────────────
-    static void testDuplicatePlateRejected() throws InterruptedException {
-        ParkingLot lot = makeLot(10);
-        List<String[]> results = Collections.synchronizedList(new ArrayList<>());
-
-        Runnable park = () -> {
-            Vehicle v = new Vehicle("SAME-PLATE", VehicleType.CAR);
-            try {
-                Ticket ticket = lot.parkVehicle(v);
-                results.add(new String[]{"ok", ticket.getTicketId()});
-            } catch (IllegalArgumentException e) {
-                results.add(new String[]{"dup", e.getMessage()});
-            }
-        };
-
-        Thread t1 = new Thread(park);
-        Thread t2 = new Thread(park);
-        t1.start(); t2.start();
-        t1.join(); t2.join();
-
-        long oks = results.stream().filter(r -> r[0].equals("ok")).count();
-        long dups = results.stream().filter(r -> r[0].equals("dup")).count();
-        if (oks != 1) throw new AssertionError("Expected 1 success, got " + oks);
-        if (dups != 1) throw new AssertionError("Expected 1 duplicate rejection, got " + dups);
-        System.out.println("PASS: testDuplicatePlateRejected");
-    }
-
-    public static void main(String[] args) throws InterruptedException {
-        testNoDoubleBooking();
-        testConcurrentParkAndExit();
-        testDuplicatePlateRejected();
-        System.out.println("All concurrency tests passed.");
-    }
-}
-```
-
-**What each test verifies:**
-- `testNoDoubleBooking`: The per-floor lock prevents two threads assigning the same spot simultaneously. If `findAndAssign` had no lock, two threads could both see `isOccupied=False` and both assign the same spot.
-- `testConcurrentParkAndExit`: Spot availability counts are correctly updated under concurrent exit; freed spots become available for new arrivals.
-- `testDuplicatePlateRejected`: The `activeTickets` lock ensures the duplicate check + insert is atomic. Without the lock, two threads could both pass the duplicate check before either inserts.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Singleton Pattern](../../03-design-patterns/01-creational/singleton.md)
-- [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md)
-
-**SOLID focus**: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md) · [Open/Closed](../../02-solid-principles/02-open-closed.md)
-
-**Concurrency**: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md)
-
-**Practice next**
-
-- [Design Vending Machine](04-design-vending-machine.md)
-- [Design Hotel Management](../02-frequent-problems/11-design-hotel-management.md)
-
-Both reuse the slot-allocation and pricing-strategy shape.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Double-booked spot | Two active tickets point to the same `ParkingSpot` | Unsynchronized `is_occupied` check before `assign()` | Protect scan + `assign()` + availability decrement inside `Floor._lock` |
+| Duplicate plate race | Same car receives two tickets simultaneously | Read-only check on `active_tickets` released lock before insert | Reserve `license_plate` inside `_tickets_lock` *before* scanning floors; rollback on failure |
+| Double-exit billing | Exiting twice frees the spot twice, corrupting `availability` | `exit_vehicle` reads `active_tickets` without atomic removal | Pop `ticket_id` atomically under `_tickets_lock`; reject missing IDs |
+| Coarse global lock stall | Entry lanes on Floor 1 wait behind Floor 5 | Single lock wraps `ParkingLot.park_vehicle` | Per-floor locks (`Floor._lock`) allow parallel multi-floor traffic |
+| Floating-point billing drift | `$0.01` rounding discrepancies on receipts | Storing fees as binary `float` dollars | Compute and store `fee_cents` as exact integers |
+| EV subclass explosion | `ElectricCompactSpot`, `ElectricLargeSpot`, etc. | Modeling orthogonal capability as inheritance | Composition attribute `has_charger: bool` checked in `can_fit()` |
+
+**What breaks first in practice:** the **duplicate-plate TOCTOU race** and **global-lock contention** when scaling from one gate to many entry/exit lanes, followed by O(N) linear floor scans once a garage exceeds a few thousand spots (fixed by maintaining per-type min-heaps of free spots inside each `Floor`).
+
+## 6. Interview Angles
+
+**[Easy] How do you model size compatibility and why keep `Ticket` separate from `ParkingSpot`?**
+Represent sizes as ordered ranks (`MOTORCYCLE=0, CAR=1, TRUCK=2`) so `spot_type >= vehicle_type` allows smaller vehicles to fall back to larger spots while blocking larger vehicles from smaller spots. `ParkingSpot` only tracks current physical occupancy, whereas `Ticket` records time-stamped billing history that outlives the spot release.
+**Cross-questions to expect:** How do you support EV charging spots cleanly? How do you round partial hours?
+**Trap:** Creating an `ElectricCarSpot` subclass hierarchy instead of a `has_charger` boolean attribute on `ParkingSpot`.
+
+**[Medium] Explain your locking strategy to prevent double-booking and duplicate-plate races without deadlocks.**
+Use per-floor locks (`Floor._lock`) for spot scan/assign/release so vehicles entering different floors never contend, and a separate `_tickets_lock` solely for `active_plates` reservation and atomic `active_tickets.pop()` on exit. Never hold `_tickets_lock` while acquiring `Floor._lock`, eliminating lock-inversion deadlocks.
+**Cross-questions to expect:** How would you achieve O(log N) nearest-spot allocation instead of an O(N) scan? Why inject `PricingStrategy` rather than coding pricing on `ParkingLot`?
+**Trap:** Acquiring `_tickets_lock` around the entire `park_vehicle()` body, which turns per-floor locks into theater because callers still serialize globally.
+
+**[Hard] Extend this single-lot design to reservations and 500 lots across 12 cities with a live availability app.**
+For reservations, store time-sorted `Reservation(start, end)` intervals on spots and skip spots with `!(end <= r.start || start >= r.end)` (plus lazy/TTL expiry for no-shows). Across 500 lots, split the consistency boundary: treat live display counts as **eventually consistent** via an edge-cached/Redis availability index updated asynchronously from lot events (SLO: `< 2s` staleness, occasional race resolved cleanly at the gate), while **strong consistency** (`SERIALIZABLE` or `SELECT ... FOR UPDATE` / conditional `UPDATE`) enforces ticket creation and spot allocation per lot so two drivers are never double-charged or assigned the same stall.
+**Cross-questions to expect:** What happens when a driver sees "1 spot left" in the app and arrives to find it full? How do you migrate off in-memory `Floor` maps with zero downtime?
+**Trap:** Attempting synchronous cross-region distributed locks across 500 garages just to keep an informational availability counter strictly consistent.
+
+## 7. Takeaways & Connections
+
+- **Per-floor locking + atomic plate reservation** eliminates double-booking and global lock contention while remaining deadlock-free.
+- **Strategy + Decorator** (`HourlyPricing` wrapped by `OccupancySurgePricing`) keeps billing rules extensible without modifying `ParkingLot`.
+- **Attributes over inheritance:** model `has_charger` as a boolean field on `ParkingSpot` instead of multiplying spot subclasses.
+- **Integer cents (`fee_cents`)** avoid floating-point rounding bugs in financial calculations.
+
+Related: [Singleton Pattern](../../03-design-patterns/01-creational/singleton.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Thread-Safe Singleton](../../04-concurrency/thread-safe-singleton.md), [Design Vending Machine](04-design-vending-machine.md), [Design Hotel Management](../02-frequent-problems/11-design-hotel-management.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

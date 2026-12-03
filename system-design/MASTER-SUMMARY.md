@@ -9,7 +9,7 @@ status: "unread"
 
 Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content files in this repository: 72 HLD/LLD problem write-ups plus 172 conceptual, methodology, pattern, template, and reference files covering the entire repo.
 
-> Note: the catalog READMEs (`05-hld-problems/README.md`, `06-lld/README.md`) state stale problem counts (27 HLD, 23 LLD). The true counts on disk are 36 + 36 = 72, reflected here.
+> **Catalog Alignment:** All `36` HLD problems ([`05-hld-problems/`](05-hld-problems/README.md)) and `44` LLD problems ([`06-lld/`](06-lld/README.md)) on disk are indexed across [README.md](README.md) and [SUMMARY.md](SUMMARY.md).
 
 ## Contents
 
@@ -1761,7 +1761,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** In a system design interview, when asked "how do you deploy and scale this?", your answer should mention containerization, horizontal scaling via Kubernetes HPA, and health checks/rolling deployments.
 ### Transactional Outbox and Change Data Capture (CDC)
 
-*File: `04-advanced-topics/01-distributed-architecture/07-outbox-cdc-pattern.md`*
+*Canonical Files: `09-patterns/01-data-consistency/01-outbox-pattern.md` & `01-foundations/05-advanced-distributed-theory/03-change-data-capture.md`*
 
 **What this covers:** Two complementary patterns — the Transactional Outbox and Change Data Capture (via Debezium) — that solve the "dual-write problem": reliably publishing an event to a broker at the same time as writing to a database, without distributed transactions.
 
@@ -1845,7 +1845,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** Indexes make reading data 100x faster, but they make writing data slightly slower (because you have to update the index every time you add data). You must choose the right type of index for your specific search queries.
 ### Consensus Protocols
 
-*File: `04-advanced-topics/03-internals/02-consensus-protocols.md`*
+*Canonical File: `01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md`*
 
 **What this covers:** The exact mathematical algorithm computers use to agree on something when half the computers are broken.
 
@@ -1970,7 +1970,7 @@ Every "5-Minute Summary" (or a synthesized equivalent) from all 244 content file
 **Key takeaway:** ZooKeeper is rarely used by developers directly. It is used *internally* by massive tools (Kafka, Hadoop) as a "Source of Truth" to coordinate their clusters and manage leader elections.
 ### Raft and Paxos: Consensus Algorithms
 
-*File: `04-advanced-topics/03-internals/11-raft-paxos-conceptual.md`*
+*Canonical File: `01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md`*
 
 **What this covers:** A deep, mechanism-level look at Raft and Paxos — the two consensus algorithms underlying nearly every production distributed database, log, and coordination service — including their phases, failure modes, and where each is used in real systems.
 

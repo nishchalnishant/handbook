@@ -1,84 +1,52 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Design Patterns"
-subtopic: "Behavioral"
-tags: ["06-lld", "system-design", "design-patterns"]
+topic: "Observer Pattern"
+subtopic: "One-to-many event subscription; push vs pull; lapsed-listener leak and thread-safe notification"
+prerequisites: ["../../02-solid-principles/02-open-closed.md", "../../02-solid-principles/05-dependency-inversion.md"]
+difficulty: "beginner"
+tags: ["lld", "design-patterns", "behavioral", "observer", "pub-sub", "concurrency", "java"]
 status: "unread"
 ---
 
 # Observer Pattern
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Observer Pattern — defines a subscription mechanism to notify multiple objects about any events that happen to the object they're observing.
->
-> **Key concepts:**
-> - The problem: tightly coupling a state-holding object (Subject) to the objects that need to know about its changes (Observers). Hardcoding `chart.update()` inside `StockMarket`.
-> - The fix: the Subject maintains a list of Observers (which implement an `Observer` interface).
-> - Publish/Subscribe: Observers call `subject.subscribe(this)`. When the Subject changes, it loops through the list and calls `observer.update()` on all of them.
-> - Push vs Pull: The Subject can "push" the new data in the `update(data)` method, or it can just notify `update()`, and the Observer "pulls" the data via `subject.getState()`.
-> - Use cases: Model-View-Controller (MVC) where Views observe the Model; event handling systems (button clicks); real-time feeds.
->
-> **Key takeaway:** Observer is extremely common in LLD (e.g., "Design a Notification System" or "Design a Live Cricket Scoreboard"). It's the OOP foundation of event-driven architectures.
-
-
-> 🔵 **Java idiom:** A `Subject` maintains `List<Observer>` and calls `update()` on each; observers register/deregister. **Note the legacy `java.util.Observer`/`Observable` are deprecated since Java 9** (don't cite them) — the modern JDK equivalents are `PropertyChangeListener`, `java.util.concurrent.Flow` (reactive streams / back-pressure), and framework events (Spring `@EventListener`, Swing/AWT listeners). **Interview gotcha:** call out the failure modes — memory leaks if observers never deregister (use weak references or explicit removal), the risk of notification during iteration (copy the list or use `CopyOnWriteArrayList`), and *push vs pull* (send the changed data in `update()` vs let observers query the subject back). This is the backbone of event-driven and MVC architectures.
-
-## Question
-
-A `StockMarket` class holds the current price of a stock. A `PriceAlert`, a `Chart`, and a `NewsFeed` all need to update when the stock price changes. Write the code inside `StockMarket.setPrice()` that tells all three components about the change.
-
-Try it before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Observer Pattern]
-├── Problem It Solves
-│   ├── StockMarket.setPrice() hardcoded to call PriceAlert, Chart, NewsFeed
-│   ├── Adding/removing a listener requires modifying StockMarket
-│   └── StockMarket should not know about its observers
-├── Core Structure
-│   ├── Subject (Observable): StockMarket maintains List<Observer>
-│   │   ├── subscribe(Observer o), unsubscribe(Observer o)
-│   │   └── notifyObservers() iterates and calls each o.update()
-│   ├── Observer interface: update(price) or update(Event)
-│   └── Concrete observers: PriceAlert, Chart, NewsFeed implement Observer
-├── Push vs Pull Model
-│   ├── Push: subject sends data in update(price) — observer gets what subject decides
-│   ├── Pull: update() passes subject reference; observer calls subject.getPrice()
-│   └── Pull: observer gets exactly what it needs; push: simpler but may send excess data
-├── Analogy
-│   ├── YouTube subscription: channel (subject) notifies subscribers (observers) on upload
-│   └── Subscriber list is dynamic — subscribe/unsubscribe any time
-├── Lapsed Listener (Memory Leak)
-│   ├── Observer registered but never unsubscribed when widget is destroyed
-│   ├── Subject holds strong reference → observer cannot be GC'd
-│   └── Fix: unsubscribe in onDestroy/close; use WeakReference for listeners
-├── When to Use
-│   ├── One-to-many dependency: one state change, many components must react
-│   ├── Decoupled event system (UI events, stock tickers, messaging)
-│   └── Publisher/subscriber systems (event bus, message queue)
-├── Java Built-ins
-│   ├── java.util.Observable (deprecated in Java 9)
-│   ├── PropertyChangeListener/PropertyChangeSupport
-│   └── Reactor/RxJava: reactive streams build on Observer
-├── Trade-offs
-│   ├── Unexpected cascading updates: one change → chain of reactions
-│   ├── Delivery order is undefined (iterate order = registration order)
-│   └── Memory leaks if unsubscribe is forgotten
-└── Interview Angles
-    ├── Push vs pull — what are the trade-offs?
-    ├── How do you prevent the lapsed listener memory leak?
-    └── How does Observer relate to event-driven architecture at scale?
+```mermaid
+classDiagram
+    class StockSubject {
+        <<interface>>
+        +registerObserver(StockObserver o)
+        +removeObserver(StockObserver o)
+        +notifyObservers()
+    }
+    class StockMarket {
+        -List~StockObserver~ observers
+        -String symbol
+        -double price
+        +setPrice(String symbol, double price)
+        +registerObserver(StockObserver o)
+        +removeObserver(StockObserver o)
+        +notifyObservers()
+    }
+    class StockObserver {
+        <<interface>>
+        +update(String symbol, double price)
+    }
+    class MobileApp {
+        -String name
+        +update(String symbol, double price)
+    }
+    class DisplayBoard {
+        +update(String symbol, double price)
+    }
+    StockSubject <|.. StockMarket
+    StockObserver <|.. MobileApp
+    StockObserver <|.. DisplayBoard
+    StockMarket o-- StockObserver : "notifies"
 ```
 
-## Problem Without the Pattern
+## 1. The Problem & Intuition
 
-The direct approach — `StockMarket` calls each component explicitly:
+A `StockMarket` ticker tracks live prices. Whenever AAPL moves, a `PriceAlert`, a `Chart`, and a `NewsFeed` all need to react. The direct implementation wires every dependent straight into `setPrice()`:
 
 ```java
 class StockMarket {
@@ -86,12 +54,6 @@ class StockMarket {
     private final PriceAlert alert;
     private final Chart chart;
     private final NewsFeed feed;
-
-    StockMarket(PriceAlert alert, Chart chart, NewsFeed feed) {
-        this.alert = alert;
-        this.chart = chart;
-        this.feed = feed;
-    }
 
     void setPrice(double price) {
         this.price = price;
@@ -102,327 +64,231 @@ class StockMarket {
 }
 ```
 
-**What breaks**:
-1. **Tight coupling**: `StockMarket` must know about `PriceAlert`, `Chart`, and `NewsFeed`. It can't function without them.
-2. **OCP violation**: Adding a 4th subscriber (e.g., `MobileNotification`) means editing `StockMarket.set_price()`.
-3. **SRP violation**: `StockMarket` manages stock prices AND knows the notification routing table.
-4. **Untestable**: You cannot test price changes without constructing all three dependent objects.
+Four things break immediately. `StockMarket` is tightly coupled to three concrete consumers and cannot run without them. Adding a fourth consumer (`MobileNotification`) edits `StockMarket.setPrice()`, violating the Open/Closed Principle. `StockMarket` handles both pricing state and subscriber routing, violating Single Responsibility. And subscribers cannot attach or detach dynamically at runtime (for example, a user closing a chart widget).
 
----
+The constraint is that **the state owner must broadcast changes without knowing who is listening or how many listeners exist**. The **Observer** pattern defines a one-to-many subscription contract: observers register with a subject, and when the subject changes state it iterates its subscriber list and notifies them automatically. Mental model: YouTube channel subscriptions. When a creator uploads a video, every current subscriber receives a notification; subscribers join and leave anytime without the creator editing their upload workflow.
 
-## Derive the Minimal Fix
+## 2. First-Principles Mechanics
 
-The constraint: **`StockMarket` must not know who is listening**.
+Four participants carry the pattern:
 
-Step 1 — extract a common interface all subscribers implement:
+| Participant | Role | Example |
+|---|---|---|
+| **Subject** | Declares `register`, `remove`, and `notify` operations | `StockSubject` |
+| **Concrete Subject** | Owns state and holds the subscriber collection; triggers `notifyObservers()` on change | `StockMarket` |
+| **Observer** | Single callback interface invoked on state changes | `StockObserver` |
+| **Concrete Observer** | Reacts to updates independently | `MobileApp`, `DisplayBoard` |
+
+Two delivery models shape the `Observer` contract:
+
+- **Push model:** `observer.update(symbol, price)` sends changed data directly. Zero extra round trips, but couples the signature to fields some observers ignore.
+- **Pull model:** `observer.update(subject)` (or `update()`) signals that something changed, and each observer queries `subject.getPrice()` for only what it needs. Cleaner when subjects carry many fields, at the cost of an extra lookup and a back-reference to the subject.
+
+**Java and runtime mechanics:** Never cite `java.util.Observer` and `java.util.Observable` as modern practice—both were **deprecated in Java 9** because `Observable` was a concrete class (wasting single inheritance) and lacked thread-safe generic contracts. Modern Java uses `PropertyChangeListener` / `PropertyChangeSupport`, `java.util.concurrent.Flow` (reactive streams with backpressure), or Spring `@EventListener`. Under concurrency, iterating a plain `ArrayList` while an observer calls `removeObserver(this)` mid-notification throws `ConcurrentModificationException`—use `CopyOnWriteArrayList` or iterate over a snapshot copy. Most dangerously, **the lapsed-listener problem** occurs when a short-lived observer registers on a long-lived subject and forgets to unsubscribe: the subject's strong reference pins the dead observer in memory, leaking heap until OOM.
+
+### Observer versus its neighbours
+
+| Pattern / Architecture | Coupling & direction | Coordination logic | Transport / Execution |
+|---|---|---|---|
+| **Observer** | One-to-many; Subject holds direct references to `Observer` interface | None in Subject (independent listeners) | Typically synchronous in-process calls |
+| **[Mediator](mediator-pattern.md)** | Many-to-many star; colleagues talk only to Mediator | Centralized bidirectional rules ("A changed -> update B, disable C") | In-process coordinator |
+| **Pub-Sub (Broker / Event Bus)** | Zero direct references; publisher & subscriber know only topic + broker | Topic routing, filtering, retries | Asynchronous, often distributed (Kafka, RabbitMQ) |
+| **[State](state-pattern.md)** | Context delegates all actions to one active state object | State objects drive transitions | Single active delegate at a time |
+
+## 3. Worked Numerical / Trace Example
+
+Trace of `StockMarket` with `MobileApp("User A")`, `MobileApp("User B")`, and `DisplayBoard`:
+
+| Step | Call | Registered observers | Notifications fired | Output / State |
+|---|---|---|---|---|
+| 1 | `registerObserver(app1, app2, board)` | `[app1, app2, board]` | 0 | 3 active subscriptions |
+| 2 | `setPrice("AAPL", 150.00)` | `[app1, app2, board]` | 3 | `app1`, `app2`, `board` receive `150.00` |
+| 3 | `removeObserver(app2)` | `[app1, board]` | 0 | `app2` unsubscribed (eligible for GC) |
+| 4 | `setPrice("AAPL", 155.00)` | `[app1, board]` | 2 | Only `app1` and `board` receive `155.00` |
+
+**Memory leak & latency math:**
+- **Lapsed-listener leak:** Suppose each UI widget registers a listener closure capturing `2 MB` of view state. If `1,000` widgets open and close without calling `removeObserver()`, the subject pins `1,000 * 2 MB = 2 GB` of unreachable UI objects on the heap. Using `WeakReference` or lifecycle `close()` cleanup prevents the leak.
+- **Synchronous latency amplification:** With `50` synchronous observers where each handler takes `10 ms` (DB write or HTTP webhook), one `setPrice()` call blocks the publisher thread for `50 * 10 ms = 500 ms`—capping throughput at **2 price updates/sec** regardless of CPU cores. Moving slow I/O observers onto an async executor restores `setPrice()` to sub-millisecond publish latency.
+
+## 4. Minimal Code / Config / Execution Pattern
+
+Thread-safe Java implementation using `CopyOnWriteArrayList`, error isolation per observer, and `AutoCloseable` subscription handles to prevent lapsed listeners:
+
 ```java
-interface Observer {
-    void onPriceChanged(double price);
+import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+interface StockObserver {
+    void update(String symbol, double price);
 }
-```
 
-Step 2 — `StockMarket` holds a list of `Observer`, never concrete types:
-```java
-class StockMarket {
-    private final List<Observer> observers = new ArrayList<>();
-    private double price;
-
-    void addObserver(Observer o) {
-        observers.add(o);
-    }
-
-    void removeObserver(Observer o) {
-        observers.remove(o);
-    }
-}
-```
-
-Step 3 — on state change, iterate the list:
-```java
-    void setPrice(double price) {
-        this.price = price;
-        for (Observer o : observers) {
-            o.onPriceChanged(price);
-        }
-    }
-```
-
-Adding `MobileNotification` is now: implement `Observer`, call `market.add_observer(MobileNotification())`. Zero edits to `StockMarket`. That is the pattern.
-
----
-
-> **Category**: Behavioral Pattern
-> **Purpose**: Define a one-to-many dependency so that when one object changes state, all its dependents are notified and updated automatically.
-
-## Real-Life Analogy
-
-**YouTube subscriptions.**
-
-When a channel (Subject) uploads a new video, every subscriber (Observer) gets a notification automatically. The channel does not know who exactly is subscribed — it just fires the event. Subscribers can subscribe or unsubscribe at any time. The channel doesn't care.
-
-- The **channel** is the Subject: it maintains a list of subscribers and calls `notify()` when new content is uploaded.
-- The **subscriber** is the Observer: it implements `update()` which defines what happens when a notification arrives (show a bell icon, send an email, play a sound).
-
-The channel and subscribers are **loosely coupled**: the channel only knows subscribers implement some notification interface. It has no idea whether they're a mobile app, a desktop app, or an email digest service.
-
----
-
-## When to Use
-
-- Event handling systems (UI listeners, webhook handlers).
-- Pub-Sub scenarios (stock market, news feeds, IoT sensor updates).
-- Keeping UI in sync with data models (MVC: Model changes → View updates).
-- Any time one change in one object should trigger updates in many objects, without hardcoding those relationships.
-
----
-
-## Implementation
-
-### Example: Stock Market Ticker
-
-```java
-// 1. Subject (Observable)
 interface StockSubject {
-    void registerObserver(StockObserver o);
-    void removeObserver(StockObserver o);
+    AutoCloseable registerObserver(StockObserver observer);
+    void removeObserver(StockObserver observer);
     void notifyObservers();
 }
 
-
 class StockMarket implements StockSubject {
-    private final List<StockObserver> observers = new ArrayList<>();
-    private String stockSymbol;
+    // Thread-safe & immune to ConcurrentModificationException if an observer unsubscribes mid-loop
+    private final List<StockObserver> observers = new CopyOnWriteArrayList<>();
+    private String symbol;
     private double price;
 
-    void setPrice(String stockSymbol, double price) {
-        this.stockSymbol = stockSymbol;
+    public void setPrice(String symbol, double price) {
+        if (Objects.equals(this.symbol, symbol) && Double.compare(this.price, price) == 0) {
+            return; // skip redundant notifications
+        }
+        this.symbol = symbol;
         this.price = price;
-        notifyObservers();  // State changed — notify ALL subscribers automatically
+        notifyObservers();
     }
 
-    public void registerObserver(StockObserver o) {
-        observers.add(o);
+    @Override
+    public AutoCloseable registerObserver(StockObserver observer) {
+        observers.add(observer);
+        return () -> removeObserver(observer); // enables try-with-resources cleanup
     }
 
-    public void removeObserver(StockObserver o) {
-        observers.remove(o);
+    @Override
+    public void removeObserver(StockObserver observer) {
+        observers.remove(observer);
     }
 
+    @Override
     public void notifyObservers() {
         for (StockObserver observer : observers) {
-            observer.update(stockSymbol, price);
+            try {
+                observer.update(symbol, price);
+            } catch (RuntimeException ex) {
+                // Isolate failing observer so remaining observers still run
+                System.err.println("Observer failed: " + ex.getMessage());
+            }
         }
     }
 }
 
-
-// 2. Observer Interface
-interface StockObserver {
-    void update(String stockSymbol, double price);
-}
-
-
-// 3. Concrete Observers — each decides what to do with the notification
 class MobileApp implements StockObserver {
     private final String name;
+    MobileApp(String name) { this.name = name; }
 
-    MobileApp(String name) {
-        this.name = name;
-    }
-
-    public void update(String stockSymbol, double price) {
-        System.out.println("Mobile App (" + name + "): " + stockSymbol + " is now $" + price);
+    @Override
+    public void update(String symbol, double price) {
+        System.out.println("Mobile App (" + name + "): " + symbol + " -> " + price);
     }
 }
-
 
 class DisplayBoard implements StockObserver {
-    public void update(String stockSymbol, double price) {
-        System.out.println("Wall Display: " + stockSymbol + " -> " + price);
+    @Override
+    public void update(String symbol, double price) {
+        System.out.println("Wall Display: " + symbol + " -> " + price);
     }
 }
 
-
-// Usage
 public class Main {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         StockMarket nasdaq = new StockMarket();
-
         MobileApp app1 = new MobileApp("User A");
         MobileApp app2 = new MobileApp("User B");
         DisplayBoard board = new DisplayBoard();
 
-        // Subscribe
         nasdaq.registerObserver(app1);
-        nasdaq.registerObserver(app2);
-        nasdaq.registerObserver(board);
+        try (AutoCloseable sub2 = nasdaq.registerObserver(app2)) {
+            nasdaq.registerObserver(board);
+            nasdaq.setPrice("AAPL", 150.00); // all 3 notified
+        } // app2 automatically unsubscribed on scope exit
 
-        // State change — all three notified
-        System.out.println("--- Market Open ---");
-        nasdaq.setPrice("AAPL", 150.00);
-
-        // User B unsubscribes — only app1 and board notified from now on
-        System.out.println("--- Market Update ---");
-        nasdaq.removeObserver(app2);
-        nasdaq.setPrice("AAPL", 155.00);
+        nasdaq.setPrice("AAPL", 155.00); // only app1 and board notified
     }
 }
 ```
 
-### Class Diagram
+Python equivalent using `weakref.WeakSet` (mitigating lapsed-listener leaks automatically when observers go out of scope) plus snapshot iteration:
 
-```mermaid
-classDiagram
-    class StockSubject {
-        <<interface>>
-        +registerObserver(StockObserver o)
-        +removeObserver(StockObserver o)
-        +notifyObservers()
-    }
+```python
+from typing import Protocol
+import weakref
 
-    class StockMarket {
-        -List~StockObserver~ observers
-        -String stockSymbol
-        -double price
-        +setPrice(String stockSymbol, double price)
-        +registerObserver(StockObserver o)
-        +removeObserver(StockObserver o)
-        +notifyObservers()
-    }
 
-    class StockObserver {
-        <<interface>>
-        +update(String stockSymbol, double price)
-    }
+class StockObserver(Protocol):
+    def update(self, symbol: str, price: float) -> None: ...
 
-    class MobileApp {
-        -String name
-        +update(String stockSymbol, double price)
-    }
 
-    class DisplayBoard {
-        +update(String stockSymbol, double price)
-    }
+class StockMarket:
+    def __init__(self) -> None:
+        self._observers: weakref.WeakSet[StockObserver] = weakref.WeakSet()
 
-    class Main {
-        +main(String[] args)
-    }
+    def subscribe(self, observer: StockObserver) -> None:
+        self._observers.add(observer)
 
-    StockSubject <|.. StockMarket
-    StockObserver <|.. MobileApp
-    StockObserver <|.. DisplayBoard
-    StockMarket o-- StockObserver
-    Main ..> StockMarket : uses
-    Main ..> StockObserver : uses
+    def unsubscribe(self, observer: StockObserver) -> None:
+        self._observers.discard(observer)
+
+    def set_price(self, symbol: str, price: float) -> None:
+        # Snapshot list avoids mutation errors during iteration
+        for obs in list(self._observers):
+            try:
+                obs.update(symbol, price)
+            except Exception as exc:
+                print(f"Observer error ignored: {exc}")
+
+
+class PriceAlert:
+    def __init__(self, threshold: float) -> None:
+        self.threshold = threshold
+        self.triggered: list[tuple[str, float]] = []
+
+    def update(self, symbol: str, price: float) -> None:
+        if price >= self.threshold:
+            self.triggered.append((symbol, price))
+
+
+market = StockMarket()
+alert = PriceAlert(150.0)
+temp_alert = PriceAlert(140.0)
+market.subscribe(alert)
+market.subscribe(temp_alert)
+
+market.set_price("AAPL", 152.0)
+del temp_alert  # automatically dropped from WeakSet without explicit unsubscribe
+market.set_price("AAPL", 160.0)
+print(alert.triggered)  # [('AAPL', 152.0), ('AAPL', 160.0)]
 ```
 
----
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-## Output
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Lapsed-listener memory leak** | Heap climbs steadily as views/tabs close | Subject holds strong references to observers never unsubscribed | Explicit `removeObserver` in `close()`/`onDestroy()`, `AutoCloseable` tokens, or `WeakReference` |
+| **`ConcurrentModificationException`** | Crash when observer unsubscribes itself during `update()` | Mutating `ArrayList` while iterating it | Iterate a snapshot copy or use `CopyOnWriteArrayList` |
+| **Slow observer stalls publisher** | `setPrice()` blocks for hundreds of ms | Synchronous loop runs heavy I/O inside observer callbacks | Dispatch to a bounded async executor or event queue |
+| **Cascading update / infinite loop** | Stack overflow or CPU spike | Observer A triggers Subject B which updates Subject A | Emit only on true state change (`old != new`), add re-entrancy guards |
+| **Uncaught exception aborts fan-out** | Observers 4..N never notified | Observer 3 threw an uncaught exception inside the loop | Wrap each `observer.update()` in `try/catch` and log metrics |
+| **Order-dependent bugs** | Breaks when registration order changes | Observers implicitly assume A runs before B | Keep observers independent or sort by explicit priority |
 
-```
---- Market Open ---
-Mobile App (User A): AAPL is now $150.0
-Mobile App (User B): AAPL is now $150.0
-Wall Display: AAPL -> 150.0
---- Market Update ---
-Mobile App (User A): AAPL is now $155.0
-Wall Display: AAPL -> 155.0
-```
+**What breaks first in practice:** the **lapsed-listener memory leak** in long-lived applications and **one slow or throwing observer** stalling or aborting notifications for every other subscriber.
 
----
+## 6. Interview Angles
 
-## Push vs Pull Model
+**[Easy] What is the Observer pattern, and what is the difference between Push and Pull?**
+Observer defines a one-to-many dependency so when a subject changes state, all registered observers are notified automatically without coupling the subject to concrete subscriber types. In **Push**, the subject passes the changed fields directly in `update(data)`. In **Pull**, the subject sends a minimal notification (`update(subject)`) and each observer queries the getters it cares about.
+**Cross-questions:** Why was `java.util.Observable` deprecated in Java 9? What replaces it?
+**Trap:** Assuming observers run in parallel or in a guaranteed order—classic Observer is synchronous and order-agnostic.
 
-### Push Model (Used above)
-Subject sends data directly to observer: `observer.update(data)`
-- **Pros**: Observer gets the relevant data immediately. No extra call needed.
-- **Cons**: Subject must know what data the observer needs. Creates coupling if different observers need different subsets of data.
+**[Medium] Explain the lapsed-listener problem and concurrent modification during notification.**
+If an observer subscribes to a long-lived subject and is destroyed without calling `removeObserver()`, the subject's strong reference keeps the observer alive forever, leaking memory. Fix this via `AutoCloseable` subscription handles, lifecycle cleanup, or `WeakReference` (careful: lambdas without external strong references get GC'd prematurely!). For `ConcurrentModificationException` when an observer unsubscribes mid-notification, iterate a snapshot or use `CopyOnWriteArrayList`.
+**Cross-questions:** When can `WeakReference` cause silent missing notifications? What is the write cost of `CopyOnWriteArrayList`?
+**Trap:** Using `WeakReference` with inline lambdas (`subject.subscribe(e -> log(e))`) that have no other strong reference and immediately vanish on the next GC cycle.
 
-### Pull Model
-Subject notifies that *something changed*, observer pulls the data it needs: `observer.update()` → `subject.get_data()`
-- **Pros**: Flexible — each observer fetches only the fields it cares about.
-- **Cons**: Two round trips (notify + get). Observer needs a reference to the subject.
+**[Hard] Contrast Observer with Pub-Sub at scale. How do you evolve an in-process Observer system for 100k events/sec and slow subscribers?**
+In-process Observer is synchronous with direct object references; Pub-Sub decouples producer and consumer completely through an async broker/topic layer (Kafka, RabbitMQ, or a bounded in-memory ring buffer / Disruptor). At 100k events/sec, isolate slow consumers with per-subscriber bounded queues and backpressure policies (drop oldest for live stock tickers, block/retry + DLQ for billing events), use `Flow.Publisher`/`Flow.Subscriber` or async worker pools, and monitor consumer lag per subscriber so one slow webhook never degrades core state updates.
+**Cross-questions:** How do you preserve per-key ordering (`AAPL` ticks in sequence) across async workers? How do you avoid cascading update loops?
+**Trap:** Spawning an unbounded `CompletableFuture.runAsync` per observer per tick, which exhausts the thread pool or OOMs the executor queue under slow downstream I/O.
 
----
+## 7. Takeaways & Connections
 
-## Real-World Examples
-
-1. **Swing/AWT listeners**: `button.addActionListener(...)` callbacks.
-2. **React/Redux**: Store updates → connected components re-render.
-3. **Kafka/RabbitMQ**: Producers publish events; consumers subscribe. Distributed Observer.
-4. **YouTube**: Channel uploads → all subscribers notified.
-5. **Git Hooks**: `post-commit` hook fires after every commit, notifying registered scripts.
-
----
-
-## Java Built-in Support
-
-Java's event-driven approach often uses functional listener lists or `PropertyChangeSupport`:
-
-```java
-import java.util.function.BiConsumer;
-
-// Simple observable mixin using a list of listener callbacks
-class Observable {
-    private final List<BiConsumer<Object, Object>> listeners = new ArrayList<>();
-
-    void addListener(BiConsumer<Object, Object> fn) {
-        listeners.add(fn);
-    }
-
-    void removeListener(BiConsumer<Object, Object> fn) {
-        listeners.remove(fn);
-    }
-
-    protected void notifyListeners(Object oldValue, Object newValue) {
-        for (BiConsumer<Object, Object> fn : listeners) {
-            fn.accept(oldValue, newValue);
-        }
-    }
-}
-
-
-class NewsAgency extends Observable {
-    private String news;
-
-    void setNews(String value) {
-        String old = this.news;
-        this.news = value;
-        notifyListeners(old, value);
-    }
-}
-```
-
----
-
-## Pros & Cons
-
-**Pros:**
-- **Loose Coupling**: Subject only knows observers implement the observer interface — not their concrete types.
-- **Dynamic Relationships**: Subscribe/unsubscribe at runtime. The channel list is mutable.
-- **Open/Closed**: Add new observer types without touching the Subject at all.
-
-**Cons:**
-- **Memory Leaks**: "Lapsed Listener Problem" — if you register but never deregister, observers are never garbage collected. Common in GUI frameworks.
-- **Ordering**: Notification order among observers is typically undefined.
-- **Cascade effects**: One notification can trigger updates that trigger more notifications. Hard to trace in complex systems.
-
----
-
-## Applied In
-
-This concept is used by **12 problems** in this repo — a representative selection:
-
-**Low-Level Design**
-
-- [Design a Nested Comment System](../../06-problems/02-frequent-problems/10-design-comment-system.md)
-- [Design a Food Delivery System](../../06-problems/02-frequent-problems/14-design-food-delivery.md)
-- [Design Locker Service](../../06-problems/02-frequent-problems/15-design-locker-service.md)
-- [Design Notification System](../../06-problems/02-frequent-problems/16-design-notification-system.md)
-- [Design Mentorship Platform](../../06-problems/03-domain-specific/18-design-mentorship-platform.md)
-- [Design a Library Management System](../../06-problems/03-domain-specific/20-design-library-management.md)
-- [Design an Order Management System](../../06-problems/03-domain-specific/21-design-order-management.md)
-- [Design a Ride Sharing System](../../06-problems/03-domain-specific/22-design-ride-sharing.md)
-- …and 4 more
-
+- Observer decouples a state-producing Subject from an arbitrary, dynamic list of reacting Observers.
+- Always guard against **lapsed listeners** (lifecycle cleanup / `AutoCloseable` / `WeakReference`), **mid-loop mutation** (`CopyOnWriteArrayList`), **slow observers** (async dispatch), and **exception propagation** (`try/catch` per observer).
+- Avoid legacy `java.util.Observable` (deprecated Java 9); prefer `PropertyChangeSupport`, `Flow`, or framework event buses.
+- Sibling behavioral patterns: [Mediator](mediator-pattern.md) (many-to-many coordination vs one-way broadcast), [State](state-pattern.md), [Strategy](strategy-pattern.md), [Command](command-pattern.md), [Chain of Responsibility](chain-of-responsibility.md), [Iterator](iterator-pattern.md), [Memento](memento-pattern.md), [Template Method](template-method-pattern.md), [Visitor](visitor-pattern.md), [Interpreter](interpreter-pattern.md).
+- Principles: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Applied in: [Design a Nested Comment System](../../06-problems/02-frequent-problems/10-design-comment-system.md), [Design a Food Delivery System](../../06-problems/02-frequent-problems/14-design-food-delivery.md), [Design Locker Service](../../06-problems/02-frequent-problems/15-design-locker-service.md), [Design Notification System](../../06-problems/02-frequent-problems/16-design-notification-system.md), [Design Mentorship Platform](../../06-problems/03-domain-specific/18-design-mentorship-platform.md), [Design a Library Management System](../../06-problems/03-domain-specific/20-design-library-management.md), [Design an Order Management System](../../06-problems/03-domain-specific/21-design-order-management.md), [Design a Ride Sharing System](../../06-problems/03-domain-specific/22-design-ride-sharing.md), [Design a Pub-Sub Messaging System](../../06-problems/03-domain-specific/23-design-pub-sub.md).

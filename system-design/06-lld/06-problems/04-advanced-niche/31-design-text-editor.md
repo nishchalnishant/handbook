@@ -1,258 +1,211 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Problems"
-tags: ["06-lld", "lld", "text-editor", "gap-buffer", "command-pattern", "undo-redo"]
+topic: "Design Text Editor"
+subtopic: "Gap Buffer O(1) cursor edits, Command pattern undo/redo, Rope vs Gap Buffer, LineIndex"
+prerequisites: ["../../03-design-patterns/03-behavioral/command-pattern.md", "../../03-design-patterns/03-behavioral/memento-pattern.md"]
+difficulty: "hard"
+tags: ["06-lld", "lld", "text-editor", "gap-buffer", "command-pattern", "undo-redo", "java"]
 status: "unread"
 ---
 
 # Design Text Editor
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Design a Text Editor — a specialized LLD problem focusing on the Command pattern (Undo/Redo) and the Gap Buffer data structure.
->
-> **Key concepts:**
-> - Core Entities: `Editor`, `Document` (Gap Buffer), `CommandManager`, `Command` (Insert/Delete).
-> - The Gap Buffer: Storing text as a single `String` or `ArrayList` is too slow for insertions ($O(N)$). A Gap Buffer allocates a large empty "gap" at the cursor position. Insertions into the gap are $O(1)$. Moving the cursor shifts the gap.
-> - Undo/Redo (Command Pattern): Every action (type 'a', hit backspace) is encapsulated in a `Command` object with `execute()` and `undo()` methods.
-> - Two Stacks: Maintain an `undoStack` and a `redoStack` (`java.util.Deque<Command>`, used via `push`/`pop`). When you type, push to `undoStack` and clear `redoStack`. When you hit Ctrl+Z, pop from `undoStack`, call `undo()`, and push to `redoStack`.
->
-> **Key takeaway:** The Command pattern with two stacks is the standard, expected answer for any Undo/Redo mechanism. Mentioning the Gap Buffer (or a Rope data structure) for the underlying text storage shows deep domain knowledge.
+```mermaid
+classDiagram
+    class Editor {
+        -GapBuffer buffer
+        -Cursor cursor
+        -Deque~Command~ undoStack
+        -Deque~Command~ redoStack
+        +insert(String text)
+        +delete()
+        +moveLeft()
+        +moveRight()
+        +undo()
+        +redo()
+        +getContent() String
+    }
+    class GapBuffer {
+        -char[] buffer
+        -int gapStart
+        -int gapEnd
+        +insert(char c)
+        +delete() Character
+        +moveCursor(int newPos)
+        +toText() String
+        +contentLength() int
+    }
+    class Cursor {
+        -int position
+        +getPosition() int
+        +setPosition(int pos)
+    }
+    class Command {
+        <<interface>>
+        +execute(GapBuffer buffer, Cursor cursor)
+        +undo(GapBuffer buffer, Cursor cursor)
+    }
+    class InsertCommand {
+        -String text
+        -int position
+        +execute(GapBuffer buffer, Cursor cursor)
+        +undo(GapBuffer buffer, Cursor cursor)
+    }
+    class DeleteCommand {
+        -int position
+        -Character deletedChar
+        +execute(GapBuffer buffer, Cursor cursor)
+        +undo(GapBuffer buffer, Cursor cursor)
+    }
+    Editor *-- GapBuffer
+    Editor *-- Cursor
+    Editor o-- Command : "undo/redo stacks"
+    Command <|.. InsertCommand
+    Command <|.. DeleteCommand
+```
 
+## 1. The Problem & Intuition
 
-> **Difficulty**: Hard
-> **Asked at**: Amazon, Microsoft, Dropbox
-> **Key Patterns**: Command Pattern (undo/redo), Gap Buffer (efficient insert/delete at cursor)
+Design the backend engine of a text editor supporting character/string insertion, backspace deletion, cursor movement, multi-level undo/redo, and search/replace. Storing the document in a plain `String` or `ArrayList<Character>` breaks down on the hot path: typing at index `i` in a 1-million-character buffer forces an $O(N)$ copy or shift of every trailing character on every single keystroke.
 
----
+The fix exploits **spatial locality**—users almost always type and delete repeatedly near the current cursor. A **Gap Buffer** allocates a contiguous `char[]` with an empty "gap" positioned right at the cursor, turning local inserts and deletes into $O(1)$ array writes. Moving the cursor $k$ characters shifts only $k$ elements across the gap. Pair that buffer with the [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md) and two bounded stacks (`undoStack` and `redoStack`) so every edit encapsulates its exact inverse without storing full document snapshots.
 
-## Understanding the Problem
+### Clarifying Scope
 
-Design the backend of a text editor supporting efficient insert, delete, cursor movement, undo/redo, and text search.
+- **Operations:** Insert text at cursor, delete character before cursor (backspace), move cursor left/right, undo/redo (capped at 100 levels), `getContent()`.
+- **Document sizing:** Fits in memory (no disk paging); newlines `\n` are ordinary characters.
+- **Data structure expectation:** Explain and justify Gap Buffer vs Rope vs plain array.
+- **Out of scope:** Syntax highlighting, file I/O, multi-cursor selection (clipboard and find/replace covered as extensions).
 
----
+## 2. First-Principles Mechanics
 
-## Clarifying Questions
-
-**You**: "What operations must the editor support?"
-**Interviewer**: "Insert character, delete character (backspace), move cursor, undo, redo."
-
-**You**: "What data structure for storing text?"
-**Interviewer**: "Explain your choice — gap buffer, rope, or plain array."
-
-**You**: "What's the maximum document size?"
-**Interviewer**: "Assume it fits in memory — no paging required."
-
-**You**: "Do we need multi-line support?"
-**Interviewer**: "Yes — newlines are valid characters."
-
-**You**: "Is undo history bounded?"
-**Interviewer**: "Yes — max 100 undo levels."
-
----
-
-## Final Requirements
-
-**In scope:**
-1. Insert character / string at cursor
-2. Delete character (backspace at cursor)
-3. Move cursor (left, right)
-4. Undo / redo (up to 100 levels)
-5. Get current content as string
-6. Cursor position tracking
-
-**Out of scope:**
-- Syntax highlighting
-- File I/O
-- Multiple cursors
-- Clipboard — mention as extension
-
----
-
-## Core Entities and Relationships
+Six components divide storage, state, and history cleanly:
 
 | Entity | Responsibility |
-|--------|---------------|
-| `GapBuffer` | Core text storage: O(1) insert/delete near cursor |
-| `Cursor` | Tracks absolute offset in the text |
-| `Command` | Abstract: execute() + undo() for Command pattern |
-| `InsertCommand` | Inserts text; stores position for undo |
-| `DeleteCommand` | Deletes char; stores deleted char for undo |
-| `Editor` | Orchestrates buffer, cursor, undo/redo stacks |
+|---|---|
+| `GapBuffer` | Contiguous `char[]` with `[gapStart, gapEnd)` free window at the cursor for $O(1)$ local edits |
+| `Cursor` | Tracks logical offset (`0 .. contentLength`) |
+| `Command` | Contract with `execute(buffer, cursor)` and `undo(buffer, cursor)` |
+| `InsertCommand` | Inserts `text` at `position`; `undo` deletes `text.length()` chars from `position + text.length()` |
+| `DeleteCommand` | Deletes char before `position` and records `deletedChar` during `execute()` for `undo()` |
+| `Editor` | Orchestrates buffer, cursor, bounded 100-entry `undoStack`, and `redoStack` |
 
-`Editor` holds one `GapBuffer`, one `Cursor`, and two stacks (undo / redo). Every operation creates a `Command`, executes it, pushes to undo stack, clears redo stack.
+### Buffer Structure Trade-offs
 
----
+| Structure | Insert/Delete at cursor | Random jump + edit | Full render `toText()` | Best fit |
+|---|---|---|---|---|
+| **Plain `ArrayList` / `String`** | $O(N)$ shift/copy | $O(N)$ | $O(1)$ / $O(N)$ | Tiny strings only |
+| **Gap Buffer** | **$O(1)$ amortized** | $O(k)$ for cursor jump of $k$ | $O(N)$ | Single-cursor local editing (Emacs) |
+| **Piece Table** | $O(1)$ append + $O(P)$ piece split | $O(P)$ pieces | $O(N)$ | Large files + fast undo/mmap (VS Code) |
+| **Rope (balanced tree)** | $O(\log N)$ | $O(\log N)$ | $O(N)$ | Huge multi-MB files with frequent random-access jumps |
 
-## Class Design
+**Gap Buffer invariants:** Characters `[0, gapStart)` precede the cursor; `[gapStart, gapEnd)` is unused gap space; `[gapEnd, buffer.length)` follows the cursor. Thus `contentLength = buffer.length - (gapEnd - gapStart)`. When `gapStart == gapEnd`, `growGap()` reallocates a larger gap (growing by a constant or exponential step; doubling gap size keeps amortized resize $O(1)$ for sequential appends).
 
-### GapBuffer
+**Undo/Redo invariants:** Every new edit clears `redoStack` because it starts a new timeline branch. Java's `ArrayDeque` has no built-in `maxlen`, so `pushUndo()` manually evicts the oldest bottom entry (`removeLast()`) when `size == 100`.
 
-| Requirement | What GapBuffer must track |
-|-------------|--------------------------|
-| "O(1) insert/delete at cursor" | char array with gap at cursor position |
-| "Gap boundaries" | gapStart, gapEnd (exclusive) |
+## 3. Worked Numerical / Trace Example
 
-```
-class GapBuffer:
-- buffer: list[str]    # char array with embedded gap
-- gap_start: int
-- gap_end: int
-- GAP_SIZE: int = 128
+Trace of `GapBuffer` (starting `GAP_SIZE = 4` for clarity) and `Editor` stacks:
 
-+ insert(char: str)
-+ delete() -> Optional[str]    # removes char before cursor
-+ move_cursor(new_pos: int)    # moves gap to absolute position
-+ to_string() -> str
-+ content_length() -> int      # excludes gap
-```
+| Step | Operation | Logical buffer (`_` = gap) | `gap=[start,end)` | `cursor` | `undoStack` (top first) | `redoStack` |
+|---|---|---|---|---|---|---|
+| 1 | Init | `[_, _, _, _]` | `[0, 4)` | 0 | `[]` | `[]` |
+| 2 | `insert("hello")` | `[h, e, l, l, o, _, _, _]` (grew gap) | `[5, 8)` | 5 | `[Insert("hello", 0)]` | `[]` |
+| 3 | `moveLeft()` | `[h, e, l, l, _, _, _, o]` | `[4, 7)` | 4 | `[Insert("hello", 0)]` | `[]` |
+| 4 | `moveRight()` | `[h, e, l, l, o, _, _, _]` | `[5, 8)` | 5 | `[Insert("hello", 0)]` | `[]` |
+| 5 | `delete()` | `[h, e, l, l, _, _, _, _]` | `[4, 8)` | 4 | `[Delete(5,'o'), Insert("hello",0)]` | `[]` |
+| 6 | `undo()` | `[h, e, l, l, o, _, _, _]` | `[5, 8)` | 5 | `[Insert("hello", 0)]` | `[Delete(5,'o')]` |
+| 7 | `undo()` | `[_, _, _, _, _, _, _, _]` | `[0, 8)` | 0 | `[]` | `[Insert("hello",0), Delete(5,'o')]` |
+| 8 | `redo()` | `[h, e, l, l, o, _, _, _]` | `[5, 8)` | 5 | `[Insert("hello", 0)]` | `[Delete(5,'o')]` |
 
-### Command
+**Memory footprint:** Storing 100 `Command` objects costs $O(100 \times \text{avg edit size})$—typically a few kilobytes—compared to $100 \times 1\text{ MB} = 100\text{ MB}$ if full-document Memento snapshots were saved per keystroke. Always batch a paste into one `InsertCommand(pastedText, pos)` rather than $N$ single-character commands so a 500-character paste occupies 1 slot instead of flushing the entire 100-entry undo buffer.
 
-```
-class Command (abstract):
-+ execute(buffer: GapBuffer, cursor: Cursor)
-+ undo(buffer: GapBuffer, cursor: Cursor)
+## 4. Minimal Code / Schema / Execution Pattern
 
-class InsertCommand(Command):
-- text: str
-- position: int
-
-class DeleteCommand(Command):
-- deleted_char: str      # set during execute
-- position: int          # cursor position before delete
-```
-
-### Editor
-
-```
-class Editor:
-- buffer: GapBuffer
-- cursor: Cursor
-- undo_stack: deque      # maxlen=100
-- redo_stack: deque
-
-+ insert(text: str)
-+ delete()
-+ move_left()
-+ move_right()
-+ undo()
-+ redo()
-+ get_content() -> str
-```
-
----
-
-## Implementation
-
-### Core Data Structure: GapBuffer
-
-A gap buffer is a char array with a "gap" (free space) at the cursor position. Insertions at the cursor are O(1) — write into the gap. Moving the cursor shifts the gap (O(k) where k = distance). Growing the gap requires reallocation.
-
-```
-Initial: buffer = [_, _, _, _, h, e, l, l, o], gap=[0,4)
-Insert 'w': buffer = [w, _, _, _, h, e, l, l, o], gap=[1,4)
-Insert 'o': buffer = [w, o, _, _, h, e, l, l, o], gap=[2,4)
-
-Move cursor left by 1 (pos 2 → 1):
-  Shift char left of gap (o) to right side of gap
-  buffer = [w, _, _, o, h, e, l, l, o], gap=[1,4)
-```
+Complete Java implementation with `GapBuffer`, `Command` hierarchy, `Editor`, `LineIndex` for $O(\log L)$ `(line, col)` lookup, `Clipboard`, and right-to-left `replaceAll`:
 
 ```java
-public class GapBuffer {
-    private static final int GAP_SIZE = 128;
+import java.util.*;
 
+class Cursor {
+    private int position;
+
+    public Cursor(int position) { this.position = position; }
+    public int getPosition() { return position; }
+    public void setPosition(int position) { this.position = position; }
+}
+
+class GapBuffer {
+    private static final int INITIAL_GAP = 128;
     private char[] buffer;
     private int gapStart;
     private int gapEnd;
 
     public GapBuffer() {
-        this.buffer = new char[GAP_SIZE];
+        this.buffer = new char[INITIAL_GAP];
         this.gapStart = 0;
-        this.gapEnd = GAP_SIZE;
+        this.gapEnd = INITIAL_GAP;
     }
 
     public void insert(char c) {
         if (gapStart == gapEnd) {
             growGap();
         }
-        buffer[gapStart] = c;
-        gapStart++;
+        buffer[gapStart++] = c;
     }
 
-    // Removes char before cursor; returns null if nothing to delete
     public Character delete() {
         if (gapStart == 0) {
             return null;
         }
-        gapStart--;
-        char deleted = buffer[gapStart];
+        char deleted = buffer[--gapStart];
         buffer[gapStart] = '\0';
         return deleted;
     }
 
-    // Moves gap to absolute position
     public void moveCursor(int newPos) {
-        int currentPos = gapStart;
-        if (newPos < currentPos) {
-            // Move gap left: shift chars from left of gap to right
-            int steps = currentPos - newPos;
-            for (int i = 0; i < steps; i++) {
-                gapEnd--;
-                gapStart--;
-                buffer[gapEnd] = buffer[gapStart];
-                buffer[gapStart] = '\0';
-            }
-        } else if (newPos > currentPos) {
-            // Move gap right: shift chars from right of gap to left
-            int steps = newPos - currentPos;
-            for (int i = 0; i < steps; i++) {
-                buffer[gapStart] = buffer[gapEnd];
-                buffer[gapEnd] = '\0';
-                gapStart++;
-                gapEnd++;
-            }
+        if (newPos < 0 || newPos > contentLength()) {
+            throw new IndexOutOfBoundsException("Invalid cursor position: " + newPos);
+        }
+        while (newPos < gapStart) {
+            buffer[--gapEnd] = buffer[--gapStart];
+            buffer[gapStart] = '\0';
+        }
+        while (newPos > gapStart) {
+            buffer[gapStart++] = buffer[gapEnd];
+            buffer[gapEnd++] = '\0';
         }
     }
 
-    public String toText() {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < buffer.length; i++) {
-            if (i < gapStart || i >= gapEnd) {
-                sb.append(buffer[i]);
-            }
-        }
-        return sb.toString();
-    }
-
-    // Excludes gap
     public int contentLength() {
         return buffer.length - (gapEnd - gapStart);
     }
 
+    public String toText() {
+        StringBuilder sb = new StringBuilder(contentLength());
+        sb.append(buffer, 0, gapStart);
+        sb.append(buffer, gapEnd, buffer.length - gapEnd);
+        return sb.toString();
+    }
+
     private void growGap() {
-        String content = toText();
-        int pos = gapStart;
-        char[] newBuf = new char[content.length() + GAP_SIZE];
-        content.getChars(0, pos, newBuf, 0);
-        content.getChars(pos, content.length(), newBuf, pos + GAP_SIZE);
-        this.buffer = newBuf;
-        this.gapEnd = pos + GAP_SIZE;
+        int len = contentLength();
+        int addedGap = Math.max(INITIAL_GAP, len); // amortized O(1) growth
+        char[] next = new char[len + addedGap];
+        System.arraycopy(buffer, 0, next, 0, gapStart);
+        int rightCount = buffer.length - gapEnd;
+        System.arraycopy(buffer, gapEnd, next, gapStart + addedGap, rightCount);
+        this.buffer = next;
+        this.gapEnd = gapStart + addedGap;
     }
 }
-```
 
-### Command Pattern: Insert / Delete
-
-```java
-public interface Command {
+interface Command {
     void execute(GapBuffer buffer, Cursor cursor);
     void undo(GapBuffer buffer, Cursor cursor);
 }
 
-public class InsertCommand implements Command {
+class InsertCommand implements Command {
     private final String text;
     private final int position;
 
@@ -264,8 +217,8 @@ public class InsertCommand implements Command {
     @Override
     public void execute(GapBuffer buffer, Cursor cursor) {
         buffer.moveCursor(position);
-        for (char c : text.toCharArray()) {
-            buffer.insert(c);
+        for (int i = 0; i < text.length(); i++) {
+            buffer.insert(text.charAt(i));
         }
         cursor.setPosition(position + text.length());
     }
@@ -280,9 +233,9 @@ public class InsertCommand implements Command {
     }
 }
 
-public class DeleteCommand implements Command {
+class DeleteCommand implements Command {
     private final int position;
-    private Character deletedChar;   // set during execute
+    private Character deletedChar;
 
     public DeleteCommand(int position) {
         this.position = position;
@@ -297,32 +250,63 @@ public class DeleteCommand implements Command {
 
     @Override
     public void undo(GapBuffer buffer, Cursor cursor) {
-        buffer.moveCursor(position - 1);
-        buffer.insert(deletedChar);
-        cursor.setPosition(position);
+        if (deletedChar != null) {
+            buffer.moveCursor(position - 1);
+            buffer.insert(deletedChar);
+            cursor.setPosition(position);
+        }
     }
 }
-```
 
-### Editor: undo/redo orchestration
+class LineIndex {
+    private final List<Integer> newlines = new ArrayList<>();
 
-```java
-public class Editor {
-    private static final int MAX_UNDO = 100;
-
-    private final GapBuffer buffer;
-    private final Cursor cursor;
-    private final Deque<Command> undoStack;   // bounded to MAX_UNDO
-    private final Deque<Command> redoStack;
-
-    public Editor() {
-        this.buffer = new GapBuffer();
-        this.cursor = new Cursor(0);
-        this.undoStack = new ArrayDeque<>();
-        this.redoStack = new ArrayDeque<>();
+    public void onInsert(int pos, char c) {
+        for (int i = 0; i < newlines.size(); i++) {
+            if (newlines.get(i) >= pos) {
+                newlines.set(i, newlines.get(i) + 1);
+            }
+        }
+        if (c == '\n') {
+            int idx = Collections.binarySearch(newlines, pos);
+            if (idx < 0) idx = -(idx + 1);
+            newlines.add(idx, pos);
+        }
     }
 
+    public int[] lineCol(int offset) {
+        int line = lowerBound(newlines, offset);
+        int prevNewline = line > 0 ? newlines.get(line - 1) : -1;
+        return new int[] { line, offset - prevNewline - 1 };
+    }
+
+    private int lowerBound(List<Integer> sorted, int target) {
+        int lo = 0, hi = sorted.size();
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (sorted.get(mid) < target) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+}
+
+class Clipboard {
+    private String content = "";
+    public String getContent() { return content; }
+    public void setContent(String content) { this.content = content; }
+}
+
+class Editor {
+    private static final int MAX_UNDO = 100;
+    private final GapBuffer buffer = new GapBuffer();
+    private final Cursor cursor = new Cursor(0);
+    private final Deque<Command> undoStack = new ArrayDeque<>();
+    private final Deque<Command> redoStack = new ArrayDeque<>();
+    private final Clipboard clipboard = new Clipboard();
+
     public void insert(String text) {
+        if (text == null || text.isEmpty()) return;
         Command cmd = new InsertCommand(text, cursor.getPosition());
         cmd.execute(buffer, cursor);
         pushUndo(cmd);
@@ -330,9 +314,7 @@ public class Editor {
     }
 
     public void delete() {
-        if (cursor.getPosition() == 0) {
-            return;
-        }
+        if (cursor.getPosition() == 0) return;
         Command cmd = new DeleteCommand(cursor.getPosition());
         cmd.execute(buffer, cursor);
         pushUndo(cmd);
@@ -354,28 +336,51 @@ public class Editor {
     }
 
     public void undo() {
-        if (undoStack.isEmpty()) {
-            return;
-        }
+        if (undoStack.isEmpty()) return;
         Command cmd = undoStack.pop();
         cmd.undo(buffer, cursor);
         redoStack.push(cmd);
     }
 
     public void redo() {
-        if (redoStack.isEmpty()) {
-            return;
-        }
+        if (redoStack.isEmpty()) return;
         Command cmd = redoStack.pop();
         cmd.execute(buffer, cursor);
         pushUndo(cmd);
     }
 
-    public String getContent() {
-        return buffer.toText();
+    public void copy(int start, int end) {
+        clipboard.setContent(buffer.toText().substring(start, end));
     }
 
-    // Deque has no built-in maxlen like Python's deque; evict oldest manually
+    public void paste() { insert(clipboard.getContent()); }
+
+    public List<Integer> find(String query) {
+        String text = buffer.toText();
+        List<Integer> positions = new ArrayList<>();
+        int idx = 0;
+        while ((idx = text.indexOf(query, idx)) != -1) {
+            positions.add(idx);
+            idx += query.length();
+        }
+        return positions;
+    }
+
+    public void replaceAll(String query, String replacement) {
+        List<Integer> positions = find(query);
+        // Replace right-to-left so earlier match indices remain valid
+        for (int i = positions.size() - 1; i >= 0; i--) {
+            int pos = positions.get(i);
+            buffer.moveCursor(pos + query.length());
+            for (int j = 0; j < query.length(); j++) buffer.delete();
+            for (int j = 0; j < replacement.length(); j++) buffer.insert(replacement.charAt(j));
+            cursor.setPosition(pos + replacement.length());
+        }
+    }
+
+    public String getContent() { return buffer.toText(); }
+    public int getCursorPosition() { return cursor.getPosition(); }
+
     private void pushUndo(Command cmd) {
         if (undoStack.size() == MAX_UNDO) {
             undoStack.removeLast();
@@ -383,225 +388,58 @@ public class Editor {
         undoStack.push(cmd);
     }
 }
-```
 
----
-
-## Verification
-
-```
-editor = Editor()   # content="", cursor=0
-
-editor.insert("hello")
-  InsertCommand(text="hello", position=0).execute()
-  buffer: [h,e,l,l,o], cursor=5
-  undo_stack: [Insert("hello", 0)]
-
-editor.delete()
-  cursor=5, DeleteCommand(position=5).execute()
-  deleted_char='o', cursor=4
-  undo_stack: [Insert("hello",0), Delete(5)]
-
-editor.undo()
-  Delete(5).undo() → insert 'o' at position 4
-  buffer: [h,e,l,l,o], cursor=5
-  undo_stack: [Insert("hello",0)]
-  redo_stack: [Delete(5)]
-
-editor.undo()
-  Insert("hello",0).undo() → delete 5 chars
-  buffer: [], cursor=0
-  undo_stack: []
-  redo_stack: [Delete(5), Insert("hello",0)]
-
-editor.redo()
-  Insert("hello",0).execute() → insert "hello"
-  buffer: [h,e,l,l,o], cursor=5
-```
-
----
-
-## Deep Dive & Extensibility
-
-### 1. "Gap Buffer vs Rope — when does each win?"
-
-**Gap Buffer**: O(1) insert/delete at the cursor gap. O(k) to move cursor k positions (shifts the gap). Ideal for typical editing — cursor usually stays near recent edits (spatial locality).
-
-**Rope**: Balanced binary tree of string chunks. O(log n) for all operations regardless of cursor position. Better for very large files or random-access edits. More complex to implement.
-
-For an interview, Gap Buffer is the right choice: simpler, optimal for typical use.
-
-### 2. "How would you add find/replace?"
-
-```java
-public List<Integer> find(String query) {
-    String content = buffer.toText();
-    List<Integer> positions = new ArrayList<>();
-    int idx = 0;
-    while (true) {
-        idx = content.indexOf(query, idx);
-        if (idx == -1) {
-            break;
-        }
-        positions.add(idx);
-        idx += 1;
-    }
-    return positions;
-}
-
-public void replaceAll(String query, String replacement) {
-    List<Integer> positions = find(query);
-    // Replace right-to-left to preserve earlier positions
-    for (int i = positions.size() - 1; i >= 0; i--) {
-        int pos = positions.get(i);
-        for (int j = 0; j < query.length(); j++) {
-            buffer.moveCursor(pos + query.length());
-            buffer.delete();
-        }
-        buffer.moveCursor(pos);
-        for (char c : replacement.toCharArray()) {
-            buffer.insert(c);
-        }
+public class Main {
+    public static void main(String[] args) {
+        Editor editor = new Editor();
+        editor.insert("hello");
+        editor.delete();
+        System.out.println(editor.getContent()); // hell
+        editor.undo();
+        System.out.println(editor.getContent()); // hello
+        editor.undo();
+        System.out.println(editor.getContent()); // ""
+        editor.redo();
+        System.out.println(editor.getContent()); // hello
     }
 }
 ```
 
-### 3. "How would you add clipboard (copy/paste)?"
+## 5. Failure Modes, Tradeoffs & Production Reality
 
-```java
-public class Clipboard {
-    private String content = "";
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Stale `redoStack` after edit** | Redo replays edits from an overwritten branch | `redoStack.clear()` omitted on `insert`/`delete` | Clear `redoStack` on every new mutating command |
+| **Linear resize stall** | Typing pauses on large files | `growGap()` adds fixed `+128` chars instead of doubling | Grow gap exponentially (`Math.max(INITIAL_GAP, len)`) for amortized $O(1)$ |
+| **Left-to-right `replaceAll` shift** | Later replacements overwrite wrong offsets | Replacing index 0 changes length of string for later matches | Iterate match positions right-to-left (`i = size - 1` down to `0`) |
+| **Per-char paste fills undo stack** | 100-char paste wipes prior undo history | Creating 100 `InsertCommand` instances instead of 1 | Batch entire pasted string into one `InsertCommand` |
+| **Unchecked cursor jump** | `ArrayIndexOutOfBoundsException` in `moveCursor` | Target position `< 0` or `> contentLength()` | Validate bounds before shifting characters across the gap |
+| **Unbounded `ArrayDeque` OOM** | Heap grows endlessly over multi-hour session | No eviction on `undoStack` | Evict bottom element (`removeLast()`) when `size == MAX_UNDO` |
 
-    public String getContent() {
-        return content;
-    }
+**What breaks first in practice:** replacing left-to-right without adjusting offsets, and splitting a pasted block into single-character commands (which overflows the undo cap and slows undo). Also note that `toText()` is $O(N)$—call it only on save or viewport queries, never per keystroke.
 
-    public void setContent(String content) {
-        this.content = content;
-    }
-}
+## 6. Interview Angles
 
-public class CopyCommand {
-    private final int start;
-    private final int end;
+**[Easy] Why is a Gap Buffer better than a plain `ArrayList` or `String` for a text editor?**
+A plain array shifts $O(N)$ elements on every mid-document insert or backspace. A Gap Buffer places free space directly at the cursor so consecutive edits take $O(1)$ time, paying the $O(k)$ shift cost only when the user jumps the cursor by $k$ positions.
+**Cross-questions to expect:** What is the complexity of `toText()`? How do you prevent `growGap()` from degenerating into $O(N^2)$ over $N$ appends?
+**Trap:** Saying `GapBuffer` makes *all* edits $O(1)$ without mentioning the $O(k)$ cursor-jump penalty.
 
-    public CopyCommand(int start, int end) {
-        this.start = start;
-        this.end = end;
-    }
+**[Medium] Gap Buffer vs Rope vs Piece Table, and how does undo/redo work with `Command`?**
+Gap Buffer wins for simplicity and local single-cursor editing; Rope (balanced tree of chunks) gives $O(\log N)$ everywhere for multi-MB files with frequent random jumps; Piece Table tracks an immutable original buffer plus an append-only add buffer (great for zero-copy file loading and trivial snapshot undo). Each mutating action builds a `Command` capturing the deleted char or inserted string + offset; `Editor` pushes executed commands onto a bounded `undoStack` and clears `redoStack` on every new edit.
+**Cross-questions to expect:** How do you support `replaceAll` cleanly? How do you compute `(line, col)` in $O(\log L)$?
+**Trap:** Forgetting to clear `redoStack` on a new edit, or letting a 1,000-character paste create 1,000 undo entries.
 
-    public void execute(GapBuffer buffer, Cursor cursor, Clipboard clipboard) {
-        String content = buffer.toText();
-        clipboard.setContent(content.substring(start, end));
-    }
+**[Hard] Extend this single-user editor for real-time collaborative editing. Compare OT vs CRDT and explain what happens to `GapBuffer` and `LineIndex`.**
+Choose **CRDT (sequence CRDT like RGA or Yjs/Automerge run-length blocks)** for decentralized or offline-tolerant sync, or **OT (Operational Transformation)** when a central authoritative server orders operations (simpler memory footprint per character—no tombstone metadata per char, though transformation rules across concurrent insert/delete/cursor ops are notoriously subtle to prove associative). Neither `GapBuffer` nor offset-based `LineIndex` survives remote concurrent edits intact without wrapping: remote inserts at arbitrary positions trigger worst-case $O(N)$ gap thrashing, and integer character offsets shift asynchronously. Replace the local `GapBuffer` with a **Piece Table / B-tree Rope indexed by stable CRDT node IDs** (or run-length-compressed blocks) so remote edits splice in $O(\log N)$ without shifting a global gap, and store line breaks inside tree node summaries (each subtree tracks total chars + newline count) for $O(\log N)$ `(line, col)` lookup!
+**Cross-questions to expect:** How do CRDT tombstones affect memory over months of edits, and how do you garbage-collect them? How does local `Ctrl+Z` behave when another user edited the same paragraph?
+**Trap:** Assuming `InsertCommand(pos=42)` can be replayed verbatim under concurrent remote edits without transforming `pos` or anchoring to stable element IDs.
 
-    public void undo(GapBuffer buffer, Cursor cursor, Clipboard clipboard) {
-        // copy is non-destructive — nothing to undo
-    }
-}
-```
+## 7. Takeaways & Connections
 
-Paste = `InsertCommand(clipboard.content, cursor.position)`.
-
-### 4. "How would you track line/column position efficiently?"
-
-Maintain a `LineIndex` — a sorted list of newline positions. `(line, col)` ↔ absolute offset via binary search:
-
-```java
-public class LineIndex {
-    private final List<Integer> newlines = new ArrayList<>();   // sorted absolute positions of '\n'
-
-    public void onInsert(int pos, char c) {
-        // Shift existing newline positions at/after pos before inserting the new one
-        for (int i = 0; i < newlines.size(); i++) {
-            if (newlines.get(i) >= pos) {
-                newlines.set(i, newlines.get(i) + 1);
-            }
-        }
-        if (c == '\n') {
-            int insertAt = Collections.binarySearch(newlines, pos);
-            if (insertAt < 0) {
-                insertAt = -(insertAt + 1);
-            }
-            newlines.add(insertAt, pos);
-        }
-    }
-
-    public int[] lineCol(int offset) {
-        int line = lowerBound(newlines, offset);
-        int prevNewline = line > 0 ? newlines.get(line - 1) : -1;
-        int col = offset - prevNewline - 1;
-        return new int[] { line, col };
-    }
-
-    // Equivalent of bisect.bisect_left
-    private int lowerBound(List<Integer> sorted, int target) {
-        int lo = 0, hi = sorted.size();
-        while (lo < hi) {
-            int mid = (lo + hi) / 2;
-            if (sorted.get(mid) < target) {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        return lo;
-    }
-}
-```
-
-### 5. "What's the memory cost of storing 100 undo commands?"
-
-Each InsertCommand stores the inserted text (typically 1-N chars) and position (int). DeleteCommand stores one char and position. For typical edits (single keystrokes), undo history is O(100 × constant) ≈ negligible. Batch-insert large pastes as one command to avoid N commands for N chars.
-
----
-
-## Interviewer Questions by Level
-
-**Junior**: Array-based text buffer. Insert/delete characters. Move cursor. Get content as string.
-
-**Mid-level**: Gap Buffer for O(1) insert/delete at cursor. Command pattern for undo/redo. Bounded undo stack via a size-capped `Deque`. Redo clears on new edit.
-
-**Senior**: Gap Buffer growth strategy. Rope vs Gap Buffer trade-off. Line index for O(log n) line/col lookup. Clipboard extension. Replace right-to-left to preserve earlier positions.
-
-**Staff (SDE-3)**: Add real-time collaborative editing. Compare OT and CRDT for this specific data structure, pick one, and defend it on implementation complexity and memory overhead — not just correctness. Then explain what happens to your Gap Buffer and line index under concurrent remote edits, and whether they survive the redesign.
-
----
-
-## Common Interview Questions
-
-- **Q**: Why is a gap buffer better than a plain array for text editing?
-  **A**: Plain array insert at position i requires shifting O(n) elements right. Gap buffer keeps free space at the cursor — insert fills the gap in O(1). The shifting cost is paid only when the cursor moves, which matches the typical access pattern of real editing.
-
-- **Q**: How does the Command pattern enable undo/redo?
-  **A**: Every mutating operation creates a Command with enough state to reverse itthis. `execute()` applies the change; `undo()` reverses it using stored state (deleted char, insertion position). Commands are pushed to a bounded undo stack; undo pops and reverses.
-
-- **Q**: What happens to the redo stack when the user makes a new edit?
-  **A**: It's cleared. Redo only applies to commands undone from the current branch. A new edit starts a new branch — the undone commands are no longer reachable.
-
-- **Q**: What is the time complexity of `toText()` on a gap buffer?
-  **A**: O(n) — must iterate all non-gap positions and join them. This is acceptable because `toText()` is called infrequently (save/display), while insert/delete (O(1)) are called constantly during editing.
-
-- **Q**: How would you limit memory usage for undo history?
-  **A**: A `Deque<Command>` with a manual size check on push — when the stack reaches `MAX_UNDO`, evict the oldest entry (`removeLast()`) in O(1) before pushing the new one. Java's `Deque` has no built-in bounded/`maxlen` variant, so the cap is enforced by hand, as shown in `Editor.pushUndo`.
-
----
-
-## Related
-
-**Patterns applied here**
-
-- [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md)
-- [Iterator Pattern](../../03-design-patterns/03-behavioral/iterator-pattern.md)
-- [Memento Pattern](../../03-design-patterns/03-behavioral/memento-pattern.md) — checkpoint document state for undo / redo stack
-
-**SOLID focus**: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md) · [Open/Closed](../../02-solid-principles/02-open-closed.md)
-
-**Practice next**
-
-- [Design Version Control](29-design-version-control.md)
-- [Design Search Engine](27-design-search-engine.md)
-
-Undo stacks and buffer traversal are shared concerns.
-
-**Frameworks**: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md) · [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md) · [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md)
+- **Gap Buffer** gives $O(1)$ amortized local edits at the cursor and $O(k)$ cursor movement; upgrade to a **Rope** or **Piece Table** when files grow huge or remote edits jump everywhere.
+- **Command + two stacks** (`undoStack` capped at `MAX_UNDO`, `redoStack` cleared on fresh edits) cleanly handles multi-level undo/redo and macro/paste batching.
+- Replace matches **right-to-left** so earlier offsets remain valid.
+- Patterns applied: [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md), [Iterator Pattern](../../03-design-patterns/03-behavioral/iterator-pattern.md), [Memento Pattern](../../03-design-patterns/03-behavioral/memento-pattern.md).
+- SOLID & practice: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [Design Version Control](29-design-version-control.md), [Design Search Engine](27-design-search-engine.md).
+- Methodology & templates: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md), [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md), [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md).

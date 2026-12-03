@@ -1,423 +1,298 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Design Patterns"
-subtopic: "Behavioral"
-tags: ["06-lld", "system-design", "design-patterns"]
+topic: "Chain of Responsibility Pattern"
+subtopic: "Passing requests along a handler chain; short-circuit vs pipeline; CoR vs Decorator and Strategy"
+prerequisites: ["../../02-solid-principles/01-single-responsibility.md", "../../02-solid-principles/02-open-closed.md"]
+difficulty: "intermediate"
+tags: ["lld", "design-patterns", "behavioral", "chain-of-responsibility", "middleware", "java"]
 status: "unread"
 ---
 
-# Chain of Responsibility
-
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The Chain of Responsibility Pattern — passes requests along a chain of handlers. Upon receiving a request, each handler decides either to process it or to pass it to the next handler in the chain.
->
-> **Key concepts:**
-> - The problem: hardcoding the routing logic for requests (e.g., a massive `if-else` block for determining if an auth token, cache, or DB should handle a request).
-> - The fix: create an abstract `Handler` class with a `setNext(Handler next)` method and a `handle(Request req)` method.
-> - The chain: link the handlers together (`authHandler.setNext(cacheHandler).setNext(dbHandler)`).
-> - Processing: the client sends the request to the *first* handler in the chain. If a handler can fully resolve it, it does; otherwise, it calls `next.handle(req)`.
-> - Use cases: Middleware in web frameworks (Express, Spring), Logger levels (DEBUG -> INFO -> ERROR), Event bubbling in UI frameworks.
->
-> **Key takeaway:** Use this pattern when you have multiple objects that can handle a request, and the specific handler shouldn't be known a priori by the sender.
-
-
-> 🔵 **Java idiom:** Each handler holds a `next` reference and either handles or delegates; often modeled as an abstract `Handler` with `setNext()` and a `handle(request)`. **The definitive real-world example is the Servlet `Filter` chain** (`doFilter(req, res, chain)` → `chain.doFilter(...)`), and Spring Security's filter chain / Spring MVC `HandlerInterceptor`s. **Interview gotcha:** decide the semantics up front — does the *first* matching handler stop the chain (classic CoR, e.g. logging levels), or does *every* handler run (a pipeline, e.g. servlet filters)? Also guard against an unhandled request falling off the end (add a default/terminal handler). Java 8+ lets you express the same idea as composed `Function`/`Predicate`s.
-
-## Question
-
-A customer support system has three tiers: a bot handles FAQs, a junior agent handles simple billing, and a senior agent handles escalations. Write `handleRequest(Request r)` that routes the request to the right tier.
-
-Try it before reading on.
-
----
-
-## Pattern Mindmap
-
-```
-[Chain of Responsibility Pattern]
-├── Core Concept
-│   ├── What → Pass a request along a chain of handlers; each decides to handle or forward
-│   └── Why → Decouples sender from receiver; avoids if-else chains for routing logic
-├── Key Components
-│   ├── Handler interface → handleRequest(Request r); setNext(Handler h)
-│   ├── Concrete Handlers → BotHandler, JuniorAgentHandler, SeniorAgentHandler
-│   ├── Chain setup → bot.setNext(junior).setNext(senior)
-│   └── Client → sends to chain head; doesn't know which handler responds
-├── When to Use
-│   ├── ✓ Request processing pipelines: auth → logging → rate-limit → business logic
-│   ├── ✓ Multiple handlers can process a request (middleware stack)
-│   └── ✓ Handler set changes at runtime or is configurable
-├── When NOT to Use
-│   ├── ✗ Exactly one handler always handles the request — use strategy instead
-│   └── ✗ Chain is very long — debugging which handler ran becomes hard
-├── Trade-offs
-│   ├── Pro: Open/Closed — add new handler without modifying chain or client
-│   └── Con: No guarantee of handling; request may fall off the end of chain
-├── Real-World Examples
-│   ├── Servlet Filters → doFilter() chain in Java EE / Spring
-│   └── Express.js middleware → next() passes request to next handler
-└── Interview Angles
-    ├── vs Decorator → Decorator always wraps (adds behavior); CoR may stop propagation
-    ├── vs Strategy → Strategy selects one algorithm; CoR lets each handler decide
-    └── Code challenge: implement logging + auth + rate-limit middleware chain
-```
-
----
-
-## Problem Without the Pattern
-
-```java
-class SupportSystem {
-    void handleRequest(Request r) {
-        if (r.getType() == RequestType.FAQ) {
-            bot.answer(r);
-        } else if (r.getType() == RequestType.BILLING && r.getComplexity() == Complexity.LOW) {
-            juniorAgent.handle(r);
-        } else if (r.getComplexity() == Complexity.HIGH) {
-            seniorAgent.handle(r);
-        } else {
-            manager.escalate(r);
-        }
-    }
-}
-```
-
-**What breaks**:
-1. **OCP violation**: Adding a new tier (e.g., `TechSupport`) means editing `handle_request`.
-2. **SRP violation**: `SupportSystem` must know the rules for every tier's decision boundary.
-3. **Routing logic and handling logic are mixed**: The condition that decides *who* handles is inseparable from the code that *calls* the handler.
-4. **Rigid order**: Reordering the chain requires rewriting conditions, not just reordering objects.
-
----
-
-## Derive the Minimal Fix
-
-The constraint: **each handler decides whether to handle or pass — the sender should not know the chain structure**.
-
-Step 1 — extract a `Handler` interface with `handle(Request)` and a `next` link:
-```java
-abstract class SupportHandler {
-    protected SupportHandler next;
-
-    public void setNext(SupportHandler nextHandler) {
-        this.next = nextHandler;
-    }
-
-    public abstract void handle(Request r);
-
-    protected void passToNext(Request r) {
-        if (next != null) {
-            next.handle(r);
-        } else {
-            System.out.println("Unhandled: " + r);
-        }
-    }
-}
-```
-
-Step 2 — each tier is its own class that handles what it can, passes the rest:
-```java
-class BotHandler extends SupportHandler {
-    @Override
-    public void handle(Request r) {
-        if (r.getType() == RequestType.FAQ) {
-            System.out.println("Bot: answered FAQ");
-        } else {
-            passToNext(r);
-        }
-    }
-}
-
-class JuniorAgentHandler extends SupportHandler {
-    @Override
-    public void handle(Request r) {
-        if (r.getComplexity() == Complexity.LOW) {
-            System.out.println("Junior: handled");
-        } else {
-            passToNext(r);
-        }
-    }
-}
-```
-
-Step 3 — wire the chain once at setup; the sender just calls the first link:
-```java
-SupportHandler bot = new BotHandler();
-SupportHandler junior = new JuniorAgentHandler();
-SupportHandler senior = new SeniorAgentHandler();
-bot.setNext(junior);
-junior.setNext(senior);
-
-bot.handle(incomingRequest);  // request propagates automatically
-```
-
-Adding `TechSupport` is now: create `TechSupportHandler`, insert it into the chain at the right position. Zero edits to existing handlers.
-
----
-
-> **Category**: Behavioral Pattern
-> **Purpose**: Pass a request along a chain of handlers. Each handler decides to process the request or pass it to the next handler in the chain.
-
-## Real-Life Analogy
-
-**A customer support ticket escalation system.**
-
-When you raise a support ticket, it goes to Level 1 (basic helpdesk). If L1 can't solve it, they escalate to Level 2 (technical support). If L2 can't solve it, they escalate to Level 3 (engineering). Each level handles what it can and passes the rest up.
-
-Key properties:
-- **L1 handles** routine questions (password reset, account info). They don't know L3 exists.
-- **L2 handles** deeper technical issues. If solved, the chain stops. No need to bother L3.
-- **L3 handles** anything that reaches them. If they can't handle it, the ticket is unresolved.
-- **You (the sender) don't know** which level will ultimately handle it. You just submit the ticket.
-
-This is Chain of Responsibility: the sender is decoupled from the receiver. The chain is configured at setup time. Handlers can be added, removed, or reordered without touching the client or other handlers.
-
----
-
-## Formal Definition
-
-The Chain of Responsibility Pattern transforms particular behaviors into standalone handler objects. It allows a request to be passed along a chain of handlers, where each handler decides whether to process the request or pass it to the next. This decouples the sender from the receivers.
-
-**Key Components**:
-
-| Component | Role | Example |
-|---|---|---|
-| **Handler** | Abstract class/interface defining `handleRequest()` and a reference to the next handler. | `SupportHandler` |
-| **Concrete Handler** | Processes the request if it can, otherwise delegates to `nextHandler`. | `GeneralSupport`, `BillingSupport` |
-| **Client** | Sends requests to the first handler in the chain. Unaware of which handler processes it. | `ChainOfResponsibilityDemo` |
-
----
-
-## Understanding the Problem
-
-Without Chain of Responsibility, all logic is crammed into a single method:
-
-```java
-class SupportService {
-    public void handleRequest(String requestType) {
-        if (requestType.equals("general")) {
-            System.out.println("Handled by General Support");
-        } else if (requestType.equals("refund")) {
-            System.out.println("Handled by Billing Team");
-        } else if (requestType.equals("technical")) {
-            System.out.println("Handled by Technical Support");
-        } else if (requestType.equals("delivery")) {
-            System.out.println("Handled by Delivery Team");
-        } else {
-            System.out.println("No handler available");
-        }
-    }
-
-    // Main
-    public static void main(String[] args) {
-        SupportService supportService = new SupportService();
-        supportService.handleRequest("general");
-        supportService.handleRequest("refund");
-        supportService.handleRequest("technical");
-        supportService.handleRequest("delivery");
-        supportService.handleRequest("unknown");
-    }
-}
-```
-
-| Issue | Description |
-|---|---|
-| **Violation of OCP** | Every time a new request type is added, `handle_request` must be modified. |
-| **Monolithic Code** | All logic in one method. Hard to maintain, test, and extend. Each handler is tightly coupled with the others. |
-| **Scalability** | Can't change the order of processing without modifying the core logic. Adding new handlers or reordering is cumbersome. |
-
----
-
-## Solution: Chain of Responsibility
-
-```java
-// Abstract base class defining the SupportHandler
-abstract class SupportHandler {
-    protected SupportHandler nextHandler;
-
-    // Method to set the next handler in the chain
-    public void setNextHandler(SupportHandler nextHandler) {
-        this.nextHandler = nextHandler;
-    }
-
-    // Abstract method to handle the request
-    public abstract void handleRequest(String requestType);
-}
-
-
-// Concrete Handler for General Support
-class GeneralSupport extends SupportHandler {
-    @Override
-    public void handleRequest(String requestType) {
-        if (requestType.equalsIgnoreCase("general")) {
-            System.out.println("GeneralSupport: Handling general query");
-        } else if (nextHandler != null) {
-            nextHandler.handleRequest(requestType);
-        }
-    }
-}
-
-
-// Concrete Handler for Billing Support
-class BillingSupport extends SupportHandler {
-    @Override
-    public void handleRequest(String requestType) {
-        if (requestType.equalsIgnoreCase("refund")) {
-            System.out.println("BillingSupport: Handling refund request");
-        } else if (nextHandler != null) {
-            nextHandler.handleRequest(requestType);
-        }
-    }
-}
-
-
-// Concrete Handler for Technical Support
-class TechnicalSupport extends SupportHandler {
-    @Override
-    public void handleRequest(String requestType) {
-        if (requestType.equalsIgnoreCase("technical")) {
-            System.out.println("TechnicalSupport: Handling technical issue");
-        } else if (nextHandler != null) {
-            nextHandler.handleRequest(requestType);
-        }
-    }
-}
-
-
-// Concrete Handler for Delivery Support
-class DeliverySupport extends SupportHandler {
-    @Override
-    public void handleRequest(String requestType) {
-        if (requestType.equalsIgnoreCase("delivery")) {
-            System.out.println("DeliverySupport: Handling delivery issue");
-        } else if (nextHandler != null) {
-            nextHandler.handleRequest(requestType);
-        } else {
-            System.out.println("DeliverySupport: No handler found for request");
-        }
-    }
-}
-
-
-// Client Code
-public class ChainOfResponsibilityDemo {
-    public static void main(String[] args) {
-        SupportHandler general = new GeneralSupport();
-        SupportHandler billing = new BillingSupport();
-        SupportHandler technical = new TechnicalSupport();
-        SupportHandler delivery = new DeliverySupport();
-
-        // Setting up the chain: general -> billing -> technical -> delivery
-        general.setNextHandler(billing);
-        billing.setNextHandler(technical);
-        technical.setNextHandler(delivery);
-
-        // Testing the chain of responsibility with different request types
-        general.handleRequest("refund");    // Passes through General -> handled by Billing
-        general.handleRequest("delivery");  // Passes through General -> Billing -> Technical -> handled by Delivery
-        general.handleRequest("unknown");   // Reaches end of chain unhandled
-    }
-}
-```
-
-### Class Diagram
+# Chain of Responsibility Pattern
 
 ```mermaid
 classDiagram
     class SupportHandler {
         <<abstract>>
         #SupportHandler nextHandler
-        +setNextHandler(SupportHandler nextHandler)
-        +handleRequest(String requestType)*
+        +setNextHandler(SupportHandler next) SupportHandler
+        +handleRequest(String requestType)
+        #passToNext(String requestType)
     }
-
     class GeneralSupport {
         +handleRequest(String requestType)
     }
-
     class BillingSupport {
         +handleRequest(String requestType)
     }
-
     class TechnicalSupport {
         +handleRequest(String requestType)
     }
-
     class DeliverySupport {
         +handleRequest(String requestType)
     }
-
-    class ChainOfResponsibilityDemo {
-        +main(String[] args)
-    }
-
     SupportHandler <|-- GeneralSupport
     SupportHandler <|-- BillingSupport
     SupportHandler <|-- TechnicalSupport
     SupportHandler <|-- DeliverySupport
-    SupportHandler o-- SupportHandler : nextHandler
-    ChainOfResponsibilityDemo ..> SupportHandler : uses
+    SupportHandler o-- SupportHandler : "nextHandler"
 ```
 
----
+## 1. The Problem & Intuition
 
-## How Chain of Responsibility Fixes the Issues
+A customer support router sends tickets to four tiers: general FAQ, billing refunds, technical issues, and delivery complaints. The straightforward implementation puts all routing rules in one `if/else` method:
 
-| Issue | Solution |
-|---|---|
-| **Violation of OCP** | Add a new handler class without modifying existing code. Each handler is open for extension and closed for modification. |
-| **Monolithic Code** | Logic is separated into individual handler classes, each responsible for one type of request. |
-| **Scalability** | New handlers can be added without changing existing logic. Chain order can change by simply rearranging `set_next_handler()` calls. |
+```java
+class SupportService {
+    public void handleRequest(String requestType, Complexity complexity) {
+        if (requestType.equals("general")) {
+            bot.answer(requestType);
+        } else if (requestType.equals("refund") && complexity == Complexity.LOW) {
+            billingTeam.handle(requestType);
+        } else if (requestType.equals("technical")) {
+            techSupport.handle(requestType);
+        } else if (requestType.equals("delivery")) {
+            deliveryTeam.handle(requestType);
+        } else {
+            System.out.println("No handler available");
+        }
+    }
+}
+```
 
----
+Four things break as tiers and rules multiply. Every new tier (say, `FraudSupport`) edits `handleRequest`, violating the Open/Closed Principle. `SupportService` has to know the decision boundary for every team, violating the Single Responsibility Principle. Routing conditions and execution calls are welded into one method, so you cannot test `BillingSupport`'s rule in isolation. And reordering tiers requires rewriting conditional branches rather than rewiring objects.
 
-## When to Use
+The constraint is that **the sender should hand a request to the chain head without knowing which tier handles it, and each handler should decide independently to resolve or forward**. The **Chain of Responsibility (CoR)** pattern links handler objects sequentially: each inspects the request, either handles it or passes it to `next`. Mental model: a support escalation desk (L1 helpdesk -> L2 technical -> L3 engineering). L1 resolves password resets and stops; deeper bugs escalate upward until someone owns them.
 
-- Multiple objects can handle a request, but the specific handler is unknown beforehand.
-- You want to decompose request senders from receivers.
-- You need to dynamically change or reorder the chain at runtime.
-- You want each handler to have a single, well-defined responsibility.
+## 2. First-Principles Mechanics
 
-This pattern is valuable in: customer support routing, middleware pipelines (Spring filters, servlet filters), GUI event bubbling, logging (DEBUG → INFO → WARN → ERROR), and sign-up/validation pipelines.
+Three participants carry the pattern:
 
----
+| Participant | Role | Example |
+|---|---|---|
+| **Handler** | Declares `handleRequest()` and holds the `next` link | `SupportHandler` |
+| **Concrete Handler** | Evaluates its own condition; either processes the request or calls `passToNext()` | `GeneralSupport`, `BillingSupport` |
+| **Client** | Wires the chain once and submits requests to the head | `SupportRouter` |
 
-## Pros & Cons
+In practice, CoR appears in two distinct execution semantics, and interviewers expect you to declare which one you are building up front:
 
-**Pros**
-- Reduces coupling between sender and receiver — sender doesn't know which handler processes it.
-- Easy to add or remove handlers without changing existing code.
-- Follows Single Responsibility Principle and Open/Closed Principle.
-- Dynamic control over handler execution sequence.
+1. **First-match short-circuit (classic GoF CoR):** Exactly one matching handler resolves the request and stops propagation (support escalation, log-level filtering `DEBUG -> INFO -> ERROR`, GUI event bubbling). Always place a terminal/fallback handler at the tail so unmatched requests do not vanish silently.
+2. **All-run pipeline (interceptor / middleware chain):** Every handler runs in sequence, often wrapping both inbound and outbound paths via `chain.doFilter(req, res)`. Java's Servlet `Filter` chain, Spring Security's `FilterChain`, Spring MVC `HandlerInterceptor`, and Express.js `next()` use this variant—any stage can still short-circuit (for example, returning HTTP 401 in an auth filter) by refusing to call `next`. Since Java 8, simple chains can also be composed from `Predicate` and `Function` pipelines.
 
-**Cons**
-- Performance issues if the chain is very long — every handler is evaluated in sequence.
-- Debugging is harder — the dynamic flow makes it difficult to trace exactly which handler processed a request.
-- Risk of unhandled requests — if no handler matches, the request falls off the end of the chain.
-- Order matters — incorrect chain setup can break the logic.
+### Chain of Responsibility versus its neighbours
 
----
+| Pattern | Propagation rule | Primary intent | Runtime order change |
+|---|---|---|---|
+| **Chain of Responsibility** | Handler chooses: handle (stop) or forward | Decouple sender from candidate receivers | Yes (`setNext`) |
+| **[Decorator](../02-structural/decorator-pattern.md)** | Always delegates to wrapped target | Layer extra behavior unconditionally onto an object | By re-wrapping |
+| **[Strategy](strategy-pattern.md)** | Client selects one algorithm directly | Swap how a single task is computed | Yes (`setStrategy`) |
+| **Middleware / Filter Pipeline** | Each stage runs pre/post around `next()` | Cross-cutting request/response processing (auth, rate limit, logging) | Yes (filter list) |
+| **[Command](command-pattern.md)** | Invoker triggers one bound `(receiver, action)` | Defer, queue, log, or undo a specific request | Queued dynamically |
 
-## Real-World Examples
+The crisp distinction against Decorator: a Decorator cannot normally decide "do not call the inner object, I handled it myself" as a routing rule—it augments every call. A Chain handler explicitly owns a predicate that decides whether the request goes further.
 
-1. **Sign-Up Validation Pipeline**: Validate email → check age → verify terms accepted → CAPTCHA check. Each check is a handler; fails at the first invalid step.
-2. **Customer Support Ticket Routing**: General → Billing → Technical → Delivery as shown above.
-3. **GUI Event Bubbling**: A mouse click on a button bubbles up: Button → Panel → Window → Application.
-4. **Servlet Filters / Spring Security Filter Chain**: Each filter handles authentication, authorization, logging, etc. in sequence.
-5. **Logging Frameworks**: Log4j uses levels as a chain — DEBUG passes through if level is set higher.
+## 3. Worked Numerical / Trace Example
 
----
+Suppose the chain is wired as `GeneralSupport -> BillingSupport -> TechnicalSupport -> DeliverySupport -> FallbackHandler`.
 
-## Applied In
+| Request | Hop 1 (`General`) | Hop 2 (`Billing`) | Hop 3 (`Technical`) | Hop 4 (`Delivery`) | Hop 5 (`Fallback`) | Total hops |
+|---|---|---|---|---|---|---|
+| `"general"` | Match -> handled | - | - | - | - | 1 |
+| `"refund"` | Pass | Match -> handled | - | - | - | 2 |
+| `"delivery"` | Pass | Pass | Pass | Match -> handled | - | 4 |
+| `"unknown"` | Pass | Pass | Pass | Pass | Match -> logged & rejected | 5 |
 
-This concept is used by **4 problems** in this repo:
+For a chain of length $N$, dispatch cost is $O(1)$ best case and $O(N)$ worst case. If routing depends only on an exact enum key (`"refund" -> Billing`), a `HashMap<String, Handler>` gives $O(1)$ lookup without walking links; CoR earns its keep when handlers evaluate **arbitrary predicates** (amount thresholds, auth headers, risk scores, complex multi-field rules) or when multiple stages transform a request in sequence.
 
-**Low-Level Design**
+In **middleware pipeline** mode with 3 filters (`Logging -> Auth -> RateLimit -> Controller`), a valid request traverses `3` inbound steps plus `3` outbound unwind steps (`6` filter invocations + `1` controller call). If `Auth` rejects an invalid token, hops drop to `2` inbound + `2` outbound = `4`, never reaching `RateLimit` or `Controller`.
 
-- [Design an ATM System](../../06-problems/02-frequent-problems/12-design-atm.md)
-- [Design Notification System](../../06-problems/02-frequent-problems/16-design-notification-system.md)
-- [Design Coupon System](../../06-problems/02-frequent-problems/17-design-coupon-system.md)
-- [Design a Logger Library](../../06-problems/03-domain-specific/19-design-logger-library.md)
+## 4. Minimal Code / Config / Execution Pattern
 
+Java implementation showing fluent chain construction, short-circuiting, and a terminal fallback handler so requests never drop silently:
+
+```java
+abstract class SupportHandler {
+    private SupportHandler next;
+
+    public SupportHandler setNext(SupportHandler next) {
+        this.next = next;
+        return next; // allows fluent chaining: a.setNext(b).setNext(c)
+    }
+
+    public abstract void handle(String requestType);
+
+    protected void passToNext(String requestType) {
+        if (next != null) {
+            next.handle(requestType);
+        } else {
+            System.out.println("Fallback: no handler for '" + requestType + "'");
+        }
+    }
+}
+
+class GeneralSupport extends SupportHandler {
+    @Override
+    public void handle(String requestType) {
+        if ("general".equalsIgnoreCase(requestType)) {
+            System.out.println("GeneralSupport: answered FAQ");
+        } else {
+            passToNext(requestType);
+        }
+    }
+}
+
+class BillingSupport extends SupportHandler {
+    @Override
+    public void handle(String requestType) {
+        if ("refund".equalsIgnoreCase(requestType)) {
+            System.out.println("BillingSupport: processed refund");
+        } else {
+            passToNext(requestType);
+        }
+    }
+}
+
+class TechnicalSupport extends SupportHandler {
+    @Override
+    public void handle(String requestType) {
+        if ("technical".equalsIgnoreCase(requestType)) {
+            System.out.println("TechnicalSupport: triaged bug");
+        } else {
+            passToNext(requestType);
+        }
+    }
+}
+
+class DeliverySupport extends SupportHandler {
+    @Override
+    public void handle(String requestType) {
+        if ("delivery".equalsIgnoreCase(requestType)) {
+            System.out.println("DeliverySupport: updated shipment");
+        } else {
+            passToNext(requestType);
+        }
+    }
+}
+
+public class Main {
+    public static void main(String[] args) {
+        SupportHandler head = new GeneralSupport();
+        head.setNext(new BillingSupport())
+            .setNext(new TechnicalSupport())
+            .setNext(new DeliverySupport());
+
+        head.handle("refund");    // General -> Billing (stops)
+        head.handle("delivery");  // General -> Billing -> Technical -> Delivery (stops)
+        head.handle("unknown");   // Reaches tail -> Fallback message
+    }
+}
+```
+
+Python equivalent modeling a **Servlet/Express-style HTTP middleware pipeline** where every handler inspects, can short-circuit, or delegates via `next`:
+
+```python
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import Optional
+
+
+@dataclass
+class HttpRequest:
+    path: str
+    token: Optional[str] = None
+    user_id: Optional[str] = None
+    trace: list[str] = field(default_factory=list)
+
+
+class Middleware(ABC):
+    def __init__(self) -> None:
+        self._next: Optional[Middleware] = None
+
+    def set_next(self, nxt: "Middleware") -> "Middleware":
+        self._next = nxt
+        return nxt
+
+    @abstractmethod
+    def handle(self, req: HttpRequest) -> tuple[int, str]:
+        ...
+
+    def _call_next(self, req: HttpRequest) -> tuple[int, str]:
+        if self._next is None:
+            return (404, "No terminal handler")
+        return self._next.handle(req)
+
+
+class LoggingMiddleware(Middleware):
+    def handle(self, req: HttpRequest) -> tuple[int, str]:
+        req.trace.append("log:in")
+        status, body = self._call_next(req)
+        req.trace.append(f"log:out:{status}")
+        return (status, body)
+
+
+class AuthMiddleware(Middleware):
+    def handle(self, req: HttpRequest) -> tuple[int, str]:
+        req.trace.append("auth")
+        if req.token != "valid-jwt":
+            return (401, "Unauthorized")  # short-circuit
+        req.user_id = "user-42"
+        return self._call_next(req)
+
+
+class OrderController(Middleware):
+    def handle(self, req: HttpRequest) -> tuple[int, str]:
+        req.trace.append("controller")
+        return (200, f"Orders for {req.user_id}")
+
+
+pipeline = LoggingMiddleware()
+pipeline.set_next(AuthMiddleware()).set_next(OrderController())
+
+bad_req = HttpRequest(path="/orders", token=None)
+print(pipeline.handle(bad_req), bad_req.trace)
+# (401, 'Unauthorized') ['log:in', 'auth', 'log:out:401']
+
+good_req = HttpRequest(path="/orders", token="valid-jwt")
+print(pipeline.handle(good_req), good_req.trace)
+# (200, 'Orders for user-42') ['log:in', 'auth', 'controller', 'log:out:200']
+```
+
+## 5. Failure Modes, Tradeoffs & Production Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Unhandled request drops silently** | Requests return nothing or no-op | No handler matched and tail had `next == null` | Add a terminal `FallbackHandler` or return an explicit `Result`/`Optional` |
+| **Shadowed / wrong handler order** | Specific rule never fires | Catch-all or broader predicate wired ahead of narrow rule | Enforce explicit ordering, priority metadata, and topology unit tests |
+| **Cyclic chain** | Infinite loop or `StackOverflowError` | `A.setNext(B)` and `B.setNext(A)` wired accidentally | Validate DAG/acyclic invariant in `setNext` or iterate a list-backed chain |
+| **Long chain latency & hard debugging** | P99 climbs; unclear which handler acted | O(N) sequential checks with no trace | Keep chains short, replace exact-key chains with a map, emit trace tags per link |
+| **Shared mutable state in handler** | Cross-request data corruption | Handler stores per-request fields on `this` | Keep handlers stateless; pass all per-request state inside `Request`/`Context` |
+| **Broken pipeline unwind** | Post-processing never runs or target skipped | Handler forgets `passToNext()` in pipeline mode | Separate filter-chain runner (`List<Filter>` + index) from handler logic |
+
+**What breaks first in practice:** silent drops at the tail of the chain and ordering bugs where a permissive rule intercepts requests meant for a downstream handler. Notice also that Servlet `FilterChain` uses an index over a `List<Filter>` rather than a linked list of `next` pointers—that makes handler instances reusable across multiple pipelines without mutating `next` links.
+
+## 6. Interview Angles
+
+**[Easy] What problem does Chain of Responsibility solve, and what is a real-world example?**
+It decouples the sender of a request from the concrete handler by passing the request along a chain where each link decides whether to process or forward. Real-world examples include HTTP middleware stacks (Servlet `Filter`, Spring Security `FilterChain`, Express `next()`), logging level pipelines (`DEBUG -> INFO -> ERROR`), and UI event bubbling.
+**Cross-questions:** Does CoR guarantee a request will be handled? Why not just use a `HashMap` of handlers?
+**Trap:** Assuming every chain stops at one handler without clarifying first-match CoR vs all-run filter pipelines.
+
+**[Medium] Chain of Responsibility vs Decorator vs Strategy?**
+Strategy picks one algorithm directly at the call site; CoR evaluates candidates sequentially. Decorator wraps an object to unconditionally layer behavior before/after delegation; CoR grants each link the autonomy to consume and stop propagation or forward.
+**Cross-questions:** When is a Servlet Filter a CoR vs a Decorator? How do you avoid `StackOverflowError` in long chains?
+**Trap:** Answering that CoR and Decorator are identical because both hold a reference to the same supertype—their intent and short-circuiting contract differ.
+
+**[Hard] Design a thread-safe, dynamically configurable HTTP middleware pipeline (Auth, Rate Limit, Cache, Logging) with observability and fault isolation.**
+Keep each middleware stateless and store them in an immutable `List<Middleware>` swapped atomically on config reload (no mutable `next` pointers shared across chains). Pass an immutable-index `ChainContext` per request (`chain.next(req, res)`). Record per-stage latency and short-circuit reason on a request trace object so debugging never guesses which filter rejected the call. Put fail-open vs fail-closed policies around optional filters like caching or analytics so a Redis timeout does not drop all traffic.
+**Cross-questions:** How do you support hot-reloading filter order under load? How do you prevent a slow filter from starving threads? What if a filter must run cleanup on the outbound path even if a downstream handler throws?
+**Trap:** Storing `next` inside singleton handler beans and mutating them during hot reload, which creates torn chains and race conditions mid-flight.
+
+## 7. Takeaways & Connections
+
+- Chain of Responsibility turns a monolithic routing `if/else` into composable links where each handler owns one predicate and one action.
+- Always clarify **first-match short-circuit** vs **all-run pipeline**, and guard the tail with a fallback handler.
+- Prefer a list-backed chain runner (like Servlet `FilterChain`) over mutable `next` pointers when handlers are shared singletons.
+- Sibling behavioral patterns: [Strategy](strategy-pattern.md), [Command](command-pattern.md), [State](state-pattern.md), [Observer](observer-pattern.md), [Mediator](mediator-pattern.md), [Iterator](iterator-pattern.md), [Memento](memento-pattern.md), [Template Method](template-method-pattern.md), [Visitor](visitor-pattern.md), [Interpreter](interpreter-pattern.md).
+- Structural cousin: [Decorator](../02-structural/decorator-pattern.md); principles: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md).
+- Method & framework: [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Applied in: [Design an ATM System](../../06-problems/02-frequent-problems/12-design-atm.md), [Design Notification System](../../06-problems/02-frequent-problems/16-design-notification-system.md), [Design Coupon System](../../06-problems/02-frequent-problems/17-design-coupon-system.md), [Design a Logger Library](../../06-problems/03-domain-specific/19-design-logger-library.md).

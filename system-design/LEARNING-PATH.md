@@ -7,7 +7,7 @@ status: "unread"
 
 # Learning Path
 
-Three tracks for interview prep, based on where you are. Each track is a sequence — earlier topics give you vocabulary for later ones. The estimated hours assume active reading with note-taking, not passive skimming.
+Three tracks for interview prep, based on where you are. Each track is a sequence — earlier topics give you vocabulary for later ones. The estimated hours assume active reading with note-taking, not passive skimming. Pair every track with [CHEATSHEET.md](CHEATSHEET.md), [FLOWCHARTS.md](FLOWCHARTS.md), [FLASHCARDS.md](FLASHCARDS.md), and [GLOSSARY.md](GLOSSARY.md) for active recall.
 
 ---
 
@@ -104,9 +104,9 @@ Work through all of these. The ones with the highest signal for SDE-3 interviews
 
 **LLD problems (`06-lld/06-problems/`):**
 Focus on concurrency-heavy problems:
-- `25-design-minesweeper.md`
-- `26-design-concurrent-lru-cache.md` (or equivalent)
-- `24-design-lock-free-queue.md`
+- [Minesweeper](06-lld/06-problems/04-advanced-niche/25-design-minesweeper.md)
+- [Concurrent LRU Cache](06-lld/06-problems/04-advanced-niche/35-design-concurrent-lru-cache.md)
+- [Lock-Free Queue](06-lld/06-problems/04-advanced-niche/34-design-lock-free-queue.md)
 - Any parking lot / elevator / rate limiter LLD — practice the OOP decomposition
 
 **Estimated time:** 60–100 hours
