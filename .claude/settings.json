@@ -12,6 +12,23 @@
       "Bash(git status:*)",
       "Bash(git log:*)",
       "Bash(git diff:*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./**/*.pem)",
+      "Read(./**/*.key)",
+      "Read(./secrets/**)",
+      "Read(./.venv/**)",
+      "Read(./venv/**)",
+      "Read(./node_modules/**)",
+      "Read(./**/__pycache__/**)",
+      "Read(./package-lock.json)",
+      "Read(./**/*.sqlite3)",
+      "Read(./**/*.db)",
+      "Read(./**/*.pkl)",
+      "Read(./**/*.zip)",
+      "Read(./.obsidian/**)"
     ]
   }
 }
