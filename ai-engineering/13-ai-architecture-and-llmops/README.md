@@ -21,6 +21,7 @@ A model call is the cheapest part of an AI product to write and the most expensi
 | 04 | [Latency engineering and AI UX](04-latency-engineering-and-ai-ux.md) | TTFT and TPOT, streaming with cancellation, parallel tools, hedged requests |
 | 05 | [CI/CD, rollouts and prompt lifecycle](05-cicd-rollouts-and-prompt-lifecycle.md) | Immutable prompt versions by content hash, offline gates, shadow, canary, sticky bucketing, rollback |
 | 06 | [Observability, tracing and incident response](06-observability-tracing-and-incident-response.md) | OpenTelemetry GenAI spans, PII redaction before export, tail sampling, incident playbooks |
+| 07 | [Full-stack AI app: streaming API and React UI](07-full-stack-ai-app-streaming-and-react-ui.md) | SSE event protocol, FastAPI streaming, Next.js BFF, React chat hook, end-to-end cancellation, safe rendering |
 
 ## How to read this module
 

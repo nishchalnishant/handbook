@@ -30,6 +30,8 @@ Use this module after working through the lessons it points to, not before. A qu
 | [03-coding-interview-patterns.md](03-coding-interview-patterns.md) | 10 complete, runnable Python/PyTorch live-coding patterns synced to `../labs/` | intermediate to advanced |
 | [04-behavioral-and-project-storytelling.md](04-behavioral-and-project-storytelling.md) | Senior/Staff STAR+L framework, 8 reusable stories (incidents, kills, tradeoffs), and defense matrix | intermediate to advanced |
 | [05-pre-interview-checklist.md](05-pre-interview-checklist.md) | T-7d/24h/1h battle plan, 25 back-of-the-envelope numbers, 45-min whiteboard pacing, red-flag self-audit | beginner |
+| [06-hiring-manager-round-and-resume-defense.md](06-hiring-manager-round-and-resume-defense.md) | The deep-dive ladder, honest ownership verbs, numbers that survive cross-examination | intermediate |
+| [07-senior-ai-engineer-coverage-map.md](07-senior-ai-engineer-coverage-map.md) | What senior AI engineer postings ask for, mapped to handbook files, plus an 11-week plan and remaining gaps | intermediate |
 
 ## Suggested order
 

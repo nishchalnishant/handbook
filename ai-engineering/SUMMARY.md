@@ -123,6 +123,7 @@
 * [Latency Engineering & AI UX](13-ai-architecture-and-llmops/04-latency-engineering-and-ai-ux.md)
 * [CI/CD, Rollouts & Prompt Lifecycle](13-ai-architecture-and-llmops/05-cicd-rollouts-and-prompt-lifecycle.md)
 * [Observability, Tracing & Incident Response](13-ai-architecture-and-llmops/06-observability-tracing-and-incident-response.md)
+* [Full-Stack AI App: Streaming API & React UI](13-ai-architecture-and-llmops/07-full-stack-ai-app-streaming-and-react-ui.md)
 
 ## 14 — Evaluation & Error Analysis
 
@@ -164,6 +165,8 @@
 * [Coding Interview Patterns](18-interview-prep/03-coding-interview-patterns.md)
 * [Behavioral & Project Storytelling](18-interview-prep/04-behavioral-and-project-storytelling.md)
 * [Pre-Interview Checklist](18-interview-prep/05-pre-interview-checklist.md)
+* [Hiring-Manager Round & Resume Defense](18-interview-prep/06-hiring-manager-round-and-resume-defense.md)
+* [Senior AI Engineer Coverage Map](18-interview-prep/07-senior-ai-engineer-coverage-map.md)
 
 ## Labs — Runnable Coding From Scratch
 

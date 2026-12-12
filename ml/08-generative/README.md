@@ -18,6 +18,7 @@ Generative modeling learns a data distribution $p_{\text{data}}(x)$ (or conditio
 | [02 — Generative Adversarial Networks](02-gans.md) | Minimax vs. Jensen-Shannon vanishing gradient proof, WGAN-GP Kantorovich-Rubinstein duality, Spectral Normalization, StyleGAN mapping, FID & Precision/Recall | $W_1(p_r, p_g) = \sup_{\|f\|_L \le 1} \mathbb{E}_{p_r}[f] - \mathbb{E}_{p_g}[f]$ |
 | [03 — Diffusion Models & Flow Matching](03-diffusion-and-flow-matching.md) | Closed-form forward noising, DDPM vs. DDIM ODE, score matching, Classifier-Free Guidance, Rectified Flow, Consistency Models, Latent Diffusion & DiT | $x_t = (1-t)x_0 + t x_1,\quad \mathcal{L}_{\text{FM}} = \|v_\theta(x_t, t) - (x_1 - x_0)\|_2^2$ |
 | [04 — Normalizing Flows & Autoregressive](04-normalizing-flows-and-autoregressive.md) | Change of variables, RealNVP/Glow affine coupling, CNFs, PixelCNN masked convs, KV-cached AR factorization, OOD likelihood paradox, Trilemma | $\log p_X(x) = \log p_Z(f^{-1}(x)) + \log\|\det J_{f^{-1}}\|$ |
+| [06 — Synthetic Tabular Data & CTGAN](06-synthetic-tabular-data-ctgan.md) | CTGAN mode-specific normalisation, conditional sampling, constraints, fidelity/utility/privacy gates |
 
 ## How to Study This Module
 

@@ -104,6 +104,7 @@
 * [Generative Adversarial Networks](08-generative/02-gans.md)
 * [Diffusion Models & Flow Matching](08-generative/03-diffusion-and-flow-matching.md)
 * [Normalizing Flows & Autoregressive Models](08-generative/04-normalizing-flows-and-autoregressive.md)
+* [Synthetic Tabular Data & CTGAN](08-generative/06-synthetic-tabular-data-ctgan.md)
 
 ## 09 — Reinforcement Learning
 
