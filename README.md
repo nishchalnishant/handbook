@@ -15,6 +15,7 @@ My study and interview notes in one place: data structures and algorithms, syste
 | [`ml/`](ml/) | Math, classical ML, evaluation, deep learning, and production ML. Language-model systems live in `ai-engineering/` | [ml/README.md](ml/README.md) |
 | [`ml/practical/`](ml/practical/) | Runnable sklearn / PyTorch templates for coding rounds | [README](ml/practical/README.md) |
 | [`devops/`](devops/) | Linux to Kubernetes, CI/CD, Terraform, cloud, SRE, MLOps, with a learning roadmap | [devops/README.md](devops/README.md) |
+| [`interview-question-bank/`](interview-question-bank/) | 239 short-answer revision questions in 9 areas (DSA, Python and backend, ML, deep learning, LLMs, RAG and agents, MLOps, system design, behavioural), ★ on the most asked | [README](interview-question-bank/README.md) |
 | [`trading/`](trading/) | Technical, fundamental and options analysis | [trading/README.md](trading/README.md) |
 
 ## Where this came from

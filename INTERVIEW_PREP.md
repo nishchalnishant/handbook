@@ -24,6 +24,7 @@ Interview material in this handbook is spread across several modules. This page 
 | Behavioral | [ai-engineering/18-interview-prep/04 storytelling](ai-engineering/18-interview-prep/04-behavioral-and-project-storytelling.md) | [ml/15-interview-prep/09-behavioral](ml/15-interview-prep/09-behavioral.md), [01-communication-framework](ml/15-interview-prep/01-communication-framework.md) |
 | Hiring-manager round (defending your own projects) | [ai-engineering/18-interview-prep/06 HM round and resume defense](ai-engineering/18-interview-prep/06-hiring-manager-round-and-resume-defense.md) | [04 storytelling](ai-engineering/18-interview-prep/04-behavioral-and-project-storytelling.md) |
 | Last week / last day | [ai-engineering/18-interview-prep/05 checklist](ai-engineering/18-interview-prep/05-pre-interview-checklist.md) | [ml/15-interview-prep/03-pre-interview-checklist](ml/15-interview-prep/03-pre-interview-checklist.md) |
+| Night-before revision (all rounds) | [interview-question-bank](interview-question-bank/README.md): ★ questions with short answers | The canonical file for that round |
 | Study order | [ai-engineering/00-overview/03 study plans](ai-engineering/00-overview/03-study-plans-and-role-tracks.md) | [ml/15-interview-prep/study-plans](ml/15-interview-prep/study-plans/README.md) |
 
 Notes:
