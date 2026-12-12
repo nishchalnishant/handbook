@@ -63,3 +63,9 @@
 - `dsa/java/notes/OOP_THEORY_REFERENCE.md`: dropped emoji + "Master Notes" headings, rebuilt TOC.
 - Checks: strict audit 0 on all 6 folders; repo link/anchor check 0 broken.
 - Next (optional, paid): trading/14-book-notes are still chapter-by-chapter bullet summaries; could be rewritten as prose takeaways per book (~20 files, Sonnet batches).
+
+## 2026-12-12 — Book notes rewritten as prose (Claude + 4 Sonnet rewriters)
+- All 19 trading/14-book-notes files except options-reading-list.md rewritten from chapter-by-chapter bullet walls into study guides: core argument → themed sections → using it in practice → where it's weak/dated → connections. ~245k → ~45k words; every rule/threshold/number in the source kept, none invented. Source-note errors (bad chapter numbering, contradictory stats) are flagged in each "weak or dated" section, not silently fixed.
+- dsa/amazon-sde2-revision/dp.md: 17 problem bullet blocks → prose paragraphs; code untouched.
+- Known gap: the-intelligent-investor note is short (1.4k words) because the source note lacked Graham's concrete defensive-stock criteria; worth adding from the book if wanted.
+- Checks: strict audit trading/dsa fail_count=0; repo link/anchor check 0.

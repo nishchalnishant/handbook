@@ -12,45 +12,52 @@ status: "unread"
 
 *By Guy Cohen.* Where this book sits in the sequence: [Options Reading List](options-reading-list.md).
 
-Guy Cohen's book is designed to simplify the complex world of options for the individual investor. It uses a visual approach to help traders understand how different strategies work and when to use them.
+Cohen wrote this for the individual investor who looks at the math in Natenberg or McMillan and stalls. Instead of equations, he leans on pictures: every strategy comes with a risk/reward graph, and you learn to read the graph before you read anything else. It is the right first book if your goal is to apply strategies rather than derive prices.
 
-## The Visual Approach: Risk Profiles
-The book's greatest strength is its use of "Risk/Reward Profiles"—graphs that clearly show:
-- **Maximum Profit:** The most you can make.
-- **Maximum Risk:** The most you can lose.
-- **Breakeven Point:** Where the trade starts making money.
+The idea to carry away: before you place a trade, you should be able to say its maximum profit, its maximum loss and its breakeven, and the profile graph shows all three at once.
 
-## Core Concepts for Beginners
+## The core argument
 
-### 1. The Four Basic Trades
-- **Buying a Call:** Bullish speculation with limited risk.
-- **Buying a Put:** Bearish speculation with limited risk.
-- **Selling a Call (Naked):** Extremely high risk; generally discouraged for beginners.
-- **Selling a Put:** Bullish/Neutral strategy; used to acquire stock at a lower price or generate income.
+A strategy is understandable if you can see its shape. Cohen's risk profile shows three things: the most you can make, the most you can lose, and the breakeven point where the trade starts to pay. If you cannot state those three numbers, you do not yet understand the position. The rest of the book is plain-English explanations of why each shape looks the way it does.
 
-### 2. Time Decay (Theta) and Leverage
-Cohen explains these concepts in plain English:
-- **Leverage:** Controlling a large amount of stock with a small amount of money.
-- **Time Decay:** Why options lose value as they approach expiration.
+## Four trades and two forces
 
-### 3. "The Strategy Table"
-The book provides a handy reference table to help traders pick a strategy based on their market outlook:
-- **Bullish:** Long Calls, Bull Call Spreads, Naked Puts (for some).
-- **Bearish:** Long Puts, Bear Put Spreads.
-- **Neutral:** Covered Calls, Credit Spreads, Iron Condors.
-- **Volatile:** Straddles and Strangles.
+Everything begins with the four basic trades.
 
-## Popular Strategies Detailed
+| Trade | Outlook | Risk |
+|---|---|---|
+| Buy a call | Bullish speculation | Limited to premium |
+| Buy a put | Bearish speculation | Limited to premium |
+| Sell a call (naked) | Bearish or neutral | Extremely high; generally discouraged for beginners |
+| Sell a put | Bullish or neutral | Used to acquire stock lower or collect income |
 
-### 1. Covered Calls
-The "bread and butter" strategy for most conservative investors. Cohen explains how to pick the right strike and expiration to maximize income while protecting against a crash.
+Two forces explain most of the behaviour. Leverage is controlling a large amount of stock with a small amount of money. Time decay is why options lose value as expiration approaches. Leverage is what makes options attractive, and time decay is the price you pay for it when you are a buyer.
 
-### 2. Spreads: Reducing Cost and Risk
-- **Vertical Spreads:** Buying one option and selling another of the same type but a different strike.
-- **Visualizing Spreads:** How selling an option "finances" the purchase of another, lowering the total cost of the trade.
+## Choosing by outlook
 
-### 3. The Iron Condor
-A popular neutral strategy that combines a Bull Put Spread and a Bear Call Spread. Cohen shows how to set this up for "consistent income" in a range-bound market.
+Cohen's strategy table maps a view to a structure:
 
-## Conclusion
-*Options Made Easy* is the perfect starting point for someone who feels overwhelmed by the math of Natenberg or McMillan. It focuses on the *application* of strategies and provides a clear, visual framework for decision-making.
+- **Bullish:** long calls, bull call spreads, and for some investors naked puts.
+- **Bearish:** long puts, bear put spreads.
+- **Neutral:** covered calls, credit spreads, iron condors.
+- **Volatile:** straddles and strangles.
+
+Three strategies get detailed treatment. The covered call is described as the bread and butter for conservative investors, with advice on picking the strike and expiration so you earn income while keeping protection against a crash. Vertical spreads, buying one option and selling another of the same type at a different strike, show how selling an option "finances" the one you buy and lowers the total cost. The iron condor combines a bull put spread and a bear call spread to aim for consistent income in a range-bound market.
+
+## Using it in practice
+
+- Draw or look up the risk profile before every trade, and write the three numbers (max profit, max loss, breakeven) next to the order.
+- Start with covered calls and vertical spreads. Both have defined outcomes and teach strike and expiry selection.
+- Treat selling a naked call as off limits until you can size the worst case.
+- Use the outlook table as a first filter, then check the profile to confirm the trade fits your risk tolerance.
+
+## Where it's weak or dated
+
+The notes give outcomes and labels but no numbers, so the risk-profile idea is described rather than demonstrated. Listing iron condors as "consistent income" sounds more comfortable than the risk justifies: the loss on a breached condor is larger than the credit collected. The book is built around the US market; the underlying logic carries over to NSE options but contract specifications differ.
+
+## Connections
+
+- [Calls and Puts](../../12-options/01-calls-and-puts.md)
+- [Directional Strategies](../../12-options/07-directional-strategies.md)
+- [Income and Neutral Strategies](../../12-options/08-income-and-neutral-strategies.md)
+- [Volatility Strategies](../../12-options/09-volatility-strategies.md)

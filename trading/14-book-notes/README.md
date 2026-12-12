@@ -1,7 +1,7 @@
 ---
 module: "Trading / Book Notes"
 topic: "Book Notes Index"
-subtopic: "Chapter notes on 18 trading and investing books, plus an options reading list"
+subtopic: "Study notes on 18 trading and investing books, plus an options reading list"
 prerequisites: []
 difficulty: "beginner"
 tags: ["book-notes", "reading-list"]
@@ -10,7 +10,7 @@ status: "unread"
 
 # Book Notes
 
-The lessons in modules `01`–`13` are the canonical explanations. The files here are chapter-by-chapter notes on the books those lessons draw from. Use them to go deeper on one author's argument, not as your first exposure to a concept.
+The lessons in modules `01`–`13` are the canonical explanations. The files here are study notes on the books those lessons draw from: each one explains the author's core argument, keeps the rules and numbers worth remembering, and says where the book is weak or dated. Use them to go deeper on one author, not as your first exposure to a concept.
 
 ## Fundamental analysis (5)
 
