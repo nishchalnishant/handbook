@@ -1043,8 +1043,6 @@ This chapter emphasizes the value of understanding and interpreting various mark
 
 * **Sector rotation theory** is a critical tool for understanding market cycles and selecting stocks. By identifying sectors that lead or lag, investors can better time their market entries and exits, maximizing returns based on where the economy is in the business cycle.
 
-These notes cover the fundamental ideas in Chapter 22, emphasizing sector rotation, market cycle analysis, and practical applications for investing across different stages of the economic cycle.
-
 ***
 
 ## Chapter 23: _Analyzing Secular Trends for Stocks, Bonds, and Commodities_
@@ -1304,8 +1302,6 @@ These notes summarize the principles of market breadth analysis, including key i
 * **Chart 28.1**: Demonstrates divergences between the relative strength of consumer staples and the S\&P 500, providing early warning of market turning points between 1998 and 2012.
 * **Chart 28.16**: Compares the **TIP/TLT ratio** (inflation-protected vs. regular bonds) with the CRB Spot Raw Industrials index, showing a correlation between bond market confidence and commodity prices【32:2†source】.
 
-These notes cover the indicators and relationships that measure investor confidence, focusing on how shifts in confidence are reflected in market behavior and how they can be used to anticipate major market moves.
-
 ***
 
 ## Chapter 29: _The Importance of Sentiment_
@@ -1345,8 +1341,6 @@ These notes cover the indicators and relationships that measure investor confide
 
 * Sentiment indicators should be used alongside other technical analysis tools for trend confirmation. Extreme sentiment readings are often early, so they are best used to anticipate turning points rather than pinpointing exact tops or bottoms.
 * Monitoring **contrarian signals**, such as insider trading, the VIX, and mutual fund cash levels, can provide valuable insights into market psychology and help investors take positions that go against the crowd.
-
-These notes cover the importance of sentiment in market analysis, with a focus on how contrarian indicators like the put/call ratio, advisory sentiment, and insider trading can help anticipate market reversals.
 
 ***
 

@@ -17,67 +17,67 @@ status: "unread"
 
 ## Table of Contents
 
-- [📖 Foundations of Object-Oriented Programming & Software Design](#-foundations-of-object-oriented-programming--software-design)
-  - [🗺️ Quick Reference Concepts Summary](#-quick-reference-concepts-summary)
-  - [🏗️ The Core Building Blocks: Classes vs. Objects](#-the-core-building-blocks-classes-vs-objects)
-  - [🏛️ The 4 Pillars of OOP](#-the-4-pillars-of-oop)
-  - [🛠️ Fundamental Design Pragmatics: DRY & YAGNI](#-fundamental-design-pragmatics-dry--yagni)
-- [📝 Master Notes: Object-Oriented Programming (OOP) Relationships](#-master-notes-object-oriented-programming-oop-relationships)
-  - [🗺️ Quick Reference Summary Table (Sorted by Coupling Strength)](#-quick-reference-summary-table-sorted-by-coupling-strength)
-  - [💻 Code Implementations & Rules](#-code-implementations--rules)
-  - [✈️ The Real-World Analogy (Putting it all together)](#-the-real-world-analogy-putting-it-all-together)
-- [📝 Master Notes: SOLID Design Principles](#-master-notes-solid-design-principles)
-  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table)
-  - [💻 Code Implementations & Rules](#-code-implementations--rules-1)
-  - [🧭 The five smells, as one checklist](#-the-five-smells-as-one-checklist)
-  - [✈️ The Real-World Analogy (Putting it all together)](#-the-real-world-analogy-putting-it-all-together-1)
-- [📝 Master Notes: Creational Design Patterns](#-master-notes-creational-design-patterns)
-  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-1)
-  - [💻 Code Implementations & Rules](#-code-implementations--rules-2)
-  - [✈️ The Real-World Analogy (Putting it all together)](#-the-real-world-analogy-putting-it-all-together-2)
-- [📝 Master Notes: Behavioral Design Patterns](#-master-notes-behavioral-design-patterns)
-  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-2)
-  - [💻 Code Implementations & Rules](#-code-implementations--rules-3)
-  - [✈️ The Real-World Analogy (Putting it all together)](#-the-real-world-analogy-putting-it-all-together-3)
-- [📝 Master Notes: Structural Design Patterns](#-master-notes-structural-design-patterns)
-  - [🗺️ Quick Reference Summary Table (Ordered as Requested)](#-quick-reference-summary-table-ordered-as-requested)
-  - [💻 Code Implementations & Rules](#-code-implementations--rules-4)
-  - [✈️ The Real-World Analogy (Putting it all together)](#-the-real-world-analogy-putting-it-all-together-4)
-- [📝 Master Notes: Advanced Theoretical Underpinnings of OOP](#-master-notes-advanced-theoretical-underpinnings-of-oop)
-  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-3)
-  - [💻 Technical Explanations & Rules](#-technical-explanations--rules)
-  - [✈️ The Real-World Analogy (Putting it all together)](#-the-real-world-analogy-putting-it-all-together-5)
-- [📝 Master Notes: Object Contracts (`equals`, `hashCode`, `toString`, ordering)](#-master-notes-object-contracts-equals-hashcode-tostring-ordering)
-  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-4)
-- [📝 Master Notes: Immutability and `record`](#-master-notes-immutability-and-record)
-  - [🗺️ Why immutability wins](#-why-immutability-wins)
-- [📝 Master Notes: Concurrency and Thread Safety](#-master-notes-concurrency-and-thread-safety)
-  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-5)
-- [📝 Master Notes: Exception Design](#-master-notes-exception-design)
-  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-6)
-- [📝 Master Notes: Interface Evolution (`default`, `static`, `sealed`)](#-master-notes-interface-evolution-default-static-sealed)
-  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-7)
-- [📝 Master Notes: Object Construction](#-master-notes-object-construction)
-  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-8)
-- [📝 Master Notes: Generics and Variance](#-master-notes-generics-and-variance)
-  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-9)
-- [📝 Master Notes: Inheritance Hazards and Design Judgement](#-master-notes-inheritance-hazards-and-design-judgement)
+- [Foundations of Object-Oriented Programming & Software Design](#foundations-of-object-oriented-programming--software-design)
+  - [Concepts at a glance](#concepts-at-a-glance)
+  - [The Core Building Blocks: Classes vs. Objects](#the-core-building-blocks-classes-vs-objects)
+  - [The 4 Pillars of OOP](#the-4-pillars-of-oop)
+  - [Fundamental Design Pragmatics: DRY & YAGNI](#fundamental-design-pragmatics-dry--yagni)
+- [Object-Oriented Programming (OOP) Relationships](#object-oriented-programming-oop-relationships)
+  - [Quick Reference Summary Table (Sorted by Coupling Strength)](#quick-reference-summary-table-sorted-by-coupling-strength)
+  - [Code and rules](#code-and-rules)
+  - [Real-world analogy](#real-world-analogy)
+- [SOLID Design Principles](#solid-design-principles)
+  - [Summary table](#summary-table)
+  - [Code and rules](#code-and-rules-1)
+  - [The five smells, as one checklist](#the-five-smells-as-one-checklist)
+  - [Real-world analogy](#real-world-analogy-1)
+- [Creational Design Patterns](#creational-design-patterns)
+  - [Summary table](#summary-table-1)
+  - [Code and rules](#code-and-rules-2)
+  - [Real-world analogy](#real-world-analogy-2)
+- [Behavioral Design Patterns](#behavioral-design-patterns)
+  - [Summary table](#summary-table-2)
+  - [Code and rules](#code-and-rules-3)
+  - [Real-world analogy](#real-world-analogy-3)
+- [Structural Design Patterns](#structural-design-patterns)
+  - [Summary table](#summary-table-3)
+  - [Code and rules](#code-and-rules-4)
+  - [Real-world analogy](#real-world-analogy-4)
+- [Advanced Theoretical Underpinnings of OOP](#advanced-theoretical-underpinnings-of-oop)
+  - [Summary table](#summary-table-4)
+  - [Technical explanation and rules](#technical-explanation-and-rules)
+  - [Real-world analogy](#real-world-analogy-5)
+- [Object Contracts (`equals`, `hashCode`, `toString`, ordering)](#object-contracts-equals-hashcode-tostring-ordering)
+  - [Summary table](#summary-table-5)
+- [Immutability and `record`](#immutability-and-record)
+  - [Why immutability wins](#why-immutability-wins)
+- [Concurrency and Thread Safety](#concurrency-and-thread-safety)
+  - [Summary table](#summary-table-6)
+- [Exception Design](#exception-design)
+  - [Summary table](#summary-table-7)
+- [Interface Evolution (`default`, `static`, `sealed`)](#interface-evolution-default-static-sealed)
+  - [Summary table](#summary-table-8)
+- [Object Construction](#object-construction)
+  - [Summary table](#summary-table-9)
+- [Generics and Variance](#generics-and-variance)
+  - [Summary table](#summary-table-10)
+- [Inheritance Hazards and Design Judgement](#inheritance-hazards-and-design-judgement)
   - [1. The Fragile Base Class Problem](#1-the-fragile-base-class-problem)
   - [2. Prefer derived state over stored state](#2-prefer-derived-state-over-stored-state)
   - [3. The Rule of Three](#3-the-rule-of-three)
   - [4. Testability is a design property](#4-testability-is-a-design-property)
-- [📝 Master Notes: Reading a UML Class Diagram](#-master-notes-reading-a-uml-class-diagram)
-  - [🗺️ Relationship arrows, by strength](#-relationship-arrows-by-strength)
+- [Reading a UML Class Diagram](#reading-a-uml-class-diagram)
+  - [Relationship arrows, by strength](#relationship-arrows-by-strength)
   - [Box notation and multiplicity](#box-notation-and-multiplicity)
-- [🧭 Final self-check before an LLD round](#-final-self-check-before-an-lld-round)
+- [Final self-check before an LLD round](#final-self-check-before-an-lld-round)
 
 ---
 
-## 📖 Foundations of Object-Oriented Programming & Software Design
+## Foundations of Object-Oriented Programming & Software Design
 
 Before establishing class relationships or architectural patterns, software design rests on foundational building blocks, core pillars, and critical development pragmatics.
 
-### 🗺️ Quick Reference Concepts Summary
+### Concepts at a glance
 
 | Concept Name | Core Meaning | Primary Architectural Purpose |
 |---|---|---|
@@ -86,7 +86,7 @@ Before establishing class relationships or architectural patterns, software desi
 | DRY Principle | Don't Repeat Yourself. Avoid copy-pasting code blocks. | Ensures single sources of truth, reducing maintenance drag. |
 | YAGNI Principle | You Ain't Gonna Need It. Avoid over-engineering features. | Keeps the codebase lean and prevents unnecessary complexity. |
 
-### 🏗️ The Core Building Blocks: Classes vs. Objects
+### The Core Building Blocks: Classes vs. Objects
 
 Understanding the divide between compile-time definitions and runtime execution is fundamental to writing stable software.
 
@@ -118,7 +118,7 @@ BankAccount accountB = new BankAccount();
 accountB.accountHolder = "Bob";   // Distinct isolated state
 ```
 
-### 🏛️ The 4 Pillars of OOP
+### The 4 Pillars of OOP
 
 These four conceptual pillars dictate how structural encapsulation protects data and how objects mimic real-world hierarchies.
 
@@ -191,7 +191,7 @@ class Animal { void makeSound() { System.out.println("Generic sound"); } }
 class Dog extends Animal { @Override void makeSound() { System.out.println("Woof!"); } }
 ```
 
-### 🛠️ Fundamental Design Pragmatics: DRY & YAGNI
+### Fundamental Design Pragmatics: DRY & YAGNI
 
 Beyond theoretical structure, senior architecture relies heavily on these two core pragmatic sanity checks to prevent code rot and save costs.
 
@@ -269,11 +269,11 @@ class EmailNotifier {
 
 ---
 
-## 📝 Master Notes: Object-Oriented Programming (OOP) Relationships
+## Object-Oriented Programming (OOP) Relationships
 
 Object-Oriented Design relies on establishing clear relationships between classes. These relationships dictate how objects communicate, reuse code, and manage memory.
 
-### 🗺️ Quick Reference Summary Table (Sorted by Coupling Strength)
+### Quick Reference Summary Table (Sorted by Coupling Strength)
 
 | Relationship Name | Conceptual Phrase | Structural Tool | Association Type | Coupling Strength | Lifecycle / Memory Rule |
 |---|---|---|---|---|---|
@@ -284,7 +284,7 @@ Object-Oriented Design relies on establishing clear relationships between classe
 | 5. Association | "Knows-A" / "Interacts-With" | Private Fields (often bidirectional) | Base Association | 🔵 5. Weak | Peer-to-peer connection; both objects have fully independent lifecycles. |
 | 6. Dependency | "Uses-A" | Method Parameter / Local Variable | Dependency | 💨 6. Loosest | Temporary relationship; exists only while the method runs. |
 
-### 💻 Code Implementations & Rules
+### Code and rules
 
 #### 1. Inheritance (Is-A)
 
@@ -396,7 +396,7 @@ class Car {
 }
 ```
 
-### ✈️ The Real-World Analogy (Putting it all together)
+### Real-world analogy
 
 Imagine modeling a Fighter Jet Simulation:
 
@@ -412,9 +412,9 @@ Here is your complete guide to the SOLID principles, including detailed conceptu
 
 ---
 
-## 📝 Master Notes: SOLID Design Principles
+## SOLID Design Principles
 
-### 🗺️ Quick Reference Summary Table
+### Summary table
 
 | Principle | Full Name | Core Conceptual Goal | Smell that reveals the violation | Relationship Tool Used |
 |---|---|---|---|---|
@@ -430,7 +430,7 @@ Here is your complete guide to the SOLID principles, including detailed conceptu
 > If you cannot name the failure, you have not understood the principle — you have
 > memorised its name.
 
-### 💻 Code Implementations & Rules
+### Code and rules
 
 #### 1. Single Responsibility Principle (SRP)
 
@@ -754,7 +754,7 @@ constructor, but a `List<Passenger>` that `Car` genuinely owns is still built in
 > three). Add the abstraction when the second variant arrives or when you need the test
 > seam — not before.
 
-### 🧭 The five smells, as one checklist
+### The five smells, as one checklist
 
 Scan your own code for these before an interviewer does. Each maps to exactly one letter:
 
@@ -771,7 +771,7 @@ Note how **L** and **I** produce the same symptom from opposite ends, and how **
 number of underlying ideas: *put knowledge where the data is, depend on shapes rather
 than things, and make illegal states impossible to express.*
 
-### ✈️ The Real-World Analogy (Putting it all together)
+### Real-world analogy
 
 Imagine running an Automobile Assembly Plant:
 
@@ -783,11 +783,11 @@ Imagine running an Automobile Assembly Plant:
 
 ---
 
-## 📝 Master Notes: Creational Design Patterns
+## Creational Design Patterns
 
 Creational design patterns address the mechanisms of object creation. They optimize object instantiation by isolating the creation logic from the rest of the application, replacing direct constructor calls (new) with abstract interfaces to minimize coupling.
 
-### 🗺️ Quick Reference Summary Table
+### Summary table
 
 | Pattern Name | Conceptual Phrase | Core Architectural Purpose | Relationship Mechanic Used |
 |---|---|---|---|
@@ -797,7 +797,7 @@ Creational design patterns address the mechanisms of object creation. They optim
 | 4. Builder | "Step-by-Step Construction" | Separates the complex step-by-step construction of an object from its final representation. | Aggregation (Has-A) |
 | 5. Prototype | "Clone Yourself" | Creates new objects by copying an existing, fully configured instance instead of creating them from scratch. | Realisation (Can-Do) |
 
-### 💻 Code Implementations & Rules
+### Code and rules
 
 #### 1. Singleton Pattern
 
@@ -968,7 +968,7 @@ class GameCharacter implements Prototype {
 }
 ```
 
-### ✈️ The Real-World Analogy (Putting it all together)
+### Real-world analogy
 
 Imagine managing an Automotive Manufacturing Complex:
 
@@ -983,11 +983,11 @@ You can copy and paste this directly into your Markdown-compatible notes.
 
 ---
 
-## 📝 Master Notes: Behavioral Design Patterns
+## Behavioral Design Patterns
 
 Behavioral design patterns focus on algorithms and the assignment of responsibilities between objects. Instead of focusing on how objects are created or structurally organized, they optimize how objects communicate and operate together at runtime, using loose coupling to safely pass messages.
 
-### 🗺️ Quick Reference Summary Table
+### Summary table
 
 | Pattern Name | Conceptual Phrase | Core Architectural Purpose | Relationship Mechanic Used |
 |---|---|---|---|
@@ -1002,7 +1002,7 @@ Behavioral design patterns focus on algorithms and the assignment of responsibil
 | 9. Chain of Responsibility | "Pass the Request" | Passes a request along a chain of potential handlers until one handles it. | Self-referencing Aggregation |
 | 10. Template Method | "Define the Skeleton" | Defines the skeleton of an algorithm in a base class method, deferring some specific steps to subclasses. | Abstract Class Inheritance |
 
-### 💻 Code Implementations & Rules
+### Code and rules
 
 #### 1. Observer Pattern
 
@@ -1237,7 +1237,7 @@ class MarioGame extends GameLoader {
 }
 ```
 
-### ✈️ The Real-World Analogy (Putting it all together)
+### Real-world analogy
 
 Imagine running a complex International Airport Terminal Hub:
 
@@ -1257,9 +1257,9 @@ Structural design patterns explain how to assemble objects and classes into larg
 
 ---
 
-## 📝 Master Notes: Structural Design Patterns
+## Structural Design Patterns
 
-### 🗺️ Quick Reference Summary Table (Ordered as Requested)
+### Summary table
 
 | Pattern Name | Conceptual Phrase | Core Architectural Purpose | Relationship Mechanic Used |
 |---|---|---|---|
@@ -1271,7 +1271,7 @@ Structural design patterns explain how to assemble objects and classes into larg
 | 6. Facade | "Simplified Gateway" | Provides a single, unified high-level interface to a complex subsystem of classes or APIs. | Aggregation of Subsystems |
 | 7. Proxy | "The Gatekeeper" | Provides a surrogate or placeholder object to control access, manage lazy loading, log actions, or handle security. | Composition / Realisation |
 
-### 💻 Code Implementations & Rules
+### Code and rules
 
 #### 1. Adapter Pattern
 
@@ -1453,7 +1453,7 @@ class ProtectedInternetProxy implements InternetAccess {
 }
 ```
 
-### ✈️ The Real-World Analogy (Putting it all together)
+### Real-world analogy
 
 Imagine traveling through a massive Modern International Transit Hub Hotel:
 
@@ -1475,9 +1475,9 @@ These micro-concepts bridge the gap between basic code formatting and low-level 
 
 ---
 
-## 📝 Master Notes: Advanced Theoretical Underpinnings of OOP
+## Advanced Theoretical Underpinnings of OOP
 
-### 🗺️ Quick Reference Summary Table
+### Summary table
 
 | Concept Name | Technical Definition | Core System Impact | Real-World Analogy |
 |---|---|---|---|
@@ -1487,7 +1487,7 @@ These micro-concepts bridge the gap between basic code formatting and low-level 
 | The Diamond Problem | Ambiguity caused by multiple inheritance paths. | Causes runtime method collisions. | Two managers giving conflicting orders to one worker. |
 | KISS & Law of Demeter | Keep it Simple, and talk only to your immediate neighbors. | Minimizes structural code complexity. | Paying the cashier directly vs. letting them reach into your wallet. |
 
-### 💻 Technical Explanations & Rules
+### Technical explanation and rules
 
 #### 1. Cohesion vs. Coupling
 
@@ -1593,7 +1593,7 @@ class Kiss {
 ```
 
 
-### ✈️ The Real-World Analogy (Putting it all together)
+### Real-world analogy
 
 Let's look back at our Fighter Jet Simulation to map these hidden theories:
 
@@ -1610,12 +1610,12 @@ With these final architectural mechanics, memory behaviors, and paradigm constra
 
 ---
 
-## 📝 Master Notes: Object Contracts (`equals`, `hashCode`, `toString`, ordering)
+## Object Contracts (`equals`, `hashCode`, `toString`, ordering)
 
 Java's collections are not magic — they are built on a **contract** your classes must
 honour. Break it and `HashMap` silently loses your data. No exception, no warning.
 
-### 🗺️ Quick Reference Summary Table
+### Summary table
 
 | Method | Inherited default | What breaks if you skip it |
 |---|---|---|
@@ -1737,12 +1737,12 @@ class Ordering {
 
 ---
 
-## 📝 Master Notes: Immutability and `record`
+## Immutability and `record`
 
 An **immutable** object cannot change after construction. This is not a stylistic
 preference — it removes entire categories of bug.
 
-### 🗺️ Why immutability wins
+### Why immutability wins
 
 | Property | What it gives you |
 |---|---|
@@ -1835,12 +1835,12 @@ record Money(String currency, long minorUnits) {
 
 ---
 
-## 📝 Master Notes: Concurrency and Thread Safety
+## Concurrency and Thread Safety
 
 Most LLD problems end with *"now make it work with a thousand concurrent users."*
 This section is what that follow-up is testing.
 
-### 🗺️ Quick Reference Summary Table
+### Summary table
 
 | Tool | Use it for | Cost |
 |---|---|---|
@@ -1970,12 +1970,12 @@ class Inventory {
 
 ---
 
-## 📝 Master Notes: Exception Design
+## Exception Design
 
 Exceptions are part of a class's public API. Designing them badly is a design smell,
 not an implementation detail.
 
-### 🗺️ Quick Reference Summary Table
+### Summary table
 
 | Type | Extends | Compiler forces handling? | Use for |
 |---|---|---|---|
@@ -2045,12 +2045,12 @@ class Account {
 
 ---
 
-## 📝 Master Notes: Interface Evolution (`default`, `static`, `sealed`)
+## Interface Evolution (`default`, `static`, `sealed`)
 
 Java 8 changed what an interface *is*. Knowing the modern toolkit separates a current
 answer from a 2011 one.
 
-### 🗺️ Quick Reference Summary Table
+### Summary table
 
 | Member | Since | Purpose | Can hold state? |
 |---|---|---|---|
@@ -2149,11 +2149,11 @@ enum Operation {
 
 ---
 
-## 📝 Master Notes: Object Construction
+## Object Construction
 
 How an object is *created* is a design decision with the same weight as its methods.
 
-### 🗺️ Quick Reference Summary Table
+### Summary table
 
 | Technique | Use when |
 |---|---|
@@ -2247,11 +2247,11 @@ interface Order { }
 
 ---
 
-## 📝 Master Notes: Generics and Variance
+## Generics and Variance
 
 Generics are how you write reusable containers and strategies without `Object` casts.
 
-### 🗺️ Quick Reference Summary Table
+### Summary table
 
 | Form | Meaning | You can… |
 |---|---|---|
@@ -2349,7 +2349,7 @@ The workaround for all three is to pass a `Class<T>` token or a factory
 
 ---
 
-## 📝 Master Notes: Inheritance Hazards and Design Judgement
+## Inheritance Hazards and Design Judgement
 
 ### 1. The Fragile Base Class Problem
 
@@ -2440,11 +2440,11 @@ welded joint.**
 
 ---
 
-## 📝 Master Notes: Reading a UML Class Diagram
+## Reading a UML Class Diagram
 
 You will be asked to draw one. This is the whole notation you need.
 
-### 🗺️ Relationship arrows, by strength
+### Relationship arrows, by strength
 
 | Relationship | Line | Meaning | Lifetime |
 |---|---|---|---|
@@ -2484,7 +2484,7 @@ Multiplicities go at the ends: `1`, `0..1`, `1..*`, `0..*`, `2..4`.
 
 ---
 
-## 🧭 Final self-check before an LLD round
+## Final self-check before an LLD round
 
 Ten questions. If any answer is "I'd have to look it up", that is your next revision hour.
 

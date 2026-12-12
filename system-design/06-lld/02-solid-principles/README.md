@@ -132,7 +132,7 @@ If you are writing a 50-line script that will never change, creating 5 abstract 
 
 ## Bridge to Design Patterns: A Motivating Problem
 
-Now that you have the complete map, let's step back into **STAGE 6: Design Patterns**.
+SOLID tells you what good structure looks like; design patterns are the reusable shapes that get you there.
 
 Here is the problem from earlier.
 

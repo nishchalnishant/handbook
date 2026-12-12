@@ -69,6 +69,10 @@ Git Deep Theory
 - **Why does squash merge lose information?** Squash collapses N commits into 1. The individual commits are gone from the target branch's history. This makes `git bisect` less precise (the bug could be anywhere in the squashed range) and `git blame` less informative.
 - **Why does TBD require feature flags?** Without feature flags, incomplete features must live in long branches. Long branches diverge from main, accumulating merge debt. Feature flags decouple deployment from release — merge daily, enable when ready.
 - **Why is partial clone better than shallow clone for monorepos?** Shallow clone (`--depth 1`) truncates history — you can't run `git log` properly. Partial clone (`--filter=blob:none`) keeps full commit history but skips blob content until accessed. Better for developers who need history but not all file content.
+- **DVCS vs CVCS:** In CVCS (SVN, Perforce), all history lives on one server. Network outage = can't commit. In DVCS (Git), every clone is a full repository. You can commit, branch, and view history offline. The server is just a coordination point.
+- **Snapshots, not diffs:** Git stores complete snapshots of all tracked files at each commit (using content-addressing to deduplicate identical files). This makes operations like branch switching and `git log` fast — no need to reconstruct state by replaying diffs.
+- **Why staging area?** It lets you craft commits with surgical precision. You can edit 3 files but only stage 2 for the next commit, keeping a logical commit history even during messy development.
+- **Why git stash?** When you're mid-work and need to switch context (hotfix, review someone's branch), stash shelves your changes without committing them — preserving both the staged and unstaged state.
 
 ## 1. Git Internals: The Content-Addressable Filesystem
 

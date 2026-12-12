@@ -69,7 +69,7 @@ By the end of this phase, you should be able to explain how code moves from a de
 2. [Linux and Shell Scripting](../01_Linux_and_Scripting/README.md)
 3. [Linux Fundamentals Notes](../01_Linux_and_Scripting/notes/fundamentals.md)
 4. [Networking Fundamentals](../02_Networking/README.md)
-5. [Git & Version Control Notes](../03_Git_and_Version_Control/notes/Notes_Git_GitHub.md)
+5. [Git & Version Control Notes](../03_Git_and_Version_Control/notes/notes.md)
 6. [Linux & Networking Interview Prep](../01_Linux_and_Scripting/interview.md)
 
 ## What To Master

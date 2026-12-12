@@ -85,6 +85,5 @@ Natenberg doesn't just list strategies; he explains them through the lens of the
 - **The Role of the Market Maker:** How professionals manage their "book" of options to remain delta neutral and profit from the "bid-ask spread" and "volatility edge."
 - **Arbitrage:** Identifying and profiting from pricing discrepancies.
 
-
 ## Conclusion
 If you want to understand the *why* behind option prices, this is the book. It transforms options from simple directional bets into a sophisticated language for trading risk and volatility.

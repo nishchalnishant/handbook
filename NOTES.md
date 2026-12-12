@@ -56,3 +56,10 @@
 - Done: system-design rewrite (uncommitted). ml/: target `ml/SUMMARY.md` written (final tree); 61 templates/notebooks restored into `ml/practical/templates|notebooks/`; archived `ml/15-interview-prep/practice/go-inference` and 14-projects 02/03/04 into `archive/`.
 - Plan: scratchpad `ml-plan.md` (batches B1–B15 + labs), worker brief `ml-brief.md` (scratchpad may be cleared; plan summary is in this note's thread).
 - Next: launch curriculum-rewriter batches B1–B15 + labs worker; archive `ml/practical/llm`; study-aids-writer for root aids/READMEs; fix ml links in `INTERVIEW_PREP.md` and `README.md`; `python3 scripts/audit_handbook.py ml --strict` to 0; pytest labs with /usr/bin/python3. Nothing committed yet.
+
+## 2026-12-12 — Readability/slop cleanup (Claude)
+- Stripped raw PDF-ebook text dumps (TrainWithShubham / 90DaysOfDevOps / course ads, ~60k words) from 11 devops files; authored sections inside them kept. Merged the useful bullets from `Notes_Git_GitHub.md` and `Notes_TWS_Docker.md` into each module's `notes/notes.md` and removed those two files (SUMMARY + Learning_Path links updated).
+- Removed 39 chat-reply leftovers ("Would you like…", "Let me know…", "This summary captures…") from trading book notes and dsa/solutions readmes; reworded the SOLID→patterns bridge line.
+- `dsa/java/notes/OOP_THEORY_REFERENCE.md`: dropped emoji + "Master Notes" headings, rebuilt TOC.
+- Checks: strict audit 0 on all 6 folders; repo link/anchor check 0 broken.
+- Next (optional, paid): trading/14-book-notes are still chapter-by-chapter bullet summaries; could be rewritten as prose takeaways per book (~20 files, Sonnet batches).

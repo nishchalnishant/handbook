@@ -82,7 +82,6 @@ status: unread
 * 3 Git and Version Control
   * [Overview](03_Git_and_Version_Control/README.md)
   * Detailed Notes
-    * [Git and GitHub Deep Dive](03_Git_and_Version_Control/notes/Notes_Git_GitHub.md)
     * [Git Internals](03_Git_and_Version_Control/notes/git-internals.md)
     * [Advanced Git Workflows And Monorepos](03_Git_and_Version_Control/notes/advanced-git-workflows-and-monorepos.md)
     * [Reference Notes](03_Git_and_Version_Control/notes/notes.md)
@@ -95,7 +94,6 @@ status: unread
   * Detailed Notes
     * [Docker Networking Deep Dive](04_Docker/notes/Notes_Docker_Networking.md)
     * [Docker Networking Internals](04_Docker/notes/docker-networking-internals.md)
-    * [Docker Technical Mastery](04_Docker/notes/Notes_TWS_Docker.md)
     * [Container Runtimes And Security](04_Docker/notes/container-runtimes-and-security.md)
     * [Dockerfile Best Practices](04_Docker/notes/dockerfile-best-practices.md)
     * [Reference Notes](04_Docker/notes/notes.md)

@@ -83,8 +83,6 @@ status: "unread"
   * **Vega**: Measures sensitivity to volatility changes.
   * **Rho**: Measures sensitivity to changes in interest rates.
 
-These notes cover the key foundational concepts of options trading, focusing on the definitions, mechanisms, and strategies laid out in the first chapter.
-
 ***
 
 ## **Chapter 2: Greek Philosophy** of _Trading Option Greeks: How Time, Volatility, and Other Pricing Factors Drive Profits_
@@ -151,8 +149,6 @@ These notes cover the key foundational concepts of options trading, focusing on 
 
 * Successful options trading requires not just monitoring prices but constantly analyzing the Greeks—**delta**, **gamma**, **theta**, **vega**, and **rho**—to stay informed about the risks and potential rewards.
 * Developing an intuitive understanding of the Greeks is essential for effective risk management and strategy adjustment.
-
-These notes cover the key concepts of **option Greeks** introduced in Chapter 2, explaining how traders use them to manage risk and optimize their strategies.
 
 ***
 
@@ -389,8 +385,6 @@ These notes capture the key concepts of **put-call parity** and **synthetics** a
 
 * **Risk from Interest Rate Changes**: Traders need to consider rho when crafting strategies, especially when interest rate changes are expected. This is particularly important for long-term strategies involving LEAPS or when executing conversions and reversals.
 * **Practical Application**: Although rho is often overshadowed by other Greeks, traders can use rho to make adjustments to positions in environments of changing interest rates.
-
-These notes cover the impact of interest rates on options, focusing on how rho helps traders manage risk and capitalize on opportunities in fluctuating rate environments.
 
 ## Chapter 8: **Dividends and Option Pricing**
 

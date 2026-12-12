@@ -38,8 +38,6 @@ Chapter 1 introduces the 12 fundamental accounting principles, which serve as th
 
 This chapter lays the groundwork for understanding the accounting processes that will be further explored in subsequent chapters on balance sheets, income statements, and cash flow statements.
 
-Would you like more details on any of these specific principles or the application of them?
-
 Here are the detailed notes for Chapter 2 of the book _Financial Statements: A Step-by-Step Guide to Understanding and Creating Financial Reports_.
 
 ## Chapter 2: The Balance Sheet

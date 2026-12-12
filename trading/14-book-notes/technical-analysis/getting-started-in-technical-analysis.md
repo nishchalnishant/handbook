@@ -47,8 +47,6 @@ Chapter 1 serves as an introduction to the fundamental concepts of technical ana
 
 ***
 
-This summary captures the essence of the first chapter, which discusses the utility and skepticism surrounding chart analysis in trading. If you need further details or summaries of additional chapters, feel free to ask!
-
 ***
 
 ## Chapter 2
