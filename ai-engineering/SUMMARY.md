@@ -115,6 +115,7 @@
 * [Latency Engineering & AI UX](12-ai-architecture-and-llmops/04-latency-engineering-and-ai-ux.md)
 * [CI/CD, Rollouts & Prompt Lifecycle](12-ai-architecture-and-llmops/05-cicd-rollouts-and-prompt-lifecycle.md)
 * [Observability, Tracing & Incident Response](12-ai-architecture-and-llmops/06-observability-tracing-and-incident-response.md)
+* [Full-Stack AI App: Streaming API & React UI](12-ai-architecture-and-llmops/07-full-stack-ai-app-streaming-and-react-ui.md)
 
 ## 13 — Evaluation & Error Analysis
 
@@ -156,6 +157,8 @@
 * [Coding Interview Patterns](17-interview-prep/03-coding-interview-patterns.md)
 * [Behavioral & Project Storytelling](17-interview-prep/04-behavioral-and-project-storytelling.md)
 * [Pre-Interview Checklist](17-interview-prep/05-pre-interview-checklist.md)
+* [Hiring-Manager Round & Resume Defense](17-interview-prep/06-hiring-manager-round-and-resume-defense.md)
+* [Senior AI Engineer Coverage Map](17-interview-prep/07-senior-ai-engineer-coverage-map.md)
 
 ## 18 — How LLMs Are Trained
 

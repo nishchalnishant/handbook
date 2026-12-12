@@ -125,6 +125,7 @@ This outline indexes every page in the repo. Deep dives, snappy companions, flas
 * [Diffusion Models](08-generative/03-diffusion.md)
 * [Normalizing Flows and Autoregressive Models](08-generative/04-flows-and-autoregressive.md)
 * [Frontier Generative Models — Flow Matching, Consistency Models, Video Diffusion](08-generative/05-frontier-generative-models.md)
+* [Synthetic Tabular Data & CTGAN](08-generative/06-synthetic-tabular-data-ctgan.md)
 
 ## 09 — Reinforcement Learning
 

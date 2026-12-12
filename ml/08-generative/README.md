@@ -17,6 +17,7 @@ Models that learn a distribution well enough to sample from it, rather than only
 | [03-diffusion.md](03-diffusion.md) | Closed-form forward process, noise prediction, DDPM vs. DDIM, latent diffusion, consistency models |
 | [04-flows-and-autoregressive.md](04-flows-and-autoregressive.md) | Change of variables, RealNVP coupling layers, chain-rule factorization, PixelCNN, why LLMs are autoregressive generative models |
 | [05-frontier-generative-models.md](05-frontier-generative-models.md) | Flow matching / rectified flow, consistency models and distillation, DiT backbones (SD3/FLUX), video generation as diffusion over time |
+| [06-synthetic-tabular-data-ctgan.md](06-synthetic-tabular-data-ctgan.md) | Synthetic tabular data: CTGAN mode-specific normalisation, conditional sampling, constraints, fidelity/utility/privacy gates |
 
 ## Routing — this folder vs. 06-architectures
 

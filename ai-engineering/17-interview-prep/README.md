@@ -30,6 +30,8 @@ Use this module after you have worked through the lessons it points to, not befo
 | [03-coding-interview-patterns.md](03-coding-interview-patterns.md) | Short Python for the patterns that recur in live coding, linked to the runnable labs | intermediate to advanced |
 | [04-behavioral-and-project-storytelling.md](04-behavioral-and-project-storytelling.md) | STAR structure, six reusable story skeletons, and questions to ask the interviewer | beginner to intermediate |
 | [05-pre-interview-checklist.md](05-pre-interview-checklist.md) | One-week, one-day and one-hour checklists, the 20 numbers to memorize, whiteboard templates | beginner |
+| [06-hiring-manager-round-and-resume-defense.md](06-hiring-manager-round-and-resume-defense.md) | The deep-dive ladder, honest ownership verbs, numbers that survive cross-examination | intermediate |
+| [07-senior-ai-engineer-coverage-map.md](07-senior-ai-engineer-coverage-map.md) | What senior AI engineer postings ask for, mapped to handbook files, plus an 11-week plan and remaining gaps | intermediate |
 
 ## Suggested order
 
