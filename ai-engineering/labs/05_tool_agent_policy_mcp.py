@@ -10,10 +10,10 @@ Four ideas worth internalizing:
     `PolicyGate` taints the session and blocks unapproved state-changing / outbound exfiltration tools.
  4. MCP is JSON-RPC 2.0 (`tools/list`, `tools/call`) — works standalone here and optionally wraps `FastMCP`.
 
-Pairs with: ../08-tool-use-and-protocols/01-function-calling-and-execute-respond-loop.md,
-            ../08-tool-use-and-protocols/02-designing-tool-schemas-and-tool-scaling.md,
-            ../08-tool-use-and-protocols/03-model-context-protocol-mcp.md,
-            ../14-safety-security-and-governance/02-agent-security-sandboxing-and-lethal-trifecta.md
+Pairs with: ../06-tool-use-and-protocols/01-function-calling-and-execute-respond-loop.md,
+            ../06-tool-use-and-protocols/02-designing-tool-schemas-and-tool-scaling.md,
+            ../06-tool-use-and-protocols/03-model-context-protocol-mcp.md,
+            ../15-safety-security-and-governance/02-agent-security-sandboxing-and-lethal-trifecta.md
 """
 from __future__ import annotations
 

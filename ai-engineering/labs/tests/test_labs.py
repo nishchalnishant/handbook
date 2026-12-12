@@ -1,4 +1,5 @@
 """Fast checks for every lab. Run: /usr/bin/python3 -m pytest ai-engineering/labs/tests/test_labs.py -v"""
+import asyncio
 import importlib.util
 import json
 import math
@@ -28,6 +29,7 @@ lora = load("03_lora_from_scratch")
 rag = load("04_hybrid_bm25_rrf_rag")
 agent = load("05_tool_agent_policy_mcp")
 ev = load("06_eval_harness")
+ops = load("07_async_rate_limit_and_kv_sim")
 
 
 # ---- 01 BPE Tokenizer
@@ -394,6 +396,73 @@ def test_pass_at_k_vs_pass_hat_k():
     assert math.isclose(ev.pass_hat_k(10, 8, 1), 0.8)
 
 
-@pytest.mark.parametrize("mod", [bpe, attn, lora, rag, agent, ev])
+@pytest.mark.parametrize("mod", [bpe, attn, lora, rag, agent, ev, ops])
 def test_each_lab_has_demo(mod):
     assert callable(mod.demo)
+
+
+# ---- 07 Async rate limiter, SSE parser & KV/roofline simulator
+def test_async_dual_token_bucket_settle_and_refund_no_leak():
+    now = [0.0]
+
+    async def fake_sleep(dt: float) -> None:
+        now[0] += dt
+
+    async def run() -> None:
+        bucket = ops.AsyncDualTokenBucket(rpm=60, tpm=1000, clock=lambda: now[0], sleeper=fake_sleep)
+        r1 = await bucket.reserve(600)
+        assert bucket.tok_tokens == 400.0
+        # Pre-stream upstream failure refunds 100% of reserved tokens
+        await bucket.settle(r1, actual_tokens=None)
+        assert bucket.tok_tokens == 1000.0
+        # Normal call reserves 800, uses 250 -> refunds 550 net
+        r2 = await bucket.reserve(800)
+        await bucket.settle(r2, actual_tokens=250)
+        assert math.isclose(bucket.tok_tokens, 750.0)
+        # Next 800-token call waits cleanly until refill supplies remaining 50 tokens
+        r3 = await bucket.reserve(800)
+        assert now[0] >= 3.0 - 1e-6
+        await bucket.settle(r3, actual_tokens=800)
+
+    asyncio.run(run())
+
+
+def test_sse_reassembly_tool_deltas_and_resume_cursor():
+    chunks = [
+        'id: ev-1\nevent: msg\ndata: {"choices":[{"delta":{"content":"Hi "}}]}\r\n\r\n',
+        ': keepalive\n\n',
+        'id: ev-2\ndata: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"lookup","arguments":"{\\"id\\":"}}]}}]}\n\n',
+        'id: ev-3\ndata: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"42}"}}]}}]}\n\n',
+        'data: [DONE]\n\n',
+    ]
+    frames = ops.iter_sse_frames(chunks)
+    assert [f.event_id for f in frames] == ["ev-1", "ev-2", "ev-3", None]
+    assert [f.event_id for f in ops.resume_frames_after(frames, "ev-1")] == ["ev-2", "ev-3", None]
+    acc = ops.accumulate_chat_sse(chunks)
+    assert acc.text == "Hi "
+    assert acc.finished and acc.last_event_id == "ev-3"
+    assert acc.tool_calls == [{"id": "call_b", "name": "lookup", "arguments": {"id": 42}}]
+
+
+def test_kv_cache_and_roofline_physics():
+    # 70B GQA-8 FP8: 2 * 80 * 8 * 128 * 1 = 163,840 bytes = 160 KiB/tok
+    assert ops.kv_bytes_per_token(ops.LLAMA3_70B_FP8) == 163_840
+    # MLA: 61 * 576 * 1 = 35,136 bytes (~34.3 KiB/tok, >4.6x smaller than 70B GQA-8)
+    assert ops.kv_bytes_per_token(ops.DEEPSEEK_MLA_MOE) == 35_136
+    seqs = ops.max_concurrent_seqs(ops.LLAMA3_70B_FP8, ops.H100_SXM_FP8, tp_degree=2, seq_len=8192)
+    assert seqs > 40
+    sim_small_batch = ops.simulate_roofline(
+        ops.LLAMA3_70B_FP8, ops.H100_SXM_FP8, tp_degree=2, prompt_len=4096, context_len_at_decode=128, batch_size=1
+    )
+    sim_short_large_batch = ops.simulate_roofline(
+        ops.LLAMA3_70B_FP8, ops.H100_SXM_FP8, tp_degree=2, prompt_len=4096, context_len_at_decode=128, batch_size=512
+    )
+    sim_long_large_batch = ops.simulate_roofline(
+        ops.LLAMA3_70B_FP8, ops.H100_SXM_FP8, tp_degree=2, prompt_len=4096, context_len_at_decode=4096, batch_size=512
+    )
+    assert sim_small_batch["prefill_regime"] == "compute-bound"
+    assert sim_small_batch["decode_regime"] == "bw-bound"
+    # Short context flips compute-bound as linear weight reuse crosses ridge point
+    assert sim_short_large_batch["decode_regime"] == "compute-bound"
+    # Long context stays bw-bound at high batch because non-shared KV traffic dominates HBM
+    assert sim_long_large_batch["decode_regime"] == "bw-bound"

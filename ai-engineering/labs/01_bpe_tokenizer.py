@@ -8,7 +8,7 @@ merge the most frequent adjacent pair of tokens into a new token.
 Working on bytes means *any* string (emoji, Hindi, code, binary bytes) round-trips
 exactly: there is no "unknown token", ever.
 
-Pairs with: ../02-transformer-and-nlp-foundations/02-tokenization-deep-dive.md
+Pairs with: ../08-transformer-and-nlp-foundations/02-tokenization-deep-dive.md
 """
 from __future__ import annotations
 

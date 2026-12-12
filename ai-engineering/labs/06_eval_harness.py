@@ -7,10 +7,10 @@
     pass@k   = 1 - C(n-c, k) / C(n, k)                    P(at least one of k samples passes)
     pass^k   = C(c, k) / C(n, k)                          P(all k samples pass) -> reliability
 
-Pairs with: ../13-evaluation-and-error-analysis/01-eval-driven-development.md,
-            ../13-evaluation-and-error-analysis/02-eval-datasets-and-error-analysis.md,
-            ../13-evaluation-and-error-analysis/03-llm-as-a-judge-and-calibration.md,
-            ../07-rag-systems/08-evaluating-and-debugging-rag.md
+Pairs with: ../14-evaluation-and-error-analysis/01-eval-driven-development.md,
+            ../14-evaluation-and-error-analysis/02-eval-datasets-and-error-analysis.md,
+            ../14-evaluation-and-error-analysis/03-llm-as-a-judge-and-calibration.md,
+            ../05-rag-systems/08-evaluating-and-debugging-rag.md
 """
 from __future__ import annotations
 

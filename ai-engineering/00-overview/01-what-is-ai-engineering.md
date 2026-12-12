@@ -31,18 +31,20 @@ flowchart TB
 
 Classic machine learning inverted a simple economic bottleneck: before 2020, building an intelligent feature meant collecting labeled data, engineering features, training a bespoke model from scratch, and deploying it. Most engineering effort lived inside **model building**.
 
-Foundation models flipped that bottleneck. Pretrained models already encode broad world knowledge, syntax, reasoning patterns, and tool-use priors. Today, **AI engineering** is the discipline of building reliable, bounded-cost, observable software systems *around* foundation models—treating the model not as a deterministic library function, nor as an infallible oracle, but as a **stochastic, high-latency, untrusted upstream dependency**.
+Foundation models flipped that bottleneck. Pretrained Large Language Models (LLMs) already encode broad world knowledge, syntax, reasoning patterns, and tool-use priors. Today, **AI engineering** is the discipline of building reliable, bounded-cost, observable software systems *around* foundation models—treating the model not as a deterministic library function, nor as an infallible oracle, but as a **stochastic, high-latency, untrusted upstream dependency**.
 
-Think of the cloud computing transition: very few companies build data centers or design hypervisors; they rent compute and build distributed systems on top of it. Similarly, very few teams pretrain LLMs; AI engineers compose foundation models with retrieval, tools, deterministic validation, and evaluation harnesses.
+Think of the cloud computing transition: very few companies build data centers or design hypervisors; they rent compute and build distributed systems on top of it. Similarly, very few teams pretrain LLMs from scratch. AI engineers compose foundation models with **RAG** (Retrieval-Augmented Generation—fetching relevant external documents at query time instead of trusting model memory), **tools** via standards like **MCP** (Model Context Protocol—an open client-server interface for exposing functions and data to models), deterministic validation, and evaluation harnesses.
 
 ### AI Engineer vs. Adjacent Roles
 
 | Role | Primary Artifact | Core Questions Answered | Primary Toolkit |
 |---|---|---|---|
 | **AI Engineer** | End-to-end AI product & orchestration system | "Does the system solve the user's task reliably, safely, and within latency/cost SLAs?" | LLM APIs, context pipelines, RAG, MCP/tools, Pydantic, eval harnesses, gateways |
-| **ML Engineer** | Trained/fine-tuned weights & training pipelines | "How do we improve model loss, generalization, and feature quality on domain data?" | PyTorch, distributed training, feature stores, LoRA/DPO/GRPO, dataset curation |
-| **ML Infra / Inference Engineer** | High-throughput, low-latency serving platform | "How do we maximize tokens/sec per dollar and hit P99 TTFT under load?" | vLLM, TensorRT-LLM, SGLang, CUDA kernels, KV-cache routing, Kubernetes |
+| **ML Engineer** | Trained/fine-tuned weights & training pipelines | "How do we improve model loss, generalization, and feature quality on domain data?" | PyTorch, distributed training, feature stores, LoRA (Low-Rank Adaptation—lightweight adapter fine-tuning), DPO (Direct Preference Optimization), GRPO (Group Relative Policy Optimization), dataset curation |
+| **ML Infra / Inference Engineer** | High-throughput, low-latency serving platform | "How do we maximize tokens/sec per dollar and hit P99 TTFT (99th-percentile Time to First Token) under load?" | vLLM, TensorRT-LLM, SGLang, CUDA kernels, KV-cache (reusable attention state) routing, Kubernetes |
 | **Data Scientist** | Causal insights, experiments, decision models | "Did this change move the business metric, and why?" | SQL, Bayesian/frequentist stats, A/B testing, notebooks, causal inference |
+
+*(Quick gloss on post-training acronyms you will see later: **LoRA** adapts frozen model weights using small trainable matrices; **DPO** tunes a model directly on chosen-vs-rejected response pairs; and **GRPO** is a reinforcement learning technique that scores groups of candidate answers against each other without needing a separate critic network.)*
 
 ### The Adaptation Escalation Ladder
 
@@ -58,21 +60,21 @@ flowchart LR
 
 ## 2. First-Principles Mechanics & Math
 
-Even though AI engineers spend most of their time in the Application Layer, every design decision is constrained by the physics of the layers underneath.
+Even though AI engineers spend most of their time in the Application Layer, every design decision is constrained by the physics of the Model and Infrastructure layers underneath—including **VPC** (Virtual Private Cloud) network hops and **ZDR** (Zero Data Retention—provider guarantees not to store or train on customer prompts).
 
 ### End-to-End Request Latency
 
-For a streaming RAG or tool-augmented application, user-perceived and total latencies decompose additively across layers:
+When a user sends a prompt to a streaming RAG or tool-augmented application, latency breaks into two distinct phases: how fast the *first* answer token appears on screen (**TTFT**, Time to First Token), and how fast subsequent tokens stream (**TPOT**, Time Per Output Token—the millisecond gap between consecutive generated tokens, which equals $1 / \text{TPS}_{\text{decode}}$):
 
 $$T_{\text{TTFT\_app}} = T_{\text{auth/net}} + T_{\text{embed + search + rerank}} + T_{\text{prefill}}(N_{\text{in}}) + T_{\text{reason}}(N_{\text{think}})$$
 
 $$T_{\text{total}} = T_{\text{TTFT\_app}} + \frac{N_{\text{vis}}}{\text{TPS}_{\text{decode}}} + T_{\text{validate}}$$
 
-where $N_{\text{in}}$ is total input tokens (system + tools + retrieved context + history + query), $N_{\text{think}}$ is hidden reasoning tokens (for reasoning models), $N_{\text{vis}}$ is visible output tokens, and $\text{TPS}_{\text{decode}}$ is decode speed in tokens/sec.
+Here, $N_{\text{in}}$ is total input tokens (system instructions + tool schemas + retrieved chunks + history + user query). $T_{\text{prefill}}(N_{\text{in}})$ is **prefill time**—the parallel GPU pass that reads the entire input prompt at once before token 1 can be generated. $N_{\text{think}}$ is hidden "thinking" tokens generated internally by reasoning models (trained via **RLVR**, Reinforcement Learning with Verifiable Rewards, using automated checkers like unit tests or math verifiers) before any visible text streams. Finally, $N_{\text{vis}}$ is visible output tokens, and $\text{TPS}_{\text{decode}}$ is the autoregressive decode speed in tokens/sec.
 
 ### System Reliability Under Compounding Steps
 
-If an agentic or chained workflow executes $k$ sequential LLM or tool steps, each with independent success probability $p_i$ (valid schema, grounded retrieval, correct tool args), end-to-end reliability decays exponentially:
+If an agentic or chained workflow executes $k$ sequential LLM or tool steps, each with independent success probability $p_i$ (valid JSON schema, grounded retrieval, correct tool arguments), end-to-end reliability decays exponentially:
 
 $$R_{\text{sys}} = \prod_{i=1}^{k} p_i \approx p^k$$
 
@@ -80,7 +82,7 @@ At $p = 0.95$ per step over $k = 8$ steps, $R_{\text{sys}} = 0.95^8 \approx 0.66
 
 ### True Unit Cost per Resolved Task
 
-Sticker API pricing hides retries, prompt overhead, output-to-input price asymmetry (outputs typically cost $3\times\text{–}5\times$ input), and human escalation costs:
+Sticker API pricing hides retries, prompt overhead, output-to-input price asymmetry (generated output tokens typically cost $3\times\text{–}5\times$ more than input tokens), and human escalation costs:
 
 $$C_{\text{task}} = (1 + r) \cdot \frac{N_{\text{in}} P_{\text{in}} + N_{\text{out}} P_{\text{out}}}{10^6} + p_{\text{esc}} \cdot C_{\text{human}}$$
 
@@ -102,7 +104,7 @@ Compare three rungs on the escalation ladder:
    - Daily total: $50{,}000 \times (\$0.00756 + \$0.264) = \$13{,}578/\text{day}$.
 
 2. **Rung 3 — Engineered Prompt + Strict Schema + Hybrid RAG on Frontier Model ($r = 0.01$, accuracy $= 95\% \implies p_{\text{esc}} = 0.05$):**
-   - Prefix caching cuts static system/policy tokens ($1{,}000$ of $1{,}800$ tokens) by $90\%$: effective $N_{\text{in}} = 0.1(1000) + 800 = 900$ tokens.
+   - **Prefix caching** (reusing the precomputed KV cache of an identical leading prompt prefix across calls) cuts static system/policy token billing ($1{,}000$ of $1{,}800$ tokens) by $90\%$: effective $N_{\text{in}} = 0.1(1000) + 800 = 900$ tokens.
    - LLM cost/ticket: $1.01 \times \frac{900(2.50) + 250(10.00)}{10^6} = 1.01 \times \$0.00475 = \$0.00480$.
    - Human escalation cost/ticket: $0.05 \times \$1.20 = \$0.060$.
    - Daily total: $50{,}000 \times (\$0.00480 + \$0.060) = \$3{,}240/\text{day}$ (**$76\%$ cheaper**, mostly from reducing errors!).
@@ -157,7 +159,7 @@ def handle_ticket(client: LLMClient, policy_ctx: str, ticket: str) -> TriageResu
 |---|---|---|---|
 | **Premature fine-tuning** | Model / App boundary | Weeks spent curating LoRA data; model still hallucinates missing facts | Climb the ladder only on eval evidence; use RAG for knowledge, fine-tuning for behavior/format/cost |
 | **Unmeasured "vibe" changes** | Application | Prompt tweak fixes 1 ticket, silently breaks 15% of billing edge cases | Maintain a 50–200+ golden eval set; gate merges in CI |
-| **Trusting model output** | Application | XSS/SQLi from LLM strings, invalid tool arguments, hallucinated refunds | Validate schemas (Pydantic), escape outputs, enforce ACLs and human approval in code |
+| **Trusting model output** | Application | XSS/SQL injection from LLM strings, invalid tool arguments, hallucinated refunds | Validate schemas (Pydantic), escape outputs, enforce **ACLs** (Access Control Lists—per-user permissions) and human approval in code |
 | **Single-provider lock-in** | Model / Infra | Upstream 429/5xx outage takes down your entire product | Program against an internal `LLMClient` / gateway with automatic cross-provider fallbacks |
 | **Ignoring layer coupling** | Infra -> App | Context stuffed to 100K tokens destroys TTFT and explodes prefill cost | Budget tokens explicitly; retrieve & rerank rather than stuffing |
 
@@ -202,6 +204,7 @@ def handle_ticket(client: LLMClient, policy_ctx: str, ticket: str) -> TriageResu
 **Next & Related Reading:**
 - [The AI Landscape & Model Selection](./02-the-ai-landscape-and-model-selection.md)
 - [Study Plans & Role Tracks](./03-study-plans-and-role-tracks.md)
-- [Prompt Anatomy & Design](../05-prompt-and-context-engineering/01-prompt-anatomy-and-design.md)
-- [When to Fine-Tune Decision Framework](../10-fine-tuning-and-adaptation/01-when-to-fine-tune-decision-framework.md)
-- [Eval-Driven Development](../13-evaluation-and-error-analysis/01-eval-driven-development.md)
+- [How LLMs Work Primer](../01-how-llms-work-primer/README.md)
+- [Prompt Anatomy & Design](../03-prompt-and-context-engineering/01-prompt-anatomy-and-design.md)
+- [When to Fine-Tune Decision Framework](../11-fine-tuning-and-adaptation/01-when-to-fine-tune-decision-framework.md)
+- [Eval-Driven Development](../14-evaluation-and-error-analysis/01-eval-driven-development.md)

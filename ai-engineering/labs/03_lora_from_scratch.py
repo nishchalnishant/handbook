@@ -8,7 +8,7 @@ Because B starts at zero, the adapted model is *identical* to the base model at
 step 0, so fine-tuning starts from a known-good point. Trainable params per
 layer drop from out*in to r*(in+out).
 
-Pairs with: ../10-fine-tuning-and-adaptation/03-lora-qlora-and-peft-mechanics.md
+Pairs with: ../11-fine-tuning-and-adaptation/03-lora-qlora-and-peft-mechanics.md
 """
 from __future__ import annotations
 
