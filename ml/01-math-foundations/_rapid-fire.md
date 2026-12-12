@@ -1,11 +1,15 @@
 ---
-module: Math Foundations
-topic: Ml
-subtopic: Statistics Probability
-status: unread
-tags: [interviewprep, ml, ml-statistics-probability, interview-framing]
+module: "01 — Math Foundations"
+topic: "Statistics & Probability Rapid-Fire"
+subtopic: "Quick-Recall Distributions, Bayes, MLE/MAP, Hypothesis Testing & A/B Traps"
+prerequisites: ["02-probability-and-distributions.md", "03-hypothesis-testing-and-stats-traps.md"]
+difficulty: "intermediate"
+tags: ["interviewprep", "ml", "statistics", "probability", "rapid-fire"]
+status: "unread"
 ---
 # Statistics and Probability — Interview Reference
+
+> **Deep-Dive Companions:** [02 — Probability and Distributions](02-probability-and-distributions.md) · [03 — Hypothesis Testing and Statistical Traps](03-hypothesis-testing-and-stats-traps.md) · [06 — Core ML Derivations](06-core-ml-derivations.md)
 
 ---
 
@@ -297,3 +301,13 @@ def ab_test(control_conversions, control_n, treatment_conversions, treatment_n, 
 **"Correlation of 0 means independence."** Only for Gaussian variables. In general, correlation measures only linear dependence. Mutual information is a better measure of general dependence.
 
 **"MAP is always better than MLE."** With large data, the likelihood overwhelms the prior and MAP ≈ MLE. MAP's advantage is with small data — when the prior matters. Using a strong prior on a large dataset can introduce bias.
+
+---
+
+## Related Deep-Dive Lessons
+
+- [02 — Probability and Distributions](02-probability-and-distributions.md) — conjugates, variance decomposition, and KL divergence asymmetry.
+- [03 — Hypothesis Testing and Statistical Traps](03-hypothesis-testing-and-stats-traps.md) — Welch $t$-test, bootstrap CIs, Benjamini-Hochberg FDR, and Simpson's paradox.
+- [06 — Core ML Derivations](06-core-ml-derivations.md) — Ridge MAP, logistic BCE, softmax Jacobian, and ELBO derivations.
+- [06 — A/B Testing & Experimentation](../04-evaluation/06-ab-testing-experimentation.md) — SRM, CUPED, switchbacks, and sequential testing in production.
+- [07 — Causal Inference](../04-evaluation/07-causal-inference.md) — DAGs, IPW/AIPW, DiD, RDD, and IV when you cannot randomize.

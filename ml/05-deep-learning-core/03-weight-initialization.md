@@ -1,247 +1,216 @@
 ---
-module: Deep Learning Core
-topic: Components
-subtopic: Weight Initialization
-status: unread
-tags: [deeplearning, ml, components-weight-initializati]
+module: "05 — Deep Learning Core"
+topic: "Weight Initialization"
+subtopic: "Variance Propagation Proof, Xavier/Glorot, Kaiming/He, Orthogonal, and Residual 1/sqrt(2N) Scaling"
+prerequisites: ["01-backpropagation.md", "02-activation-functions.md"]
 difficulty: "intermediate"
+tags: ["weight-initialization", "xavier", "glorot", "kaiming", "he-init", "residual-scaling"]
+status: "unread"
 ---
 
 # Weight Initialization
 
+```mermaid
+flowchart LR
+    X["Input x<br/>Var(x) = 1.0"] -->|"Naive Small (sigma=0.01)"| V1["Layer 10: Var -> 10^-20<br/>(Signal Vanishes)"]
+    X -->|"Naive Large (sigma=0.5)"| V2["Layer 10: Var -> 10^18<br/>(Explodes / Saturates)"]
+    X -->|"Xavier (1/n) or He (2/n)"| V3["Layer 10: Var ~ 1.0<br/>(Stable Forward & Backward)"]
+```
+
 ## 1. The Problem & Intuition
-The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
+
+Before step 1 of gradient descent can run, every weight matrix must hold starting values. Two naive instincts both break training on the very first batch:
+
+1. **Set all weights to zero (or the same constant):** Every neuron in a hidden layer receives the exact same weighted input, computes the exact same activation, and receives the exact same gradient. After every update, all neurons remain clones of each other — a $4096$-wide layer collapses to the expressive power of a single neuron (**the symmetry problem**).
+2. **Sample weights from a fixed Gaussian $\mathcal{N}(0, \sigma^2)$:** Because each neuron sums $n_{\text{in}}$ weighted inputs, output variance scales linearly with layer width $n_{\text{in}}$. A $\sigma$ that works for width $10$ explodes at width $4096$, while a tiny $\sigma = 0.001$ shrinks activations exponentially across depth until gradients underflow to zero.
+
+Good initialization solves both problems simultaneously: random sampling breaks neuron symmetry, and **width-aware variance scaling** guarantees that both forward activations and backward gradients keep variance $\approx 1$ across arbitrarily many layers.
 
 ---
 
 ## 2. First-Principles Mechanics
 
-### The Signal Propagation Problem
+### Forward & Backward Variance Propagation Proof
 
-**The problem**: before any training begins, you choose the starting values for all weights. If these values are wrong, the first forward pass produces activations that are either near zero (all neurons saturated or silent) or astronomically large (activations overflow). Either way, the gradients computed in the first backward pass are useless — near zero because activations are saturated, or NaN because values exploded. Training never recovers from a bad start.
+Consider a linear layer without bias: $y_j = \sum_{i=1}^{n_{\text{in}}} w_{ji} x_i$. Assume inputs $x_i$ and weights $w_{ji}$ are independent, zero-mean random variables ($\mathbb{E}[x_i] = \mathbb{E}[w_{ji}] = 0$), and independent across indices. Since $\mathbb{E}[w_{ji} x_i] = 0$, the variance of the product equals the product of the variances:
 
-**The core insight**: at initialization, you want the signal through the network to stay at roughly the same scale at every layer. If layer $l$ receives a vector of variance 1 and outputs a vector of variance $\gg 1$ or $\ll 1$, those discrepancies compound multiplicatively through $L$ layers. The goal is a starting configuration where forward and backward passes both propagate signal without shrinkage or explosion.
+$$\operatorname{Var}(w_{ji} x_i) = \mathbb{E}[w_{ji}^2 x_i^2] - 0 = \mathbb{E}[w_{ji}^2]\,\mathbb{E}[x_i^2] = \operatorname{Var}(w)\,\operatorname{Var}(x)$$
 
----
+Summing $n_{\text{in}}$ independent terms gives the core signal-propagation identity:
 
-### Zero Initialization
+$$\operatorname{Var}(y_j) = \sum_{i=1}^{n_{\text{in}}} \operatorname{Var}(w_{ji} x_i) = n_{\text{in}} \cdot \operatorname{Var}(w) \cdot \operatorname{Var}(x)$$
 
-**The problem**: the simplest initialization — set all weights to zero.
+To preserve activation variance across every layer ($\operatorname{Var}(y) = \operatorname{Var}(x)$), we need $n_{\text{in}} \cdot \operatorname{Var}(w) = 1$, i.e. $\operatorname{Var}(w) = \frac{1}{n_{\text{in}}}$.
 
-**What breaks**: every neuron in the same layer receives identical inputs and computes an identical output. Every neuron computes an identical gradient. After the first update, all neurons in each layer remain identical — the network is equivalent to a single neuron per layer, regardless of declared width. Symmetry is never broken; the network fails to learn diverse representations.
+Running the exact same derivation in reverse for the backward VJP $\delta_{\text{in}, i} = \sum_{j=1}^{n_{\text{out}}} w_{ji} \delta_{\text{out}, j}$ requires preserving gradient variance across $n_{\text{out}}$ outputs:
 
-Biases can be initialized to zero (or small constants). Weights must not be.
+$$\operatorname{Var}(\delta_{\text{in}}) = n_{\text{out}} \cdot \operatorname{Var}(w) \cdot \operatorname{Var}(\delta_{\text{out}}) \implies \operatorname{Var}(w) = \frac{1}{n_{\text{out}}}$$
 
----
+### Xavier / Glorot Initialization (Linear, Tanh, Sigmoid)
 
-### Naive Random Initialization
+When $n_{\text{in}} \ne n_{\text{out}}$, we cannot satisfy $\operatorname{Var}(w) = 1/n_{\text{in}}$ and $1/n_{\text{out}}$ simultaneously. Glorot & Bengio (2010) compromise using their harmonic average:
 
-**The problem**: initialize weights from a small fixed normal distribution (e.g., $\mathcal{N}(0, 0.01)$) without considering layer size.
+$$\operatorname{Var}(w) = \frac{2}{n_{\text{in}} + n_{\text{out}}}$$
 
-**What breaks**: consider a layer with 1000 inputs. The output of neuron $j$ is $a_j = \sum_{i=1}^{1000} w_i x_i$. If each $w_i \sim \mathcal{N}(0, 0.01)$ and each $x_i$ has unit variance, then $\text{Var}[a_j] = 1000 \times 0.01^2 \times 1 = 0.1$ — small, activations are near zero, gradients vanish. If instead $\mathcal{N}(0, 0.1)$, then $\text{Var}[a_j] = 1000 \times 0.01 = 10$ — large, activations saturate, gradients vanish.
+- **Normal form:** $W \sim \mathcal{N}\!\left(0,\; \frac{2}{n_{\text{in}} + n_{\text{out}}}\right)$
+- **Uniform form** (matching $\operatorname{Var}(\mathcal{U}[-a, a]) = a^2 / 3$): $W \sim \mathcal{U}\!\left[-\sqrt{\frac{6}{n_{\text{in}} + n_{\text{out}}}},\; \sqrt{\frac{6}{n_{\text{in}} + n_{\text{out}}}}\right]$
 
-A fixed standard deviation without layer-size correction cannot work for arbitrary network widths.
+Xavier assumes the activation sits in its approximately linear regime ($f'(0) \approx 1$, valid for `Tanh` near zero or linear layers).
 
----
+### Kaiming / He Initialization (ReLU & LeakyReLU)
 
-### Xavier / Glorot Initialization
+What happens when you pair Xavier with **ReLU**? For a zero-mean symmetric pre-activation $z$, ReLU zeroes out the entire negative half ($z < 0$), cutting the second moment in half:
 
-**The problem**: you need initialization designed for symmetric activations (tanh, sigmoid) that are approximately linear near zero. How do you set weight variance so signal neither shrinks nor explodes through the layer?
+$$\mathbb{E}\big[\operatorname{ReLU}(z)^2\big] = \frac{1}{2}\mathbb{E}[z^2] = \frac{1}{2}\operatorname{Var}(z)$$
 
-**The core insight**: require that the variance of the output equals the variance of the input (forward pass), and that the gradient variance is preserved backward. For a layer with $n_\text{in}$ inputs and $n_\text{out}$ outputs, the forward constraint gives $\text{Var}[W] = 1/n_\text{in}$ and the backward constraint gives $\text{Var}[W] = 1/n_\text{out}$. Compromise: use the harmonic mean.
+Plugging this into our variance equation gives $\operatorname{Var}(a) = \frac{1}{2} n_{\text{in}} \operatorname{Var}(w) \operatorname{Var}(x)$. To keep $\operatorname{Var}(a) = \operatorname{Var}(x)$, He et al. (2015) **double** the weight variance:
 
-**The mechanics**:
+$$\operatorname{Var}(w) = \frac{2}{n_{\text{in}}} \quad (\text{mode=\texttt{fan\_in}}) \qquad \text{or} \qquad \operatorname{Var}(w) = \frac{2}{n_{\text{out}}} \quad (\text{mode=\texttt{fan\_out}})$$
 
-$$W \sim \mathcal{N}\left(0, \frac{2}{n_\text{in} + n_\text{out}}\right) \quad \text{or} \quad W \sim \mathcal{U}\left[-\sqrt{\frac{6}{n_\text{in} + n_\text{out}}}, \sqrt{\frac{6}{n_\text{in} + n_\text{out}}}\right]$$
+More generally, for **LeakyReLU** with negative slope $\alpha$, $\mathbb{E}[f(z)^2] = \frac{1 + \alpha^2}{2}\operatorname{Var}(z)$, giving:
 
+$$\operatorname{Var}(w) = \frac{2}{(1 + \alpha^2)\, n_{\text{in}}}$$
 
-The runnable pattern is in section 4.
+Notice how $\alpha = 0$ recovers He initialization ($2/n_{\text{in}}$) and $\alpha = 1$ (identity) recovers Xavier's forward condition ($1/n_{\text{in}}$). PyTorch initializes `nn.Linear` and `nn.Conv2d` with Kaiming Uniform (`a=sqrt(5)` legacy or explicit `kaiming_normal_`) by default.
 
+### Orthogonal Initialization & LSTM Forget-Gate Bias
 
-**What breaks**: Xavier's derivation assumes the activation is linear (or approximately linear). Tanh and sigmoid are approximately linear near zero, so Xavier works for them. ReLU is not: it zeroes half the inputs unconditionally, cutting the effective variance in half at every layer. Applying Xavier to a ReLU network causes activations to shrink by $\sqrt{2}$ per layer — in a 10-layer network, activations shrink by $(\sqrt{2})^{10} = 32\times$.
+In RNNs, the hidden transition matrix $W_{hh}$ multiplies the state $T$ times in sequence ($\mathbf{h}_t = \tanh(W_{hh}\mathbf{h}_{t-1} + \dots)$). If $W_{hh}$'s singular values deviate from $1$, gradients decay or blow up exponentially with $T$. Initializing $W_{hh}$ as an **orthogonal matrix** ($W_{hh}^\top W_{hh} = I$) preserves vector norms exactly across linear transitions. Additionally, setting the LSTM **forget-gate bias to $1.0$** ($\sigma(1) \approx 0.73$) biases cell states toward retaining memory at step 0 instead of forgetting early context.
 
----
+### GPT-2 / LLM Residual Projection Scaling ($1/\sqrt{2N}$)
 
-### He / Kaiming Initialization
+Modern Transformers use $N$ residual blocks, and each block has **two** residual-writing branches (Attention output projection $W_O$ and FFN down-projection $W_2 / W_{\text{down}}$):
 
-**The problem**: Xavier assumes the activation is linear. ReLU zeroes all negative pre-activations — effectively, half the neurons contribute nothing. If variance is calibrated for a linear unit, a ReLU network has half as much variance at each layer. This halving compounds through layers.
+$$\mathbf{x}_N = \mathbf{x}_0 + \sum_{n=1}^{N} \big(\text{Attn}_n(\text{Norm}(\mathbf{x}_{n-1})) + \text{FFN}_n(\dots)\big)$$
 
-**The core insight**: ReLU halves the variance at each layer. Compensate by doubling the initial weight variance. The factor of 2 in the variance exactly offsets the factor of 2 lost to the zeroing of negative activations.
+If each of the $2N$ branches contributes variance $\sigma^2$, the residual stream variance grows linearly as $\operatorname{Var}(\mathbf{x}_N) = \operatorname{Var}(\mathbf{x}_0) + 2N\sigma^2$. In a $96$-layer GPT-3, unscaled residual streams blow up logit magnitudes before step 1. GPT-2/LLaMA initialize most matrices from $\mathcal{N}(0, 0.02^2)$ (or $1/\sqrt{d}$), and scale the **residual output projections** ($W_O$ and $W_{\text{down}}$) by $\frac{1}{\sqrt{2N}}$ so total added variance stays $2N \cdot \frac{\sigma^2}{2N} = O(1)$ regardless of depth $N$.
 
-**The mechanics**:
-
-$$W \sim \mathcal{N}\left(0, \sqrt{\frac{2}{n_\text{in}}}\right)$$
-
-The variance is $2/n_\text{in}$ instead of Xavier's $1/n_\text{in}$. The "2" is the compensation for ReLU's expected zeroing of half the inputs.
-
-```python
-nn.init.kaiming_normal_(layer.weight, mode='fan_in', nonlinearity='relu')
-nn.init.kaiming_uniform_(layer.weight, mode='fan_in', nonlinearity='relu')
-```
-
-`mode='fan_in'` preserves variance in the forward pass. `mode='fan_out'` preserves variance in the backward pass. For most networks, `fan_in` is preferred.
-
-PyTorch's default initialization for `nn.Linear` and `nn.Conv2d` is Kaiming Uniform — correct for ReLU networks.
-
-**What breaks**: He initialization assumes exactly half of inputs are zeroed (the expected behavior for zero-mean inputs). If the input distribution is shifted (e.g., after BatchNorm that doesn't zero-center), fewer or more inputs may be zeroed, and the factor of 2 is inexact. In practice, this is a minor issue — He initialization is robust enough.
-
-For Leaky ReLU with slope $\alpha$: the effective variance multiplier is $(1 + \alpha^2)/2$ instead of $1/2$. Pass `nonlinearity='leaky_relu', a=alpha` to get the corrected initialization.
-
----
-
-### Orthogonal Initialization
-
-**The problem**: in recurrent networks (RNNs, LSTMs), the same weight matrix $W_h$ is applied repeatedly at every timestep: $h_t = f(W_h h_{t-1} + \ldots)$. The gradient of the loss with respect to $h_0$ involves $W_h^T$ raised to the power of the sequence length. If $\|W_h\| < 1$, gradients vanish. If $\|W_h\| > 1$, gradients explode. You need the gradient norm to be preserved exactly.
-
-**The core insight**: an orthogonal matrix satisfies $W^T W = I$ — it is an isometry. Multiplying a vector by an orthogonal matrix preserves its norm exactly. Initializing $W_h$ as an orthogonal matrix means the gradient norm is preserved at every recurrent step.
-
-**The mechanics**:
-
-```python
-nn.init.orthogonal_(layer.weight, gain=1.0)
-```
-
-**What breaks**: the orthogonal initialization only preserves norms for a linear map. Once a non-linear activation is applied, the norm guarantee breaks. Still, orthogonal initialization provides a much better starting point for recurrent networks than random normal initialization.
-
----
-
-### Transformer-Specific Initialization
-
-**The problem**: residual connections add the sublayer output to the input directly. If each sublayer adds a vector with non-trivial variance, the variance of the residual stream grows with depth: after $L$ layers, the stream variance is $L$ times the variance of a single sublayer's output. For deep Transformers (GPT-3 has 96 layers), this causes the output logit magnitudes to grow with depth, destabilizing training.
-
-**The core insight**: scale the output of each residual sublayer by $1/\sqrt{2L}$ where $L$ is the number of layers. Each sublayer contributes variance $1/(2L)$ instead of 1. After $L$ additive layers, total variance is $L \times 1/(2L) = 1/2$ — bounded regardless of depth.
-
-**The mechanics** (GPT-style):
-
-```python
-import math
-
-std = 0.02 / math.sqrt(2 * n_layers)
-nn.init.normal_(output_projection.weight, mean=0, std=std)
-```
-
-Applied to the output projection of each attention block and each FFN block. All other weights initialized from $\mathcal{N}(0, 0.02)$.
-
-**What breaks**: if this scaling is omitted, deeper Transformers require more careful learning rate tuning and are prone to training instability in the first few thousand steps. The issue is particularly visible at large model scale.
-
----
-
-### LSTM Initialization
-
-**The problem**: at the start of LSTM training, the forget gate determines how much of the previous cell state to retain. If the forget gate activates near zero (due to random initialization), the LSTM immediately forgets everything — it cannot learn long-range dependencies from the first batch.
-
-**The core insight**: bias the forget gate toward remembering at initialization. Set the forget gate bias to 1 (in the range where sigmoid $\approx 0.73$). The LSTM starts in a state that preserves context; it can learn to forget when the data requires it.
-
-**The mechanics**:
-
-```python
-for name, param in lstm.named_parameters():
-    if 'weight_ih' in name:
-        nn.init.kaiming_uniform_(param)       # input-to-hidden: treat as feedforward
-    elif 'weight_hh' in name:
-        nn.init.orthogonal_(param)            # hidden-to-hidden: orthogonal for stability
-    elif 'bias' in name:
-        nn.init.zeros_(param)
-        n = param.size(0)
-        param.data[n//4:n//2].fill_(1.0)     # forget gate bias = 1
-```
-
-**What breaks**: if the forget gate bias is set too high (e.g., bias = 5), the LSTM is too slow to learn to forget — it memorizes everything and fails to segment sequences. The initialization to 1 is a soft prior, not a hard constraint.
-
----
-
-### Bias Initialization Reference
-
-| Layer type | Weight init | Bias init | Reason |
+| Scheme | Variance $\operatorname{Var}(w)$ | Assumes | Best For |
 | :--- | :--- | :--- | :--- |
-| Linear / Conv | Kaiming (ReLU) or Xavier (tanh) | Zero | Standard |
-| BatchNorm $\gamma$ | One | — | Start as identity scaling |
-| BatchNorm $\beta$ | — | Zero | Start as identity shift |
-| Output (classification) | Xavier / Kaiming | Zero | Balanced starting logits |
-| Output (regression) | Xavier / Kaiming | Dataset mean | Faster early convergence |
-| LSTM forget gate | — | One | Encourage remembering at start |
-| Embedding | $\mathcal{N}(0, 0.02)$ | — | GPT standard |
-
----
-
-### Initialization Summary
-
-| Method | Activation | Formula | Key idea |
-| :--- | :--- | :--- | :--- |
-| **Zero** | Never use for weights | $w = 0$ | Breaks symmetry |
-| **Xavier** | Tanh, Sigmoid | $\mathcal{N}(0, 2/(n_\text{in}+n_\text{out}))$ | Preserve signal for linear-ish activations |
-| **He / Kaiming** | ReLU, Leaky ReLU | $\mathcal{N}(0, 2/n_\text{in})$ | Compensate for ReLU zeroing half inputs |
-| **Orthogonal** | RNN hidden-to-hidden | $W^T W = I$ | Preserve gradient norms in recurrence |
-| **GPT residual scaling** | Any | $\mathcal{N}(0, 0.02/\sqrt{2L})$ | Prevent variance growth through depth |
+| **Zero / Constant** | $0$ | Never for weights (biases only) | Breaking nothing — symmetry trap! |
+| **Xavier / Glorot** | $\frac{2}{n_{\text{in}} + n_{\text{out}}}$ | Linear / symmetric activation | Tanh, Sigmoid, Linear projections |
+| **Kaiming / He** | $\frac{2}{(1 + \alpha^2) n_{\text{in}}}$ | ReLU ($\alpha=0$) / LeakyReLU | CNNs, ReLU/LeakyReLU MLPs |
+| **Orthogonal** | $W^\top W = I$ | Norm preservation under repeated products | RNN / LSTM $W_{hh}$, deep linear layers |
+| **GPT Residual Scale** | $\sigma_0 / \sqrt{2N}$ (std) | $2N$ additive residual sublayers | Deep Transformer $W_O$, $W_{\text{down}}$ |
 
 ---
 
 ## 3. Worked Numerical / Trace Example
 
-A linear layer with fan-in $n = 256$ and Xavier uniform draws weights from $[-\sqrt{6/256}, \sqrt{6/256}] = [-0.153, 0.153]$. He normal for ReLU uses standard deviation $\sqrt{2/256} = 0.088$. The He scale is larger because ReLU zeros half the units and would otherwise shrink the forward variance.
+Trace forward activation variance across a **$10$-layer ReLU MLP** of width $n_{\text{in}} = n_{\text{out}} = 256$ starting from normalized inputs $\operatorname{Var}(x_0) = 1.0$:
 
-## 4. Minimal Code / Config / Execution Pattern
+1. **Naive Gaussian $\mathcal{N}(0, 0.1^2)$** ($\operatorname{Var}(w) = 0.01$):
+   - Layer 1 pre-activation: $\operatorname{Var}(z_1) = 256 \times 0.01 \times 1.0 = 2.56 \xrightarrow{\text{ReLU } (\times 0.5)} \operatorname{Var}(a_1) = \mathbf{1.28}$
+   - Layer 10: $\operatorname{Var}(a_{10}) = 1.28^{10} = \mathbf{11.81}$ (or $2.56^{10} = \mathbf{12{,}089}$ without ReLU half-zeroing!). Width $1024$ explodes to $(1024 \times 0.01 \times 0.5)^{10} = 5.12^{10} \approx \mathbf{1.24 \times 10^7}$.
+
+2. **Xavier on ReLU** ($\operatorname{Var}(w) = \frac{2}{256 + 256} = \frac{1}{256} = 0.003906$, $\sigma = 0.0625$):
+   - Layer 1: $\operatorname{Var}(z_1) = 256 \times \frac{1}{256} \times 1.0 = 1.0 \xrightarrow{\text{ReLU } (\times 0.5)} \operatorname{Var}(a_1) = \mathbf{0.50}$
+   - Layer 10: $\operatorname{Var}(a_{10}) = 0.5^{10} = \frac{1}{1024} \approx \mathbf{9.77 \times 10^{-4}}$ ($1024\times$ signal collapse!).
+
+3. **He / Kaiming on ReLU** ($\operatorname{Var}(w) = \frac{2}{256} = 0.0078125$, $\sigma = \sqrt{2/256} \approx \mathbf{0.0884}$):
+   - Layer 1: $\operatorname{Var}(z_1) = 256 \times \frac{2}{256} \times 1.0 = 2.0 \xrightarrow{\text{ReLU } (\times 0.5)} \operatorname{Var}(a_1) = \mathbf{1.00}$
+   - Layer 10: $\operatorname{Var}(a_{10}) = 1.0^{10} = \mathbf{1.00}$ (exact unit variance preserved!).
+
+4. **GPT-2 Residual Output Scaling ($N = 48$ Transformer blocks):**
+   - Base weight std $\sigma_0 = 0.02$.
+   - Total residual branches $= 2N = 96$.
+   - Scaled std for `W_O` and `W_down`: $0.02 / \sqrt{96} = 0.02 / 9.798 = \mathbf{0.002041}$.
+
+---
+
+## 4. Minimal Production / Reference Pattern
 
 ```python
-nn.init.xavier_uniform_(layer.weight)   # uniform variant
-nn.init.xavier_normal_(layer.weight)    # normal variant
+from __future__ import annotations
+
+import math
+import torch.nn as nn
+
+
+def init_cnn_or_mlp(module: nn.Module, activation: str = "relu") -> None:
+    """Apply Kaiming/Xavier initialization cleanly across standard layers."""
+    for m in module.modules():
+        if isinstance(m, (nn.Linear, nn.Conv2d)):
+            if activation in ("relu", "leaky_relu"):
+                nn.init.kaiming_normal_(m.weight, mode="fan_in", nonlinearity=activation)
+            else:
+                nn.init.xavier_normal_(m.weight)
+            if m.bias is not None:
+                nn.init.zeros_(m.bias)
+        elif isinstance(m, (nn.BatchNorm2d, nn.LayerNorm)):
+            if m.weight is not None:
+                nn.init.ones_(m.weight)
+            if m.bias is not None:
+                nn.init.zeros_(m.bias)
+
+
+def init_transformer_weights(module: nn.Module, n_layers: int, base_std: float = 0.02) -> None:
+    """GPT-style initialization with 1/sqrt(2*n_layers) residual projection scaling."""
+    residual_std = base_std / math.sqrt(2 * n_layers)
+    for name, m in module.named_modules():
+        if isinstance(m, nn.Linear):
+            std = residual_std if name.endswith(("w_down", "out_proj")) else base_std
+            nn.init.normal_(m.weight, mean=0.0, std=std)
+            if m.bias is not None:
+                nn.init.zeros_(m.bias)
+        elif isinstance(m, nn.Embedding):
+            nn.init.normal_(m.weight, mean=0.0, std=base_std)
 ```
 
-## 5. Failure Modes, Edge Cases & Reality
+---
+
+## 5. Failure Modes, Tradeoffs & Reality
 
 | Failure Mode | Symptom | Root Cause | Fix |
-|---|---|---|---|
-| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
-| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
-| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
-| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+| :--- | :--- | :--- | :--- |
+| **Zero weight initialization** | All neurons in a layer learn identical weights forever | No symmetry breaking; identical inputs produce identical gradients | Initialize weights randomly; keep zeros for biases only |
+| **Xavier paired with ReLU** | Deep network activations shrink by $2^{-L}$ | Xavier assumes linear unit, ignoring ReLU's half-zeroing | Use `kaiming_normal_` / `kaiming_uniform_` |
+| **Unscaled Transformer residual projections** | Early-step loss spikes or NaNs in $40+$ layer models | Residual stream variance grows linearly as $2N\sigma^2$ | Scale `out_proj` / `w_down` std by $1/\sqrt{2N}$ + use Pre-LN |
+| **Unnormalized / correlated features** | Layer-1 activations explode despite He/Xavier init | Proof assumes zero-mean, uncorrelated unit-variance inputs | Standardize inputs (`mean=0, std=1`) before layer 1 |
+| **Zero-initializing Norm gain $\gamma$** | Model outputs zero identically (`grad = 0`) | Norm layer multiplies normalized vector by $\gamma$ | Initialize Norm gains (`weight`) to `1.0` and bias to `0.0` |
+
+### What Breaks First in Practice
+
+In modern architectures with `BatchNorm` or `LayerNorm`, per-layer scale errors are immediately re-normalized after step 1 — which leads many engineers to think initialization no longer matters. What still breaks first is **(1) unscaled residual output projections** in deep Transformers (because Pre-LN keeps the residual stream *unnormalized* across depth) and **(2) dead ReLU / saturated output logits** on the very first forward pass before normalization or optimizer steps can compensate (e.g., an unscaled classifier head outputting logits of magnitude $\pm 30$ triggers immediate cross-entropy loss spikes).
+
+---
 
 ## 6. Interview Angles
 
+### Q: Why can't you initialize all weights to zero, even though biases are routinely initialized to zero? [Easy]
 
-### Q: Derive Xavier initialization and explain why it's necessary for deep networks. [Medium]
-
- For a linear layer h = Wx, if W has variance σ², then Var(h_i) = n_in · σ² · Var(x_j) (assuming zero-mean, independent inputs and weights). For the signal to neither vanish nor explode as it propagates through L layers, we need Var(h) = Var(x) at each layer, which requires n_in · σ² = 1, so σ² = 1/n_in. During backprop, the gradient signal flows backward and the same analysis applies to n_out: σ² = 1/n_out. Xavier (Glorot) initialization takes the harmonic mean: σ² = 2/(n_in + n_out). In practice, uniform distribution U(-√(6/(n_in+n_out)), √(6/(n_in+n_out))). Without this, a 100-layer network with random Gaussian weights (σ=1) has activations that scale by ~n^0.5 per layer — after 100 layers, activations are either astronomically large (exploding) or negligibly small (vanishing), and training fails. Xavier is derived assuming linear activations; for ReLU networks, He initialization doubles the variance (σ² = 2/n_in) to compensate for the half-plane that ReLU zeros out.
+Zeroing all weights creates the **symmetry problem**: every neuron in layer $l$ computes the exact same pre-activation ($0$), outputs the exact same value, and receives the exact same gradient during backprop, so all neurons remain identical forever regardless of width. Biases only shift each neuron linearly after the random weight matrix has already broken symmetry across input connections, so zero biases are harmless.
 
 **Cross-questions to expect:**
-- *"You said harmonic mean — is it?"* → Strictly it's the harmonic mean of $n_{in}$ and $n_{out}$ up to a factor: $\sigma^2 = 2/(n_{in}+n_{out})$ is the compromise between the forward condition $1/n_{in}$ and the backward condition $1/n_{out}$. Say "compromise between the two conditions" — that's what an interviewer is checking you understand.
-- *"Does any of this matter if you use BatchNorm?"* → Much less. Normalization rescales activations every layer, so it absorbs a bad initial scale after one step. Initialization still matters for the very first forward pass and for architectures without normalization, and it matters a lot for very deep residual stacks where the residual accumulation is what's growing, not the per-layer variance.
-- *"What breaks the independence assumption?"* → Correlated inputs. The derivation assumes independent, zero-mean inputs; with strongly correlated features the variances add rather than average, and the actual activation variance exceeds the prediction. This is one reason input standardization is part of the same story.
+- *"What if you initialize all weights to a nonzero constant like `0.5`?"* — Identical failure: every neuron still receives the same input sum and identical gradient, preserving symmetry.
+- *"When do you intentionally initialize a weight matrix to zero?"* — On the final projection of a residual branch (e.g., LoRA's `B` matrix, or ControlNet zero-convolutions) *after* earlier layers have nonzero weights, so the added residual branch starts as an exact no-op without breaking symmetry.
 
-**Trap:** Presenting Xavier as universally correct. It is derived for a *linear* (or symmetric-saturating) activation. Pairing it with ReLU is a known failure mode — that's the next question.
+**Trap:** Thinking "zero weights cause zero gradients everywhere." Actually, in a softmax/MSE output layer, output weights *can* receive nonzero gradients from target residuals — the real killer is that all hidden units receive *identical* gradients and collapse to rank 1.
+
+### Q: Derive Xavier initialization and explain why He initialization doubles the variance for ReLU. [Medium]
+
+For $y_j = \sum_{i=1}^{n_{\text{in}}} w_{ji} x_i$ with independent zero-mean inputs and weights, $\operatorname{Var}(y_j) = n_{\text{in}} \operatorname{Var}(w)\operatorname{Var}(x)$. Preserving forward variance requires $\operatorname{Var}(w) = 1/n_{\text{in}}$, and preserving backward gradient variance requires $1/n_{\text{out}}$; Xavier compromises with $\operatorname{Var}(w) = 2/(n_{\text{in}} + n_{\text{out}})$. ReLU zeroes out the negative half of symmetric pre-activations, cutting $\mathbb{E}[\operatorname{ReLU}(z)^2] = \frac{1}{2}\operatorname{Var}(z)$, so Xavier shrinks variance by $0.5$ per layer ($0.5^{10} \approx 10^{-3}$); He initialization doubles variance to $\operatorname{Var}(w) = 2/n_{\text{in}}$ to cancel the halving.
+
+**Cross-questions to expect:**
+- *"What is the formula for LeakyReLU with slope $\alpha$?"* — $\operatorname{Var}(w) = \frac{2}{(1+\alpha^2)n_{\text{in}}}$.
+- *"Should you choose `mode='fan_in'` or `mode='fan_out'`?"* — Usually `fan_in` (preserves forward signal); He et al. showed both behave similarly on ResNets because preserving either forward or backward variance keeps the other bounded by a constant width ratio.
+
+**Trap:** Saying "Xavier is for tanh, He is for ReLU" without deriving the factor of $2$ from ReLU's halved second moment.
+
+### Q: Why do GPT-2 and deep Transformers scale residual output projections by $1/\sqrt{2N}$? [Hard]
+
+An $N$-block Transformer adds $2N$ sublayer outputs (Attention and FFN) onto the residual stream: $\mathbf{x}_N = \mathbf{x}_0 + \sum_{k=1}^{2N} \delta_k$. If each branch output has independent variance $\sigma^2$, the residual stream variance grows linearly as $\operatorname{Var}(\mathbf{x}_0) + 2N\sigma^2$, blowing up activation and logit magnitudes in deep models ($N = 48$–$96$). Scaling the final projection of each residual branch by $1/\sqrt{2N}$ reduces each branch's initial variance contribution by $1/(2N)$, keeping total residual variance $O(1)$ regardless of depth.
+
+**Cross-questions to expect:**
+- *"Why $2N$ instead of $N$?"* — Because every Transformer block contains two residual additions: one after Multi-Head Attention and one after the FFN.
+- *"How does this interact with Pre-LN and learning-rate warmup?"* — All three attack early-step instability from complementary angles: Pre-LN creates an unobstructed identity gradient highway, $1/\sqrt{2N}$ keeps residual blocks near-zero at init, and warmup prevents huge Adam updates before second-moment estimates stabilize.
+
+**Trap:** Describing $1/\sqrt{2N}$ as a standard per-layer fan-in rule. It is a *depth-dependent* variance control across additive residual branches, not a width rule.
 
 ---
-
-### Q: Why is He initialization specifically designed for ReLU, and what goes wrong with Xavier + ReLU? [Medium]
-
- Xavier derivation assumes E[activation²] = Var(input) — valid for symmetric activations like tanh. ReLU zeros out half the inputs: E[ReLU(x)²] = E[x²]/2 for symmetric pre-activations. So the effective variance passing through a ReLU layer is halved. With Xavier initialization (σ² = 2/(n_in + n_out)), after each layer the variance is multiplied by ~0.5 due to ReLU. After L=50 layers: variance ≈ 0.5^50 ≈ 10^{-15} — complete vanishing. He initialization corrects this: σ² = 2/n_in, compensating for ReLU's 50% zeroing so variance is preserved through each layer. For a 50-layer ReLU network: (2/n_in · n_in/2)^50 = 1^50 = 1 — stable variance. In modern transformers with GELU/SwiGLU: these activations are close to linear for most of the input range, so Xavier-like initialization (σ² = 1/n_in or small constant std like 0.02) is standard. GPT-2 uses N(0, 0.02) for most layers, with residual layers scaled by 1/√(2L) to account for the accumulation of residual branches.
-
-**Cross-questions to expect:**
-- *"Factor of 2 — where exactly does it come from?"* → For a zero-mean symmetric pre-activation, ReLU zeroes half the mass, so $E[\text{ReLU}(x)^2] = \tfrac{1}{2}E[x^2]$. Doubling the weight variance exactly cancels that halving. It is not a tuned constant.
-- *"What about LeakyReLU?"* → The general form is $\sigma^2 = 2/((1+\alpha^2)\,n_{in})$. At $\alpha=0$ it reduces to He; at $\alpha=1$ (identity) it reduces to $1/n_{in}$, the Xavier forward condition. PyTorch exposes this as the `a` argument to `kaiming_normal_`.
-- *"Why do transformers use a flat std=0.02 instead of a fan-based rule?"* → Because with LayerNorm plus residual scaling, per-layer variance preservation is no longer the binding constraint — the depth-wise residual accumulation is. A small constant std keeps every block near-identity at init and lets normalization handle the rest.
-
-**Trap:** Saying "He is for ReLU, Xavier is for tanh" and stopping. That's the memorized version. The question is asking for the halved second moment; if you can't produce the factor of 2 you haven't answered it.
-
----
-
-### Q: What is the residual scaling trick used in GPT-2/LLaMA and why is it necessary? [Hard]
-
- In a transformer with L layers, each residual connection accumulates: x_L = x_0 + Σ_{l=1}^L δ_l, where δ_l is each layer's contribution. If each δ_l has variance σ², then Var(x_L) = Var(x_0) + L·σ² — it grows linearly with depth. For a 96-layer GPT-3, this means the final hidden state has ~96× the variance of the first layer. GPT-2 addresses this by scaling the output projection of each attention and FFN block by 1/√(2L), where L is the number of layers. This keeps Var(x_L) ≈ Var(x_0) regardless of depth. LLaMA uses a similar approach: weight initialization with std=0.02 and the residual scaling ensures stable training from random init without warmup artifacts. Without this, very deep transformers exhibit training instability in the first few thousand steps — loss spikes and recovery as the residual contributions equilibrate. The scaling can be viewed as ensuring each residual block starts as a near-identity mapping (output ≈ 0), so the network initially behaves like a shallow network and gradually utilizes depth.
-
-**Cross-questions to expect:**
-- *"Why $1/\sqrt{2L}$ and not $1/\sqrt{L}$?"* → There are two residual-writing sublayers per block (attention and FFN), so an $L$-block model has $2L$ additive contributions. The $2$ counts sublayers, not a safety margin.
-- *"How does this interact with warmup?"* → They target the same instability from opposite ends. Residual scaling shrinks the contributions at init; warmup shrinks the step size early. Models with proper scaling need less warmup, but most large runs still use both because the early-training loss spike is expensive to recover from.
-- *"Is this still needed with pre-norm?"* → Pre-norm already keeps the residual stream from being normalized away and is the bigger fix; scaling is complementary and cheap, so production models use both. Post-norm without either is the configuration that famously fails to train deep.
-- *"What's the alternative?"* → Learned per-branch gates initialized at zero — ReZero, LayerScale in ViT/CaiT. Same idea, made a parameter instead of a constant, so the network can grow branch magnitude on its own schedule.
-
-**Trap:** Describing this as an initialization detail. It's a *depth* fix: the failure it prevents scales with the number of layers, and it's why the sub-1e-3 constants in modern LLM configs are depth-dependent rather than universal.
 
 ## 7. Takeaways & Connections
 
-- Weight Initialization is a response to a concrete failure, not a catalog entry.
-- Compute one step by hand before comparing library defaults.
-- The first production break is usually leakage, shift, or a metric that is not the decision.
-- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
-
-Source file: `05-deep-learning-core/03-weight-initialization.md`.
+- Random initialization breaks neuron symmetry; variance scaling ($n_{\text{in}} \cdot \operatorname{Var}(w) = 1$ for linear, $2/n_{\text{in}}$ for ReLU) prevents exponential explosion or collapse across depth.
+- Residual networks accumulate variance across $2N$ branches; GPT-style $1/\sqrt{2N}$ output projection scaling keeps deep residual streams bounded at step 0.
+- **Next:** See how residual skip paths protect gradients across depth in [04-hidden-layers-and-skip-connections.md](04-hidden-layers-and-skip-connections.md), how normalization stabilizes activation scales mid-training in [07-normalization.md](07-normalization.md), and how training stability scales to massive LLMs in [../../ai-engineering/10-pretraining-alignment-and-reasoning/02-scaling-laws-and-training-stability.md](../../ai-engineering/10-pretraining-alignment-and-reasoning/02-scaling-laws-and-training-stability.md).

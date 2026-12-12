@@ -1,218 +1,239 @@
 ---
-module: Deep Learning Core
-topic: Components
-subtopic: Backpropagation
-status: unread
-tags: [deeplearning, ml, components-backpropagation]
+module: "05 — Deep Learning Core"
+topic: "Backpropagation & Autodiff"
+subtopic: "Computational Graphs, Reverse-Mode Autodiff, VJPs, and Activation Checkpointing"
+prerequisites: ["../01-math-foundations/01-linear-algebra-and-matrix-calculus.md"]
 difficulty: "intermediate"
+tags: ["backpropagation", "autograd", "chain-rule", "gradient-checkpointing", "vanishing-gradients"]
+status: "unread"
 ---
 
-# Backpropagation
+# Backpropagation & Autodiff
+
+```mermaid
+flowchart LR
+    X["Input x<br/>(Cached)"] -->|"Forward W_1"| Z1["z_1 = x W_1 + b_1<br/>(Cached)"]
+    Z1 -->|"Activation f"| A1["a_1 = f(z_1)<br/>(Cached)"]
+    A1 -->|"Forward W_2"| L["Scalar Loss L"]
+    L -->|"Backward VJP: dL/da_1"| G1["dL/dz_1 = dL/da_1 * f'(z_1)"]
+    G1 -->|"Weight Grad"| GW["dL/dW_1 = x^T dL/dz_1"]
+    G1 -->|"Upstream"| GX["dL/dx = dL/dz_1 W_1^T"]
+```
 
 ## 1. The Problem & Intuition
-The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
+
+Suppose a neural network has $P = 10^8$ parameters and produces a single scalar training loss $\mathcal{L}$. To take one gradient descent step, you need $\partial \mathcal{L} / \partial \theta_i$ for every single parameter $\theta_i$. Computing those partial derivatives naively with finite differences — perturbing one parameter by $\epsilon$ and re-running the forward pass — requires $P + 1 \approx 10^8$ forward passes per batch. Training would take centuries instead of hours.
+
+The bottleneck is that finite differences throw away all shared intermediate work. Changing a weight in layer 1 alters layer 1's activations, which alters layer 2, layer 3, and finally $\mathcal{L}$. **Backpropagation** (reverse-mode automatic differentiation) flips the direction of evaluation: it runs **one** forward pass to compute and cache intermediate activations, then traverses the computational graph backward from $\mathcal{L}$ to the inputs using the chain rule. Because every node's upstream derivative is computed once and reused by all downstream consumers, the entire vector of $10^8$ gradients is produced in a single backward pass costing roughly $2\times$ the compute of one forward pass.
+
+> **Do not confuse backpropagation with gradient descent.** Backpropagation computes the gradient $\nabla_\theta \mathcal{L}$; the optimizer (`SGD`, `AdamW`) decides how to step $\theta$ using that gradient. They are separate stages.
 
 ---
 
 ## 2. First-Principles Mechanics
 
-### The Credit Assignment Problem
+### Forward-Mode vs. Reverse-Mode Autodiff
 
-**The problem**: a neural network makes a prediction, you compute a loss, and you want to know how much each of the millions of weights contributed to that loss. Changing weight $w_{ij}$ in layer 3 affects the activations in layer 3, which affects layer 4, which affects layer 5, which affects the loss. To update $w_{ij}$, you need $\partial L / \partial w_{ij}$. Computing this independently for every weight from scratch would be catastrophically expensive.
+Every neural network forward pass builds a Directed Acyclic Graph (**DAG**) of primitive tensor operations (`matmul`, `add`, `relu`, `exp`). Each intermediate tensor stores a pointer (`grad_fn`) to the operation that created it and references to the tensors needed for its local derivative.
 
-**The core insight**: the chain rule of calculus lets you reuse intermediate derivatives. If you have already computed how much the loss changes with respect to layer 4's activations, you can use that to compute the gradient for layer 3 cheaply — without starting over. Backpropagation is simply the systematic application of the chain rule, propagating gradients backwards through the computation graph while reusing every intermediate result exactly once.
+| Mode | Evaluates Chain Rule From | Cost for $f: \mathbb{R}^P \to \mathbb{R}^M$ | When to Use |
+| :--- | :--- | :--- | :--- |
+| **Forward-mode (JVP)** | Inputs $\to$ Outputs | $O(P)$ passes | Few inputs, many outputs ($P \ll M$) |
+| **Reverse-mode (VJP)** | Outputs $\to$ Inputs | $O(M)$ passes ($1$ pass for scalar loss!) | Many parameters, $1$ scalar loss ($P \gg M = 1$) |
 
-**The mechanics**: for a composition $L = f(g(h(x)))$:
+Deep learning almost always has $P \in [10^6, 10^{12}]$ parameters and $M = 1$ scalar loss, which is why **reverse-mode autodiff** is universal.
 
-$$\frac{\partial L}{\partial x} = \frac{\partial L}{\partial f} \cdot \frac{\partial f}{\partial g} \cdot \frac{\partial g}{\partial h} \cdot \frac{\partial h}{\partial x}$$
+### Vector-Jacobian Products (VJPs)
 
-For a single neuron with $z = wx + b$, $a = \sigma(z)$, $L = \text{loss}(a, y)$:
+Reverse-mode autodiff never materializes giant $d_{\text{out}} \times d_{\text{in}}$ Jacobian matrices explicitly. Instead, each operation implements a **Vector-Jacobian Product (VJP)**: given the upstream gradient $\delta = \partial \mathcal{L} / \partial \mathbf{y}$ arriving from later layers, compute $\mathbf{v}^\top J$ directly.
 
-$$\frac{\partial L}{\partial w} = \frac{\partial L}{\partial a} \cdot \underbrace{\frac{\partial a}{\partial z}}_{\sigma'(z)} \cdot \underbrace{\frac{\partial z}{\partial w}}_{x}$$
+For a batched linear layer $\mathbf{Z} = \mathbf{X}\mathbf{W} + \mathbf{b}$ with $\mathbf{X} \in \mathbb{R}^{B \times d_{\text{in}}}$, $\mathbf{W} \in \mathbb{R}^{d_{\text{in}} \times d_{\text{out}}}$, and upstream gradient $\delta = \partial \mathcal{L} / \partial \mathbf{Z} \in \mathbb{R}^{B \times d_{\text{out}}}$:
 
-The network accumulates $\partial L / \partial a$ from the layer ahead during the backward pass, multiplies by the local derivative $\sigma'(z)$, and multiplies by the input $x$ to get the weight gradient.
+$$\frac{\partial \mathcal{L}}{\partial \mathbf{W}} = \mathbf{X}^\top \delta, \qquad \frac{\partial \mathcal{L}}{\partial \mathbf{b}} = \sum_{b=1}^{B} \delta_{b,:}, \qquad \frac{\partial \mathcal{L}}{\partial \mathbf{X}} = \delta \mathbf{W}^\top$$
 
-**What breaks**: the gradient at each layer is multiplied by the local derivative of the activation. If those derivatives are consistently small (e.g., sigmoid's max derivative is 0.25), gradients shrink exponentially as they travel through layers. In a 10-layer sigmoid network: $0.25^{10} \approx 10^{-6}$. Early layers receive a near-zero gradient and stop learning — the vanishing gradient problem.
+Notice the symmetry: the forward pass performs one matrix multiply ($\mathbf{X}\mathbf{W}$), and the backward pass performs two matrix multiplies ($\mathbf{X}^\top \delta$ for the weights, $\delta \mathbf{W}^\top$ for the inputs) — roughly $2\times$ forward FLOPs regardless of width or parameter count. For an element-wise nonlinearity $\mathbf{a} = f(\mathbf{z})$, the Jacobian is diagonal, so the VJP collapses to element-wise multiplication:
 
----
+$$\frac{\partial \mathcal{L}}{\partial \mathbf{z}} = \delta \odot f'(\mathbf{z})$$
 
-### Matrix Form of Backpropagation
+### Vanishing & Exploding Gradients Across Depth
 
-For a batch of $N$ examples through a linear layer $z = xW + b$, given the upstream gradient $\delta = \partial L / \partial z$:
+Unrolling the chain rule across $L$ layers turns the gradient into a product of $L - l$ layer Jacobians:
 
-$$\frac{\partial L}{\partial W} = x^\top \delta \qquad \frac{\partial L}{\partial b} = \mathbf{1}^\top \delta \qquad \frac{\partial L}{\partial x} = \delta W^\top$$
+$$\frac{\partial \mathcal{L}}{\partial \mathbf{a}_l} = \frac{\partial \mathcal{L}}{\partial \mathbf{a}_L} \prod_{k=l}^{L-1} \frac{\partial \mathbf{a}_{k+1}}{\partial \mathbf{a}_k} = \frac{\partial \mathcal{L}}{\partial \mathbf{a}_L} \prod_{k=l}^{L-1} \operatorname{diag}\big(f'(\mathbf{z}_{k+1})\big) \mathbf{W}_{k+1}^\top$$
 
-**Why this matters**: every autodiff framework implements exactly these three operations for every linear layer. Backprop through a matmul costs the same as the forward pass — one matrix multiply.
+Two failure regimes emerge immediately from this product:
 
-**Activation layers**: for an element-wise activation $a = f(z)$, the vector-Jacobian product is just element-wise multiplication:
+1. **Vanishing gradients:** If the singular values of each layer Jacobian satisfy $\sigma_{\max}(J_k) < 1$ (e.g., sigmoid saturates with $f'(z) \le 0.25$), the product decays exponentially as $0.25^L$. Early layers receive gradient $\approx 0$ and stop learning. Fixes are **architectural**: non-saturating activations (`ReLU`/`GELU`), residual skip connections ($I + J_F$), normalization, and variance-preserving initialization.
+2. **Exploding gradients:** If $\sigma_{\max}(J_k) > 1$ consistently (common in unrolled RNNs or unnormalized deep stacks), the product grows exponentially until weights jump to `NaN`. The standard stabilizer is **global gradient norm clipping**, which scales the entire gradient vector $\mathbf{g}$ down whenever $\|\mathbf{g}\|_2 > \tau$:
 
-$$\delta_\text{prev} = \delta \odot f'(z)$$
+$$\mathbf{g} \leftarrow \mathbf{g} \cdot \frac{\tau}{\|\mathbf{g}\|_2} \quad (\text{preserving gradient direction})$$
 
----
+### Activation Memory vs. Gradient Checkpointing
 
-### Gradient Flow Through Activations
+Look back at the linear VJP: $\partial \mathcal{L} / \partial \mathbf{W} = \mathbf{X}^\top \delta$, and activation VJP: $\delta \odot f'(\mathbf{z})$. Both formulas require the **forward activations** $\mathbf{X}$ and $\mathbf{z}$ to still exist in GPU HBM when the backward pass returns. In a $36$-layer Transformer with long sequence lengths, saved activations easily dwarf weight memory and trigger Out-Of-Memory (OOM) crashes.
 
-The activation's local derivative is the multiplier at each layer:
-
-| Activation | Derivative | Effect on gradient |
-| :--- | :--- | :--- |
-| **Sigmoid** | $\sigma(z)(1-\sigma(z))$, max 0.25 | Multiplies gradient by $\leq 0.25$ per layer |
-| **Tanh** | $1 - \tanh^2(z)$, max 1.0 | Shrinks at saturation, better than sigmoid |
-| **ReLU** | 1 if $z>0$, else 0 | Passes gradient through unchanged, or kills it completely |
-| **GELU** | Smooth approximation | Well-behaved; close to 1 for large positive $z$ |
-
-ReLU's gradient being exactly 1 for positive activations is why it enabled training deep networks. The gradient travels from the output all the way to layer 1 without shrinkage — provided neurons are not dead.
-
----
-
-### Vanishing Gradients
-
-**The problem**: as gradients are multiplied by small local derivatives at each layer, they become exponentially small before reaching early layers. Those layers receive gradient $\approx 0$ and their weights barely update.
-
-**Causes**: sigmoid/tanh activations, many layers, weights initialized too small.
-
-**Fixes**:
-- ReLU-family activations: local derivative is 1 for positive activations
-- Residual connections: $x_{l+1} = x_l + F(x_l)$ — gradient flows directly through the skip path, bypassing the activation's derivative entirely
-- LayerNorm / BatchNorm: prevents activations from drifting into saturation regions
-- He initialization: sets weight variance so signal stays at consistent scale at layer initialization
-
----
-
-### Exploding Gradients
-
-**The problem**: if the local derivatives are $>1$ consistently, gradients grow exponentially. This causes weight updates so large they destabilize training — loss spikes, then diverges to NaN.
-
-**Causes**: large initial weights, no normalization, recurrent networks (where the same weight matrix is multiplied many times over long sequences).
-
-**The mechanics of gradient clipping** (the standard fix):
-
-$$\text{if } \|g\|_2 > \tau: \quad g \leftarrow g \cdot \frac{\tau}{\|g\|_2}$$
-
-Scale the entire gradient vector down so its norm equals $\tau$. Critically, this preserves the *direction* of the gradient — only the magnitude is clipped. Value clipping (clipping each component independently) changes the gradient direction and is generally worse.
-
-
-The runnable pattern is in section 4.
-
-
----
-
-### Autograd in Practice
-
-PyTorch builds a dynamic computation graph during the forward pass. Each operation records its inputs and its local derivative rule. `loss.backward()` traverses this graph in reverse, calling each node's gradient function and accumulating results.
-
-```python
-optimizer.zero_grad()       # clear accumulated gradients from previous step
-loss = criterion(model(X), y)
-loss.backward()             # compute all gradients via backprop
-optimizer.step()            # update weights using computed gradients
-```
-
-**What breaks if you do it wrong**:
-
-- Forget `zero_grad()`: gradients accumulate across batches. Updates grow unboundedly. Loss spikes.
-- Detach a tensor mid-computation: the computation graph is cut. Gradients do not flow through the detached node. Weights upstream of the detach never update.
-- Compute the loss, then modify it outside the graph: the modified loss has no connection to the original graph. `backward()` computes gradients for the wrong thing.
-
----
-
-### Diagnosing a Layer That Isn't Learning
-
-If an early layer's weights are barely changing:
-
-1. **Check the activation type** — sigmoid/tanh in a 20-layer network will vanish. Switch to ReLU.
-2. **Check initialization** — weights initialized near zero produce near-zero activations, which produce near-zero gradients. Use He or Xavier initialization.
-3. **Check for dead neurons** — if many ReLU neurons have pre-activation $< 0$ always, their gradients are zero always. Lower the learning rate or use Leaky ReLU.
-4. **Check for missing residual connections** — in a very deep network without skip connections, gradients to early layers can vanish even with ReLU. Add skip connections.
-5. **Check the learning rate** — too small means numerically nonzero gradients produce negligible weight changes. Too large causes oscillation that prevents convergence.
+**Gradient checkpointing** (activation checkpointing) trades compute for memory: during the forward pass, keep only the boundary input tensor at every $k$-th block (every $1$ block, or optimal $\sqrt{L}$ blocks) and **discard** intermediate activations inside the block. During the backward pass, re-run that block's forward pass on the fly to regenerate its intermediates right before computing its VJPs. Checkpointing every block reduces activation memory from $O(L)$ to $O(1)$ per-block peak (plus $O(L)$ tiny boundary tensors) at the cost of **one extra forward pass** ($\approx +33\%$ total step FLOPs since forward $\approx 1/3$ of forward+backward FLOPs).
 
 ---
 
 ## 3. Worked Numerical / Trace Example
 
-### Concrete Walkthrough
+### Part A: Exact Forward & Backward Trace
 
-Single input $x = 1$, target $y = 0$, weights $w_1 = 0.5$, $w_2 = 0.8$, sigmoid activations, MSE loss.
+Consider a 2-layer scalar network with input $x = 1.0$, target $y = 0.0$, weights $w_1 = 0.5$, $b_1 = 0.1$, $w_2 = 0.8$, $b_2 = 0.0$, sigmoid activations $\sigma(z) = 1 / (1 + e^{-z})$, and squared loss $\mathcal{L} = \frac{1}{2}(\hat{y} - y)^2$.
 
-**Forward pass**:
-- $z_1 = w_1 x = 0.5$, $a_1 = \sigma(0.5) \approx 0.622$
-- $z_2 = w_2 a_1 = 0.498$, $\hat{y} = \sigma(0.498) \approx 0.622$
-- $L = (\hat{y} - y)^2 = 0.622^2 \approx 0.387$
+**Forward pass (caching $x, z_1, a_1, z_2, \hat{y}$):**
+1. $z_1 = w_1 x + b_1 = 0.5(1.0) + 0.1 = \mathbf{0.6000}$
+2. $a_1 = \sigma(0.6000) = \frac{1}{1 + e^{-0.6}} = \mathbf{0.6457}$
+3. $z_2 = w_2 a_1 + b_2 = 0.8 \times 0.645656 = \mathbf{0.5165}$
+4. $\hat{y} = \sigma(0.516525) = \mathbf{0.6263}$
+5. $\mathcal{L} = \frac{1}{2}(0.626336 - 0.0)^2 = \mathbf{0.1961}$
 
-**Backward pass**:
-- $\partial L / \partial \hat{y} = 2(\hat{y} - y) = 1.244$
-- $\partial \hat{y} / \partial z_2 = \sigma'(z_2) = 0.622 \cdot 0.378 \approx 0.235$
-- $\partial L / \partial w_2 = 1.244 \times 0.235 \times a_1 = 1.244 \times 0.235 \times 0.622 \approx 0.182$
-- Continue: $\partial L / \partial a_1 = 1.244 \times 0.235 \times w_2$, then multiply by $\sigma'(z_1)$ and $x$ to get $\partial L / \partial w_1$
+**Backward pass (evaluating VJPs from $\mathcal{L}$ back to $w_1$):**
+1. Loss gradient: $\frac{\partial \mathcal{L}}{\partial \hat{y}} = \hat{y} - y = \mathbf{0.6263}$
+2. Output sigmoid local derivative: $\sigma'(z_2) = \hat{y}(1 - \hat{y}) = 0.626336 \times 0.373664 = \mathbf{0.2340}$
+3. Upstream gradient at $z_2$: $\delta_2 = \frac{\partial \mathcal{L}}{\partial z_2} = 0.626336 \times 0.234039 = \mathbf{0.1466}$
+4. Layer-2 weight gradient: $\frac{\partial \mathcal{L}}{\partial w_2} = \delta_2 \cdot a_1 = 0.146587 \times 0.645656 = \mathbf{0.0946}$
+5. Pass upstream to $a_1$: $\frac{\partial \mathcal{L}}{\partial a_1} = \delta_2 \cdot w_2 = 0.146587 \times 0.8 = \mathbf{0.1173}$
+6. Hidden sigmoid local derivative: $\sigma'(z_1) = a_1(1 - a_1) = 0.645656 \times 0.354344 = \mathbf{0.2288}$
+7. Upstream gradient at $z_1$: $\delta_1 = \frac{\partial \mathcal{L}}{\partial z_1} = 0.117270 \times 0.228784 = \mathbf{0.0268}$
+8. Layer-1 parameter gradients: $\frac{\partial \mathcal{L}}{\partial w_1} = \delta_1 \cdot x = \mathbf{0.0268}$, $\frac{\partial \mathcal{L}}{\partial b_1} = \delta_1 = \mathbf{0.0268}$
 
-The gradient for $w_1$ has already been multiplied by two sigmoid derivatives. This is the vanishing gradient mechanism in action.
+Notice how just two sigmoid layers attenuated the gradient from $\partial \mathcal{L}/\partial \hat{y} = 0.6263$ down to $\delta_1 = 0.0268$ (a $23\times$ shrinkage).
+
+### Part B: Activation Memory vs. Gradient Checkpointing Budget
+
+Suppose a $36$-layer model processes batch $B = 8$, sequence length $T = 2048$, width $d = 4096$ in `bfloat16` ($2$ bytes):
+- One residual boundary tensor $(B, T, d)$ costs $8 \times 2048 \times 4096 \times 2 = \mathbf{128\text{ MiB}}$.
+- Suppose each layer caches $4\times$ that in inner intermediates (attention projections, softmax/FFN intermediates) $= \mathbf{512\text{ MiB/layer}}$.
+- **No checkpointing:** $36 \times 512\text{ MiB} = \mathbf{18.0\text{ GiB}}$ held simultaneously in VRAM.
+- **Per-block checkpointing:** Retain $36$ boundary inputs ($36 \times 128\text{ MiB} = 4.5\text{ GiB}$) plus $1$ active recomputed layer ($0.5\text{ GiB}$) $= \mathbf{5.0\text{ GiB}}$ ($3.6\times$ reduction for $+33\%$ compute).
+- **Optimal $\sqrt{L} = 6$ segment checkpointing:** Retain $6$ segment boundaries ($0.75\text{ GiB}$) plus $6$ inner layers ($3.0\text{ GiB}$) $= \mathbf{3.75\text{ GiB}}$.
 
 ---
 
-## 4. Minimal Code / Config / Execution Pattern
+## 4. Minimal Production / Reference Pattern
 
 ```python
-torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-# Called after loss.backward(), before optimizer.step()
+from __future__ import annotations
+
+import torch
+import torch.nn as nn
+from torch.utils.checkpoint import checkpoint
+
+
+class CustomLinearFunction(torch.autograd.Function):
+    """Explicit VJP implementation for y = x @ W.T + b."""
+
+    @staticmethod
+    def forward(ctx, x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor) -> torch.Tensor:
+        ctx.save_for_backward(x, weight)
+        return x @ weight.t() + bias
+
+    @staticmethod
+    def backward(ctx, grad_output: torch.Tensor):
+        x, weight = ctx.saved_tensors
+        # Reshape to 2D if inputs carry batch/sequence dimensions
+        grad_2d = grad_output.reshape(-1, grad_output.shape[-1])
+        x_2d = x.reshape(-1, x.shape[-1])
+
+        grad_x = (grad_2d @ weight).reshape_as(x)
+        grad_weight = grad_2d.t() @ x_2d
+        grad_bias = grad_2d.sum(dim=0)
+        return grad_x, grad_weight, grad_bias
+
+
+class CheckpointedBlock(nn.Module):
+    def __init__(self, dim: int) -> None:
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(dim, dim * 4),
+            nn.GELU(),
+            nn.Linear(dim * 4, dim),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x + self.net(x)
+
+
+def train_step_with_checkpointing(
+    blocks: nn.ModuleList,
+    x: torch.Tensor,
+    target: torch.Tensor,
+    optimizer: torch.optim.Optimizer,
+    use_ckpt: bool = True,
+) -> float:
+    optimizer.zero_grad(set_to_none=True)
+    h = x
+    for block in blocks:
+        if use_ckpt and h.requires_grad:
+            # use_reentrant=False is safer with torch.compile and DDP/FSDP
+            h = checkpoint(block, h, use_reentrant=False)
+        else:
+            h = block(h)
+
+    loss = torch.nn.functional.mse_loss(h, target)
+    loss.backward()
+    torch.nn.utils.clip_grad_norm_(blocks.parameters(), max_norm=1.0)
+    optimizer.step()
+    return float(loss.detach())
 ```
 
-## 5. Failure Modes, Edge Cases & Reality
+---
+
+## 5. Failure Modes, Tradeoffs & Reality
 
 | Failure Mode | Symptom | Root Cause | Fix |
-|---|---|---|---|
-| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
-| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
-| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
-| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+| :--- | :--- | :--- | :--- |
+| **Forgotten `zero_grad()`** | Loss oscillates or diverges after step 2 | PyTorch sums new gradients into existing `.grad` buffers | Call `optimizer.zero_grad(set_to_none=True)` before each update cycle |
+| **Graph retention memory leak** | VRAM climbs steadily every batch until OOM | Accumulating `total_loss += loss` keeps every batch's autograd graph alive | Log `loss.item()` or `loss.detach()` |
+| **In-place mutation error** | `RuntimeError: one of the variables needed for gradient... modified` | In-place op (`x += 1`, `relu_(x)`) overwrote an activation saved by `ctx` | Replace in-place op with out-of-place op (`x = x + 1`) |
+| **Using clipping for vanishing gradients** | Early layers remain frozen despite `clip_grad_norm_` | Norm clipping only shrinks gradients $> \tau$; it never amplifies tiny gradients | Switch to ReLU/GELU, add residual skips, normalize, or fix init |
+| **Legacy `checkpoint` deadlock** | Crashes with `use_reentrant=True` under DDP or frozen inputs | Reentrant checkpointing fails when inputs have `requires_grad=False` | Pass `use_reentrant=False` (PyTorch 2.x default recommendation) |
+
+### What Breaks First in Practice
+
+When scaling a model from a toy prototype to long sequences or high-resolution images, **activation memory** almost always breaks before parameter memory. Engineers routinely count weights ($12\text{ GB}$ for a 3B model in `bf16`) and wonder why a $40\text{ GB}$ GPU OOMs on batch size 4: the hidden activations cached by autograd for `backward()` take $3\times$–$10\times$ the weight footprint. Enabling `checkpoint(..., use_reentrant=False)` on Transformer/ResNet blocks is the first high-leverage fix before shrinking batch size.
+
+---
 
 ## 6. Interview Angles
 
+### Q: Why does backpropagation cost roughly the same regardless of whether a layer has 100 weights or 100 million weights, while finite differences does not? [Easy]
 
-### Q: Explain what vanishing gradients mean and why they happen. [Easy]
-
-A: For stacked layers, ∂L/∂x₁ = W_N^T · W_{N-1}^T · ... · W_1^T · ∂L/∂h_N (plus activation derivatives at each step). If the weight matrices/activation derivatives consistently scale the gradient by less than 1, repeated multiplication causes exponential decay — early layers receive a near-zero gradient and stop learning. This was the key obstacle to deep networks before ReLU (doesn't saturate for positive inputs), normalization layers, and residual connections.
+Finite differences perturbs one parameter at a time and re-evaluates the entire network, costing $O(P)$ forward passes for $P$ parameters. Reverse-mode backpropagation caches intermediate activations during a single forward pass and propagates one upstream gradient backward via Vector-Jacobian Products, computing all $P$ weight gradients simultaneously via $\mathbf{X}^\top \delta$ in $O(1)$ backward passes ($\approx 2\times$ forward FLOPs).
 
 **Cross-questions to expect:**
-- *"Do exploding gradients have the same cause?"* → Same mechanism, opposite direction: repeated multiplication by factors consistently above 1. Worth saying they're one phenomenon, since the fixes differ — clipping addresses exploding, architecture addresses vanishing.
-- *"ReLU has derivative exactly 1 for positive inputs. Does that eliminate vanishing gradients?"* → No. It removes the activation's contribution to shrinkage, but the weight matrices still multiply. A deep plain ReLU net can still vanish if weights are poorly scaled — which is exactly what He initialization exists to prevent.
-- *"Why did LSTMs help before ResNets existed?"* → The cell state is an additive path with derivative ≈1, the same trick as a residual connection, applied along time rather than depth. Recognizing them as the same idea is the strong answer.
-- *"Can you detect this from training curves alone?"* → Not reliably — a flat loss looks the same for a bad learning rate. You need per-layer gradient norms; the signature is early-layer norms orders of magnitude below late-layer norms.
+- *"When would forward-mode autodiff beat reverse-mode?"* — When the function maps a tiny number of inputs to many outputs ($f: \mathbb{R}^2 \to \mathbb{R}^{10^6}$), such as computing exact Jacobian-vector products (JVPs) for curvature checks or Physics-Informed Neural Networks.
+- *"What happens if you call `.detach()` on an intermediate activation?"* — The backward traversal stops at that node; upstream parameters receive zero gradient.
 
-**Trap:** Saying "sigmoid causes vanishing gradients" and stopping. Sigmoid's max derivative of 0.25 makes it *worse*, but the cause is repeated multiplication of factors below 1 through a deep composition — swapping in ReLU without fixing initialization or adding skip connections does not make a 50-layer network trainable.
+**Trap:** Conflating backpropagation with optimization. Backprop only evaluates $\nabla_\theta \mathcal{L}$; it does not take steps or apply weight decay.
+
+### Q: Why can gradient clipping fix exploding gradients, while it is useless for vanishing gradients? [Medium]
+
+Exploding gradients occur when repeated Jacobian multiplication pushes $\|\mathbf{g}\|_2 \gg 1$; norm clipping rescales $\mathbf{g} \leftarrow \mathbf{g} \cdot \tau / \|\mathbf{g}\|_2$ whenever $\|\mathbf{g}\|_2 > \tau$, bounding step size without altering direction. Vanishing gradients occur when $\|\mathbf{g}\|_2 \to 0$ (e.g., $10^{-10}$) due to saturating activations or missing skip paths — since $\|\mathbf{g}\|_2 < \tau$, clipping never triggers, and even rescaling tiny float32 underflow noise would only amplify numerical rounding error.
+
+**Cross-questions to expect:**
+- *"Why prefer `clip_grad_norm_` over `clip_grad_value_`?"* — Value clipping clamps coordinates independently to $[-\tau, \tau]$, warping the gradient direction; norm clipping scales uniformly and preserves the descent direction.
+- *"In mixed precision (`fp16`), when must clipping happen?"* — After `scaler.unscale_(optimizer)` and before `scaler.step(optimizer)`, otherwise `max_norm` is compared against artificially scaled gradients.
+
+**Trap:** Setting `max_norm=1.0` blindly without logging pre-clip gradient norms. If clipping fires on 100% of steps, your learning rate is too high or initialization is broken.
+
+### Q: How does gradient checkpointing reduce memory, and what is the exact compute penalty? [Hard]
+
+Autograd normally retains all intermediate activations from every layer $1 \dots L$ until the backward pass reaches that layer, consuming $O(L)$ memory. Gradient checkpointing saves only the boundary inputs of each checkpointed segment during the forward pass and frees inner intermediates; during `backward()`, each segment's forward pass is recomputed on demand immediately before its backward VJP runs. Recomputing the forward pass once adds $\approx 1$ forward pass to the original $1\text{ forward} + 2\text{ backward}$ FLOPs, increasing step time by roughly $33\%$ while cutting activation memory from $O(L)$ to $O(\sqrt{L})$ (for $\sqrt{L}$ segments) or $O(1)$ inner state per block.
+
+**Cross-questions to expect:**
+- *"How do Dropout or BatchNorm interact with recomputation?"* — PyTorch's checkpointing saves the RNG state at segment entry so Dropout generates the exact same mask on recomputation; BatchNorm running stats would update twice unless `track_running_stats` handling or careful placement is used.
+- *"Does checkpointing reduce weight or optimizer memory?"* — No, only activation memory; parameter/optimizer sharding requires ZeRO/FSDP.
+
+**Trap:** Claiming gradient checkpointing makes training "$2\times$ slower." Because the backward pass itself costs $\approx 2\times$ the forward pass, re-running forward adds $\approx 1/(1+2) \approx 33\%$ compute, not $100\%$.
 
 ---
-
-### Q: How do residual connections solve the vanishing gradient problem? [Medium]
-
-A: ResNet defines each block as F(x) = x + G(x) instead of F(x) = G(x). The gradient at the input is ∂L/∂x = ∂L/∂F · (1 + ∂G/∂x). The "+1" term gives gradients a direct path back through the identity shortcut, regardless of how small ∂G/∂x becomes — even if G contributes zero gradient, signal still flows through unchanged. This is why 152-layer ResNets train from scratch while equally deep plain networks don't. Transformers use the same trick: every attention and FFN block is wrapped in a residual connection.
-
-**Cross-questions to expect:**
-- *"If the identity path solves it, why not make every network 1000 layers?"* → Depth still costs compute and memory, and returns diminish — ResNet-1001 barely beats ResNet-152. Skip connections make depth *trainable*, not automatically *better*.
-- *"Pre-activation or post-activation residual blocks?"* → He et al. (2016) showed pre-activation (BN → ReLU → conv inside the branch) gives a completely unobstructed identity path, since nothing operates on the skip itself. It trains deeper nets more stably and is the modern default.
-- *"What does the network actually learn if the identity is already good?"* → $G(x) \approx 0$. That's the point of the name: it learns the *residual* from identity, and learning a near-zero function is far easier than learning a near-identity one through a stack of nonlinearities.
-- *"Do residual connections interact with normalization placement?"* → Yes, directly. Post-norm applies LN to the sum, so the skip path passes through a normalizer and the clean gradient route is degraded; pre-norm keeps the identity clean. That's why deep transformers are pre-norm — see [07-normalization.md](07-normalization.md).
-
-**Trap:** Describing the skip as "adding the input back so information isn't lost." That's the forward-pass intuition and it's incomplete. The load-bearing fact is the derivative: the $(1 + \partial G/\partial x)$ term guarantees a gradient path that survives no matter how small $\partial G/\partial x$ gets.
-
----
-
-### Q: What is gradient checkpointing and when would you use it? [Medium]
-
-A: Standard backprop caches every intermediate activation from the forward pass for reuse in the backward pass — memory scales with depth × batch size × sequence length. Gradient checkpointing trades compute for memory: only activations at checkpoint boundaries are saved, and the rest are recomputed during the backward pass. This cuts activation memory substantially at the cost of roughly 30% more compute. Use it when fine-tuning large models that don't fit in GPU memory, or training with long sequences/large batches where activation memory dominates.
-
-**Cross-questions to expect:**
-- *"Why roughly 30% and not 100% more compute?"* → Only the forward pass is recomputed, and only between checkpoints. Backward is roughly twice the cost of forward, so the full step is ~3 units; adding one extra forward makes ~4. Hence ~33%, not double.
-- *"Where do you place the checkpoints?"* → With $\sqrt{n}$ evenly spaced segments over $n$ layers, memory drops to $O(\sqrt{n})$ — the standard result. In practice you checkpoint at transformer block boundaries, which is what `torch.utils.checkpoint` wrappers do by default.
-- *"It broke my model's dropout — why?"* → The recomputed forward must reproduce the original one exactly. Any RNG-dependent op (dropout, stochastic depth) will resample unless the RNG state is saved and restored. PyTorch handles this with `preserve_rng_state=True`; getting it wrong makes backward compute gradients for a *different* network than the one that produced the loss.
-- *"How does it compare to just reducing batch size?"* → Both cut activation memory, but small batches hurt throughput and can destabilize BatchNorm statistics. Checkpointing keeps the batch size and pays in compute instead — usually the better trade on modern accelerators.
-
-**Trap:** Calling it a memory optimization with no downsides. It is a compute-for-memory trade, and it interacts badly with anything stochastic in the forward pass. If asked how to fit a larger model, checkpointing is one lever among several (mixed precision, ZeRO sharding, offload) — naming only this one suggests a narrow view of the problem.
 
 ## 7. Takeaways & Connections
 
-- Backpropagation is a response to a concrete failure, not a catalog entry.
-- Compute one step by hand before comparing library defaults.
-- The first production break is usually leakage, shift, or a metric that is not the decision.
-- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
-
-Source file: `05-deep-learning-core/01-backpropagation.md`.
+- Reverse-mode autodiff computes all $P$ parameter gradients in one backward pass by caching forward activations and chaining Vector-Jacobian Products ($\mathbf{X}^\top \delta$, $\delta \mathbf{W}^\top$).
+- Layer Jacobian products explain both vanishing gradients (fixed architecturally by non-saturating activations, skip connections, and normalization) and exploding gradients (capped by global norm clipping).
+- Activation memory scales with batch $\times$ sequence $\times$ depth; gradient checkpointing trades $+33\%$ FLOPs for $O(\sqrt{L})$ activation memory.
+- **Next:** See how activation derivatives govern gradient survival in [02-activation-functions.md](02-activation-functions.md), how variance-preserving init keeps initial Jacobians near $1$ in [03-weight-initialization.md](03-weight-initialization.md), and how autograd graph semantics behave in [09-pytorch-fundamentals.md](09-pytorch-fundamentals.md). For matrix calculus foundations, review [../01-math-foundations/01-linear-algebra-and-matrix-calculus.md](../01-math-foundations/01-linear-algebra-and-matrix-calculus.md).

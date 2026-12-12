@@ -1,30 +1,29 @@
 ---
-module: Architectures
-topic: Overview
-subtopic: ""
-status: unread
-tags: [cnn, rnn, transformers, index]
-prerequisites: [backpropagation, linear-algebra]
+module: "06 — Architectures"
+topic: "Architectures Overview"
+subtopic: "CNNs, RNNs/LSTMs/GRUs, Attention & Transformers Bridge, and GNNs"
+prerequisites: ["../05-deep-learning-core/README.md", "../01-math-foundations/README.md"]
+difficulty: "intermediate"
+tags: ["architectures", "cnn", "resnet", "rnn", "lstm", "attention", "transformers", "gnn"]
+status: "unread"
 ---
-# Architectures
+# Module 06: Model Architectures
 
-Model *architectures*, as distinct from the training *components* in `05-deep-learning-core/`. Components answer "how does it learn"; architectures answer "what shape is it".
+While [05 — Deep Learning Core](../05-deep-learning-core/README.md) covers the universal mechanics of *how* neural networks learn (backpropagation, activations, normalization, optimizers, and regularization), this module focuses on **architectural shape and inductive bias**: how spatial grids, temporal sequences, global token sets, and irregular graphs dictate the connectivity of a network.
 
-**What lives here:** MLP, CNN, RNN/LSTM/GRU, attention, transformers, GNN. SSM/Mamba is covered as
-part of [`01-rnn-lstm-gru.md`](01-rnn-lstm-gru.md)
-(the RNN-successor framing), not as a standalone file here.
+Every architecture here is a response to a concrete structural bottleneck—parameter explosion on raw pixels, vanishing products across time, fixed-context compression in seq2seq decoding, or non-Euclidean node neighborhoods—followed by the numerical traces and PyTorch invariants needed in production.
 
-| File | What it covers |
-| :--- | :--- |
-| [01-rnn-lstm-gru.md](01-rnn-lstm-gru.md) | Vanilla RNN, LSTM, GRU — gating, BPTT, vanishing gradients |
-| [02-attention.md](02-attention.md) | Attention mechanics, KV cache, MQA/GQA |
-| [03-transformers.md](03-transformers.md) | Full transformer architecture, positional encoding, architecture milestones |
-| [04-dl-architectures.md](04-dl-architectures.md) | CNN/RNN/Transformer/GAN/Autoencoder/Diffusion — interview-framing tour + selection framework |
-| [05-gnn.md](05-gnn.md) | Message passing, GCN, GraphSAGE, GAT, GIN, over-smoothing |
+## Lessons
 
-**Split completed.** `04-dl-architectures.md` §4 (GAN) and §6 (Diffusion) now point at
-[`../08-generative/02-gans.md`](../08-generative/02-gans.md) and
-[`../08-generative/03-diffusion.md`](../08-generative/03-diffusion.md) for depth, keeping a
-selection summary here. §5 (Autoencoder/VAE) **stayed** — it is the interview-framing modality
-of [`../08-generative/01-autoencoders.md`](../08-generative/01-autoencoders.md), not a duplicate
-of it, and moving it would have collided with existing deep-dive content.
+| Lesson | Core Focus | Difficulty |
+|---|---|---|
+| [01 — CNNs and Residual Networks](01-cnn-and-resnet.md) | Spatial equivariance vs. pooling invariance, receptive field & parameter traces, $1\times 1$ bottlenecks, depthwise-separable & ConvNeXt blocks, ResNet identity skips | intermediate |
+| [02 — RNN, LSTM, and GRU](02-rnn-lstm-gru.md) | BPTT gradient products, LSTM additive cell highway & 4-gate parameter count, GRU reduction, teacher forcing vs. exposure bias, `pack_padded_sequence`, SSM bridge | intermediate |
+| [03 — Attention and Transformers Bridge](03-attention-and-transformers-bridge.md) | Bahdanau vs. QKV scaled dot-product proof & numeric trace, causal/padding masks (`nn.MultiheadAttention` trap), `sdpa_kernel` FlashAttention, Pre-Norm, LLM bridge | intermediate |
+| [04 — GNNs and Architecture Selection](04-gnn-and-architecture-selection.md) | Message passing, 4-node GCN & GAT numerical trace, GIN 1-WL expressiveness, over-smoothing, GraphSAGE neighbor sampling, cross-architecture selection matrix | intermediate |
+
+## Related Modules & Cross-Links
+
+- **Generative Architectures (VAE, GAN, Diffusion, Flows):** Covered in [08 — Generative Models](../08-generative/README.md).
+- **Deep LLM Internals (RoPE, GQA, SwiGLU, KV-Cache, MoE, Mamba):** Covered in [08 — Transformer & NLP Foundations](../../ai-engineering/08-transformer-and-nlp-foundations/README.md) and [09 — Model Architectures & Families](../../ai-engineering/09-model-architectures-and-families/README.md).
+- **Applied Domain Pipelines:** Continue to [07 — Domains](../07-domains/README.md) for NLP, Computer Vision, and Time Series workflows.

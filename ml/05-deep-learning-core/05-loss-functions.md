@@ -1,296 +1,220 @@
 ---
-module: Deep Learning Core
-topic: Components
-subtopic: Loss Functions
-status: unread
-tags: [deeplearning, ml, components-loss-functions]
+module: "05 — Deep Learning Core"
+topic: "Loss Functions"
+subtopic: "Log-Sum-Exp Cross-Entropy, KL = H(p,q) - H(p), Label Smoothing, Focal, Huber, and InfoNCE"
+prerequisites: ["01-backpropagation.md", "02-activation-functions.md", "../01-math-foundations/02-probability-and-distributions.md"]
 difficulty: "intermediate"
+tags: ["loss-functions", "cross-entropy", "kl-divergence", "huber-loss", "focal-loss", "infonce"]
+status: "unread"
 ---
 
 # Loss Functions
 
+```mermaid
+flowchart TD
+    T{"What Is the Prediction Task?"} -->|"Continuous Target"| REG{"Outlier Profile?"}
+    REG -->|"Gaussian Noise (Clean)"| MSE["MSE: 0.5 * (y - y_hat)^2"]
+    REG -->|"Heavy Outliers / Median Target"| MAE["MAE: |y - y_hat|"]
+    REG -->|"Mixed Noise + Outliers"| HUB["Huber / Smooth L1 (delta threshold)"]
+    T -->|"Discrete Classes"| CLS{"Mutually Exclusive?"}
+    CLS -->|"Yes (Single Label)"| CE["CrossEntropyLoss (Raw Logits + Log-Sum-Exp)<br/>or Focal Loss (Extreme Imbalance)"]
+    CLS -->|"No (Multi-Label / Binary)"| BCE["BCEWithLogitsLoss (Independent Sigmoid)"]
+    T -->|"Distributions / Embeddings"| DIST["Distillation / VAE: KL(p || q) = H(p, q) - H(p)<br/>SSL / Retrieval: InfoNCE / Triplet"]
+```
+
 ## 1. The Problem & Intuition
 
----
+Gradient descent optimizes **only** the scalar number returned by your loss function. If that scalar does not match the probabilistic structure of your task or overflows in floating-point arithmetic, a perfectly designed architecture trains slowly, calibrates poorly, or collapses to `NaN`.
 
-### Why the Loss Function Choice Matters
+Every standard loss corresponds to Maximum Likelihood Estimation (MLE) under an explicit noise or label distribution:
+- **MSE** is negative log-likelihood (NLL) under **Gaussian** noise ($\hat{y}$ estimates the conditional mean).
+- **MAE** is NLL under **Laplace** noise ($\hat{y}$ estimates the conditional median).
+- **BCE** is NLL of independent **Bernoulli** coin flips.
+- **Cross-Entropy** is NLL of a **Categorical** distribution over mutually exclusive classes.
 
-**The problem**: gradient descent only optimizes what the loss measures. If the loss is a poor proxy for what you actually care about, the model optimizes hard for the wrong thing.
-
-**The core insight**: pick the loss that encodes the probabilistic model you want. For binary classification you want calibrated probabilities — cross-entropy is the log-likelihood of a Bernoulli model. For regression you want to minimize squared residuals — MSE is the negative log-likelihood of a Gaussian. The loss encodes your beliefs about the data-generating process, not arbitrary arithmetic.
+Picking a loss is choosing the statistical model you want your network's outputs to represent.
 
 ---
 
 ## 2. First-Principles Mechanics
 
-### Binary Cross-Entropy (BCE)
+### Log-Sum-Exp Stability & Cross-Entropy
 
-**The problem**: for binary classification, the model outputs a probability $\hat{y} \in (0,1)$ and the loss must penalize confident wrong predictions harshly.
+For raw logits $\mathbf{z} \in \mathbb{R}^K$ and target distribution $\mathbf{p}$ (one-hot at true class $y$), categorical cross-entropy is:
 
-**The core insight**: use log-likelihood. The model asserts $P(y=1) = \hat{y}$. Maximizing the log-probability of the observed label (minimizing its negation) is maximum likelihood estimation for a Bernoulli model.
+$$\mathcal{L}_{\text{CE}}(\mathbf{z}, y) = -\log \frac{e^{z_y}}{\sum_{j=1}^K e^{z_j}} = \log\!\left(\sum_{j=1}^K e^{z_j}\right) - z_y$$
 
-**The mechanics**:
+Computing `torch.log(torch.softmax(z, dim=-1))` separately risks `exp(z_j)` overflowing to `inf` when $z_j > 88.7$ (`float32`) or $11.0$ (`float16`), or underflowing `log(0) = -inf`. Fused `CrossEntropyLoss` applies the **Log-Sum-Exp (LSE)** shift with $m = \max_j z_j$:
 
-$$L = -\frac{1}{m} \sum_{i=1}^{m} \left[ y_i \log(\hat{y}_i) + (1-y_i) \log(1-\hat{y}_i) \right]$$
+$$\operatorname{LSE}(\mathbf{z}) = m + \log\!\left(\sum_{j=1}^K e^{z_j - m}\right)$$
 
-When the model predicts $\hat{y} \approx 0$ for a true label of 1, $\log(\hat{y}) \to -\infty$ — the loss is unbounded for confident wrong predictions.
+Every exponent satisfies $z_j - m \le 0$, so $e^{z_j - m} \in (0, 1]$, guaranteeing zero overflow and at least one term equal to $1.0$ inside the `log`. Better still, its gradient with respect to the logits collapses cleanly to the residual $\frac{\partial \mathcal{L}_{\text{CE}}}{\partial \mathbf{z}} = \hat{\mathbf{p}} - \mathbf{p}$.
 
-**What breaks**: if you compute `log(sigmoid(logits))` directly, numerical underflow occurs when logits are very negative. Use `BCEWithLogitsLoss`, which combines sigmoid and log in a numerically stable form:
+### KL Divergence & Cross-Entropy Identity
 
+Given a target distribution $p$ and model distribution $q$, **Kullback-Leibler (KL) divergence** measures the extra nats/bits required when encoding samples from $p$ using a code optimized for $q$:
 
-The runnable pattern is in section 4.
+$$D_{\mathrm{KL}}(p \| q) = \sum_x p(x) \log \frac{p(x)}{q(x)} = \underbrace{-\sum_x p(x) \log q(x)}_{H(p, q)\text{ (Cross-Entropy)}} - \underbrace{\left(-\sum_x p(x) \log p(x)\right)}_{H(p)\text{ (Entropy of }p\text{)}} = H(p, q) - H(p)$$
 
+By Gibbs' inequality, $D_{\mathrm{KL}}(p \| q) \ge 0$ always (with equality iff $p = q$), so **cross-entropy always satisfies $H(p, q) \ge H(p)$**. Never invert the sign to $H(p) - H(p, q)$ — that produces negative values!
 
----
+- When $p$ is fixed (e.g., hard labels where $H(p) = 0$, or fixed teacher logits in distillation), $\nabla_\theta H(p) = 0$, so minimizing $H(p, q)$ equals minimizing $D_{\mathrm{KL}}(p \| q)$.
+- When $p$ is learned (VAE encoder posterior $q_\phi(z|x)$ vs prior $p(z)$) or varies by sample, $H(p)$ is **not** constant, and the choice between **forward KL** $D_{\mathrm{KL}}(p \| q)$ (mean-seeking / mass-covering) vs **reverse KL** $D_{\mathrm{KL}}(q \| p)$ (mode-seeking) fundamentally changes model behavior.
 
-### Multiclass Cross-Entropy
+### Label Smoothing & Focal Loss
 
-**The problem**: multiple mutually exclusive classes. The model outputs one probability per class, summing to 1, and the loss must penalize low probability on the correct class.
+- **Label Smoothing:** Hard one-hot targets reward pushing $z_y - z_{j \ne y} \to +\infty$, causing overconfidence. Replacing one-hot $y$ with $y_{\text{smooth}} = (1 - \epsilon) y + \frac{\epsilon}{K}$ bounds the optimal logit gap, improving probability calibration (typical $\epsilon = 0.1$).
+- **Focal Loss:** Under extreme class imbalance (e.g., $99.9\%$ easy background anchors in object detection), easy examples dominate gradients even with inverse class frequency weights. Focal loss adds a difficulty-modulating factor $(1 - p_t)^\gamma$:
 
-**The core insight**: same maximum likelihood idea, now with a categorical distribution over $K$ classes. The log-likelihood of the correct class is $\log \hat{y}_k$ where $k$ is the true class. Minimize the negative.
+$$\mathcal{L}_{\text{focal}} = -\alpha_t (1 - p_t)^\gamma \log(p_t)$$
 
-**The mechanics**:
+where $p_t$ is the predicted probability on the true class ($\gamma = 2$ typical). Well-classified examples ($p_t \to 1$) have their loss crushed by $(1 - p_t)^2$, focusing gradient capacity on hard mistakes.
 
-$$L = -\frac{1}{m} \sum_{i=1}^{m} \log \hat{y}_{i,k_i}$$
+### MSE, MAE, and Huber / Smooth L1 Loss
 
-where $k_i$ is the true class index for example $i$. With one-hot labels: $-\sum_k y_{ik} \log \hat{y}_{ik}$ (only the correct class contributes).
+Let $e = y - \hat{y}$. **MSE** ($\frac{1}{2}e^2$) has gradient $-e$, which gives smooth convergence near $0$ but explodes quadratically on outliers. **MAE** ($|e|$) has constant gradient $-\operatorname{sign}(e)$, resisting outliers but oscillating near $0$ because step size never shrinks as error vanishes. **Huber loss** fuses both seamlessly at threshold $\delta > 0$:
 
-PyTorch's `CrossEntropyLoss` takes raw logits and applies log-softmax internally:
+$$L_\delta(e) = \begin{cases} \frac{1}{2} e^2 & |e| \le \delta \\ \delta\left(|e| - \frac{1}{2}\delta\right) & |e| > \delta \end{cases}$$
 
-```python
-ce = nn.CrossEntropyLoss()
-loss = ce(logits, targets)  # targets are class indices, NOT one-hot, NOT softmax outputs
-```
+Verify continuity at $|e| = \delta$: $\frac{1}{2}\delta^2 = \delta(\delta - \frac{1}{2}\delta)$, and the derivative $-e$ equals $-\delta\operatorname{sign}(e)$ right at the boundary. *(Implementation detail: PyTorch's `nn.HuberLoss(delta=delta)` matches $L_\delta(e)$ directly, whereas `nn.SmoothL1Loss(beta=delta)` divides by `beta`, equaling $L_\delta(e) / \delta$.)*
 
-**What breaks**: never apply softmax before `CrossEntropyLoss`. It applies log-softmax internally and expects logits. Passing softmax outputs leads to `log(softmax(softmax(x)))` — double-squashing and incorrect gradients.
+### Metric Learning: Triplet Loss & Contrastive InfoNCE
 
----
+- **Triplet Loss:** $\mathcal{L}_{\text{triplet}} = \max(0,\; d(a, p) - d(a, n) + m)$. Requires **semi-hard or hard negative mining** once easy triplets hit zero gradient.
+- **InfoNCE (SimCLR / CLIP):** Given normalized embeddings $\mathbf{z}_i, \mathbf{z}_j$ of a positive pair and $B - 1$ negatives in a batch at temperature $\tau$:
 
-### Weighted Cross-Entropy and Focal Loss
+$$\mathcal{L}_{\text{InfoNCE}} = -\log \frac{\exp(\operatorname{sim}(\mathbf{z}_i, \mathbf{z}_j)/\tau)}{\sum_{k \ne i} \exp(\operatorname{sim}(\mathbf{z}_i, \mathbf{z}_k)/\tau)}$$
 
-**The problem**: class imbalance. If 95% of examples are class 0, the model minimizes loss by predicting class 0 for everything, and the minority class is ignored.
-
-**Weighted cross-entropy**: assign higher loss weight to underrepresented classes:
-
-$$L = -\frac{1}{m} \sum_{i} w_{k_i} \log \hat{y}_{i,k_i}, \quad w_c = \frac{N}{K \cdot N_c}$$
-
-Scales each example's contribution inversely with class frequency, but corrects for label frequency, not prediction difficulty — easy majority-class examples the model already predicts correctly still contribute loss.
-
-**Focal Loss**: down-weights easy examples regardless of class, up-weights hard ones:
-
-$$L_\text{focal} = -\frac{1}{m} \sum_i \alpha_t (1 - p_t)^\gamma \log(p_t)$$
-
-where $p_t = \hat{y}$ if $y=1$, else $1-\hat{y}$. The factor $(1-p_t)^\gamma$ is near zero when $p_t$ is high (easy, already correct) and near one when $p_t$ is low (hard, wrong). $\gamma = 2$ is typical.
-
-**What breaks**: requires tuning $\gamma$. Too high and the model ignores well-classified examples, harming calibration, and training gets noisier as confident-wrong hard examples dominate gradients.
-
----
-
-### Label Smoothing
-
-**The problem**: a model trained with hard one-hot labels is incentivized to push logits to $\pm\infty$, producing overconfident, badly calibrated models.
-
-**The core insight**: soften the target distribution. Instead of 100% probability on the correct class, assign $1-\epsilon$ to the correct class and $\epsilon/K$ to every other class, so the model can never fully satisfy the target.
-
-**The mechanics**:
-
-$$y_\text{smooth} = (1-\epsilon) \cdot y_\text{one-hot} + \frac{\epsilon}{K}$$
-
-Typical $\epsilon = 0.1$.
-
-```python
-ce = nn.CrossEntropyLoss(label_smoothing=0.1)
-```
-
-**What breaks**: label smoothing improves calibration but can slightly hurt accuracy on well-separated tasks where the model should be confident. It also makes it harder to identify which examples were truly ambiguous.
-
----
-
-### MSE
-
-**The problem**: for regression, the loss should be zero at an exact prediction and grow as the prediction moves away.
-
-**The core insight**: squared error is the negative log-likelihood of a Gaussian noise model — the principled loss if you believe true value = prediction + Gaussian noise.
-
-**The mechanics**:
-
-$$L = \frac{1}{m} \sum_i (y_i - \hat{y}_i)^2$$
-
-Gradient scales linearly with error: $\partial L / \partial \hat{y}_i = -2(y_i - \hat{y}_i)$. Large errors produce large gradients — the optimizer works hardest on the worst predictions.
-
-**What breaks**: large errors produce quadratically large loss. A single outlier with $|y - \hat{y}| = 10$ contributes 100 to the loss, potentially dominating the batch and pulling the model to fit outliers over typical examples.
-
----
-
-### MAE
-
-**The problem**: MSE is too sensitive to outliers — a few bad examples dominate training.
-
-**The core insight**: use absolute error. A linear penalty is robust to large errors — a $10\times$ larger error contributes only $10\times$ more loss, not $100\times$.
-
-**The mechanics**:
-
-$$L = \frac{1}{m} \sum_i |y_i - \hat{y}_i|$$
-
-**What breaks**: the gradient of MAE is constant ($\pm 1$) regardless of error magnitude. Near the optimum the gradient never shrinks, so updates stay large even when the model is nearly correct — causing oscillation near convergence.
-
----
-
-### Huber Loss
-
-**The problem**: MSE is too sensitive to outliers; MAE oscillates near convergence. You want both.
-
-**The core insight**: use MSE for small errors (where its smooth gradient helps convergence) and MAE for large errors (where its linear penalty ignores outliers).
-
-**The mechanics**:
-
-$$L_\delta = \begin{cases} \frac{1}{2}(y - \hat{y})^2 & |y - \hat{y}| \leq \delta \\ \delta|y - \hat{y}| - \frac{1}{2}\delta^2 & |y - \hat{y}| > \delta \end{cases}$$
-
-Smooth at the transition point $\delta$. Default $\delta = 1$.
-
-**What breaks**: $\delta$ must match the scale of your residuals. Too small and Huber behaves like MAE everywhere; too large and it behaves like MSE, inheriting its outlier sensitivity.
-
-| Loss | Gradient | Outlier sensitivity | Best use |
-| :--- | :--- | :--- | :--- |
-| **MSE** | Linear in error | High | Clean data, Gaussian noise |
-| **MAE** | Constant $\pm 1$ | Low | Outlier-heavy data |
-| **Huber** | Smooth hybrid | Medium | Default regression choice |
-
----
-
-### Triplet Loss
-
-**The problem**: for metric learning (face recognition, image retrieval, search ranking), you want embeddings where similar items are close and dissimilar items are far apart. Classification losses can't express this — they only care about discrete class membership, not embedding geometry.
-
-**The core insight**: for each anchor $a$, pick a similar example (positive $p$) and a dissimilar one (negative $n$). Require the anchor-positive distance to be smaller than the anchor-negative distance by at least a margin.
-
-**The mechanics**:
-
-$$L = \max(0, \; d(a, p) - d(a, n) + \text{margin})$$
-
-Loss is zero once the positive is close enough relative to the negative. The margin prevents trivial satisfaction where $d(a,p) \approx d(a,n) \approx 0$.
-
-**What breaks**: with random triplet selection, most triplets become easy after a few epochs and the loss goes to zero — no gradient flows and training stalls. Hard negative mining (closest negatives) fixes this but can surface mislabeled outliers. Semi-hard negatives (farther than positive but within margin) are more stable.
-
----
-
-### Contrastive Loss (InfoNCE / SimCLR)
-
-**The problem**: triplet loss needs curated positive/negative pairs. In self-supervised learning you want representations without labels.
-
-**The core insight**: create two augmented views of the same input; they should be similar, while all other examples in the batch act as negatives.
-
-**The mechanics**:
-
-$$L = -\log \frac{\exp(\text{sim}(z_i, z_j) / \tau)}{\sum_{k \neq i} \exp(\text{sim}(z_i, z_k) / \tau)}$$
-
-Temperature $\tau$ controls sharpness: low $\tau$ makes comparisons harder (peaked distribution), high $\tau$ softens them.
-
-**What breaks**: needs a large batch for enough negatives — with a small batch the model can learn trivial solutions (mapping all inputs to the same point).
-
----
-
-### KL Divergence
-
-**The problem**: you have two probability distributions $P$ and $Q$ and want to measure how different they are — not as a distance metric, but as a measure of "extra information" needed to represent $P$ using $Q$.
-
-**The mechanics**:
-
-$$D_{KL}(P \| Q) = \sum_x P(x) \log \frac{P(x)}{Q(x)}$$
-
-Zero when $P = Q$. Not symmetric: $D_{KL}(P \| Q) \neq D_{KL}(Q \| P)$.
-
-Used in:
-- VAE loss: penalize encoder distribution from deviating from Gaussian prior
-- Knowledge distillation: train student to match teacher's output distribution
-- RLHF: KL penalty keeping policy close to reference model
-
-**What breaks**: $D_{KL}(P \| Q) \to \infty$ if $Q(x) = 0$ for some $x$ where $P(x) > 0$. In practice, add a small $\epsilon$ to avoid log(0).
-
----
-
-### Task-to-Loss Reference
-
-| Task | Output activation | Loss |
-| :--- | :--- | :--- |
-| Binary classification | Sigmoid | `BCEWithLogitsLoss` |
-| Multiclass (exclusive) | Softmax | `CrossEntropyLoss` |
-| Multi-label | Sigmoid per class | `BCEWithLogitsLoss` |
-| Imbalanced classification | Sigmoid | Focal Loss |
-| Regression | None | MSE / Huber |
-| Outlier-robust regression | None | MAE / Huber |
-| Metric learning | None | Triplet / InfoNCE |
-| Generative (VAE) | Sigmoid | BCE + KL divergence |
-| Distillation | Softmax | KL divergence to teacher |
+Notice this is simply $B$-way cross-entropy over cosine similarities scaled by $1/\tau$: small $\tau$ ($\sim 0.05$) sharpens hard negatives; large batches supply diverse negatives without explicit triplet mining.
 
 ---
 
 ## 3. Worked Numerical / Trace Example
 
-A positive example with predicted probability $0.8$ has binary log loss $-\log 0.8 = 0.223$. The same example under MSE is $(0.8-1)^2 = 0.04$. Push the prediction to $0.99$ and log loss falls to $0.010$ while MSE falls only to $0.0001$. Log loss keeps pressuring confident errors; a prediction of $0.01$ on that positive costs $-\log 0.01 = 4.605$.
+### Part A: Entropy, Cross-Entropy, and Non-Negative KL
 
-## 4. Minimal Code / Config / Execution Pattern
+Let true distribution $p = [0.7, 0.3]$ and predicted distribution $q = [0.5, 0.5]$:
+1. $H(p) = -(0.7 \ln 0.7 + 0.3 \ln 0.3) = -(0.7(-0.3567) + 0.3(-1.2040)) = \mathbf{0.6109\text{ nats}}$
+2. $H(p, q) = -(0.7 \ln 0.5 + 0.3 \ln 0.5) = -\ln(0.5) = \mathbf{0.6931\text{ nats}}$
+3. $D_{\mathrm{KL}}(p \| q) = H(p, q) - H(p) = 0.6931 - 0.6109 = \mathbf{+0.0823\text{ nats}} > 0$
+Direct check: $0.7\ln(0.7/0.5) + 0.3\ln(0.3/0.5) = 0.2355 - 0.1532 = \mathbf{+0.0823\text{ nats}}$.
+
+### Part B: Log-Sum-Exp on Extreme Logits
+
+Logits $\mathbf{z} = [1000.0, 1001.0, 999.0]$, true class $y = 0$:
+- Naive `exp(1000)` overflows `float32` to `inf` $\to$ `inf / inf = NaN`.
+- Subtract $m = 1001.0$: shifted logits $= [-1.0, 0.0, -2.0]$.
+- $\sum e^{z_j - m} = e^{-1} + 1 + e^{-2} = 0.3679 + 1.0 + 0.1353 = 1.5032$.
+- $\operatorname{LSE}(\mathbf{z}) = 1001.0 + \ln(1.5032) = 1001.4076$.
+- Cross-entropy loss: $1001.4076 - 1000.0 = \mathbf{1.4076\text{ nats}}$ (corresponding to $\hat{p}_0 = e^{-1.4076} = 0.2447$).
+
+### Part C: Huber ($\delta = 1.0$) vs. Focal ($\gamma = 2, \alpha = 1$)
+
+- **Huber ($\delta = 1.0$):**
+  - Small residual $e = 0.4 \le 1.0$: $L = \frac{1}{2}(0.4)^2 = \mathbf{0.08}$ (quadratic regime).
+  - Outlier residual $e = 3.0 > 1.0$: $L = 1.0(3.0 - 0.5) = \mathbf{2.50}$ (linear regime, vs MSE $\frac{1}{2}(9) = 4.50$).
+- **Focal ($\gamma = 2, \alpha = 1$):**
+  - Easy example $p_t = 0.9$: CE $= 0.1054$, Focal $= (1 - 0.9)^2 \times 0.1054 = \mathbf{0.00105}$ ($100\times$ smaller!).
+  - Hard example $p_t = 0.1$: CE $= 2.3026$, Focal $= (1 - 0.1)^2 \times 2.3026 = \mathbf{1.8651}$ ($1{,}770\times$ larger than the easy example).
+
+---
+
+## 4. Minimal Production / Reference Pattern
 
 ```python
-F.binary_cross_entropy_with_logits(logits, targets)  # stable
-F.binary_cross_entropy(torch.sigmoid(logits), targets)  # unstable at extremes
+from __future__ import annotations
+
+import torch
+import torch.nn.functional as F
+
+
+def huber_loss(pred: torch.Tensor, target: torch.Tensor, delta: float = 1.0) -> torch.Tensor:
+    """Exact Huber loss: 0.5*e^2 for |e| <= delta, delta*(|e| - 0.5*delta) otherwise."""
+    err = torch.abs(target - pred)
+    quadratic = torch.clamp(err, max=delta)
+    linear = err - quadratic
+    return (0.5 * quadratic.square() + delta * linear).mean()
+
+
+def binary_focal_loss_with_logits(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    alpha: float = 0.25,
+    gamma: float = 2.0,
+) -> torch.Tensor:
+    """Numerically stable binary focal loss built on BCEWithLogits."""
+    bce = F.binary_cross_entropy_with_logits(logits, targets.float(), reduction="none")
+    probs = torch.sigmoid(logits)
+    p_t = probs * targets + (1.0 - probs) * (1.0 - targets)
+    alpha_t = alpha * targets + (1.0 - alpha) * (1.0 - targets)
+    loss = alpha_t * ((1.0 - p_t) ** gamma) * bce
+    return loss.mean()
+
+
+def info_nce_loss(z_a: torch.Tensor, z_b: torch.Tensor, temperature: float = 0.07) -> torch.Tensor:
+    """Symmetric CLIP/SimCLR InfoNCE loss over normalized batch pairs."""
+    z_a = F.normalize(z_a, dim=-1)
+    z_b = F.normalize(z_b, dim=-1)
+    logits = (z_a @ z_b.t()) / temperature
+    labels = torch.arange(logits.size(0), device=logits.device)
+    return 0.5 * (F.cross_entropy(logits, labels) + F.cross_entropy(logits.t(), labels))
 ```
 
-## 5. Failure Modes, Edge Cases & Reality
+---
+
+## 5. Failure Modes, Tradeoffs & Reality
 
 | Failure Mode | Symptom | Root Cause | Fix |
-|---|---|---|---|
-| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
-| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
-| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
-| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+| :--- | :--- | :--- | :--- |
+| **Double-softmax into `CrossEntropyLoss`** | Train accuracy stalls low; slow gradients | Passing `F.softmax(logits)` into `CrossEntropyLoss` computes `log(softmax(softmax(z)))` | Pass raw unnormalized logits directly |
+| **Softmax on multi-label targets** | Co-occurring classes suppress each other | Softmax forces $\sum_c p_c = 1$, preventing multiple classes $\approx 1$ | Use `BCEWithLogitsLoss` independently per class |
+| **Confusing `KLDivLoss` log-input convention** | Negative KL loss or divergence during distillation | PyTorch `F.kl_div(input, target)` expects **log-probabilities** for `input` | Pass `F.log_softmax(student_logits, dim=-1)` and `F.softmax(teacher_logits, dim=-1)` |
+| **Focal loss on noisy labels** | Model overfits mislabeled samples violently | $(1 - p_t)^\gamma$ focuses training on highest-error examples | Audit label noise before increasing $\gamma$, or combine with label smoothing |
+| **Wrong Huber $\delta$ scale** | Regression acts like pure MAE or pure MSE | $\delta = 1.0$ applied to targets spanning $[10^4, 10^6]$ | Standardize targets or set $\delta$ to a residual quantile (e.g. 90th percentile) |
+
+### What Breaks First in Practice
+
+The sneakiest silent bug in PyTorch is `F.kl_div(student_probs, teacher_probs)` without taking `log_softmax` on the student input — PyTorch computes `target * (log(target) - input)`, happily returning negative numbers and pushing logits downward instead of throwing an error. Always inspect the actual loss value at step 0: for $K$-class uniform random logits, cross-entropy MUST start near $\ln(K)$ (e.g., $\ln(1000) \approx 6.91$ on ImageNet) and KL divergence MUST start $\ge 0$.
+
+---
 
 ## 6. Interview Angles
 
+### Q: When should you choose MSE, MAE, or Huber loss for regression? [Easy]
 
-### Q: Derive cross-entropy loss and explain its connection to KL divergence. [Medium]
-
- For a classification problem with C classes, cross-entropy loss is H(p, q) = -Σ_c p(c)·log(q(c)), where p is the true distribution (one-hot) and q is the model's predicted distribution. For one-hot p, this simplifies to -log(q(y)) — the negative log-probability of the correct class. Connection to KL divergence: KL(p||q) = Σ p·log(p/q) = Σ p·log(p) - Σ p·log(q) = H(p) - H(p,q). So cross-entropy = entropy of true labels + KL divergence. Since H(p) is constant (doesn't depend on model parameters), minimizing cross-entropy is equivalent to minimizing KL(p||q). This means cross-entropy training is MLE (for log-loss) and simultaneously minimizes the distributional distance between the model's predictions and the true label distribution. Label smoothing replaces one-hot targets with (1-ε)·one_hot + ε/C — prevents overconfident predictions by adding entropy, effectively regularizing the model to not push logits to ±∞.
+MSE ($\frac{1}{2}e^2$, Gaussian MLE) learns the conditional mean and has smooth gradients proportional to error, making it ideal for clean data where large errors genuinely deserve heavy penalties. MAE ($|e|$, Laplace MLE) learns the conditional median and resists outliers, but its constant $\pm 1$ gradient causes oscillation near the optimum without heavy LR decay. Huber combines both: $\frac{1}{2}e^2$ inside $|e| \le \delta$ for smooth local convergence and $\delta(|e| - \frac{1}{2}\delta)$ outside $\delta$ for linear outlier robustness.
 
 **Cross-questions to expect:**
-- *"If they differ only by a constant, why does the field say 'cross-entropy' rather than 'KL'?"* → Because $H(p)$ is constant only when the targets are fixed. With soft or learned targets — distillation, label smoothing, EM-style training — the two objectives have different gradients with respect to the target, and the distinction stops being cosmetic.
-- *"Why combine softmax and cross-entropy into one op?"* → Numerical stability. Computed separately you exponentiate then take a log, which overflows for large logits; the fused form uses log-sum-exp and the gradient collapses to the clean $\hat{p} - y$. This is why PyTorch's `CrossEntropyLoss` takes logits, not probabilities — passing it softmax output is a common and silent bug.
-- *"What does label smoothing do to the optimum?"* → It makes the loss-minimizing logit gap finite instead of infinite, so the model stops being rewarded for ever-larger confidence. It improves calibration and generalization, but it deliberately hurts the model's ability to rank confidently — which is why distillation teachers are often trained without it.
+- *"What happens if a target is heavily right-skewed (like delivery ETA)?"* — MSE predicts the mean (pulled up by extreme delays), whereas MAE predicts the median; pick based on the downstream business cost, not just robustness.
+- *"How do you choose $\delta$?"* — Calibrate it to the scale of typical residuals (e.g., the 85th–95th percentile of baseline $|e|$), rather than treating `1.0` as universal.
 
-**Trap:** Claiming cross-entropy "is" KL divergence. It equals KL plus the target entropy. Correct for one-hot targets, wrong the moment targets are soft.
+**Trap:** Writing $\delta^2$ for the quadratic branch of Huber loss — the quadratic branch is $\frac{1}{2}e^2$ (evaluated at $e$, not fixed at $\delta^2$).
+
+### Q: Derive the relationship between Cross-Entropy and KL Divergence, and explain when they differ. [Medium]
+
+By definition, $D_{\mathrm{KL}}(p \| q) = \sum_x p(x)\log\frac{p(x)}{q(x)} = -\sum_x p(x)\log q(x) - \big(-\sum_x p(x)\log p(x)\big) = H(p, q) - H(p)$, so $H(p, q) = H(p) + D_{\mathrm{KL}}(p \| q)$. When $p$ is fixed (one-hot labels where $H(p) = 0$, or fixed teacher targets), $\nabla_\theta H(p) = 0$, making cross-entropy minimization identical to minimizing $D_{\mathrm{KL}}(p \| q)$. When $p$ depends on learned parameters (e.g., VAE posteriors or RL policies), $H(p)$ is non-constant and cannot be ignored.
+
+**Cross-questions to expect:**
+- *"What is the difference between forward KL $D_{\mathrm{KL}}(p \| q)$ and reverse KL $D_{\mathrm{KL}}(q \| p)$?"* — Forward KL is **mean-seeking** (mass-covering: $q$ must put mass everywhere $p > 0$ or pay $\infty$ penalty); reverse KL is **mode-seeking** ($q$ concentrates on a single high-probability mode of $p$ where $q > 0$).
+- *"Why does `CrossEntropyLoss` fuse `LogSoftmax` and `NLLLoss`?"* — Fusing uses the Log-Sum-Exp shift to prevent `exp` overflow and cancels `log(exp(...))` directly, cutting floating-point error.
+
+**Trap:** Flipping the subtraction to $H(p) - H(p, q)$, which violates Gibbs' inequality ($D_{\mathrm{KL}} \ge 0$) and produces negative KL divergence.
+
+### Q: Explain how InfoNCE temperature $\tau$ and batch size govern contrastive representation learning. [Hard]
+
+InfoNCE normalizes cosine similarities by temperature $\tau$ inside a batch softmax: $\mathcal{L} = -\log \frac{\exp(s_{ii}/\tau)}{\sum_k \exp(s_{ik}/\tau)}$. Lowering $\tau$ sharpens the softmax distribution, concentrating gradients exponentially on the hardest negatives (highest cosine similarity near the positive), whereas too small a $\tau$ over-penalizes false negatives (semantically similar items in the same batch) and harms uniformity. Because negatives come from the rest of the batch (or a momentum queue in MoCo), larger batch sizes tighten the mutual-information lower bound and prevent collapse without needing separate negative mining.
+
+**Cross-questions to expect:**
+- *"What happens if you remove L2 normalization on $\mathbf{z}_i$ before InfoNCE?"* — The model can trivially inflate vector norms $\|\mathbf{z}\|$ to mimic $\tau \to 0$ and drive loss down without improving angular separation.
+- *"Why do CLIP and SigLIP differ?"* — CLIP uses row+column softmax InfoNCE (requiring global all-gather across GPUs to compute the denominator), while SigLIP replaces softmax with pairwise sigmoid BCE so batches decouple cleanly across devices.
+
+**Trap:** Treating $\tau$ as a harmless output scaling constant — $\tau$ directly controls the hard-negative weighting gradient profile.
 
 ---
-
-### Q: When should you use MSE vs MAE as a regression loss, and what is Huber loss? [Easy]
-
- MSE = (1/n)Σ(y_i - ŷ_i)² penalizes large errors quadratically — gradients scale with error magnitude, so large outliers dominate the loss and pull the model toward fitting them. MAE = (1/n)Σ|y_i - ŷ_i| penalizes errors linearly — more robust to outliers, but gradient is constant (sign(error)) regardless of error magnitude, which makes convergence slower near the optimum (gradient doesn't decrease as prediction improves). Huber loss combines both: δ² for |error| ≤ δ (MSE regime near the optimum) and δ·(|error| - δ/2) for |error| > δ (MAE regime for large errors). The δ hyperparameter separates "small" errors (use MSE, smooth gradients) from "large" errors (use MAE, robust to outliers). Use MSE when: errors are Gaussian, no outliers expected, and the squared error is the right business metric. Use MAE when: outliers are real signal you want to ignore, median is a better target than mean. Use Huber when: mix of both — most errors are small but occasional large outliers shouldn't dominate.
-
-**Cross-questions to expect:**
-- *"State it as a probabilistic assumption."* → MSE is the MLE under Gaussian noise; MAE is the MLE under Laplace noise. That's the real reason MAE tolerates outliers — the Laplace distribution has heavier tails, so a large residual is less surprising and pulls the fit less.
-- *"What do they converge to?"* → MSE targets the conditional mean, MAE the conditional median. On a skewed target this is a modelling choice, not a robustness tweak: forecasting delivery time with MSE will systematically over-predict because a few very late deliveries drag the mean.
-- *"How do you pick $\delta$?"* → Set it from the residual distribution of a first-pass model — a common choice is a high quantile of $|e|$ (say the 90th), so the bulk sits in the quadratic regime and only the tail is linearized. Tuning it blindly as a hyperparameter wastes a search dimension.
-
-**Trap:** "MAE is robust, so always prefer it." Its gradient magnitude is constant, so it does not shrink near the optimum — you get a noisier final fit and often need a decaying learning rate to converge. Huber exists precisely because neither pure choice is right.
-
----
-
-### Q: What loss function would you use for a multi-label classification problem where samples can belong to multiple classes, and why? [Medium]
-
- Binary cross-entropy (BCE) applied independently per class. Unlike softmax + categorical cross-entropy (which assumes exactly one class is correct), multi-label problems require each class head to output an independent probability. Apply sigmoid (not softmax) to each logit: σ(z_c) = p(label c = 1). Loss: L = -(1/C)Σ_c [y_c·log(σ(z_c)) + (1-y_c)·log(1-σ(z_c))]. Each class is a binary classification problem. Key considerations: (1) Class imbalance is common in multi-label settings (most classes absent in most samples) — use pos_weight parameter in BCEWithLogitsLoss to upweight positive examples; (2) Label correlation — if labels are correlated (e.g., "cat" and "kitten" often co-occur), structured prediction losses (label-conditional BCE) can help; (3) Evaluation: use mean average precision (mAP) across classes, not accuracy (dominated by true negatives since most classes are absent). For extreme class imbalance (e.g., fine-grained attributes with 1% prevalence), combine focal loss with BCE: -(1-p_t)^γ·log(p_t).
-
-**Cross-questions to expect:**
-- *"What actually goes wrong if you use softmax here?"* → Softmax normalizes across classes, so raising one label's probability necessarily lowers another's. For genuinely co-occurring labels you have hard-coded a competition that doesn't exist in the data, and the model can never assign high probability to two labels at once.
-- *"How do you pick a threshold at inference?"* → Not 0.5 by default. Tune per class on validation data — optimal thresholds vary enormously with prevalence, and a rare class often needs a much lower one. Reporting mAP sidesteps the threshold entirely, which is why it's the standard metric.
-- *"When does focal loss hurt?"* → When your "hard" examples are mislabeled. Focal loss upweights exactly the examples the model gets wrong, so with noisy labels it concentrates capacity on the noise. Check label quality before reaching for $\gamma$.
-- *"Anything smarter than independent BCE for correlated labels?"* → Classifier chains, or predicting a low-rank label embedding. Both usually give modest gains over well-tuned BCE, which is why independent BCE remains the default answer.
-
-**Trap:** Applying `pos_weight` and focal loss together without measuring. They both reweight toward positives and stack multiplicatively; the usual result is an over-confident model on rare classes and worse calibration than either alone.
 
 ## 7. Takeaways & Connections
 
-- Loss Functions is a response to a concrete failure, not a catalog entry.
-- Compute one step by hand before comparing library defaults.
-- The first production break is usually leakage, shift, or a metric that is not the decision.
-- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
-
-Source file: `05-deep-learning-core/05-loss-functions.md`.
+- Every loss encodes a probabilistic assumption: match it to target noise, class exclusivity, and outlier cost, and verify step-0 loss against analytical baselines ($\ln K$).
+- Keep exact identities straight: $D_{\mathrm{KL}}(p \| q) = H(p, q) - H(p) \ge 0$, and Huber uses $\frac{1}{2}e^2$ inside $|e| \le \delta$ and $\delta(|e| - \frac{1}{2}\delta)$ outside.
+- Always pass raw logits into fused losses (`BCEWithLogitsLoss`, `CrossEntropyLoss`) using Log-Sum-Exp stability.
+- **Next:** See how loss gradients drive parameter updates in [06-optimisers.md](06-optimisers.md), how label smoothing and calibration connect to evaluation in [../04-evaluation/04-calibration-and-uncertainty.md](../04-evaluation/04-calibration-and-uncertainty.md), and how KL regularization powers VAEs in [../08-generative/01-autoencoders-and-vaes.md](../08-generative/01-autoencoders-and-vaes.md).

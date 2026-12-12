@@ -1,21 +1,28 @@
 ---
 module: "Practical"
 topic: "README"
-subtopic: "Reference notes"
+subtopic: "Runnable ML, DL, and LLM coding templates"
+prerequisites: ["../03-classical-ml/README.md", "../05-deep-learning-core/README.md"]
 difficulty: "intermediate"
-tags: [ml]
+tags: ["ml", "practical", "pytorch", "sklearn", "coding-interview"]
 status: "unread"
 ---
 
-# Interview ML/DL/LLM Cheat Sheet
+# Practical ML, DL & LLM Coding Reference
 
-## Folder map
+Runnable end-to-end scripts, standard workflows, and rapid-recall cheat sheets for live ML coding rounds.
 
-| Folder | Files | Covers |
-|--------|-------|--------|
-| `ml/` | 01 regression, 02 classification, 03 imbalanced, 04 FastAPI serving | Tabular sklearn end-to-end + serving |
-| `dl/` | 00 MLP regression, 01 CNN, 02 classification, 03 imbalanced (weighted loss + focal), 04 LSTM NLP, 05 seq2seq, 06 time series, 07 autoencoder, 08 GAN, 09 tabular MLP, 10 FastAPI serving | PyTorch vision + tabular + imbalance |
-| `llm/` | 00 text regression, 00 imbalanced, 01 classification, 02 NER, 03 summarization, 04 generation LoRA, 05 RAG, 06 LoRA, 07 agents, 08 function calling, 09 MCP, 10 prompt engineering, 11 RAGAS eval, 12 FastAPI serving | HuggingFace + PEFT + production |
+## Folder & File Map
+
+| Resource | Covers | Entry Point |
+|---|---|---|
+| `ml/` | Regression, classification, imbalanced pipelines, FastAPI serving | [ml/01_regression_pipeline.py](ml/01_regression_pipeline.py) · [ml/imports_cheatsheet.py](ml/imports_cheatsheet.py) |
+| `dl/` | PyTorch MLP/CNN/LSTM, detection, UNet, time series, AE, GAN, from-scratch fundamentals | [dl/01_cnn_image_classification.py](dl/01_cnn_image_classification.py) · [dl/11_from_scratch_fundamentals.py](dl/11_from_scratch_fundamentals.py) |
+| `llm/` | Text classification, NER, summarization, RAG, LoRA, ReAct agents, tool calling, MCP, RAGAS, FastAPI serving | [llm/rag_standard_workflow.py](llm/rag_standard_workflow.py) · [llm/mcp_server_standard_workflow.py](llm/mcp_server_standard_workflow.py) |
+| `files/` | EA SDE-2 Round 3 production moderation scenario + islands variants + tradeoffs | [files/README.md](files/README.md) |
+| Standard Workflows | Single-file copy-paste interview skeletons | [sklearn_standard_workflow.py](sklearn_standard_workflow.py) · [pytorch_standard_workflow.py](pytorch_standard_workflow.py) |
+| Cheat Sheets | Quick syntax & debugging checklists | [sklearn_cheatsheet.md](sklearn_cheatsheet.md) · [pytorch_cheatsheet.md](pytorch_cheatsheet.md) |
+| Dependencies | Python environment packages | [requirements.txt](requirements.txt) |
 
 ## End-to-end flow (say this out loud in interviews)
 
@@ -68,3 +75,9 @@ from datasets import Dataset
 ```bash
 pip install -r requirements.txt
 ```
+
+## Related Layers
+
+- [14-projects](../14-projects/README.md) — full multi-file project templates and interview smoke tests
+- [15-interview-prep](../15-interview-prep/README.md) — coding patterns, drills, and system design prep
+- [ai-engineering/labs](../../ai-engineering/labs/README.md) — pure-Python/NumPy LLM labs (BPE, GQA, LoRA, hybrid RAG, evals)

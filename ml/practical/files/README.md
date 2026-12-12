@@ -30,11 +30,11 @@ content-moderation problem. Round 2 tested "can you design the model", round 3 t
 
 ## Files in this folder
 
-1. `01_likely_questions.md` — structured question bank, most→least likely
-2. `02_moderation_service.py` — reference implementation to practice writing from scratch
-3. `03_tradeoffs_cheatsheet.md` — the tradeoff one-liners to rehearse out loud
-4. `04_dsa_islands_variants.py` — islands + all likely follow-up variants
-5. `05_ml_lifecycle_and_monitoring.md` — lifecycle, drift, rollout, monitoring answers
+1. [01_likely_questions.md](01_likely_questions.md) — structured question bank, most→least likely
+2. [02_moderation_service.py](02_moderation_service.py) — reference implementation to practice writing from scratch
+3. [03_tradeoffs_cheatsheet.md](03_tradeoffs_cheatsheet.md) — the tradeoff one-liners to rehearse out loud
+4. [04_dsa_islands_variants.py](04_dsa_islands_variants.py) — islands + all likely follow-up variants
+5. [05_ml_lifecycle_and_monitoring.md](05_ml_lifecycle_and_monitoring.md) — lifecycle, drift, rollout, monitoring answers
 
 ## Session structure that lands well with this interviewer
 

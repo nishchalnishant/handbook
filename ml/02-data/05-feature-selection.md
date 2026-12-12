@@ -1,382 +1,191 @@
 ---
-module: Data
-topic: Feature Selection
-subtopic: ""
-status: unread
-tags: [classicalml, ml, feature-selection]
+module: "02 — Data"
+topic: "Feature Selection"
+subtopic: "Filter (Variance, Correlation, MI, Chi2, ANOVA), Wrapper (RFE/SFS), Embedded (Lasso, ElasticNet, MDI vs Permutation vs TreeSHAP), and Pipeline Isolation"
+prerequisites:
+  - "03-feature-engineering-and-leakage.md"
 difficulty: "intermediate"
+tags:
+  - "feature-selection"
+  - "mutual-information"
+  - "lasso"
+  - "rfe"
+  - "permutation-importance"
+  - "shap"
+status: "unread"
 ---
-
 # Feature Selection
+
+```mermaid
+flowchart LR
+    ALL["500 Raw + Engineered Features"] -->|"1. Filter (In-Fold)"| FILT["Prune Zero-Var, Collinear Pairs, Zero-MI (~80 Features)"]
+    FILT -->|"2. Embedded (Single Fit)"| EMB["Lasso / ElasticNet / TreeSHAP (~20-30 Features)"]
+    EMB -->|"3. Optional Wrapper (Small Budget)"| WRAP["RFECV / Sequential Selection"]
+    WRAP --> PIPE["Final Pipeline Fit Inside CV"]
+```
 
 ## 1. The Problem & Intuition
 
----
+Adding more features does not monotonically improve a model. Given 500 columns where only 25 carry true signal, the remaining 475 create three distinct failure modes: (1) trees waste splits on spurious noise correlations, (2) linear models suffer multicollinearity and inflated coefficient variance, and (3) k-NN/SVM drown in the curse of dimensionality while training/serving latency balloons.
 
-### The Problem Feature Selection Solves
-
-**The problem**: You have 500 features. Some are causal. Some are correlated with the target by coincidence in this dataset but won't generalize. Some are redundant copies of each other. Some are pure noise. A model trained on all 500 will fit noise, overfit, and generalize worse than a model trained on the 30 features that actually matter. It will also be slower, harder to debug, and impossible to explain.
-
-**The core insight**: More features is not always better. Every irrelevant feature the model must ignore is a chance for the model to find a spurious pattern. Reducing to the features that carry genuine signal — and pruning redundant, noisy, or causally downstream features — improves generalization, training speed, and interpretability simultaneously.
-
-**Three families of approach**: Filter methods score features independently of the model. Wrapper methods use a model's actual performance to evaluate feature subsets. Embedded methods perform selection as part of model training.
-
----
+Feature selection keeps a **subset of original interpretable columns** (unlike [Dimensionality Reduction](../03-classical-ml/06-dimensionality-reduction.md), which projects columns into opaque linear or nonlinear combinations). The three selection families trade statistical interaction awareness against compute cost:
+- **Filter methods** score each feature independently of any downstream estimator ($O(d)$ passes, zero model fits)—fast first-pass pruning, blind to feature interactions.
+- **Wrapper methods** evaluate subsets by repeatedly training the actual estimator via cross-validation—captures interactions, computationally expensive ($O(d^2)$ fits).
+- **Embedded methods** perform selection directly during a single model fit (L1/Lasso sparsity, tree importance, `SelectFromModel`).
 
 ## 2. First-Principles Mechanics
 
-### Filter Methods
+### Filter Methods: Fast Univariate & Redundancy Pruning
 
-**The problem they solve**: You have thousands of features and need to quickly prune the obvious dead weight before spending compute on model training.
-
-**The core insight**: A feature that carries no variance, no correlation with the target, and no statistical dependence on the label can be removed without loss, regardless of what model you use.
-
-### Variance Threshold
-
-**The problem**: A feature with near-zero variance is constant — it carries no discriminative information. It wastes a model weight.
-
-**The core insight**: If a feature barely changes across samples, it cannot contribute to predicting a label that does change.
-
-**The mechanics**: Compute the variance of each feature across the training set. Drop any feature whose variance falls below a threshold.
-
-
-The runnable pattern is in section 4.
-
-
-**What breaks**: Binary features with 99% of samples in one class have variance = 0.01 × 0.99 ≈ 0.01 — they might be dropped even if that 1% is highly predictive. Set the threshold conservatively for binary features.
-
----
-
-### Correlation-Based Redundancy Removal
-
-**The problem**: Feature A and feature B are 0.97 correlated. Including both gives the model no new information but doubles the noise and can cause multicollinearity in linear models.
-
-**The core insight**: Among a group of highly correlated features, keep one representative and drop the rest. They are measuring roughly the same underlying signal.
-
-**The mechanics**: Compute the pairwise Pearson correlation matrix among features. Identify pairs with |r| > threshold. For each such pair, drop one.
-
-```python
-import pandas as pd
-import numpy as np
-
-corr_matrix = pd.DataFrame(X).corr().abs()
-upper = corr_matrix.where(np.triu(np.ones(corr_matrix.shape), k=1).astype(bool))
-to_drop = [col for col in upper.columns if any(upper[col] > 0.95)]
-X_reduced = pd.DataFrame(X).drop(columns=to_drop)
-```
-
-**What breaks**: Pearson correlation only detects linear relationships. Two features can be highly redundant non-linearly (e.g., one is the square of the other) while having zero Pearson correlation. Mutual information handles this.
-
----
-
-### Mutual Information
-
-**The problem**: A feature and the target are non-linearly related. Pearson correlation is zero. A naive filter would remove the feature. But it carries genuine predictive signal.
-
-**The core insight**: Mutual information measures statistical dependence in any form — not just linear. It asks: how much does knowing this feature reduce uncertainty about the label?
-
-**The mechanics**: Estimate mutual information $I(X_i; Y) = \sum P(x, y) \log \frac{P(x,y)}{P(x)P(y)}$ using k-nearest-neighbor density estimation. Rank features by their MI score with the target; select top-k.
-
-```python
-from sklearn.feature_selection import mutual_info_classif, mutual_info_regression, SelectKBest
-
-sel = SelectKBest(mutual_info_classif, k=20)
-X_sel = sel.fit_transform(X_train, y_train)
-# For regression targets:
-# sel = SelectKBest(mutual_info_regression, k=20)
-```
-
-**What breaks**: MI scores are estimated from finite data — high-variance estimates for small datasets. MI does not account for *interactions between features*: a feature might carry no individual MI with the target, but together with another feature it becomes highly predictive. Filter methods are blind to this.
-
----
-
-### Chi-Squared Test
-
-**The problem**: You have non-negative features and a classification target. You want to test whether each feature is statistically independent of the class label.
-
-**The core insight**: If a feature and the target label are independent, the cross-tabulation of their values should look like what you'd expect by chance. Chi-squared measures the deviation from that expected table.
-
-**The mechanics**: Bin the feature into categories (or use directly if already categorical). Compute the chi-squared statistic testing independence between the feature and the label. Low p-value → dependent → likely informative.
-
-```python
-from sklearn.feature_selection import chi2, SelectPercentile
-
-sel = SelectPercentile(chi2, percentile=50)
-X_sel = sel.fit_transform(X_train, y_train)   # X must be non-negative
-```
-
-**What breaks**: Requires non-negative features (fails on z-scored data). Only valid for classification targets. Assumes the label is discrete — doesn't extend to regression without binning.
-
----
-
-### ANOVA F-Statistic
-
-**The problem**: You have continuous features and want to measure the linear association between each feature and a categorical target.
-
-**The core insight**: If a feature has a different mean across classes, it carries discriminative signal. ANOVA tests whether the between-class variance is large relative to within-class variance.
-
-**The mechanics**: For each feature, compute the F-statistic = (between-group variance) / (within-group variance). High F → feature means differ significantly across classes.
-
-```python
-from sklearn.feature_selection import f_classif
-
-scores, pvalues = f_classif(X_train, y_train)
-mask = pvalues < 0.05
-X_sel = X_train[:, mask]
-```
-
-**What breaks**: ANOVA is a linear test. A feature that perfectly separates classes with a U-shaped relationship (high values in both extremes) will show a near-zero F-statistic. Use mutual information when non-linear relationships are expected.
-
----
-
-### Wrapper Methods
-
-**The problem filter methods ignore**: A feature that is individually useless might be highly informative in combination with another feature. Filter methods evaluate features in isolation — they can't detect this.
-
-**The core insight**: Let the model tell you which features are valuable by actually training on subsets and measuring generalization performance. This is more expensive but makes selection a function of the actual learning algorithm.
-
-### Recursive Feature Elimination (RFE)
-
-**The problem**: You want to find the best subset of features for a specific model, removing the least useful features iteratively.
-
-**The core insight**: Train the model, identify the least important feature using its coefficient or importance, remove it, repeat. At each step, the model re-ranks the remaining features — importance estimates sharpen as irrelevant features are removed.
-
-**The mechanics**: Train on all features, rank by |coefficient| or importance, remove the bottom feature (or bottom fraction), retrain on the remainder. Repeat until the target number of features is reached. With cross-validation (RFECV), the target number is chosen automatically.
-
-```python
-from sklearn.feature_selection import RFE, RFECV
-from sklearn.linear_model import LogisticRegression
-
-rfe = RFE(estimator=LogisticRegression(max_iter=1000), n_features_to_select=10)
-rfe.fit(X_train, y_train)
-print(rfe.support_)   # boolean mask of selected features
-
-rfecv = RFECV(estimator=LogisticRegression(), cv=5, scoring='roc_auc')
-rfecv.fit(X_train, y_train)
-print(f"Optimal features: {rfecv.n_features_}")
-```
-
-**What breaks**: RFE runs one full model training per elimination step — O(n_features) fits minimum. Slow with slow models. Use fast linear models (logistic regression, linear SVM) as the estimator for large feature sets. MDI-based RFE on random forests can be biased toward high-cardinality features.
-
----
-
-### Sequential Feature Selection
-
-**The problem**: You want to find the best feature subset using actual CV performance as the criterion, not importance scores.
-
-**The core insight**: Greedy search over subsets. Forward selection starts empty and adds the feature that most improves CV score. Backward elimination starts with all features and removes the least damaging one.
-
-**The mechanics**: At each step, evaluate all possible single additions (forward) or removals (backward) via cross-validation. Keep the change that most improves the score. Stop when the target number of features is reached.
-
-```python
-from sklearn.feature_selection import SequentialFeatureSelector
-from sklearn.ensemble import RandomForestClassifier
-
-sfs = SequentialFeatureSelector(
-    RandomForestClassifier(), n_features_to_select=10,
-    direction='forward', cv=5, n_jobs=-1
-)
-sfs.fit(X_train, y_train)
-X_sel = sfs.transform(X_train)
-```
-
-**What breaks**: O(n_features × k) model fits for forward selection of k features from n. With 200 features and a slow model, this is 200 fits just for the first step. Use with fast estimators. Does not find globally optimal subsets — greedy choices can miss synergistic feature combinations.
-
----
-
-### Embedded Methods
-
-**The problem**: Wrapper methods separate feature selection from model training — they train the model many times on different subsets. Embedded methods bake selection into training itself, selecting features as a byproduct of fitting the model — one pass, no extra cost.
-
-### L1 Regularization (Lasso)
-
-**The problem**: You have 100 features in a linear model and want to identify which ones matter. With L2 regularization, all weights shrink toward zero but none reach exactly zero — you can't interpret the result as feature selection.
-
-**The core insight**: The L1 penalty (sum of absolute values of weights) has a geometric property that L2 lacks: its constraint region has corners aligned with the axes. Optimization lands on a corner where many weights are *exactly* zero. The model selects its own features during training.
-
-**The mechanics**: Minimize $\text{Loss} + \lambda \sum_j |w_j|$. Features with weak signal get driven to exactly zero. Features with strong signal survive. $\lambda$ controls sparsity — larger $\lambda$ removes more features.
-
-```python
-from sklearn.linear_model import LassoCV
-import numpy as np
-
-lasso = LassoCV(cv=5, random_state=42)
-lasso.fit(X_train, y_train)
-selected = np.where(lasso.coef_ != 0)[0]
-X_sel = X_train[:, selected]
-```
-
-For classification: `LogisticRegression(penalty='l1', solver='liblinear', C=...)`.
-
-**Elastic Net**: Combines L1 (sparsity) and L2 (grouped selection). Better when many correlated features should be selected together — Lasso tends to pick one arbitrarily from a correlated group.
-
-**What breaks**: When features are highly correlated, Lasso picks one from the group arbitrarily — the chosen feature depends on the random seed. The coefficient path is not unique. Lasso also assumes the true model is sparse; if many features contribute small effects, it will underselect.
-
----
-
-### Tree-Based Feature Importance
-
-**The problem**: You trained a random forest and want to know which features it relied on. You also want to use those importance scores to prune irrelevant features.
-
-**The core insight**: Decision trees quantify how much each feature reduces impurity across all splits where it was used. Summing this over all trees in a forest produces a global importance ranking.
-
-**The mechanics — Mean Decrease Impurity (MDI)**: For each feature, sum the weighted impurity decrease across all nodes in all trees where that feature was used to split. Normalize to sum to 1.
-
-```python
-from sklearn.ensemble import RandomForestClassifier
-import pandas as pd
-
-rf = RandomForestClassifier(n_estimators=200, random_state=42)
-rf.fit(X_train, y_train)
-
-importances = pd.Series(rf.feature_importances_, index=feature_names)
-top_features = importances.nlargest(20).index
-```
-
-MDI has a known bias: **high-cardinality features get higher importance scores** even when they contribute no genuine signal. A random ID column with thousands of unique values will rank near the top.
-
-**Permutation importance** is the bias-free alternative: shuffle one feature at a time, measure the drop in validation performance.
-
-```python
-from sklearn.inspection import permutation_importance
-
-result = permutation_importance(rf, X_val, y_val, n_repeats=10, random_state=42)
-perm_imp = pd.Series(result.importances_mean, index=feature_names)
-```
-
-**What breaks**: Permutation importance is measured on validation performance — correlated features protect each other. If feature A and feature B carry the same signal, permuting A doesn't hurt much because B compensates. Both may show low permutation importance despite being jointly critical.
-
----
-
-### SelectFromModel
-
-**The problem**: You want to apply any model's importance scores as an automatic feature selection step inside a sklearn pipeline.
-
-**The core insight**: Wrap any estimator that has `feature_importances_` or `coef_` attributes. Features below a threshold are dropped.
-
-```python
-from sklearn.feature_selection import SelectFromModel
-
-sel = SelectFromModel(RandomForestClassifier(n_estimators=100), threshold='median')
-sel.fit(X_train, y_train)
-X_sel = sel.transform(X_train)
-```
-
-**What breaks**: Threshold='median' drops exactly half the features by definition — not because the bottom half are uninformative, but because median was chosen. Use a meaningful threshold (e.g., mean importance, or a value where the importance distribution shows a natural break).
-
----
-
-### SHAP-Based Selection
-
-**The problem**: MDI importance is biased. Permutation importance is better but misses redundancy. You want feature importances that are consistent with the model's actual predictions, account for feature interactions, and are not biased by cardinality.
-
-**The core insight**: SHAP (SHapley Additive exPlanations) assigns each feature a contribution to each prediction by fairly distributing the prediction over all possible feature orderings. The mean absolute SHAP value across all samples gives a global importance that is grounded in the model's actual behavior.
-
-**The mechanics**: For tree models, TreeSHAP computes exact SHAP values in polynomial time. Average |SHAP value| across all samples for each feature to get global importance.
-
-```python
-import shap
-import numpy as np
-
-explainer = shap.TreeExplainer(rf)
-shap_values = explainer.shap_values(X_train)
-mean_shap = np.abs(shap_values).mean(axis=0)
-top_features = np.argsort(mean_shap)[-20:]
-```
-
-**What breaks**: SHAP values sum to the prediction minus the baseline — they are consistent and locally accurate, but they can still be confounded by correlated features. High correlated features split SHAP credit between them, making each look less important than the combination truly is.
-
----
-
-### Feature Selection vs Dimensionality Reduction
-
-These solve related but different problems:
-
-| | Feature Selection | Dimensionality Reduction |
+| Filter Method | What It Measures | Constraint / Blind Spot |
 |---|---|---|
-| Output | Subset of original features | New transformed features (linear combinations, embeddings) |
-| Interpretability | High — original feature names preserved | Low — components have no direct meaning |
-| Information loss | Drops features entirely | Projects into lower-dimensional space minimizing loss |
-| Examples | RFE, Lasso, MI, SHAP | PCA, UMAP, t-SNE |
-| Use when | Original feature names needed for explanation | Pure model input compression, visualization |
+| **Variance Threshold** | $\text{Var}(X_j)$ across training rows | Drops low-variance rare binary flags ($p = 0.01 \implies \text{Var} = 0.0099$) even if highly predictive |
+| **Pairwise Correlation** | Pearson $|r_{ij}|$ among features | Detects linear redundancy only ($x$ vs $x^2$ has $r = 0$) |
+| **ANOVA F-test** (`f_classif`) | Between-class vs within-class variance | Linear class-mean separation only; misses U-shaped nonlinear signals |
+| **Chi-Squared** (`chi2`) | Independence deviation on contingency counts | Requires non-negative discrete/count features; classification only |
+| **Mutual Information** (`mutual_info_*`) | $I(X_j; Y) = \iint p(x_j, y) \log \frac{p(x_j, y)}{p(x_j)p(y)}\,dx_j\,dy$ via k-NN density | Captures arbitrary nonlinear dependence, but higher finite-sample variance and blind to 2-way interactions (XOR) |
 
----
+### Wrapper Methods: RFE and Sequential Feature Selection
 
-### Pipeline Integration
+When two features are individually useless ($I(X_1; Y) = I(X_2; Y) = 0$) yet jointly predictive ($Y = X_1 \oplus X_2$), filters discard both. Wrappers evaluate subsets directly using cross-validated model scores:
+- **Recursive Feature Elimination (RFE / RFECV):** Fits an estimator with `.coef_` or `.feature_importances_`, drops the weakest feature(s), and refits iteratively so remaining weights re-calibrate without collinear clutter. Costs $O(d)$ fits (or $O(k_{\text{cv}} \cdot d)$ for `RFECV`).
+- **Sequential Feature Selection (SFS):** Greedy forward addition or backward removal scoring every candidate addition/removal with CV. Forward selecting $k$ features out of $d$ requires $\sum_{i=0}^{k-1} (d - i) \approx k \cdot d$ cross-validated fits—infeasible for $d > 100$ with slow estimators.
 
-**The problem**: Feature selection must be fit on training data only. If you fit a selector on the full dataset before cross-validation, the validation fold's information has influenced which features were selected — information leakage.
+### Embedded Methods: L1 Geometry & Tree Importance Biases
 
-```python
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
-from sklearn.linear_model import LassoCV
-from sklearn.feature_selection import SelectFromModel
-from sklearn.ensemble import RandomForestClassifier
+- **L1 (Lasso) & ElasticNet:** Adding $\lambda \|w\|_1$ creates a diamond constraint region whose corners sit on coordinate axes, driving weak weights to **exact zero** during optimization. However, when two features $X_1, X_2$ are strongly correlated, pure Lasso arbitrarily keeps one and zeros the other depending on tiny data perturbations. **ElasticNet** ($\lambda_1 \|w\|_1 + \lambda_2 \|w\|_2^2$) stabilizes correlated groups by selecting or shrinking them together.
+- **MDI (Gini) Importance vs. Permutation Importance vs. TreeSHAP:**
+  - **Mean Decrease Impurity (MDI):** Sums weighted impurity reductions on training data. Severely biased toward **high-cardinality continuous or multi-level features** because they offer more candidate split thresholds to overfit noise.
+  - **Permutation Importance:** Shuffles one feature column on held-out **validation** data and measures metric drop. Unbiased by cardinality, though **correlated twins mask each other** (shuffling $X_1$ drops score minimally because $X_2$ preserves the signal).
+  - **TreeSHAP:** Exact polynomial-time Shapley attribution ($O(TLD^2)$) measuring marginal contribution across feature coalitions. Consistent and local/global, though correlated features still split credit between themselves.
 
-pipe = Pipeline([
-    ('scaler',       StandardScaler()),
-    ('feature_sel',  SelectFromModel(LassoCV(cv=5))),
-    ('model',        RandomForestClassifier()),
-])
-# cross_val_score will re-fit the selector on each training fold
-scores = cross_val_score(pipe, X, y, cv=5, scoring='roc_auc')
-```
+### The Pipeline Leakage Rule
 
-**What breaks**: Not using a pipeline — fitting the feature selector outside CV, then passing pre-selected features into the CV loop. The selector has seen all folds; its selection is biased toward features that look good in the validation set.
+Fitting *any* supervised selector (`SelectKBest`, `f_classif`, `LassoCV`, `RFECV`) on the full dataset `(X, y)` before cross-validation leaks test labels into feature selection and systematically inflates CV scores. Always wrap selectors inside `sklearn.pipeline.Pipeline` so each fold selects features strictly from its training partition.
 
 ## 3. Worked Numerical / Trace Example
 
-A set of 1,000 rows and 50 features with 5 truly useful columns. Mutual information keeps those 5. A wrapper that tries all pairs would score $\binom{50}{2} = 1225$ models. At 2 seconds per cross-validated fit that is about 40 minutes, which is why the filter runs first.
+### Part A — Filter-Before-Wrapper Compute Budget
 
-## 4. Minimal Code / Config / Execution Pattern
+Suppose you have $N = 1{,}000$ rows and $d = 50$ candidate features, where only $5$ carry real signal.
+- Exhaustive pairwise wrapper search checks $\binom{50}{2} = \frac{50 \times 49}{2} = 1{,}225$ subsets (and exhaustive 5-feature search checks $\binom{50}{5} = 2{,}118{,}760$ subsets!). Even greedy forward SFS for $k=5$ with 5-fold CV runs $(50 + 49 + 48 + 47 + 46) \times 5 = 1{,}200$ model fits. At `2s` per fit, that takes `40 minutes`.
+- Running an in-fold filter (`VarianceThreshold` + `mutual_info_classif` top $12$) takes `<0.1s` and narrows the pool to $d' = 12$. Running greedy forward SFS ($k=5$, 5-fold CV) on $12$ features takes $(12 + 11 + 10 + 9 + 8) \times 5 = 250$ fits (`~8 minutes`, or `<20s` with a fast linear base estimator)—a **$4.8\times$–$120\times$ speedup**.
+
+### Part B — MDI Cardinality Bias vs. Permutation Importance Trace
+
+Suppose a dataset has $N = 100$ balanced samples (`50` class 0, `50` class 1; root Gini $= 0.50$) and three features:
+1. `true_signal`: binary feature catching `40/50` positives and `10/50` negatives ($\text{Gini}_{\text{left}} = 1 - 0.8^2 - 0.2^2 = 0.32$, $\text{Gini}_{\text{right}} = 0.32$; weighted impurity drop $= 0.50 - 0.32 = \mathbf{0.18}$).
+2. `noise_id`: random integer `0..99` (100 unique values, zero real signal). Across a deep tree, splits on `noise_id` keep slicing small subsets (e.g., 20 splits each yielding $\Delta \text{Gini} \approx 0.015$, summing to $\mathbf{0.30}$ total MDI!).
+3. On a held-out validation fold (`0.82` baseline AUC): permuting `true_signal` drops AUC to `0.58` ($\Delta = \mathbf{0.24}$), whereas permuting `noise_id` yields `0.83` ($\Delta = \mathbf{-0.01}$). MDI ranks `noise_id` #1 (`0.30 > 0.18`), while held-out Permutation Importance immediately exposes `noise_id` as pure noise.
+
+## 4. Minimal Production / Reference Pattern
 
 ```python
-from sklearn.feature_selection import VarianceThreshold
+from __future__ import annotations
 
-sel = VarianceThreshold(threshold=0.01)
-X_sel = sel.fit_transform(X)
+import numpy as np
+from sklearn.datasets import make_classification
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.feature_selection import SelectFromModel, SelectKBest, mutual_info_classif
+from sklearn.inspection import permutation_importance
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+
+
+def build_leakage_safe_selection_pipeline(k_filter: int = 15) -> Pipeline:
+    """Two-stage filter + L1 embedded feature selection safely inside a CV Pipeline."""
+    return Pipeline(
+        steps=[
+            ("scale", StandardScaler()),
+            ("filter_mi", SelectKBest(score_func=mutual_info_classif, k=k_filter)),
+            (
+                "embed_l1",
+                SelectFromModel(
+                    LogisticRegression(penalty="l1", solver="liblinear", C=0.2, random_state=42),
+                    threshold="1e-5",
+                ),
+            ),
+            ("clf", RandomForestClassifier(n_estimators=150, random_state=42)),
+        ]
+    )
+
+
+def rank_by_heldout_permutation(
+    X: np.ndarray,
+    y: np.ndarray,
+    feature_names: list[str],
+) -> list[tuple[str, float]]:
+    """Measure unbiased importance on a held-out validation split."""
+    X_tr, X_val, y_tr, y_val = train_test_split(
+        X, y, test_size=0.25, stratify=y, random_state=42
+    )
+    pipe = build_leakage_safe_selection_pipeline(k_filter=min(15, X.shape[1]))
+    pipe.fit(X_tr, y_tr)
+    perm = permutation_importance(
+        pipe, X_val, y_val, n_repeats=10, scoring="roc_auc", random_state=42
+    )
+    ranked = sorted(
+        zip(feature_names, perm.importances_mean),
+        key=lambda item: item[1],
+        reverse=True,
+    )
+    return [(name, round(float(score), 4)) for name, score in ranked]
+
+
+if __name__ == "__main__":
+    X_syn, y_syn = make_classification(
+        n_samples=600, n_features=25, n_informative=5, n_redundant=5, random_state=42
+    )
+    names = [f"f_{i}" for i in range(X_syn.shape[1])]
+    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    cv_auc = cross_val_score(
+        build_leakage_safe_selection_pipeline(), X_syn, y_syn, cv=cv, scoring="roc_auc"
+    )
+    print(f"5-Fold CV AUC: {cv_auc.mean():.4f} +/- {cv_auc.std():.4f}")
+    print("Top 5 permutation features:", rank_by_heldout_permutation(X_syn, y_syn, names)[:5])
 ```
 
-## 5. Failure Modes, Edge Cases & Reality
+## 5. Failure Modes, Tradeoffs & Reality
 
 | Failure Mode | Symptom | Root Cause | Fix |
 |---|---|---|---|
-| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
-| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
-| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
-| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+| **Pre-CV supervised selection** | CV AUC artificially high, drops on unseen test split | `SelectKBest` / `RFECV` saw validation fold labels | Wrap selection step inside `Pipeline` before `cross_val_score` |
+| **MDI high-cardinality bias** | User ID / timestamp ranks top importance despite zero signal | Impurity gain favors features with many split points | Rank using held-out `permutation_importance` or TreeSHAP |
+| **Correlated-twin masking** | Two redundant features both appear unimportant under permutation | Shuffling $X_1$ leaves $X_2$ intact to carry the signal | Cluster correlated features first (hierarchical clustering on Spearman $|r|$) before permuting |
+| **Lasso instability on collinear groups** | Selected feature subset flips across random seeds | Pure $L_1$ picks one arbitrary representative per correlated group | Switch to `ElasticNet` or drop $|r| > 0.95$ duplicates first |
+| **Filter drops XOR interactions** | Model accuracy drops after pruning "zero-MI" columns | Features are informative only jointly ($X_1 \times X_2$) | Add explicit interaction crosses first or check TreeSHAP/wrapper importance |
+
+**What breaks first in practice:** **Pre-split feature selection** and **MDI-driven pruning**. Teams run `SelectKBest` once on the whole CSV in a notebook, export 30 columns, and report optimistic 5-fold CV numbers; then high-cardinality IDs survive MDI ranking while useful sparse binary flags get pruned by naive variance thresholds.
 
 ## 6. Interview Angles
 
-### [Easy] What problem does Feature Selection exist to solve?
+### [Easy] Compare filter, wrapper, and embedded feature selection methods—when do you combine them?
+- **Answer:** **Filters** (variance, correlation, mutual information) rank features statistically without fitting a model—fastest ($O(d)$) and model-agnostic, but blind to feature interactions. **Wrappers** (RFE, sequential selection) evaluate subsets directly via cross-validated model fits—capture interactions and model-specific biases, but cost $O(d)$ to $O(k \cdot d)$ fits. **Embedded** methods (L1/Lasso, tree regularization) select during a single training pass. In practice, combine them sequentially inside a CV pipeline: run a fast filter to drop near-constant and $|r| > 0.95$ duplicates, then apply an embedded selector (ElasticNet or TreeSHAP/permutation pruning).
+- **Cross-questions to expect:**
+  - *Why can't `chi2` run after `StandardScaler`?* → `chi2` requires non-negative values; z-scoring produces negatives and raises a `ValueError`.
+  - *What happens if you set `VarianceThreshold(0.05)` on a `0.5%` rare fraud flag?* → A binary indicator with $p=0.005$ has variance $0.005 \times 0.995 \approx 0.005 < 0.05$, so it gets deleted even if it catches half the fraud!
+- **Trap:** Treating feature selection as interchangeable with PCA—PCA creates linear combinations of all features and destroys original feature names needed for regulatory explainability.
 
-State the failure of the naive approach in one sentence, then the invariant this method restores.
+### [Medium] Why does Random Forest MDI (Gini) importance favor high-cardinality features, and what trap remains even when you switch to Permutation Importance?
+- **Answer:** MDI sums training impurity reductions across all splits. A continuous or high-cardinality feature offers up to $N-1$ candidate thresholds per node, giving the greedy splitter far more chances to stumble onto a spurious noise reduction than a binary feature with 1 split point. Held-out **Permutation Importance** eliminates this bias by measuring validation score drop when values are shuffled—**but** if two features $A$ and $B$ are strongly correlated (`r = 0.96`), shuffling $A$ alone causes almost zero performance drop because $B$ supplies the same information. Both can score artificially low and get pruned simultaneously if you drop everything below a threshold at once!
+- **Cross-questions to expect:**
+  - *How do you fix permutation masking under multicollinearity?* → Cluster correlated features (e.g., Ward clustering on $|r|$ or Spearman rank correlation), pick one representative per cluster before running permutation importance, or permute correlated groups together.
+  - *Why must permutation importance run on held-out validation data rather than training data?* → On training data, memorized noise features still look useful when shuffled; only validation performance separates generalization signal from memorization.
+- **Trap:** Dropping the bottom 50% of features via `SelectFromModel(..., threshold="median")` blindly—half the features might all be genuinely useful or 90% might be noise.
 
-**Cross-questions to expect:** What would you measure to show the failure is gone?
-
-**Trap:** Defining the method by its library name and skipping the failure it removes.
-
-### [Medium] Where does this break on data you would actually ship?
-
-Name one assumption (independence, stationarity, overlap, calibration, or capacity) and the production symptom when it fails.
-
-**Cross-questions to expect:** How would you detect that failure within a day of deploy?
-
-**Trap:** Listing algorithms with no decision rule for when you would refuse this one.
-
-### [Hard] What would you change first if the metric and the user outcome disagree?
-
-Separate ranking quality, probability quality, and the product decision. Change the decision or the data before you change the model class.
-
-**Cross-questions to expect:** Which plot or table would you bring to that argument?
-
-**Trap:** Proposing a larger model when the label or the split is the defect.
+### [Hard] Why does pure $L_1$ (Lasso) produce unstable feature sets under collinearity, and how does ElasticNet resolve it?
+- **Answer:** Suppose $X_1$ and $X_2$ are nearly identical ($X_1 \approx X_2$) and truly predictive with combined weight $w_1 + w_2 = c$. Because the $L_1$ penalty $|w_1| + |w_2| = c$ is identical anywhere along the line segment $w_1 + w_2 = c$ ($w_1, w_2 \ge 0$), the objective has no strict convexity along that direction—any tiny sample perturbation flips between $(c, 0)$ and $(0, c)$. Adding an $L_2$ term $\lambda_2(w_1^2 + w_2^2)$ makes the penalty **strictly convex**: by Jensen's inequality / Cauchy-Schwarz, $w_1^2 + w_2^2$ is uniquely minimized at $w_1 = w_2 = c/2$, forcing ElasticNet to retain correlated groups together with equalized weights while the $L_1$ term still zeros out truly irrelevant features.
+- **Cross-questions to expect:**
+  - *What happens if you use `LogisticRegression(penalty="l1")` without scaling features first?* → Features with huge numeric scales need tiny weights $w_j$ to affect logits, so $L_1$ leaves unscaled large-range noise alive while unfairly zeroing out small-range useful features.
+  - *Does `RFECV` avoid collinearity instability?* → Partly, because removing one duplicate concentrates all remaining weight onto its twin in the next refit, though early elimination order between twins remains arbitrary.
+- **Trap:** Reporting Lasso-selected features as "causal drivers" when correlated predictors were discarded arbitrarily by the optimizer.
 
 ## 7. Takeaways & Connections
 
-- Feature Selection is a response to a concrete failure, not a catalog entry.
-- Compute one step by hand before comparing library defaults.
-- The first production break is usually leakage, shift, or a metric that is not the decision.
-- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
-
-Source file: `02-data/05-feature-selection.md`.
+- **Pipeline isolation is mandatory:** Any supervised feature selector (`SelectKBest`, `LassoCV`, `RFECV`) must fit inside each training fold, never before `train_test_split` or `cross_val_score`.
+- **Audit importance with held-out data:** Distrust training MDI on high-cardinality columns; use held-out permutation importance or TreeSHAP, and group correlated features so twins do not mask each other.
+- **Choose the cheapest tool that sees the signal:** Prune dead weight with filters (`VarianceThreshold`, correlation, `mutual_info_*`), stabilize correlated sparsity with ElasticNet, and reserve wrappers for small, curated candidate sets.
+- **Next:** [Imbalanced Data](06-imbalanced-data.md) addresses rare-event targets where accuracy lies and majority gradients drown minority signal.
+- **Related:** [Dimensionality Reduction](../03-classical-ml/06-dimensionality-reduction.md) contrasts feature selection against PCA/LDA/UMAP projection; [Model Interpretation](../04-evaluation/README.md) deepens SHAP, ALE, and permutation diagnostics.

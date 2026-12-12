@@ -1,63 +1,34 @@
 ---
-module: Reinforcement Learning
-topic: Overview
-subtopic: ""
-status: unread
-tags: [rl, overview, index]
-prerequisites: [probability, gradient-descent, neural-networks]
----
-# Reinforcement Learning
-
-Learning to act from evaluative feedback, rather than from labeled examples. This section exists because RL shows up in interviews through three distinct doors, and most candidates only prepare for one:
-
-1. **RLHF** — the alignment stage of every major LLM is PPO or a descendant. Asked in nearly every LLM-focused loop.
-2. **Bandits** — the practical workhorse. Ranking, recommendations, ad selection, and A/B testing all reduce to exploration-vs-exploitation, and interviewers use it to test whether you reach for the *simplest* sufficient tool.
-3. **Full RL** — games, robotics, control. Less common, but where the deepest questions live.
-
-The most frequent mistake in RL interviews is reaching for full RL when a bandit would do. A large share of "RL problems" in industry have no meaningful state transitions — a contextual bandit solves them with a fraction of the complexity and sample cost.
-
+module: "09 — Reinforcement Learning"
+topic: "Overview"
+subtopic: "MDPs, Bandits, Value-Based Methods, Policy Gradients, Offline, Model-Based & Multi-Agent RL"
+prerequisites: ["../01-math-foundations/02-probability-and-distributions.md", "../05-deep-learning-core/05-loss-functions.md"]
+difficulty: "intermediate"
+tags: ["rl", "mdp", "bandits", "dqn", "ppo", "grpo", "offline-rl", "index"]
+status: "unread"
 ---
 
-## Files in This Folder
+# 09 — Reinforcement Learning
 
-| File | What it covers |
-| :--- | :--- |
-| [01-rl-foundations.md](01-rl-foundations.md) | MDPs, the Markov property, return and discounting, V/Q/advantage, Bellman equations |
-| [02-bandits-and-exploration.md](02-bandits-and-exploration.md) | Regret, ε-greedy, UCB, Thompson sampling, contextual bandits, non-stationarity |
-| [03-value-based-methods.md](03-value-based-methods.md) | TD learning, Q-learning vs SARSA, DQN and its fixes, the deadly triad |
-| [04-policy-gradient-methods.md](04-policy-gradient-methods.md) | REINFORCE, baselines and advantage, actor-critic, TRPO/PPO, GRPO, SAC, RLHF |
-| [05-advanced-and-deep-rl.md](05-advanced-and-deep-rl.md) | Model-based RL, offline RL, multi-agent RL, and other advanced/deep-RL topics |
+Reinforcement Learning (RL) solves sequential decision-making under delayed, evaluative scalar feedback rather than supervised ground-truth labels. In ML and AI engineering interviews, RL shows up across three distinct entry points: **Bandits** (ad routing, recsys, adaptive experimentation), **Full Online RL** (Bellman control, DQN, PPO, SAC), and **Post-Training / Alignment** (RLHF, PPO, GRPO for LLMs).
 
-**Reading order is sequential.** File 01 defines the vocabulary the rest assume. Files 03 and 04 are the two competing answers to the same question — how do you actually optimize a policy — and are best read as a pair.
-
-If you are short on time and preparing for an LLM role: read 01, skim 02, and read 04 closely. The RLHF material is in 04.
-
----
-
-## The Core Split
-
-| | Value-based (file 03) | Policy gradient (file 04) |
+| Lesson | Core Topics Covered | Key Mathematical Object |
 | :--- | :--- | :--- |
-| Learns | $Q(s,a)$, policy is implicit | $\pi_\theta(a \mid s)$ directly |
-| Action space | Discrete only | Discrete or continuous |
-| Policy type | Deterministic (greedy) | Stochastic by construction |
-| Sample efficiency | Higher (off-policy replay) | Lower (on-policy discards data) |
-| Stability risk | Value divergence (deadly triad) | Policy collapse from a large update |
-| Representative | DQN, Rainbow | PPO, SAC |
+| [01 — RL Foundations](01-rl-foundations.md) | MDP tuple, Markov state design, returns & $\gamma$, $V/Q/A$, Bellman Expectation vs. Optimality, Value/Policy Iteration | $Q^*(s, a) = \mathbb{E}[r + \gamma \max_{a'} Q^*(s', a')]$ |
+| [02 — Bandits & Exploration](02-bandits-and-exploration.md) | Cumulative regret ($O(\log T)$ vs. linear), $\varepsilon$-greedy, UCB1, Beta-Bernoulli Thompson Sampling, LinUCB contextual bandits | $\text{UCB}_a(t) = \hat{\mu}_a + c\sqrt{2\ln t / n_a}$ |
+| [03 — Value-Based Methods](03-value-based-methods.md) | MC vs. TD(0), SARSA vs. Q-learning, max-bias overestimation, Deadly Triad, DQN replay/target nets, Double & Dueling DQN | $y_t^{\text{DDQN}} = r + \gamma Q_{\theta^-}(s', \arg\max_{a'} Q_\theta(s', a'))$ |
+| [04 — Policy Gradient Methods](04-policy-gradient-methods.md) | Log-derivative theorem, REINFORCE & baselines, Actor-Critic, GAE($\lambda$), TRPO vs. PPO clipping, GRPO, SAC | $L^{\text{CLIP}} = \mathbb{E}[\min(r_t \hat{A}_t, \text{clip}(r_t, 1\pm\epsilon)\hat{A}_t)]$ |
+| [05 — Advanced & Deep RL](05-advanced-and-deep-rl.md) | Offline RL (CQL, IQL, Decision Transformer), Model-based (Dyna, MuZero, MCTS PUCT), Imitation (BC, DAgger, IRL), MARL (QMIX, COMA) | $\text{PUCT} = Q + c P \frac{\sqrt{N_{\text{parent}}}}{1+N}$ |
 
----
+## The Core Decision Rule: Bandit vs. Value-Based vs. Policy Gradient
 
-## What Interviewers Actually Probe
+1. **Always check if actions alter future state first:** If requests are stateless (ad selection, content ranking, prompt routing), use a **Bandit (`02`)**—not full RL.
+2. **Discrete actions with expensive environment steps:** Off-policy **Value-Based (`03`, Double/Dueling DQN)** reuses replay buffers efficiently, provided you guard against Deadly Triad divergence.
+3. **Continuous actions, stochastic optimal policies, or LLM token generation:** **Policy Gradients (`04`, PPO, GRPO, SAC)** optimize $\pi_\theta(a \mid s)$ directly.
+4. **Static historical logs or unspecifiable rewards:** Step to **Offline RL / Imitation (`05`, CQL, IQL, DAgger)** paired with rigorous Off-Policy Evaluation.
 
-- **Can you tell a bandit problem from an RL problem?** The test is whether actions change future state. If they don't, you don't need RL.
-- **Do you understand exploration as a cost, not a setting?** Every exploratory action is a deliberately suboptimal one. Justifying that spend is the real question.
-- **Can you name a failure mode without prompting?** Reward hacking, the deadly triad, and reward over-optimization in RLHF are the three that come up most.
-- **Do you know why RL is a last resort in production?** Sample inefficiency, unstable training, and hard-to-specify rewards. Supervised learning on logged data is almost always tried first, and often wins.
+## LLM Alignment & Production Bridges
 
----
-
-## Connections
-
-- **Bandits and experimentation:** [../04-evaluation/06-ab-testing-experimentation.md](../04-evaluation/06-ab-testing-experimentation.md)
-- **RLHF and alignment:** [../16-interview-prep/llm-interview-notes/17-advanced-alignment-and-reasoning.md](../16-interview-prep/llm-interview-notes/README.md)
-- **Training pipeline context:** [../10-llms/01-training-process.md](../10-llms/README.md)
+- [Preference Tuning: RLHF, DPO, ORPO, KTO & Constitutional AI](../../ai-engineering/10-pretraining-alignment-and-reasoning/04-preference-tuning-rlhf-dpo-and-variants.md) — 4-model PPO vs. closed-form DPO and reward over-optimization.
+- [Reasoning Models & Test-Time Compute](../../ai-engineering/10-pretraining-alignment-and-reasoning/05-reasoning-models-and-test-time-compute.md) — critic-free GRPO, RLVR, and search scaling.
+- [A/B Testing & Experimentation](../04-evaluation/06-ab-testing-experimentation.md) & [Causal Inference](../04-evaluation/07-causal-inference.md) — fixed-split inference vs. bandit regret and IPS evaluation.

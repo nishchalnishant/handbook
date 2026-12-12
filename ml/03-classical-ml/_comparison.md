@@ -1,13 +1,22 @@
 ---
-module: Classical ML
-topic: Algorithm Comparison
-status: unread
-tags: [classical-ml, comparison, decision-guide]
-prerequisites: [supervised-learning, unsupervised-learning]
+module: "03 — Classical ML"
+topic: "Algorithm Comparison"
+subtopic: "Side-by-Side Selection Matrix Across Supervised, Unsupervised, HPO, and Anomaly Detection Models"
+status: "unread"
+tags:
+  - "classical-ml"
+  - "comparison"
+  - "decision-guide"
+prerequisites:
+  - "01-linear-and-logistic-regression.md"
+  - "05-clustering-and-unsupervised.md"
 ---
 # Classical ML — Rapid Comparison Cheat Sheet
 
-Exhaustive, comparison-first review of every model/algorithm/technique in this folder. Scan a section, compare rows, then check the per-entry pick-criteria before an interview answer.
+Exhaustive, comparison-first review of every classical ML algorithm and workflow technique. Use the lesson index below when you need derivations, numerical traces, or failure diagnostics:
+
+- **Core Lessons:** [01 Linear & Logistic](01-linear-and-logistic-regression.md) · [02 SVM, k-NN & NB](02-svm-knn-and-naive-bayes.md) · [03 Decision Trees](03-decision-trees.md) · [04 Ensembles](04-ensemble-methods.md) · [05 Clustering](05-clustering-and-unsupervised.md) · [06 Dimensionality Reduction](06-dimensionality-reduction.md) · [07 When Classical ML Wins](07-when-classical-ml-wins.md) · [08 HPO](08-hyperparameter-optimization.md) · [09 Anomaly Detection](09-anomaly-detection.md)
+- **Adjacent Modules:** [Feature Selection](../02-data/05-feature-selection.md) · [Imbalanced Data](../02-data/06-imbalanced-data.md) · [Cross-Validation](../04-evaluation/03-cross-validation.md) · [Calibration](../04-evaluation/04-calibration-and-uncertainty.md) · [Interpretation](../04-evaluation/05-model-interpretation.md) · [Time Series](../07-domains/06-time-series-anomaly-and-drift.md)
 
 ---
 
@@ -503,3 +512,29 @@ Exhaustive, comparison-first review of every model/algorithm/technique in this f
 - **Class imbalance**: Classical ML composes multiple independent levers (resampling + cost-sensitive weights + threshold moving) vs DL's primary lever (focal loss).
 - **Domain expertise available**: Feature engineering (ratios, rolling stats, domain-derived features) lets classical models find relationships a DL model would need huge data to discover from raw inputs.
 - **When DL wins instead**: images/text/audio (spatial/sequential inductive bias + pretrained backbones), n > 500k (scaling laws), no domain expertise in a novel domain (representation learning from raw data), a pretrained backbone already exists for the domain (transfer learning inherits sample efficiency).
+
+---
+
+## Hyperparameter Optimization & Anomaly Detection
+
+### Hyperparameter Optimization (`08-hyperparameter-optimization.md`)
+
+| Method | Scaling / Intelligence | Parallelism | Best Regime |
+|---|---|---|---|
+| **Grid Search** | $O(\prod \|G_j\|)$, exhaustive discrete | Embarrassingly parallel | $\le 3$ discrete parameters, cheap fits |
+| **Random Search** | $O(B)$, explores $B$ unique values per axis | Embarrassingly parallel | $4$–$15$ mixed parameters, log-uniform priors |
+| **GP Bayesian Opt** | $O(T^3)$ Gaussian Process surrogate | Sequential (batch acq. needed) | $\le 10$ continuous knobs, costly objective |
+| **Optuna TPE** | $O(T \log T)$ density ratio $l(\lambda)/g(\lambda)$ | Async worker friendly | Tabular GBDT & conditional search spaces |
+| **Hyperband / ASHA / BOHB** | Multi-fidelity rung pruning (`1/eta` promotion) | Asynchronous distributed (ASHA) | Iterative DL / large GBDT with early signal |
+
+### Anomaly Detection (`09-anomaly-detection.md`)
+
+| Detector | Mechanism | Varying Density? | Scaling & Scaling Requirement |
+|---|---|---|---|
+| **Isolation Forest** | Random split path length normalized by $c(\psi)$ | Weak (global splits) | $O(n \log \psi)$ fast default; no feature scaling |
+| **LOF** | Neighbor local reachability density ratio | **Yes** | $O(n^2)$ / k-d tree low $d$; **must scale** |
+| **One-Class SVM** | Kernel margin from origin bounded by $\nu$ | Moderate (RBF $\gamma$) | $O(n^2)$–$O(n^3)$ ($n \lesssim 20\text{k}$); **must scale** |
+| **Elliptic Envelope** | Robust MCD Mahalanobis distance | No (single ellipsoid) | $O(nd^2 + d^3)$; assumes unimodal Gaussian |
+| **Autoencoder** | Bottleneck reconstruction MSE | Capacity-dependent | Neural training; best for images/sequences |
+
+**Rule of thumb:** Always evaluate unsupervised anomaly detectors with **Precision@k** and **PR-AUC** at an operational alert budget, never accuracy or blind `contamination` defaults.

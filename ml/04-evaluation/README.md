@@ -1,29 +1,40 @@
 ---
-module: Evaluation
-topic: Overview
-subtopic: ""
-status: unread
-tags: [metrics, calibration, ab-testing, index]
-prerequisites: [probability, statistics]
+module: "04 — Evaluation"
+topic: "Overview"
+subtopic: "Metrics, Error Analysis, Cross-Validation, Calibration, Interpretability, A/B Testing & Causal Inference"
+prerequisites: ["../01-math-foundations/README.md", "../02-data/README.md"]
+difficulty: "intermediate"
+tags: ["evaluation", "metrics", "cross-validation", "calibration", "shap", "ab-testing", "causal-inference"]
+status: "unread"
 ---
-# Evaluation
+# 04 — Evaluation
 
-Metrics, calibration, error analysis, and experiment design.
+A model is only as trustworthy as the validation protocol, metric, and causal check used to judge it. In ML interviews and production rollouts alike, silent failures cluster here: evaluating imbalanced fraud models with ROC-AUC instead of PR-AUC, leaking future targets across random k-fold splits, trusting uncalibrated softmax probabilities for cost-thresholding, shipping through a Sample Ratio Mismatch, or mistaking self-selected correlation for causal lift.
 
-This is a top-level section rather than a classical-ML subtopic on purpose: the same machinery governs LLM evals and online experiments. A model is only as trustworthy as the number you chose to judge it by.
+```mermaid
+flowchart LR
+    M["01. Metrics (PR-AUC, Log-Loss, NDCG)"] --> EA["02. Error Analysis & Offline-Online Gap"]
+    M --> CV["03. Cross-Validation & Leakage Control"]
+    CV --> CAL["04. Calibration & Uncertainty"]
+    CV --> INT["05. Model Interpretation (SHAP / ALE)"]
+    EA --> AB["06. A/B Testing & Experimentation"]
+    AB --> CI["07. Causal Inference (DAGs, AIPW, DiD, RDD, IV)"]
+```
 
-**What lives here:** classification/regression metrics, calibration and uncertainty, model interpretation, A/B testing and experimentation, error analysis.
+## Module Lessons
 
-**Interviewers probe hardest at** the gap between an offline metric and the business outcome it proxies — and at whether you can say why accuracy is the wrong metric for an imbalanced problem.
+| Lesson | Core Focus | Key Invariants & Takeaways |
+|---|---|---|
+| [01 — Classification, Regression & Ranking Metrics](01-classification-regression-ranking-metrics.md) | PR-AUC, MCC, Log-Loss, WMAPE, NDCG | Skewed-class metric traps, proper scoring rules, position-biased ranking gains |
+| [02 — Error Analysis & The Offline–Online Gap](02-error-analysis-and-offline-online-gap.md) | Slice Audits, Shadow Mode, Counterfactuals | Failure clustering, feedback loops, canary guardrails linking offline proxy to business KPI |
+| [03 — Cross-Validation & Leakage-Free Splitting](03-cross-validation.md) | Stratified, Group, Time-Series & Nested CV | Group boundaries, walk-forward purge/embargo gaps, zero-leakage preprocessing inside folds |
+| [04 — Calibration & Uncertainty Quantification](04-calibration-and-uncertainty.md) | ECE, Brier, Platt, Isotonic, Conformal Prediction | Expected-cost thresholding, distribution-free coverage guarantees, OOD uncertainty |
+| [05 — Model Interpretation](05-model-interpretation.md) | Permutation, PDP/ALE, TreeSHAP, LIME | Correlated-feature extrapolation traps in PDP/SHAP vs. ALE local differences |
+| [06 — A/B Testing & Experimentation Infrastructure](06-ab-testing-experimentation.md) | Power, Welch $t$-Test, SRM, CUPED, Switchbacks, FDR | Hard SRM stop at $p < 0.01$, pre-experiment CUPED, O'Brien-Fleming/mSPRT, BH FDR |
+| [07 — Causal Inference When You Can't Randomize](07-causal-inference.md) | DAGs, IPW/AIPW, DiD, Synthetic Control, RDD, IV, Uplift | Confounder vs. collider DAG rules, doubly robust cross-fitting, staggered TWFE, R-learner |
 
-## Core Modules
+## Next Modules & Companions
 
-| File | What it covers |
-| :--- | :--- |
-| [01-ml-evaluation-metrics.md](01-ml-evaluation-metrics.md) | Precision/recall, ROC-AUC, calibration, ranking metrics |
-| [02-model-evaluation.md](02-model-evaluation.md) | Model evaluation workflow — error analysis, slicing, offline/online gap |
-| [03-cross-validation.md](03-cross-validation.md) | K-fold, stratified, time-series splits, leakage pitfalls |
-| [04-calibration-and-uncertainty.md](04-calibration-and-uncertainty.md) | Platt scaling, isotonic regression, uncertainty quantification |
-| [05-model-interpretation.md](05-model-interpretation.md) | SHAP, LIME, feature importance, partial dependence |
-| [06-ab-testing-experimentation.md](06-ab-testing-experimentation.md) | A/B testing and experimentation infrastructure for ML systems |
-| [07-causal-inference.md](07-causal-inference.md) | Causal inference when you can't randomize |
+- **LLM & Agent Evaluation Companion:** [14 — Evaluation & Error Analysis (`ai-engineering/`)](../../ai-engineering/14-evaluation-and-error-analysis/README.md) — LLM-as-a-judge calibration, RAG retrieval metrics, and agent benchmarks.
+- **Scale gradients into deep learning:** [05 — Deep Learning Core](../05-deep-learning-core/README.md)
+- **Connect offline evals to MLOps:** [11 — Production ML](../11-production-ml/README.md)

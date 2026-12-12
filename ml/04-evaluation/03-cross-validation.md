@@ -1,289 +1,232 @@
 ---
-module: Evaluation
-topic: Cross Validation
-subtopic: ""
-status: unread
-tags: [classicalml, ml, cross-validation]
+module: "04 — Evaluation"
+topic: "Cross-Validation & Leakage-Free Splitting"
+subtopic: "K-Fold, StratifiedGroupKFold, Purged TimeSeriesSplit & Nested CV"
+prerequisites: ["01-classification-regression-ranking-metrics.md"]
 difficulty: "intermediate"
+tags: ["cross-validation", "leakage", "stratified-group-kfold", "time-series-split", "purging", "nested-cv"]
+status: "unread"
 ---
 
-# Cross-Validation Strategies
+# Cross-Validation & Leakage-Free Splitting
+
+```mermaid
+flowchart TD
+    D["Dataset to Validate"] --> T{"Ordered in time?"}
+    T -->|"Yes"| TS["TimeSeriesSplit (Expanding or Sliding)"]
+    TS --> GAP["Add Purge + Embargo Gap >= Label Horizon"]
+    T -->|"No"| G{"Repeated entities (user / patient / session)?"}
+    G -->|"Yes"| C1{"Imbalanced target?"}
+    C1 -->|"Yes"| SGK["StratifiedGroupKFold"]
+    C1 -->|"No"| GK["GroupKFold"]
+    G -->|"No"| C2{"Classification / Skewed target?"}
+    C2 -->|"Yes"| SK["StratifiedKFold"]
+    C2 -->|"No"| KF["KFold (Shuffled)"]
+    SGK --> PIPE["Wrap All Fit Steps in Pipeline"]
+    GK --> PIPE
+    SK --> PIPE
+    KF --> PIPE
+    GAP --> PIPE
+    PIPE --> HPO{"Tuning Hyperparameters & Reporting Generalization?"}
+    HPO -->|"Yes"| NEST["Nested CV (Inner HPO, Outer Eval)"]
+    HPO -->|"No"| SCORE["Report Mean +/- Std Across Folds"]
+```
 
 ## 1. The Problem & Intuition
 
----
+Suppose you hold out a single 20% validation split on a $1{,}000$-row clinical dataset and obtain $0.87$ ROC-AUC. If you re-run the exact same split with a different random seed, the score jumps to $0.81$. Neither model changed; your validation estimate simply had high **split variance** because a handful of borderline patients landed in one partition or the other.
 
-### The Problem CV Solves
-
-**The problem**: You train a model on 80% of your data and evaluate on the remaining 20%. The result is one number from one specific split. If your dataset has 1,000 rows, whether a difficult case lands in train or test can swing performance by 5%. You report 0.87 AUC — but was that because the model is genuinely good, or because this particular split happened to put easy cases in the test set?
-
-**The core insight**: A single holdout estimate has high variance because it depends heavily on which samples happened to land in the test set. Cross-validation averages the estimate across many different train/test splits, reducing variance. The test set remains completely untouched — CV operates only on training data.
-
-**The mechanics**: Split training data into K folds. Train on K-1 folds, evaluate on the held-out fold. Rotate which fold is held out. After K rounds, average the K scores. Each sample served as a test point exactly once.
-
-```python
-from sklearn.model_selection import KFold, cross_val_score
-
-kf = KFold(n_splits=5, shuffle=True, random_state=42)
-scores = cross_val_score(model, X_train, y_train, cv=kf, scoring='roc_auc')
-print(f"CV AUC: {scores.mean():.4f} ± {scores.std():.4f}")
-```
-
-K=5 or K=10 are standard. Higher K reduces bias (each training set is larger) but increases variance (more overlap between folds) and compute cost.
-
-**What breaks**: The variance of the CV estimate does not decrease as 1/K — folds overlap, making estimates correlated. More folds do not always mean a better estimate. Leave-one-out CV (K=n) has near-zero bias but very high variance and costs n training runs.
-
----
+Cross-validation solves that split variance by rotating which fold is held out and averaging across $K$ non-overlapping validation partitions. Yet rotating folds creates a far subtler failure mode: **splitting blindly violates independence**. If five visits from the same patient span both train and validation, the model memorizes patient biomarkers rather than disease signal. If March transactions sit in training while January sits in validation, the model reads the future to predict the past. If you fit a `StandardScaler`, SMOTE oversampler, or target encoder *before* splitting, validation statistics leak into every training fold. And if you pick the best of $50$ hyperparameter configs via $5$-fold CV and report that winning CV score as unbiased accuracy, you have overfit the validation folds via selection bias.
 
 ## 2. First-Principles Mechanics
 
-### Stratified K-Fold
+### K-Fold, Leave-One-Out (LOOCV), and Repeated K-Fold
 
-**The problem**: In a dataset with 5% positive examples, a fold created by random assignment might contain 1% positives by chance. The model trains on an unusual class distribution, and the evaluation sees a different one. Estimates vary widely across folds not because of true model variance, but because the class ratio fluctuated.
+In $K$-fold CV, training data is partitioned into $K$ disjoint folds $F_1, \dots, F_K$. Round $k$ trains on $\bigcup_{j \neq k} F_j$ (fraction $\frac{K-1}{K}$) and evaluates on $F_k$, producing:
 
-**The core insight**: Each fold should mirror the original class distribution. If 5% of the full dataset is positive, 5% of every fold should be positive.
+$$\widehat{\text{Err}}_{\text{CV}} = \frac{1}{K}\sum_{k=1}^{K} \mathcal{L}(f^{(-k)}, F_k)$$
 
-**The mechanics**: Sort samples by class. Distribute samples from each class proportionally across all K folds. Now every fold has (approximately) the same class distribution as the full dataset.
+Why not always push $K$ to the limit $K = n$ (**Leave-One-Out CV**)?
+- **Bias:** LOOCV trains on $n-1$ samples, so its bias toward overestimating error is nearly zero.
+- **Variance & Overlap:** Each pair of LOOCV training sets shares $n-2$ identical rows ($\frac{n-2}{n} \approx 99\%$ overlap), making the fitted models and fold errors heavily positively correlated—plus the average of correlated high-variance 1-point evaluations actually yields *higher* variance than $K=5$ or $K=10$, at $n\times$ compute cost.
+- **Repeated K-Fold:** On small datasets ($n < 2{,}000$), running $R$ independent random shuffles of $K$-fold (`RepeatedStratifiedKFold`) stabilizes the point estimate against split-seed luck. Remember that fold scores across repeats share samples and are *not* independent, so treat the standard deviation across $R \times K$ folds as a diagnostic spread rather than a valid textbook confidence interval.
 
+### Stratified K-Fold vs. GroupKFold vs. StratifiedGroupKFold
 
-The runnable pattern is in section 4.
+| Splitter | Preserves Class Ratio? | Keeps Entities Together? | Fails When |
+|---|---|---|---|
+| `KFold` | No | No | Skewed labels or multi-row entities |
+| `StratifiedKFold` | Yes | No | $K > n_{\text{minority}}$, or multi-row users/patients |
+| `GroupKFold` | No | Yes | Group sizes or group positive rates vary wildly |
+| `StratifiedGroupKFold` | Approximate | Yes | Very few groups exist ($n_{\text{groups}} < K$) |
 
+Why does `StratifiedGroupKFold` matter in real tabular and healthcare ML? With `GroupKFold` alone, if 20% of patients carry 80% of positive events, one fold can accidentally collect almost no positives—making fold-level ROC-AUC undefined or noisy. `StratifiedGroupKFold` assigns whole groups greedily to folds to simultaneously keep every entity intact *and* match the global class distribution as closely as group boundaries allow.
 
-**What breaks**: With extreme imbalance (0.1% positives), stratification still can't guarantee every fold has positive examples when K is large relative to the number of minority samples. If K × (minority count) < K, some folds will have zero minority samples.
+### Time-Series Splitting: Expanding, Sliding, Purging & Embargo
 
----
+Temporal observations violate exchangeability: autocorrelation, concept drift, and label horizons flow strictly forward in time. Shuffling leaks future regime dynamics (macro shocks, seasonal spikes, updated product behavior) into past predictions.
 
-### Group K-Fold
+Two valid temporal topologies exist:
+- **Expanding Window (`TimeSeriesSplit`):** Fold $k$ trains on $[0, t_k]$ and validates on $(t_k, t_{k+1}]$. Maximizes historical sample size when the underlying relationship is stationary.
+- **Sliding (Rolling) Window:** Fold $k$ trains on $[t_k - W, t_k]$ with fixed window $W$. Preferred under non-stationarity when ancient history harms current fit, and mirrors periodic fixed-lookback retraining in production.
 
-**The problem**: A medical dataset has 5 records per patient. Random K-Fold assigns some records from patient 47 to the training set and others to the validation set. The model has seen patient 47's baseline characteristics — it effectively memorizes the patient, and validation performance is inflated. In production, the model will never have seen the patient before.
+However, **chronological ordering alone is not enough when features or labels span a time window**:
+1. **Feature-Window Bleed:** If a feature at timestamp $t$ uses a trailing rolling window, or worse, an incorrectly centered/future-aligned join, adjacent train/val timestamps correlate.
+2. **Label-Horizon Overlap (Purging):** Suppose you predict 14-day default or 30-day churn: row $i$ at $t_{\text{train}}$ has label $y_i$ computed over $[t_{\text{train}}, t_{\text{train}} + H]$. Any training row whose label horizon $t + H$ crosses $t_{\text{val\_start}}$ embeds future information from the validation period! **Purging** drops every training row whose label interval overlaps $[t_{\text{val\_start}}, t_{\text{val\_end}}]$, enforced in `TimeSeriesSplit(..., gap=H)`.
+3. **Embargo:** When using blocked or combinatorial purged CV (e.g., in finance where a post-validation training fold follows a validation block), add an **embargo buffer** immediately after $t_{\text{val\_end}}$ so serial autocorrelation from validation outcomes does not bleed into subsequent training folds.
 
-**The core insight**: Samples from the same group are not independent. Splitting them across train and validation introduces a form of leakage — the model trains on information it shouldn't have when evaluated on a truly new entity.
+### Preprocessing Inside the Pipeline & Nested Cross-Validation
 
-**The mechanics**: Ensure all records from a given group (patient, user, session, geographic region) appear in the same fold. A fold is held out as a group, not as individual samples.
+Any transformation that estimates parameters from data—imputers, `StandardScaler`, PCA, `SelectFromModel`, target encoders, SMOTE—must run **strictly inside each training fold**. Wrapping steps in `sklearn.pipeline.Pipeline` guarantees `fit_transform` runs on $K-1$ training folds while `transform` alone runs on the held-out validation fold.
 
-```python
-from sklearn.model_selection import GroupKFold
-
-groups = df['user_id'].values
-gkf = GroupKFold(n_splits=5)
-scores = cross_val_score(model, X, y, cv=gkf, groups=groups)
-```
-
-**What breaks**: GroupKFold doesn't guarantee class balance across folds (since groups may have skewed class distributions). Use `StratifiedGroupKFold` when both group integrity and class balance matter.
-
-```python
-from sklearn.model_selection import StratifiedGroupKFold
-
-sgkf = StratifiedGroupKFold(n_splits=5)
-for train_idx, val_idx in sgkf.split(X, y, groups):
-    ...
-```
-
----
-
-### Time Series Cross-Validation
-
-**The problem**: You shuffle a time series before splitting into folds. The validation set for fold 1 contains records from January, but the training set contains records from March. The model was trained on the future to predict the past. In production, it must predict without seeing the future. You've estimated performance on a task that doesn't exist.
-
-**The core insight**: Time is a directed dependency. Training data must always precede validation data. Shuffling destroys this order and makes the estimate meaningless.
-
-### Expanding Window (TimeSeriesSplit)
-
-Train on all data up to a cutoff, validate on the window immediately after. Expand the training window with each fold.
-
-```python
-from sklearn.model_selection import TimeSeriesSplit
-
-tscv = TimeSeriesSplit(n_splits=5, gap=0)
-for train_idx, val_idx in tscv.split(X):
-    X_tr, X_val = X[train_idx], X[val_idx]
-```
-
-```
-Fold 1: [===== train =====] [= val =]
-Fold 2: [========= train =========] [= val =]
-Fold 3: [============ train ============] [= val =]
-```
-
-### Sliding Window
-
-Keeps the training window at a fixed size, moving forward in time. Simulates a deployment scenario where the model is periodically retrained on a fixed lookback period.
-
-```python
-def sliding_window_cv(X, y, train_size, val_size, step=1):
-    for start in range(0, len(X) - train_size - val_size + 1, step):
-        train_idx = range(start, start + train_size)
-        val_idx   = range(start + train_size, start + train_size + val_size)
-        yield list(train_idx), list(val_idx)
-```
-
-### Gap Parameter
-
-Feature engineering that uses rolling windows can bleed future information into the training set — a 7-day rolling average computed for a training sample at t=100 uses data through t=107, which may overlap with the validation window. Add a gap between the last training timestamp and the first validation timestamp.
-
-```python
-tscv = TimeSeriesSplit(n_splits=5, gap=7)   # 7-step gap prevents feature bleed
-```
-
-**What breaks**: Even with proper time ordering, if your features use rolling windows longer than the gap, you still have leakage. The gap must be at least as long as the longest lookback window in your feature engineering.
-
----
-
-### Repeated K-Fold
-
-**The problem**: With a small dataset, a single 5-fold CV estimate has high variance — the 5-fold arrangement you happened to use could be unusually favorable or unfavorable. Two runs of 5-fold CV on the same data with different random seeds give noticeably different estimates.
-
-**The core insight**: Average over many different K-fold arrangements. Each repetition uses a different random shuffle, producing a different partitioning of the data. The average over many repetitions has lower variance than any single one.
-
-**The mechanics**: Run K-fold CV with n_repeats different random shuffles. Compute the mean and standard deviation over all (n_repeats × K) fold scores.
-
-```python
-from sklearn.model_selection import RepeatedStratifiedKFold
-
-rskf = RepeatedStratifiedKFold(n_splits=5, n_repeats=10, random_state=42)
-scores = cross_val_score(model, X, y, cv=rskf)
-print(f"Repeated CV: {scores.mean():.4f} ± {scores.std():.4f}")
-```
-
-Cost: 50 model fits (5 folds × 10 repeats). Worth it for small datasets; wasteful for large ones.
-
-**What breaks**: The fold scores are not independent (they share training samples between repeats), so the standard deviation underestimates the true uncertainty of the estimate. Use it as a diagnostic, not as a rigorous confidence interval.
-
----
-
-### Nested Cross-Validation
-
-**The problem**: You use 5-fold CV to compare 20 hyperparameter configurations and pick the best one. You then report its CV score as the model's performance. This is optimistic — you selected the configuration that happened to score best on *this particular* CV split. The reported score is biased upward.
-
-**The core insight**: HP tuning and performance estimation are two separate problems. They need separate data to be answered without bias. The inner loop does HP selection. The outer loop estimates how well the best-selected model generalizes to truly new data.
-
-**The mechanics**: Outer loop K-Fold splits data into outer-train and outer-test. On each outer-train fold, an inner CV loop tunes HPs. The best HPs from the inner loop are used to train a model on the full outer-train; it is evaluated on outer-test. The outer loop scores give an unbiased estimate of the model's generalization.
-
-```python
-from sklearn.model_selection import GridSearchCV, cross_val_score, StratifiedKFold
-from sklearn.ensemble import RandomForestClassifier
-
-outer_cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-inner_cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=0)
-
-gs = GridSearchCV(
-    estimator=RandomForestClassifier(),
-    param_grid={'n_estimators': [100, 300], 'max_depth': [3, 5]},
-    cv=inner_cv,
-    scoring='roc_auc',
-)
-nested_scores = cross_val_score(gs, X, y, cv=outer_cv, scoring='roc_auc')
-print(f"Unbiased estimate: {nested_scores.mean():.4f} ± {nested_scores.std():.4f}")
-```
-
-The model you actually deploy is retrained on all training data using the best HPs from a separate, non-nested tuning run. The nested CV score is only for honest performance estimation.
-
-**What breaks**: Nested CV is expensive (inner_K × outer_K × n_candidates evaluations). For reporting purposes it is necessary. For production model selection, most teams run a single inner CV loop and accept that the reported score is slightly optimistic.
-
----
-
-### Getting Full CV Diagnostics
-
-**The problem**: `cross_val_score` gives you test scores. But to diagnose overfitting you also need training scores. And sometimes you want the fitted models themselves.
-
-```python
-from sklearn.model_selection import cross_validate
-
-results = cross_validate(
-    model, X, y,
-    cv=StratifiedKFold(5),
-    scoring=['roc_auc', 'f1', 'precision', 'recall'],
-    return_train_score=True,
-    return_estimator=True,
-)
-print(results['test_roc_auc'])
-print(results['train_roc_auc'])   # Large train-test gap = overfitting
-```
-
----
-
-### Preprocessing Must Live Inside the Pipeline
-
-**The problem**: You fit a StandardScaler on all training data before cross-validation. The scaler's mean and std were computed using the validation fold's data. Every fold's validation estimate is computed on data that already influenced the scaler — a subtle but real form of leakage.
-
-**The core insight**: Every preprocessing step that has a `fit` operation must re-fit on each fold's training portion. The validation portion must be transformed using only statistics from the training portion of that fold.
-
-```python
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
-from sklearn.feature_selection import SelectFromModel
-from sklearn.linear_model import LassoCV
-from sklearn.ensemble import RandomForestClassifier
-
-pipe = Pipeline([
-    ('scaler',    StandardScaler()),
-    ('selector',  SelectFromModel(LassoCV())),
-    ('clf',       RandomForestClassifier()),
-])
-# cross_val_score re-fits the entire pipeline (including scaler and selector)
-# on each training fold — no leakage possible
-scores = cross_val_score(pipe, X, y, cv=StratifiedKFold(5))
-```
-
----
+Separately, **hyperparameter optimization (HPO) introduces optimization bias**: if you evaluate $M = 30$ hyperparameter configurations via 5-fold CV and report `max(cv_score)`, the winner benefited from random favorable noise on those exact folds. **Nested CV** cleanly decouples selection from estimation:
+- **Outer loop ($K_{\text{outer}}$ folds):** Estimates unbiased generalization performance of the *entire modeling + HPO procedure*.
+- **Inner loop ($K_{\text{inner}}$ folds):** Runs on each outer training split to pick the winning hyperparameters for that outer fold.
+- **Final deployment model:** Run HPO once on the full training dataset (outside nested CV) to select the production configuration and retrain on 100% of training data. Nested CV only gives the honest error bar; it does not produce a single deployed model.
 
 ## 3. Worked Numerical / Trace Example
 
-Five stratified folds on 100 rows with a 20% positive rate put 16 positives in each validation fold of 20 rows (4 positives). A model that scores those 4 positives above the 16 negatives has fold accuracy $4/20 = 0.20$ if the decision threshold is broken, and recall $4/4 = 1$ if they are ranked first. Accuracy and recall disagree because the fold base rate is 0.20, not 0.50.
+### Part A: Quantifying Entity & Temporal Purge Leakage
 
-## 4. Minimal Code / Config / Execution Pattern
+Consider a clinical readmission dataset with $10$ patients, $5$ visits each ($50$ rows total), where $2$ sick patients account for all $10$ readmissions ($20\%$ positive rate):
+- **Random 5-Fold CV:** Each patient's 5 visits scatter across folds. For sick Patient #1, 4 positive visits sit in training and 1 in validation; the model learns `patient_id` proxy features (baseline blood pressure + age + clinic code) and scores **0.94 CV AUC**, yet collapses to **0.66 AUC** on unseen hospital patients.
+- **`GroupKFold(n_splits=5)` vs. `StratifiedGroupKFold(n_splits=5)`:** With only 2 positive patients, plain `GroupKFold` can place both positive patients into Fold 1 (leaving Folds 2–5 with zero positives, where ROC-AUC is undefined!). `StratifiedGroupKFold` separates the 2 positive patients across two distinct folds (at least enabling valid per-fold evaluation across those folds, or with 10+ positive patients, balancing positives cleanly across all 5 folds).
+
+Now consider a daily churn model indexed $t = 1, \dots, 100$ predicting **7-day forward churn** ($y_t$ depends on user activity in $[t+1, t+7]$):
+- Suppose validation begins at $t_{\text{val\_start}} = 81$ and ends at $t_{\text{val\_end}} = 100$.
+- Look at training row $t = 78$: its label $y_{78}$ observes activity through $78 + 7 = 85$, directly inside the validation window $[81, 100]$!
+- **Purging (`gap = 7`):** Remove rows $t \in [74, 80]$ whose $[t+1, t+7]$ label horizon touches $t \ge 81$. Training ends cleanly at $t = 73$ ($73 + 7 = 80 < 81$), restoring strict temporal separation between every training target and validation period.
+
+### Part B: Nested CV Compute Budget Trace
+
+Suppose you compare $M = 20$ hyperparameter combinations using `outer_cv = 5` and `inner_cv = 3`:
+- Per outer fold: $20 \times 3 = 60$ inner fits to pick best config, plus $1$ refit of the winning config on the full outer-train split ($4/5$ of data) $= 61$ fits.
+- Across all $5$ outer folds: $5 \times 61 = \mathbf{305}$ model fits (plus $1$ final non-nested HPO + refit if deploying, or $60 + 1 = 61$ extra fits). Recognizing this $K_{\text{outer}} \cdot K_{\text{inner}} \cdot M$ scaling tells you immediately when to swap grid search for randomized search or fixed train/val/test splits on massive neural nets.
+
+## 4. Minimal Production / Reference Pattern
 
 ```python
-from sklearn.model_selection import StratifiedKFold
+from __future__ import annotations
 
-skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-scores = cross_val_score(model, X, y, cv=skf, scoring='f1_macro')
+import numpy as np
+from sklearn.base import clone
+from sklearn.datasets import make_classification
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import (
+    GridSearchCV,
+    StratifiedGroupKFold,
+    TimeSeriesSplit,
+    cross_val_score,
+)
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+
+
+def evaluate_grouped_pipeline(
+    X: np.ndarray,
+    y: np.ndarray,
+    groups: np.ndarray,
+    n_splits: int = 5,
+) -> tuple[float, float]:
+    """Leakage-free pipeline evaluation preserving both entity groups and class balance."""
+    pipe = Pipeline([
+        ("scaler", StandardScaler()),
+        ("clf", LogisticRegression(max_iter=1000)),
+    ])
+    sgkf = StratifiedGroupKFold(n_splits=n_splits)
+    scores = cross_val_score(pipe, X, y, cv=sgkf, groups=groups, scoring="roc_auc")
+    return float(scores.mean()), float(scores.std(ddof=1))
+
+
+def evaluate_purged_timeseries(
+    X: np.ndarray,
+    y: np.ndarray,
+    label_horizon_steps: int,
+    n_splits: int = 4,
+) -> list[float]:
+    """Expanding-window temporal CV with mandatory purge gap >= label horizon."""
+    tscv = TimeSeriesSplit(n_splits=n_splits, gap=label_horizon_steps)
+    base_model = LogisticRegression(max_iter=1000)
+    fold_aucs: list[float] = []
+
+    for train_idx, val_idx in tscv.split(X):
+        assert train_idx.max() + label_horizon_steps < val_idx.min(), "Horizon leakage!"
+        model = clone(base_model).fit(X[train_idx], y[train_idx])
+        probs = model.predict_proba(X[val_idx])[:, 1]
+        fold_aucs.append(float(roc_auc_score(y[val_idx], probs)))
+
+    return fold_aucs
+
+
+def nested_cv_auc(X: np.ndarray, y: np.ndarray, groups: np.ndarray) -> tuple[float, float]:
+    """Unbiased outer generalization estimate of a hyperparameter-tuned classifier."""
+    outer_cv = StratifiedGroupKFold(n_splits=4)
+    inner_cv = StratifiedGroupKFold(n_splits=3)
+
+    search = GridSearchCV(
+        estimator=RandomForestClassifier(random_state=42),
+        param_grid={"n_estimators": [50, 100], "max_depth": [3, 6]},
+        cv=inner_cv,
+        scoring="roc_auc",
+    )
+    outer_scores = cross_val_score(search, X, y, cv=outer_cv, groups=groups, scoring="roc_auc")
+    return float(outer_scores.mean()), float(outer_scores.std(ddof=1))
+
+
+if __name__ == "__main__":
+    X_sim, y_sim = make_classification(n_samples=240, n_features=8, random_state=42)
+    patient_ids = np.repeat(np.arange(48), 5)
+    mean_auc, std_auc = evaluate_grouped_pipeline(X_sim, y_sim, patient_ids, n_splits=4)
+    ts_aucs = evaluate_purged_timeseries(X_sim, y_sim, label_horizon_steps=7, n_splits=3)
+    print(f"StratifiedGroupKFold AUC: {mean_auc:.3f} +/- {std_auc:.3f}")
+    print(f"Purged TimeSeries AUCs:   {[round(s, 3) for s in ts_aucs]}")
 ```
 
-## 5. Failure Modes, Edge Cases & Reality
+## 5. Failure Modes, Tradeoffs & Reality
 
-### Common Mistakes
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| **Pre-CV scaling / SMOTE** | Validation score beats production by $5\text{--}15\%$ | Global mean/std or synthetic minority neighbors leaked across folds | Put every stateful transform and sampler inside an `imblearn`/`sklearn` `Pipeline` |
+| **Entity / user leakage** | CV AUC $0.95$, unseen user AUC $0.68$ | Same user/patient/document split across train and validation | Use `StratifiedGroupKFold` keyed by root entity ID |
+| **Horizon bleed in `TimeSeriesSplit`** | Accuracy spikes mysteriously on recent folds | `gap=0` allows $t_{\text{train}}$ labels extending past $t_{\text{val\_start}}$ | Set `gap >= max(feature_lag, label_horizon)` and assert index spacing |
+| **Optimization bias (HPO leak)** | Selected config drops sharply on locked test set | Reporting `GridSearchCV.best_score_` as unbiased generalization | Estimate unbiased performance with **Nested CV** or a locked final test set |
+| **Tiny fold size in `TimeSeriesSplit`** | Fold 1 fails or wildly swings | Default `TimeSeriesSplit` starts with small initial train window | Set `max_train_size` or ensure minimum warm-up history before Fold 1 |
+| **Misusing `RepeatedKFold` std** | Confidence intervals look unrealistically narrow | Repeated fold scores overlap heavily and aren't independent | Report range/mean as diagnostic; use nested/corrected tests for CIs |
 
-| Mistake | Why it's wrong |
-|---|---|
-| Fitting preprocessor on full data before CV | Validation fold influenced the preprocessing statistics — leakage |
-| Using the test set for model selection | Test set is no longer unseen — reported performance is optimistic |
-| Shuffling time series | Trains on future to predict the past — invalid evaluation |
-| Ignoring groups (per-patient, per-user data) | Same entity in train and val inflates performance |
-| Comparing models from different random CV splits | Different splits may favor different models by chance |
-| Reporting nested CV score as the "deployment model" score | The best HP configuration from a nested run was not retrained on all data |
+**What breaks first in practice:** Feature pipelines built in SQL or Spark upstream of training silently aggregate user-lifetime stats (`user_total_spend`, `patient_max_creatinine`, `global_idf`) across the full historical table *before* splitting folds. Even a flawless `StratifiedGroupKFold` script cannot rescue features that were already computed using future outcomes upstream. Always audit point-in-time feature generation before trusting CV numbers.
 
 ## 6. Interview Angles
 
-### [Easy] What problem does Cross-Validation Strategies exist to solve?
+- **Q1 [Easy]: Why isn't Leave-One-Out CV ($K=n$) strictly better than $5$-fold or $10$-fold CV?**
+  - **Answer:** LOOCV trains on $n-1$ points so it has minimal bias, *and* requires $n$ model fits, *yet* suffers from higher variance of the CV estimator on unstable models (trees, unregularized nets) because all $n$ training folds share $n-2$ points and produce strongly positively correlated error estimates. $K=5$ or $10$ balances bias, variance, and compute.
+  - **Cross-questions to expect:** *Is there any setting where LOOCV is cheap?* (Ridge regression / hat-matrix shortcut allows exact LOOCV in a single closed-form matrix pass via $e_i / (1 - H_{ii})$.)
+  - **Trap:** Claiming "higher $K$ always lowers variance." Variance of individual fold models drops slightly, but positive correlation between overlapping folds causes variance of the *overall CV estimator* to plateau or increase at $K=n$.
 
-State the failure of the naive approach in one sentence, then the invariant this method restores.
+- **Q2 [Medium]: You are building a credit-card fraud model where each card has multiple transactions and chargebacks arrive up to 14 days later. How do you design your CV split?**
+  - **Answer:** Never use random `StratifiedKFold`. You have **both** entity correlation (multiple txns per card) and temporal dependency + a 14-day label horizon. Use **chronological time-based splits** (expanding or rolling window) combined with: (1) a **14-day purge gap** before each validation start so no training transaction whose chargeback window overlaps validation gets included, and (2) **group isolation or entity-disjoint checks** if testing cold-start cards, while keeping returning-card history strictly causal (`t_feature <= t_txn`).
+  - **Cross-questions to expect:** *What if you evaluate on a 30-day window and immediately push the model to prod on day 31—what happens to recent fraudulent labels?* (The last 14 days of training have immature/censored labels—either exclude the 14-day immature tail from training or weight by label maturity!)
+  - **Trap:** Using `GroupKFold` alone on fraud data—that still mixes 2025 fraud rings into training for 2024 validation folds.
 
-**Cross-questions to expect:** What would you measure to show the failure is gone?
+- **Q3 [Medium]: Explain why fitting `StandardScaler` or `SelectKBest` before `cross_val_score` corrupts evaluation.**
+  - **Answer:** The scaler's $\mu, \sigma$ or feature-selection $p$-values were computed using rows inside the validation fold. In high-dimensional small-$n$ settings ($p \gg n$, e.g. genomics with $10{,}000$ features and $100$ rows), selecting the top $20$ correlated features on the full dataset before CV can produce $0.90$ CV AUC on pure Gaussian noise! Wrapping `StandardScaler` and feature selection inside `Pipeline` forces every fold to learn statistics solely from $K-1$ training folds.
+  - **Cross-questions to expect:** *Does fitting `StandardScaler` before CV always cause massive bias?* (On large IID tabular sets, scaling bias is tiny—on $n=100, p=10{,}000$ supervised feature selection or target encoding, leakage bias is catastrophic.)
+  - **Trap:** Focusing only on `StandardScaler` and forgetting `TargetEncoder` or `SMOTE`, which leak far more aggressively when fit outside CV.
 
-**Trap:** Defining the method by its library name and skipping the failure it removes.
-
-### [Medium] Where does this break on data you would actually ship?
-
-Name one assumption (independence, stationarity, overlap, calibration, or capacity) and the production symptom when it fails.
-
-**Cross-questions to expect:** How would you detect that failure within a day of deploy?
-
-**Trap:** Listing algorithms with no decision rule for when you would refuse this one.
-
-### [Hard] What would you change first if the metric and the user outcome disagree?
-
-Separate ranking quality, probability quality, and the product decision. Change the decision or the data before you change the model class.
-
-**Cross-questions to expect:** Which plot or table would you bring to that argument?
-
-**Trap:** Proposing a larger model when the label or the split is the defect.
+- **Q4 [Hard]: Nested CV reports 0.81 AUC, whereas your single 5-fold `GridSearchCV.best_score_` reports 0.85 AUC. Which number do you share, and which model do you deploy?**
+  - **Answer:** Share **0.81 AUC** as the honest generalization estimate—the $+0.04$ gap is optimization (winner's curse) bias from selecting among many hyperparameter configs on the same 5 folds. Crucially, **Nested CV produces $K_{\text{outer}}$ different winning configs, not one deployable model**. To deploy, run the same `GridSearchCV` pipeline once on 100% of the training data to pick the winning config and refit on all training data (optionally sanity-checking on a pristine final holdout set if available).
+  - **Cross-questions to expect:** *When is Nested CV overkill?* (When training takes hours per fit and you have $n > 100{,}000$—a clean temporal/grouped train-val-test split gives low-variance validation with $1\times$ HPO cost instead of $K_{\text{outer}}\times$.)
+  - **Trap:** Picking the hyperparameter config from one random outer fold of Nested CV instead of re-running HPO on the full training set.
 
 ## 7. Takeaways & Connections
 
-- Cross-Validation Strategies is a response to a concrete failure, not a catalog entry.
-- Compute one step by hand before comparing library defaults.
-- The first production break is usually leakage, shift, or a metric that is not the decision.
-- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+- **Match the split to the data-generating process:** IID $\to$ `StratifiedKFold`; repeated entities $\to$ `StratifiedGroupKFold`; ordered time $\to$ `TimeSeriesSplit` with `gap >= label_horizon`.
+- **Zero outside-the-loop state:** Wrap scalers, encoders, selectors, and resamplers in `Pipeline` so validation folds remain unseen.
+- **Separate HPO from estimation:** Use Nested CV (or a locked holdout) whenever reporting tuned performance.
 
-Source file: `04-evaluation/03-cross-validation.md`.
+**Next & Related:**
+- [Error Analysis & The Offline–Online Gap](02-error-analysis-and-offline-online-gap.md) — slicing and golden-set testing after CV splits are sound.
+- [Calibration & Uncertainty Quantification](04-calibration-and-uncertainty.md) — why calibration must also be fit out-of-fold or on a held-out calibration split.
+- [Hyperparameter Optimization](../03-classical-ml/08-hyperparameter-optimization.md) — inner-loop search strategies (Bayesian, Hyperband) inside CV.
+- [Classical & Feature-Based Time Series](../07-domains/04-time-series-classical-and-features.md) — stationarity, rolling features, and temporal evaluation horizons.

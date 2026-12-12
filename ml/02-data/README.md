@@ -1,28 +1,46 @@
 ---
-module: Data
-topic: Overview
-subtopic: ""
-status: unread
-tags: [data, eda, feature-engineering, index]
-prerequisites: [statistics]
+module: "02 — Data"
+topic: "Overview"
+subtopic: "From Raw Arrays and SQL Tables to Leakage-Free Model-Ready Matrices"
+prerequisites:
+  - "../01-math-foundations/README.md"
+difficulty: "beginner"
+tags:
+  - "data"
+  - "eda"
+  - "feature-engineering"
+  - "sql"
+  - "imbalanced-data"
+  - "data-engineering"
+status: "unread"
 ---
-# Data
+# 02 — Data
 
-Everything between raw data and a model-ready matrix. In interviews this section is underrated: most candidates rush to model choice, while practitioners know the data pipeline is where accuracy is actually won or lost.
+Everything between raw event logs/tables and a model-ready feature matrix. In interviews and production systems alike, accuracy is won or lost here: fitting a scaler before splitting, ignoring MNAR missingness, aggregating across an uncollapsed one-to-many join, or leaking 6 hours of future events via a batch snapshot will break any downstream model regardless of architecture.
 
-**What lives here:** EDA, preprocessing, feature engineering, leakage, validation splits, imbalance.
+```mermaid
+flowchart LR
+    T["01. Python & Tooling"] --> EDA["02. EDA, Cleaning & Pipelines"]
+    SQL["04. SQL Extraction & Windows"] --> EDA
+    EDA --> FE["03. Feature Engineering & Leakage"]
+    FE --> FS["05. Feature Selection"]
+    FE --> IMB["06. Imbalanced Data"]
+    FS --> DE["07. Data Engineering Parity"]
+    IMB --> DE
+```
 
-**The highest-frequency trap in this section** is data leakage — fitting a scaler or an encoder on the full dataset before splitting. It inflates validation scores and is the single most common reason a model that looked strong offline collapses in production.
+## Module Lessons
 
-## Core Modules
+| Lesson | Core Focus | Key Invariants & Takeaways |
+|---|---|---|
+| [01 — Python & Data Tooling](01-python-data-tooling.md) | NumPy, Pandas, Polars/Arrow, SciPy Sparse | Strides/views vs copies, broadcasting alignment, `float32`/`category`/CSR memory savings, lazy pushdown |
+| [02 — EDA, Cleaning & Preprocessing](02-eda-cleaning-and-preprocessing.md) | EDA, Missingness, Outliers, Scaling, `ColumnTransformer` | MCAR/MAR/MNAR indicators, winsorizing signal extremes, fold-isolated scaling & encoding |
+| [03 — Feature Engineering & Leakage](03-feature-engineering-and-leakage.md) | Domain Ratios, Lags, Cyclical, OOF Target Encoding, Leakage | `shift(1)` causal lags, `(sin, cos)` cycles, OOF Bayesian smoothing, full leakage taxonomy |
+| [04 — SQL for Interviews](04-sql-for-interviews.md) | Joins, Window Functions, CTEs, Cohorts, Optimization | Execution order, fan-out prevention, `DENSE_RANK` vs `RANK`, gaps-and-islands, sargable indexes |
+| [05 — Feature Selection](05-feature-selection.md) | Filter, Wrapper (RFE/SFS), Embedded (Lasso/ElasticNet/SHAP) | In-fold selection, MDI cardinality bias vs held-out permutation importance, correlated-twin masking |
+| [06 — Imbalanced Data](06-imbalanced-data.md) | PR-AUC, MCC, SMOTE/ADASYN, Cost Weights, Focal Loss | Keep val/test untouched, `imblearn` Pipeline isolation, log-odds prior correction, cost thresholds |
+| [07 — Data Engineering for ML](07-data-engineering.md) | Point-in-Time Joins, Train-Serve Parity, Idempotence | `event_ts <= label_ts`, SCD Type 2 history, bounded lateness, feature store buy-vs-skip |
 
-| File | What it covers |
-| :--- | :--- |
-| [01-python-and-data-tooling.md](01-python-and-data-tooling.md) | NumPy, Pandas, Polars, SciPy, Matplotlib/Seaborn — vectorization, broadcasting, memory/performance |
-| [02-data-processing-and-eda.md](02-data-processing-and-eda.md) | EDA workflow, missing values, outliers, feature engineering, data leakage, validation strategy, sklearn pipelines |
-| [03-sql-for-interviews.md](03-sql-for-interviews.md) | SQL for interviews — execution order, joins, window functions, CTEs, gaps/islands, top-N-per-group, optimization |
-| [04-feature-engineering.md](04-feature-engineering.md) | Data preprocessing and feature engineering — encoding, scaling, transforms |
-| [05-feature-selection.md](05-feature-selection.md) | Filter/wrapper/embedded methods, mutual information, regularization |
-| [06-imbalanced-data.md](06-imbalanced-data.md) | SMOTE, class weighting, resampling, cost-sensitive learning |
-| [07-data-engineering.md](07-data-engineering.md) | Data engineering for ML — pipelines, storage, feature stores |
+## Next Module
 
+Once your feature matrix is leakage-free and balanced, proceed to [03 — Classical Machine Learning](../03-classical-ml/README.md).
