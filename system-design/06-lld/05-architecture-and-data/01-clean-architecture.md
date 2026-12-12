@@ -22,7 +22,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-In a senior LLD interview, you design `Movie`, `Show`, `Seat`, and `BookingService` for BookMyShow—and then the interviewer asks: *"Okay, how does this actually talk to PostgreSQL and Stripe?"* A common misstep is injecting `JdbcTemplate` directly into `BookingService` or adding `.saveToDb()` onto `User`:
+The [Dependency Inversion Principle](../02-solid-principles/05-dependency-inversion.md) says high-level policy should not import low-level detail; this lesson applies it to a whole application. In a senior LLD interview, you design `Movie`, `Show`, `Seat`, and `BookingService` for BookMyShow—and then the interviewer asks: *"Okay, how does this actually talk to PostgreSQL and Stripe?"* A common misstep is injecting `JdbcTemplate` directly into `BookingService` or adding `.saveToDb()` onto `User`:
 
 ```java
 // Tightly coupled: SQL and framework annotations leak into core business logic
@@ -58,7 +58,7 @@ The constraint that solves all four is the **Dependency Rule**: **source-code de
    - **Inbound Adapters (`BookingController`, gRPC handler, Kafka consumer):** parse transport payloads into domain commands, call an Inbound Port, and serialize responses.
    - **Outbound Adapters (`PostgresShowRepository`, `InMemoryShowRepository`, `StripePaymentAdapter`):** implement Outbound Ports using concrete drivers (`JdbcTemplate`, JPA, HTTP clients) and map between DB rows and pure Domain Entities.
 
-Notice the crucial distinction between **compile-time dependency** and **runtime control flow**: at runtime `BookingService` invokes `showRepository.findById(...)`, which executes `PostgresShowRepository`. At compile time, however, `BookingService` only knows `ShowRepository` (inside the Core), while `PostgresShowRepository` (outside) imports and implements `ShowRepository`.
+Notice the distinction between **compile-time dependency** and **runtime control flow**: at runtime `BookingService` invokes `showRepository.findById(...)`, which executes `PostgresShowRepository`. At compile time, however, `BookingService` only knows `ShowRepository` (inside the Core), while `PostgresShowRepository` (outside) imports and implements `ShowRepository`.
 
 ### Comparing Architectural Styles
 
@@ -67,6 +67,14 @@ Notice the crucial distinction between **compile-time dependency** and **runtime
 | Traditional 3-Tier (`Web -> Service -> DAO`) | **Yes** (imports DAO/ORM) | Slow (needs DB or heavy ORM mocks) | Low | Simple CRUD apps with minimal domain rules |
 | Active Record (`user.save()`) | **Yes** (entities inherit DB base) | Very slow | Lowest | Small scripts, rapid prototypes |
 | **Clean / Hexagonal (Ports & Adapters)** | **No** (DB depends on Core port) | **Fast (in-memory fake ports)** | Moderate (port interfaces + mappers) | **Rich domain logic, multi-store/external integrations, SDE-3 LLD** |
+
+### Package layout and the composition root
+
+Dependencies are enforced by package structure, so the layout is part of the design. A typical Java module split is `domain` (entities, ports, `BookingService`, imports only `java.*`), `adapter.in.web` (controllers, DTOs), `adapter.out.persistence` (JPA entities, mappers, `PostgresShowRepository`) and `bootstrap` (the **composition root**, the only place that calls `new PostgresShowRepository(...)` and passes it to `new BookingService(...)`, or where Spring wires it). In a multi-module Gradle/Maven build you can make the rule mechanical: `domain` has no dependencies at all, so an illegal import fails the build instead of a code review. ArchUnit tests give the same guarantee in a single module.
+
+### Transactions and slow external calls
+
+A use case that writes two aggregates needs one atomic boundary, but the Core cannot import `java.sql.Connection`. The standard answer is a small `TransactionRunner` port owned by the application layer, implemented in an adapter with Spring's `TransactionTemplate` or a JDBC connection. Calls to slow third parties (a payment gateway taking 2 to 5 seconds) must stay outside that transaction, otherwise the DB connection and row locks are held for the full network call. The booking flow therefore uses two short transactions with a `HELD` state between them (seat locks and expiry are covered in [Database Schema Design for LLD](03-database-schema-design.md)).
 
 ## 3. Worked Numerical / Trace Example
 
@@ -182,6 +190,62 @@ class InMemoryTicketRepository implements TicketRepository {
 // Production adapter (e.g. PostgresShowRepository) implements ShowRepository using SQL/JDBC.
 ```
 
+### Java: Transaction port and two-phase booking (hold, pay, confirm)
+
+```java
+import java.util.List;
+import java.util.function.Supplier;
+
+// Application-layer port: the Core never sees Connection or @Transactional
+interface TransactionRunner {
+    <T> T inTransaction(Supplier<T> work);
+}
+
+interface PaymentPort {
+    boolean charge(String userId, long amountMinorUnits, String idempotencyKey);
+}
+
+interface HoldRepository {
+    // atomic: AVAILABLE -> HELD with expiry; returns false if any seat was not free
+    boolean tryHold(String showId, List<String> seatIds, String userId, long expiresAtEpochMs);
+    void confirm(String showId, List<String> seatIds, String userId);
+    void release(String showId, List<String> seatIds, String userId);
+}
+
+class TwoPhaseBookingService {
+    private final TransactionRunner tx;
+    private final HoldRepository holds;
+    private final PaymentPort payments;
+
+    TwoPhaseBookingService(TransactionRunner tx, HoldRepository holds, PaymentPort payments) {
+        this.tx = tx;
+        this.holds = holds;
+        this.payments = payments;
+    }
+
+    public boolean book(String userId, String showId, List<String> seats, long amount, String key) {
+        long expiry = System.currentTimeMillis() + 5 * 60_000L;
+        // Transaction 1: short, no network I/O
+        boolean held = tx.inTransaction(() -> holds.tryHold(showId, seats, userId, expiry));
+        if (!held) return false;
+        // Outside any DB transaction: slow external call
+        boolean paid;
+        try {
+            paid = payments.charge(userId, amount, key);
+        } catch (RuntimeException e) {
+            tx.inTransaction(() -> { holds.release(showId, seats, userId); return null; });
+            throw e;
+        }
+        // Transaction 2: confirm or release
+        tx.inTransaction(() -> {
+            if (paid) holds.confirm(showId, seats, userId); else holds.release(showId, seats, userId);
+            return null;
+        });
+        return paid;
+    }
+}
+```
+
 ### Python 3.9 equivalent (`Protocol` Port + Pure Domain + Adapter)
 
 ```python
@@ -269,6 +333,7 @@ print(service.book("U42", "S101", ["A1", "A2"]))
 | Split-transaction inconsistency | `showRepository.save()` succeeds, `ticketRepository.save()` fails—seats stuck booked | No atomic transaction boundary wrapping multiple port calls | Use a `UnitOfWork` / `TransactionManager` port or wrap the application service in `@Transactional` at the adapter/wiring layer |
 | Mapping ceremony for trivial CRUD | 4 identical DTO classes (`Request`, `Command`, `Domain`, `Entity`) for a simple lookup | Applying full Hexagonal overhead to read-only or trivial endpoints | Allow pragmatic shortcuts (e.g., CQRS read queries bypassing domain entities) |
 | Leaky Port signatures | `ShowRepository.findBySqlWhere(String clause)` | Outbound port exposes SQL/storage concepts | Phrase ports strictly in domain language (`findAvailableShowsByCity(City, LocalDate)`) |
+| Core imports an adapter by accident | `domain` package compiles only with Hibernate on the classpath | No mechanical boundary; IDE auto-import picked `infrastructure.*` | Separate Gradle module for `domain`, or an ArchUnit rule that fails CI |
 | N+1 queries hidden behind Ports | `for (id : ids) repo.findById(id)` causes 500 DB round trips | Repository designed only for single-aggregate fetch | Add explicit batch port methods (`findAllByIds(Set<String> ids)`) without leaking SQL |
 
 **What breaks first in practice:** Transaction boundaries and JPA entity leakage. Candidates cleanly draw a `ShowRepository` and `TicketRepository`, then forget that calling `.save()` on two separate repositories without a shared transaction leaves seats marked `BOOKED` if the `Ticket` insert fails. Keeping SQL transactions orchestrated at the application boundary (via a `UnitOfWork` interface or AOP `@Transactional` proxy outside the pure domain entities) preserves both atomicity and domain purity.
@@ -299,6 +364,7 @@ Introduce a **Unit of Work / Transaction Port** (e.g., `TransactionRunner.runInT
 - **Ports & Adapters:** Core owns **Ports** (interfaces); outer layers provide **Adapters** (REST controllers, Postgres repositories, Stripe clients) and translate between external formats and pure domain objects.
 - **Fast tests:** Swapping `PostgresShowRepository` for `InMemoryShowRepository` lets you run hundreds of domain tests in milliseconds.
 - **Pragmatism:** Use full Clean Architecture where domain complexity justifies it; guard transaction boundaries (`UnitOfWork` / outer `@Transactional` decorator) so multi-repository updates stay atomic.
+- Concurrency and idempotency at the boundary: [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).
 - Core principles: [Dependency Inversion](../02-solid-principles/05-dependency-inversion.md), [Single Responsibility](../02-solid-principles/01-single-responsibility.md), [Open/Closed](../02-solid-principles/02-open-closed.md).
 - Related design patterns & lessons: [Adapter Pattern](../03-design-patterns/02-structural/adapter-pattern.md), [Facade Pattern](../03-design-patterns/02-structural/facade-pattern.md), [API Design for LLD](02-api-design-for-lld.md), [Database Schema Design for LLD](03-database-schema-design.md).
 - Applied in: [Design BookMyShow](../06-problems/02-frequent-problems/06-design-bookmyshow.md), [Design a Parking Lot](../06-problems/01-core-problems/01-design-parking-lot.md), [LLD Template](../../07-interview-templates/01-frameworks/02-lld-template.md).

@@ -25,7 +25,11 @@ sequenceDiagram
 
 ## 1. The Problem & Intuition
 
-A traditional database handles an update by finding the row and rewriting a page in place: random I/O that tops out at a few hundred operations per second on spinning disks. A broker that must absorb millions of events per second, keep them for days, and let many independent consumers replay them cannot work that way. Kafka's answer is to give up random access entirely. Each partition is an **append-only log**: new messages go at the end, old messages are never modified, and consumers are just integer offsets into the log. Sequential appends reach 100 to 150 MB/s per spindle (far more on SSD), the OS page cache absorbs bursts and serves recent reads, and `sendfile()` zero-copy moves bytes from page cache to the socket without passing through user space.
+The [message brokers](../../02-building-blocks/04-coordination/01-message-brokers.md) lesson treats a broker as a black box that decouples producers from consumers; here we open the box for Kafka, whose central trick is to be a replicated, partitioned commit log rather than a queue.
+
+A traditional database handles an update by finding the row and rewriting a page in place: random I/O that tops out at a few hundred operations per second on spinning disks. A broker that must absorb millions of events per second, keep them for days, and let many independent consumers replay them cannot work that way. Kafka's answer is to give up random access entirely. Each partition is an **append-only log**: new messages go at the end, old messages are never modified, and consumers are just integer offsets into the log. Sequential appends reach 100 to 150 MB/s per spindle (far more on SSD), the OS page cache absorbs bursts and serves recent reads, and `sendfile()` zero-copy moves bytes from page cache to the socket without passing through user space. Kafka deliberately caches in the OS page cache rather than the JVM heap, which avoids garbage-collection pauses and keeps the cache warm across broker restarts; producers add batching and batch-level compression to cut network bytes further.
+
+The same log abstraction explains the standard use cases: event streaming and activity tracking (clicks, views, searches), log and metrics aggregation, event sourcing, stream processing (Kafka Streams, ksqlDB), CDC fan-out, and plain async messaging, with Kafka Connect supplying source and sink connectors. Pulsar is the closest alternative: it also offers a replayable log with native multi-tenancy and built-in geo-replication (Kafka uses MirrorMaker), and supports queue-style consumption, whereas RabbitMQ deletes messages after consumption and has no replay.
 
 That design makes throughput cheap, but it moves the hard questions elsewhere: how is the log copied across brokers without losing acknowledged writes, who becomes leader when a broker dies, and how do retries avoid duplicates? Those are what interviews probe.
 
@@ -37,9 +41,13 @@ A **topic** is split into **partitions**, each an ordered, immutable log on one 
 
 With a message key the producer routes by `hash(key) % num_partitions`, so all events for one key share a partition and keep strict order. Changing the partition count later remaps keys, so size partitions up front.
 
+Defaults worth knowing: `log.segment.bytes` is 1 GiB, so a segment rolls at 1 GiB or `log.roll.hours` (7 days), whichever first; the sparse index adds one entry roughly every `index.interval.bytes` (4 KiB) of log. The active segment is never deleted or compacted, which is why a low-traffic topic with `retention.ms` of one hour can still hold old data until the segment rolls. Brokers do not fsync per message: `log.flush.interval.messages` and `log.flush.interval.ms` are effectively unset, so the OS flushes dirty pages and replication provides durability. Each leader also stamps records with a **leader epoch**, and a follower that restarts truncates its log to the epoch boundary the new leader reports, which prevents divergent logs after fail-over.
+
+On the producer side, throughput comes from batching: records accumulate per partition up to `batch.size` (16 KiB default) or `linger.ms` (0 by default, so raise it to 5 to 20 ms to get real batches), then go out compressed (lz4 or zstd typically cut bytes 3 to 5x on JSON). The broker stores the compressed batch as is, and consumers decompress.
+
 ### Consumer groups
 
-Each partition is assigned to exactly one consumer in a group. With `N` partitions, up to `N` consumers work in parallel; extra consumers sit idle. Consumers commit offsets (to the internal `__consumer_offsets` topic) and resume from the committed offset after a restart. Different groups read the same log independently, which is what makes Kafka a replayable log rather than a queue.
+Each partition is assigned to exactly one consumer in a group. With `N` partitions, up to `N` consumers work in parallel; extra consumers sit idle. Consumers commit offsets (to the internal `__consumer_offsets` topic) and resume from the committed offset after a restart. Different groups read the same log independently, which is what makes Kafka a replayable log rather than a queue. A **group coordinator** broker tracks membership through heartbeats (`session.timeout.ms`, 45 s by default in recent clients); when members join or leave, partitions are reassigned in a **rebalance**. The classic eager protocol stops every consumer while it happens, cooperative-sticky assignment moves only the affected partitions, and the newer KIP-848 protocol (Kafka 4.0) moves the assignment logic to the broker.
 
 ### Replication, ISR and the high watermark
 
@@ -61,7 +69,7 @@ Previously a ZooKeeper-elected **controller** picked a new leader from the ISR o
 
 ### Log compaction and tiered storage
 
-Retention is either time/size based (delete old segments) or **compacted**: the cleaner keeps only the latest record per key, and a null value (**tombstone**) deletes the key. Reading a compacted topic from offset 0 rebuilds current state, which is how changelog and CDC topics work ([Change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md)). **Tiered storage** (Kafka 3.6+) offloads older segments to S3/GCS, decoupling retention from broker disk.
+Retention is either time/size based (delete old segments) or **compacted**: the cleaner keeps only the latest record per key, and a null value (**tombstone**) deletes the key. Reading a compacted topic from offset 0 rebuilds current state, which is how changelog and CDC topics work ([Change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md)). **Tiered storage** (early access in Kafka 3.6, production-ready from 3.9) offloads older segments to S3/GCS, decoupling retention from broker disk.
 
 ### Delivery guarantees and exactly-once
 

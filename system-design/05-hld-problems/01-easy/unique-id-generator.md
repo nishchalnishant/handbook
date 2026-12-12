@@ -25,7 +25,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon, Twitter, Uber, and LinkedIn. Distributed databases, event pipelines, and order systems need globally unique primary keys generated across hundreds of application servers without calling a central coordinator on every write.
+Asked at Amazon, Twitter, Uber, and LinkedIn. Locks and leases (see [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md)) coordinate access to shared state, but an ID generator must do the opposite and avoid coordination on the hot path. Distributed databases, event pipelines, and order systems need globally unique primary keys generated across hundreds of application servers without calling a central coordinator on every write.
 
 **Clarifying scope and functional requirements:** generate globally unique 64-bit numeric identifiers (`BIGINT`) that are roughly time-sortable (later IDs sort after earlier IDs), sustain at least 10,000 IDs/s per node, and complete generation in under 1 ms.
 
@@ -85,6 +85,10 @@ if now < last_timestamp:
 
 Read elapsed time from a hardware-backed monotonic clock (`CLOCK_MONOTONIC` via `vDSO` on modern Linux VMs) anchored to wall time at process boot. NTP *slews* a monotonic clock by adjusting tick frequency rather than jumping backward. Backward jumps then only occur on VM live-migration pause/resume, where detecting `now < last_timestamp` and refusing or waiting prevents silent duplicate keys.
 
+Anchoring to a monotonic clock protects a running process, not a restarted one. After a crash, the new process re-reads wall time, which may sit behind the last timestamp the old process issued if the wall clock was stepped back in between. Persist a coarse high-water mark (for example, write `last_timestamp` to local disk or the lease record every second) and, on boot, wait until wall time passes it before issuing anything. Instagram took a different route: each Postgres logical shard generates its own IDs inside the database with a PL/pgSQL function (41 bits of milliseconds, 13 bits of shard ID, 10 bits of a per-table sequence mod 1024), which removes the separate worker-ID registry entirely. Flickr's ticket servers used two MySQL boxes handing out odd and even `AUTO_INCREMENT` values, which is the batch-lease idea in [URL Shortener](url-shortener.md) taken to its simplest form.
+
+The runnable version of all of this (Snowflake with backward-clock handling, UUIDv4/v7, ULID, Base62) is in [Lab 09](../../labs/09_id_generation.py); note the lab uses a flat 10-bit worker field, equivalent to the 5+5 split here.
+
 ### Epoch exhaustion (69-year horizon)
 
 A 41-bit millisecond counter spans `2^41 / (1000 * 86400 * 365.25) = 69.73` years from the chosen custom epoch. Before overflow, teams migrate by either reclaiming a reserved bit (reducing sequence or worker bits), encoding an epoch generation tag in metadata, or migrating new tables to 128-bit UUIDv7.
@@ -94,21 +98,21 @@ A 41-bit millisecond counter spans `2^41 / (1000 * 86400 * 365.25) = 69.73` year
 ```text
 Timestamp field:   41 bits -> 2^41 ms = 2,199,023,255,552 ms = 69.73 years
 Cluster ceiling:   32 DCs x 32 machines/DC x 4,096 IDs/ms = 4,194,304 IDs/ms (~4.19B IDs/s)
-Per-node ceiling:  4,096 IDs/ms = 4,096,000 IDs/s (100x above 10K/s requirement)
+Per-node ceiling:  4,096 IDs/ms = 4,096,000 IDs/s (about 400x above the 10K/s requirement)
 Index savings:     1B rows x 8 bytes (Snowflake) = 8 GB PK vs 16 GB PK (UUIDv4/v7)
-                   Plus ~2-3x fewer B-tree page splits than random UUIDv4
+                   Plus append-only inserts instead of random-page splits (UUIDv4)
 ```
 
 **Bitwise trace:** Suppose `EPOCH = 1704067200000` (`2024-01-01T00:00:00Z`), `datacenter_id = 3`, `machine_id = 17`, `sequence = 42`, and `now = 1704067205123` (5,123 ms after epoch).
 
 1. Delta timestamp: `1704067205123 - 1704067200000 = 5123` (`0x1403`).
 2. Shift each field into its slot:
-   - `(5123 << 22) = 21,487,427,584`
+   - `(5123 << 22) = 21,487,419,392`
    - `(3 << 17)    = 393,216`
    - `(17 << 12)   = 69,632`
    - `42           = 42`
-3. Bitwise OR: `21487427584 | 393216 | 69632 | 42 = 21487890474`.
-4. Next request in the exact same millisecond increments `sequence` to `43` -> `21487890475`. If 4,096 requests hit in millisecond `5123`, `sequence` wraps to `0` and the thread blocks until `now` reaches `5124`.
+3. Bitwise OR: `21487419392 | 393216 | 69632 | 42 = 21487882282`.
+4. Next request in the exact same millisecond increments `sequence` to `43` -> `21487882283`. If 4,096 requests hit in millisecond `5123`, `sequence` wraps to `0` and the thread blocks until `now` reaches `5124`.
 5. Decoding back: `(id >> 22) + EPOCH = 1704067205123`, `(id >> 17) & 0x1F = 3`, `(id >> 12) & 0x1F = 17`, `id & 0xFFF = 42`.
 
 ## 4. Minimal Code / Schema / Execution Pattern
@@ -117,10 +121,10 @@ Embed Snowflake as an in-process SDK rather than an RPC hop; expose HTTP only if
 
 ```http
 GET /id
-Response 200: { "id": 21487890474 }
+Response 200: { "id": 21487882282 }
 
 GET /ids?count=100
-Response 200: { "ids": [21487890474, 21487890475] }
+Response 200: { "ids": [21487882282, 21487882283] }
 ```
 
 ```python
@@ -200,6 +204,7 @@ Notice `_current_ms()` anchors `time.time()` once at startup and advances via `t
 | Sequence exhaustion | Sudden 1 ms latency spikes | > 4,096 IDs/ms requested on one node | Spin-wait to next ms, shard workload across workers, or borrow bit from machine ID |
 | B-tree fragmentation | High disk IOPS and bloated indexes | Defaulting to random UUIDv4 as clustered PK | Use 64-bit Snowflake or 128-bit time-prefixed UUIDv7 |
 | Worker bit exhaustion | Autoscaling pods fail to register | Fixed 5+5 split allows only 32 machines per DC | Re-slice the 10 worker bits (e.g., 2 DC + 8 machine) or use 128-bit UUIDv7 |
+| Restart after clock step-back | Duplicates right after a deploy or crash loop | New process trusts wall time that is behind the last issued timestamp | Persist a timestamp high-water mark, refuse to issue until wall time passes it |
 | Business volume leak | Competitors infer daily order counts | Exposing sequential DB `AUTO_INCREMENT` externally | Use Snowflake (masks volume behind ms/worker bits) or encrypt/encode IDs |
 
 **What breaks first in practice:** `machine_id` assignment collisions during rapid container autoscaling and backward clock jumps across VM live migrations—never CPU cost of bitwise packing. If an orchestrator clones pods with overlapping environment-variable worker IDs, two nodes emit identical IDs within milliseconds.
@@ -228,4 +233,4 @@ Anchor to `CLOCK_MONOTONIC` (which NTP slews in rate rather than stepping backwa
 - UUIDv7 solves UUIDv4's random-index pathology when 128-bit portability is required; Snowflake wins when 64-bit compactness matters.
 - Machine IDs still need startup/lease coordination (etcd/ZooKeeper) or hardware-derived deterministic slots so autoscaling cannot double-assign a worker ID.
 
-Related: [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [ZooKeeper Internals](../../04-advanced-topics/03-internals/10-zookeeper-internals.md), [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md), [URL Shortener](url-shortener.md), [Distributed Job Scheduler](../03-hard/distributed-job-scheduler.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).
+Run it: [Lab 09: ID generation](../../labs/09_id_generation.py). Related: [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [ZooKeeper Internals](../../04-advanced-topics/03-internals/10-zookeeper-internals.md), [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [URL Shortener](url-shortener.md), [Distributed Job Scheduler](../03-hard/distributed-job-scheduler.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

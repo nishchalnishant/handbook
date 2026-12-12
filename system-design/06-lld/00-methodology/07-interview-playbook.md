@@ -76,7 +76,7 @@ Budget trace for the gym example in a 45-minute round:
 
 ## 4. Minimal Code / Config / Execution Pattern
 
-A reusable skeleton for coding the core flow once the diagram is settled: interfaces first, one fully coded method, stubs elsewhere.
+A reusable skeleton for coding the core flow once the diagram is settled: interfaces first, one fully coded method, stubs elsewhere. It is shown on a parking lot so you see the shape on a third domain; the gym's `GymClass.book()` in Step 6 follows the same recipe.
 
 ```java
 interface PricingStrategy { Money price(Ticket t); }

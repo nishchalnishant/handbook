@@ -61,14 +61,42 @@ Six verbs yield one interface; the other five stay concrete.
 ## 4. Minimal Code / Config / Execution Pattern
 
 ```java
+import java.util.List;
+
 interface FareCalculator {
     Money calculate(Trip trip);
 }
-class FlatFareCalculator implements FareCalculator { /* ... */ }
-class SurgeFareCalculator implements FareCalculator { /* ... */ }
+class FlatFareCalculator implements FareCalculator {
+    public Money calculate(Trip trip) { return new Money(500, "USD"); }
+}
+
+class Trip {
+    private TripStatus status = TripStatus.IN_PROGRESS;
+    private Money fare;
+
+    // Tell, don't ask: the trip guards its own transition.
+    Money completeAndCalculateFare(FareCalculator calculator) {
+        if (status != TripStatus.IN_PROGRESS)
+            throw new IllegalStateException("cannot complete from " + status);
+        this.fare = calculator.calculate(this);
+        this.status = TripStatus.COMPLETED;
+        return fare;
+    }
+}
+
+class RideMatcher {   // coordinator: needs both Rider and Driver data
+    Driver match(Rider rider, List<Driver> drivers) {
+        return drivers.stream()
+                .filter(Driver::isAvailable)
+                .min((a, b) -> Double.compare(
+                        a.location().distanceTo(rider.location()),
+                        b.location().distanceTo(rider.location())))
+                .orElseThrow(() -> new IllegalStateException("no driver"));
+    }
+}
 ```
 
-`Trip.completeAndCalculateFare(FareCalculator calculator)` takes the interface, never a concrete class, so `Trip` depends on the abstraction.
+`Trip.completeAndCalculateFare(FareCalculator calculator)` takes the interface, never a concrete class, so `Trip` depends on the abstraction. The status guard lives inside the method, which is the whole point of moving the verb onto the owner: no caller can skip it. The matcher stays a service because it needs data from two unrelated classes. Step 5 now asks which of these seams deserves a named pattern.
 
 ## 5. Failure Modes, Tradeoffs & Reality
 

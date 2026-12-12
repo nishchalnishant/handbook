@@ -31,7 +31,7 @@ sequenceDiagram
 
 ## 1. The Problem & Intuition
 
-In senior LLD interviews, once your class diagram (`ParkingLot`, `Ticket`, `PaymentService`) is on the board, the interviewer shifts to the boundary: *"How does a client call this over HTTP?"* Naive designs run into four predictable failures:
+The [Clean Architecture](01-clean-architecture.md) lesson put a controller on the outside of the core; this lesson designs what that controller exposes. The system-level view (gateways, versioning across teams, rate limits) is in [API Design and Contracts](../../02-building-blocks/05-composition/02-api-design-contracts.md). In senior LLD interviews, once your class diagram (`ParkingLot`, `Ticket`, `PaymentService`) is on the board, the interviewer shifts to the boundary: *"How does a client call this over HTTP?"* Naive designs run into four predictable failures:
 
 1. **RPC-style URLs.** Endpoints like `POST /createBooking`, `GET /getUser?id=123`, or `POST /deleteTicket` treat HTTP as a tunnel for method names, losing uniform caching, status codes, and REST conventions.
 2. **Over-nested hierarchies.** Paths like `GET /users/123/bookings/456/tickets/789` tie your public URL forever to your internal data model and become unreadable.
@@ -75,6 +75,14 @@ Because `POST` is not idempotent by HTTP specification, payment, ATM, and bookin
 | Live inserts/deletes | **Drift** (items shift across pages, causing duplicates/skips) | **Stable** (anchored to last seen item's key) |
 | Arbitrary page jump ("Page 47") | Supported | Not supported (sequential `next_cursor` only) |
 | Best used for | Small, mostly static admin tables | Infinite scroll, transaction ledgers, activity feeds |
+
+### Errors, versioning and conditional updates
+
+Clients write code against your error shape, so fix it once: a stable envelope such as `{"error": {"code": "SEAT_UNAVAILABLE", "message": "...", "details": [...]}}` with a machine-readable `code`, and a status that matches the class of failure (`400` malformed, `401/403` auth, `404` missing, `409` state conflict, `422` semantically invalid, `429` rate limited with `Retry-After`, `5xx` yours). Business failures that the client can fix should never be `500`.
+
+Version in the URL prefix (`/v1/...`) for public APIs because it is visible in logs and trivial to route at the gateway. Within a version, only make additive changes (new optional fields, new endpoints); renaming or removing a field is a `v2`. Clients must ignore unknown fields.
+
+`PUT`/`PATCH` on a resource edited by several users loses updates unless the API carries a precondition. Return an `ETag` (a hash or the row `version`) on `GET`, require `If-Match: <etag>` on writes, and answer `412 Precondition Failed` on mismatch. This is the HTTP face of the optimistic locking described in [Database Schema Design for LLD](03-database-schema-design.md). For work longer than a request timeout (report generation, bulk import), return `202 Accepted` with a `Location` header pointing to a status resource, instead of holding the connection open.
 
 ### REST vs. GraphQL in LLD
 
@@ -135,6 +143,55 @@ Content-Type: application/json
     "currency": "USD",
     "status": "PAID",
     "exitTime": "2026-06-01T12:30:00Z"
+}
+```
+
+### SQL: the atomic idempotency record
+
+The in-memory dict below is only a model. In production the atomicity comes from a unique constraint, so two retries 10 ms apart cannot both pass:
+
+```sql
+CREATE TABLE idempotency_keys (
+    client_id       VARCHAR(64)  NOT NULL,
+    idem_key        VARCHAR(128) NOT NULL,
+    request_hash    CHAR(64)     NOT NULL,
+    status          VARCHAR(16)  NOT NULL,        -- IN_PROGRESS | COMPLETED
+    response_code   INT,
+    response_body   JSONB,
+    created_at      TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (client_id, idem_key)
+);
+
+-- Winner gets 1 row; losers get 0 rows and read the existing record
+INSERT INTO idempotency_keys (client_id, idem_key, request_hash, status)
+VALUES ('mobile-app', 'abc-123-xyz', :hash, 'IN_PROGRESS')
+ON CONFLICT (client_id, idem_key) DO NOTHING;
+
+-- Janitor: keys older than the retry window are safe to drop
+DELETE FROM idempotency_keys WHERE created_at < NOW() - INTERVAL '24 hours';
+```
+
+### Java: boundary DTOs mapped in the inbound adapter
+
+```java
+import java.time.Instant;
+
+// Wire contract: versioned, no internal fields
+record TicketResponse(String ticketId, String spotId, Instant entryTime) {}
+record ParkRequest(String licensePlate, String vehicleType) {}
+
+// Domain object stays free of JSON annotations
+class Ticket {
+    final String id; final String spotId; final Instant entry; final String internalAuditNote;
+    Ticket(String id, String spotId, Instant entry, String note) {
+        this.id = id; this.spotId = spotId; this.entry = entry; this.internalAuditNote = note;
+    }
+}
+
+final class TicketMapper {
+    static TicketResponse toResponse(Ticket t) {
+        return new TicketResponse(t.id, t.spotId, t.entry);   // internalAuditNote never leaves
+    }
 }
 ```
 
@@ -229,6 +286,7 @@ assert r1 == r2 and api.charge_count == 1
 | Concurrent retry race | Two retries arrive 10 ms apart; both see key missing | Checking idempotency table without row lock / `INSERT ... ON CONFLICT` | Insert `IN_PROGRESS` atomically with unique constraint; return `409` while active |
 | Deep `OFFSET` pagination | DB CPU hits 100% when scrapers or users jump to page 10,000 | Linear index scan discarding `offset` rows | Use keyset/cursor pagination on an indexed unique `(created_at, id)` tuple |
 | Unbounded list endpoints | `GET /transactions` returns 200 MB JSON and triggers OOM | No default/max `limit` enforced | Enforce default `limit=20`, hard cap `max_limit=100`, always return pagination envelope |
+| Lost update on concurrent `PUT` | Second editor silently overwrites the first | No precondition on writes | `ETag` on `GET`, `If-Match` on write, `412` on mismatch |
 | Domain entities exposed as API JSON | Internal fields (`passwordHash`, `internalVersion`) leak or break clients on refactor | Returning ORM/Domain objects directly from controllers | Map explicitly to versioned Boundary DTOs (`/v1/...`) inside the Inbound Adapter |
 
 **What breaks first in practice:** Unbounded list endpoints and non-atomic idempotency checks. Under normal traffic everything looks fine; the first time a client loops without a `limit` cap or double-taps "Pay" inside 30 ms, unbounded queries saturate worker threads or two concurrent threads both miss the non-atomic idempotency lookup and charge the card twice.
@@ -259,5 +317,6 @@ If you paginate using `WHERE created_at < last_ts LIMIT 50` alone, rows sharing 
 - Protect every non-idempotent financial or booking `POST` with an **`Idempotency-Key` + payload hash + atomic `IN_PROGRESS` lock**.
 - Enforce hard page limits and use **composite cursor pagination `(created_at, id)`** for growing or live-updating datasets.
 - Map transport payloads to **Boundary DTOs** in the Inbound Adapter so internal domain refactors never break public API clients.
+- System-level companions: [API Design and Contracts](../../02-building-blocks/05-composition/02-api-design-contracts.md), [API Gateway](../../02-building-blocks/01-networking/03-api-gateway.md), [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [Rate Limiting](../../02-building-blocks/02-performance/02-rate-limiting.md).
 - Related architecture & templates: [Clean Architecture in LLD](01-clean-architecture.md), [Database Schema Design for LLD](03-database-schema-design.md), [Architecture & Data Overview](README.md), [API Design Template](../../07-interview-templates/01-frameworks/03-api-design-template.md).
 - Applied in: [Design a Parking Lot](../06-problems/01-core-problems/01-design-parking-lot.md), [Design an ATM](../06-problems/02-frequent-problems/12-design-atm.md), [Design BookMyShow](../06-problems/02-frequent-problems/06-design-bookmyshow.md).

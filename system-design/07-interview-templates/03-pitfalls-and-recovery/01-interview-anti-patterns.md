@@ -25,7 +25,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Most rejected candidates do not lack knowledge. They fail on behaviours the interviewer can observe in the first ten minutes: they start drawing before they know the scale, they name five technologies they cannot justify, they go quiet, or they draw arrows that hide the hard part. An interviewer has 45 minutes and no access to your head, so anything you do not say aloud is scored as absent.
+Most rejected candidates do not lack knowledge. They fail on behaviours the interviewer can observe in the first ten minutes: they start drawing before they know the scale, they name five technologies they cannot justify, they go quiet, or they draw arrows that hide the hard part. An interviewer has 45 minutes and no access to your head, so anything you do not say aloud is scored as absent. This file owns the "how you fail" list; the time budget and self-grading rubric live in the [prep toolkit](../04-practice-and-prep/01-prep-toolkit.md), and the full flow is in the [HLD template](../01-frameworks/01-hld-template.md).
 
 The six anti-patterns below are the recurring ones. Each has the same shape: a tempting shortcut, the signal it sends, and a one-sentence script that replaces it.
 
@@ -73,7 +73,7 @@ Cost of the N+1 pattern in a feed service, assuming 0.5 ms per intra-datacenter 
 1. Naive: 1 query for posts + 50 author queries = **51 round trips** x 0.5 ms = **25.5 ms** of pure database latency per feed load, serial.
 2. Batched: 1 query for posts + 1 `IN` query for authors = **2 round trips** x 0.5 ms = **1 ms**.
 3. At a peak of 20,000 feed loads/s: naive = 20,000 x 51 = **1,020,000 queries/s**; batched = 20,000 x 2 = **40,000 queries/s**. That is a 25.5x reduction in database load from one design decision.
-4. The naive version is what turns a comfortable 40k QPS database into one needing a hundred shards, which is how the anti-pattern passes straight into the "Buzzword Bingo" cure of unnecessary sharding.
+4. At roughly 10,000 simple reads/s per primary, 1,020,000 queries/s needs about 100 shards, while 40,000 queries/s needs 4 (or one replica set with a cache). The naive query pattern is what pushes a candidate into drawing a hundred-shard cluster, so one anti-pattern manufactures the next (Buzzword Bingo).
 
 ## 4. Minimal Code / Config / Execution Pattern
 
@@ -131,7 +131,7 @@ Justify with a number or a failure: if throughput, replay, or fan-out to several
 **Trap:** Defending the tool by reputation instead of by the requirement it satisfies.
 
 **[Hard] Walk me through what happens on every arrow in your diagram when the downstream is slow, not down.**
-Slow is worse than down: threads pile up waiting. Each arrow needs a timeout, a bounded queue or bulkhead, a retry policy with jitter and idempotency, and a fallback. See [failure recovery](./02-failure-recovery-playbook.md) and the [bulkhead](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md) and [retry](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md) patterns.
+Slow is worse than down: threads pile up waiting. Each arrow needs a timeout, a bounded queue or bulkhead, a retry policy with jitter and idempotency, and a fallback. Slow is worse than down because a dead host fails fast with a connection error, while a slow one holds a thread for the full timeout: at 1,000 requests/s and a 30 s timeout that is 30,000 threads in flight (Little's law), far more than any pool. See [failure recovery](./02-failure-recovery-playbook.md) and the [bulkhead](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md) and [retry](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md) patterns, and [overload control](../../03-scaling/06-overload-control-and-timeouts.md).
 **Cross-questions to expect:** How do you size the timeout? What is your retry budget?
 **Trap:** Describing only the "down" case; a hung dependency is the more common cascade.
 
@@ -141,4 +141,4 @@ Slow is worse than down: threads pile up waiting. Each arrow needs a timeout, a 
 - Start simple, scale on evidence; the number should justify the box.
 - Batch data access; N+1 turned 40k QPS into 1M QPS in the trace above.
 - Eliminate single points of failure, then test the failover.
-- Next: [Failure Recovery Playbook](./02-failure-recovery-playbook.md), [HLD template](../01-frameworks/01-hld-template.md), [pattern-level anti-patterns](../../09-patterns/03-migration-and-pitfalls/02-anti-patterns.md), [Prep Toolkit](../04-practice-and-prep/01-prep-toolkit.md).
+- Next: [Failure Recovery Playbook](./02-failure-recovery-playbook.md), [HLD template](../01-frameworks/01-hld-template.md), [pattern-level anti-patterns](../../09-patterns/03-migration-and-pitfalls/02-anti-patterns.md), [staff-signal convention](../01-frameworks/05-staff-signal-convention.md), [Prep Toolkit](../04-practice-and-prep/01-prep-toolkit.md).

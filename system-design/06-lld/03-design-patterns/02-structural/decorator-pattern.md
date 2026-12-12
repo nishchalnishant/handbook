@@ -207,6 +207,14 @@ class Olives(PizzaDecorator):
 | Silent contract violation | Decorator drops calls or throws unexpectedly | Implementing access-blocking semantics inside a Decorator | Use a Protection [Proxy](proxy-pattern.md) when blocking/gating access |
 | Deep debugging stack | Stack traces show 10 nested wrappers | Unbounded middleware/stream wrapping | Name wrappers clearly and group fixed pipelines behind a [Facade](facade-pattern.md) |
 
+### When not to use it
+
+Do not reach for Decorator when there are only two or three fixed variants (a plain subclass or a constructor flag is easier to read), when the stack order is semantically fixed (then a single class or a [Facade](facade-pattern.md) over the pipeline is safer), or when callers need to test concrete types. It is also the wrong tool when a layer must be able to refuse the call based on a routing predicate: that is [Chain of Responsibility](../03-behavioral/chain-of-responsibility.md), whose links decide whether to forward, whereas a decorator always delegates.
+
+### Where it shows up in real systems
+
+`java.io` streams are the textbook case. Servers use the same shape for retry, timeout, metrics and tracing wrappers around a client: gRPC client interceptors, OkHttp interceptors and Python's `@functools.wraps` function decorators all wrap a callable with the same signature. A middleware stack is a Decorator stack when every layer always calls the next one, and becomes Chain of Responsibility the moment a layer can short-circuit.
+
 **What breaks first in practice:** **order sensitivity and broken `instanceof` checks**, not memory overhead. Adding a 10% coupon decorator before vs after a flat USD 5 discount silently changes customer totals, so wrap non-commutative decorators through an ordered builder or explicit rule stages.
 
 ## 6. Interview Angles
@@ -233,3 +241,4 @@ Model a narrow `LogSink` / `HttpHandler` interface and implement each cross-cutt
 - Decorator *enriches* behavior; [Proxy](proxy-pattern.md) *controls access*; [Adapter](adapter-pattern.md) *translates interfaces*; [Strategy](../03-behavioral/strategy-pattern.md) *swaps* the inner algorithm.
 - Principles & method: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Applied in: [Design a Logger Library](../../06-problems/03-domain-specific/19-design-logger-library.md).
+- Condensed book notes: [Decorator (Dive Into Design Patterns)](../../../08-reference/book-notes/dive-into-design-patterns/05-structural/04-decorator.md); overview of the family in [structural overview](../../../08-reference/book-notes/dive-into-design-patterns/05-structural/00-structural-overview.md).

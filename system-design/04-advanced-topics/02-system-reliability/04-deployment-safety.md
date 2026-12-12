@@ -26,6 +26,22 @@ The most useful distinction in this topic: **deploy** means new code runs on pro
 
 ## 2. First-Principles Mechanics
 
+### The pipeline that carries a change
+
+**Continuous Integration** builds and tests on every commit: a webhook triggers build and dependency resolution, fast unit tests, static analysis (lint, quality gates), integration tests, and finally an immutable artifact (Docker image, binary, package). **Continuous Delivery** takes that artifact through staging, smoke tests, performance and load tests, and an optional manual approval gate so that it is always releasable; **Continuous Deployment** removes the gate and ships every green build to production automatically, followed by monitoring for regressions. Tools: GitHub Actions, GitLab CI, Jenkins, CircleCI for CI; ArgoCD (GitOps for Kubernetes) and Spinnaker (Netflix) for CD.
+
+| Strategy | How | Risk | Rollback |
+|---|---|---|---|
+| Big bang | Replace everything at once | High | Redeploy old version |
+| Rolling | Replace instances one by one | Medium | Stop and reverse |
+| Blue-green | Two environments, switch traffic | Low | Switch back |
+| Canary | Small percentage first | Low | Remove canary |
+| Feature flag | Toggle behavior in code | Lowest | Turn flag off |
+
+Large companies stack these: trunk-based development with short-lived branches merged to main quickly, thousands of automated tests per commit, flag-guarded code that ships dark, canary stages such as 1% to 5% to 25% to 100%, and monitoring that triggers automatic rollback. Google and Meta also keep code in a **monorepo**, which makes atomic cross-project changes and shared tooling easy at the price of specialized version control (Piper at Google, Sapling at Meta) and virtual file systems, whereas polyrepos use plain Git but suffer diamond-dependency and coordinated-PR pain.
+
+**Who owns reliability.** DevOps is the culture and automation bridge (CI/CD, IaC, monitoring). SRE treats operations as a software problem: it owns SLIs, SLOs, error budgets, incident response, and on-call, and uses the budget to decide whether to ship or freeze (see [Observability](01-observability.md)). Platform engineering builds the self-service internal platform (pipelines, Kubernetes abstractions, service templates) so product teams can deploy and operate independently. Systematic debugging after a bad release follows reproduce, isolate, inspect with logs, traces and metrics, hypothesize, test, fix, verify, and write down what prevents recurrence. Tooling depth is in [DevOps](../../../devops/README.md).
+
 ### Canary releases
 
 Route a small fraction of traffic to the new version, compare against the old, and promote or abort.
@@ -99,7 +115,7 @@ A runtime switch that controls whether a code path runs, the cleanest way to sep
 | Ops toggle / kill switch | Disable an expensive feature under load | Permanent | On-call |
 | Permission flag | Entitlements, plan tiers | Permanent | Product |
 
-Costs nobody budgets: combinatorial explosion (ten independent flags is 2^10 = 1,024 configurations and you test maybe three), flag debt (give every release toggle an expiry and fail the build when it passes), evaluation must be fast and fail-safe (cache locally, refresh asynchronously, define a default per flag so a flag-service outage cannot become a site outage), and consistency (bucket by a stable hash of user ID so a user's value does not flip mid-session). Flags are branches in production that no compiler checks.
+Costs nobody budgets: combinatorial explosion (ten independent flags is 2^10 = 1,024 configurations and you test maybe three), flag debt (give every release toggle an expiry and fail the build when it passes), evaluation must be fast and fail-safe (cache locally, refresh asynchronously, define a default per flag so a flag-service outage cannot become a site outage), and consistency (bucket by a stable hash of user ID so a user's value does not flip mid-session). Flags are branches in production that no compiler checks. The textbook cautionary tale is Knight Capital on 1 Aug 2012: a deploy reached 7 of 8 servers, the eighth still ran old code, and a reused flag name woke dead test logic on that server. It sent unintended orders for about 45 minutes and lost roughly \$440M. A partial deploy with no verification, a recycled flag, and no kill switch were all in the chain.
 
 ### Shadow traffic (mirroring)
 
@@ -128,11 +144,15 @@ If a human must notice a dashboard, the outage is minutes long before anyone act
 | Business KPI | Checkout rate drops > 2% | Correct-looking code with wrong behavior |
 | Saturation | CPU/memory/connections > 85% | Changes that will not survive peak |
 
+The same discipline applies to configuration and content, which are code that skips the pipeline. Cloudflare's 2019 outage came from a WAF rule pushed to the whole fleet at once (see [Incident Response](06-incident-response.md)), and CrowdStrike's July 2024 outage came from a content update to a sensor channel file that was delivered to millions of Windows hosts without a staged rollout and crashed the kernel driver that parsed it. Treat every artifact that changes runtime behavior as a release: version it, roll it by ring, and keep a fast revert.
+
 The business KPI row matters most and is most often forgotten: a deploy can be healthy on every technical metric (page renders, returns 200) while nobody can complete a purchase.
 
 ## 3. Worked Numerical / Trace Example
 
 **Canary power.** Total traffic 1,000 req/s, canary at 1% = 10 req/s. A bug failing 1 in 1,000 requests yields 0.01 failures/s on the canary. To observe about 10 failures you need 10,000 canary requests = 1,000 s, roughly 17 min. A bug failing 1 in 10,000 needs 100,000 requests, about 2.8 h. Compare: at 25% traffic (250 req/s) the 1-in-1,000 bug yields 10 failures in 40 s. This is why the schedule widens stage by stage, and why rare bugs push you to shadow traffic (100% of 1,000 req/s sees 10 failures in 10 s).
+
+**Is the canary difference real?** Control error rate 0.40% on 50,000 requests (200 errors); canary 0.60% on 5,000 requests (30 errors). The pooled rate is 230 / 55,000 = 0.418%, and the standard error of the difference is sqrt(0.00418 x 0.99582 x (1/50,000 + 1/5,000)) = 0.00096. The z-score is (0.006 - 0.004) / 0.00096 = 2.09, roughly p = 0.04 two-sided, so it is borderline: wait for more traffic rather than promote or roll back on a gap this small. Automated analyzers (Kayenta in Spinnaker, Argo Rollouts analysis) run exactly this kind of test, and a rule like "two consecutive failed intervals" suppresses flapping.
 
 **Cost.** 20-instance fleet. Blue-green: 40 instances during rollout (2x). Canary of 1 extra instance: 21 (1.05x).
 
@@ -167,6 +187,7 @@ spec:
       analysis:
         templates:
           - templateName: error-rate-vs-control
+        startingStep: 1
   template:
     metadata:
       labels: {app: checkout}
@@ -176,7 +197,33 @@ spec:
           image: registry.example.com/checkout:2.3.1
 ```
 
-Expand-contract migration steps:
+The referenced `AnalysisTemplate` queries Prometheus and fails the rollout (which triggers automatic rollback) when the canary exceeds the control:
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: error-rate-vs-control
+spec:
+  metrics:
+    - name: canary-error-ratio
+      interval: 1m
+      failureLimit: 2          # two failed intervals abort: damps flapping
+      successCondition: result[0] <= 1.5
+      provider:
+        prometheus:
+          address: http://prometheus.monitoring:9090
+          query: |
+            (sum(rate(http_requests_total{app="checkout",track="canary",status=~"5.."}[5m]))
+              / sum(rate(http_requests_total{app="checkout",track="canary"}[5m])))
+            /
+            (sum(rate(http_requests_total{app="checkout",track="stable",status=~"5.."}[5m]))
+              / sum(rate(http_requests_total{app="checkout",track="stable"}[5m])))
+```
+
+For a plain Kubernetes rolling update the equivalent knobs are `maxSurge` and `maxUnavailable` plus a readiness probe; it gives gradual replacement but no control-group comparison, so it only stops changes that fail health checks.
+
+Expand-contract migration steps (PostgreSQL syntax; MySQL rejects `LIMIT` inside `IN (subquery)`, so use `UPDATE ... WHERE ... LIMIT 10000` there):
 
 ```sql
 -- 1. EXPAND (deploy alone; old code ignores it)

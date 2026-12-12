@@ -23,7 +23,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Asked at LinkedIn, Uber, Confluent, and Amazon. Event-driven architectures need a durable, replayable, high-throughput pub-sub backbone where producers emit millions of events per second and multiple independent consumer groups read them in order at their own pace.
+Asked at LinkedIn, Uber, Confluent, and Amazon. The [Kafka internals](../../04-advanced-topics/03-internals/03-kafka-internals.md) lesson explains how one broker behaves; this lesson asks how to design the whole cluster and defend its guarantees. Event-driven architectures need a durable, replayable, high-throughput pub-sub backbone where producers emit millions of events per second and multiple independent consumer groups read them in order at their own pace.
 
 **Clarifying scope and functional requirements:** producers publish keyed messages to named topics; consumer groups subscribe and maintain independent committed offsets; strict FIFO ordering holds per partition; messages persist durably for configurable retention (7 days default) or log compaction; consumers can replay from past offsets; topics scale horizontally via partitions.
 
@@ -64,9 +64,14 @@ The critical staff-level fork is **unclean leader election**: if every ISR broke
 The partition is both the **unit of parallelism** and the **unit of ordering**, and they are the same knob:
 
 - Within a consumer group, each partition is assigned to at most one consumer. With 16 partitions, 16 consumers run in parallel, and a 17th consumer sits idle.
-- Partition count must be over-provisioned thoughtfully up front because increasing `P` later changes `hash(key) % P`, breaking historical key-to-partition ordering.
+- Partition count must be over-provisioned thoughtfully up front because increasing `P` later changes `hash(key) % P`, breaking historical key-to-partition ordering. Kafka uses a simple modulo here, not consistent hashing, so growing a keyed topic means creating a new topic and migrating (see [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md) for the alternative).
+- Producer throughput comes from batching: `linger.ms` and `batch.size` trade a millisecond of latency for far larger sequential writes, and `compression.type=lz4` or `zstd` compresses a whole batch, which is why compression ratios are better than per-message.
 
 When a consumer misses heartbeats beyond `session.timeout.ms`, the **Group Coordinator** triggers a rebalance (`JoinGroup` -> Group Leader computes assignment -> `SyncGroup`). Classic eager rebalancing is **stop-the-world**, pausing all partitions in the group and spiking consumer lag on every deploy. **Cooperative sticky assignment** minimizes disruption by keeping unchanged partitions attached to their existing owners and moving only the delta.
+
+### High watermark, leader epochs, and tiered storage
+
+Replication has one more subtlety that interviewers probe. The leader only exposes records up to the **high watermark**, the highest offset replicated to every ISR member, so a consumer never reads a record that could vanish in a leader failover. After an election, followers truncate their logs to the new leader's epoch boundary (the **leader epoch** recorded with each batch), which is how divergent tails get repaired without the old high-watermark-only truncation bugs. For long retention, brokers can offload closed segments to object storage (tiered storage, KIP-405) and keep only the hot tail on local disks. That decouples retention from broker count: the 1.8 PB below no longer forces 60 TB of NVMe per broker, and a new broker only has to copy the hot tail during a rebalance. See [Object Storage](object-storage.md) for what sits behind the tier.
 
 Monitor **consumer lag** (`log_end_offset - committed_offset`) as the primary health metric: once lag grows larger than available OS page cache (~100 GB), lagging consumers fall back to physical disk reads, degrading I/O for every other partition sharing that broker.
 
@@ -156,7 +161,10 @@ def transactional_step(partition_log: IdempotentPartitionLog, producer_id: int, 
 | Hot partition skew | One broker hits 100% CPU/NIC while others sit at 15% | Skewed partition key (e.g., `merchant_id` of giant tenant) | Salt hot keys (`key:hash(rand)`) or decouple ordering with sub-partitions |
 | Duplicate DB/API writes | External payment executes twice despite Kafka EOS | Mistaking Kafka EOS for end-to-end distributed transactions | Add `message_id` idempotency key (`ON CONFLICT DO NOTHING`) downstream |
 | Idle consumers | Adding 20 pods does not drain rising lag | Group has 20 consumers on a 10-partition topic | Provision partitions >= peak expected consumer count from day one |
+| Poison message | One bad record blocks a partition forever | Consumer throws before commit and retries the same offset | Bounded retries, then publish to a dead-letter topic and commit past it |
 | Metadata overload | Slow controller failovers across clusters | Millions of tiny partitions in legacy ZooKeeper | Migrate to KRaft quorum and cap partitions per broker (< ~4,000) |
+
+Overload deserves its own line. A queue absorbs bursts, but a consumer that is permanently slower than the producers just converts latency into an ever-growing backlog; apply backpressure at the producer (quotas per client id) and size consumers from steady-state throughput, as covered in [Queueing & Tail Latency](../../03-scaling/05-queueing-and-tail-latency.md).
 
 **What breaks first in practice:** lagging consumers falling out of the OS page cache (triggering random disk reads that degrade latency for *healthy* real-time consumers on the same broker) and rebalance storms during deploys—not sequential disk write bandwidth.
 
@@ -184,4 +192,4 @@ Enable `enable.idempotence=true` and Kafka transactions (`send_offsets_to_transa
 - ISR + `acks=all` + `min.insync.replicas` form a tunable durability-vs-availability dial with an explicit unclean-leader-election fork.
 - Kafka EOS applies strictly inside the Kafka boundary; external side effects always require downstream idempotency keys.
 
-Related: [Kafka Internals](../../04-advanced-topics/03-internals/03-kafka-internals.md), [Replication](../../02-building-blocks/03-data-partitioning/02-replication.md), [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md), [Distributed Job Scheduler](distributed-job-scheduler.md), [Chat System](chat-system.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).
+Related: [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [Queueing & Tail Latency](../../03-scaling/05-queueing-and-tail-latency.md), [Object Storage](object-storage.md), [Kafka Internals](../../04-advanced-topics/03-internals/03-kafka-internals.md), [Replication](../../02-building-blocks/03-data-partitioning/02-replication.md), [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md), [Distributed Job Scheduler](distributed-job-scheduler.md), [Chat System](chat-system.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

@@ -230,6 +230,7 @@ public class LockFreeQueue<T> {
 | **Missing lagging-tail help** | Dequeue falsely returns `null` or enqueue spins forever | Thread stalled between Step 1 and Step 2 of `enqueue()` | Both `enqueue()` and `dequeue()` must help advance `tail` when `next != null` |
 | **CAS retry storm / livelock** | CPU pins at 100% under 64 contending writers | Tight spin loop with zero backoff | Add randomized exponential backoff (`LockSupport.parkNanos`) or batching |
 | **Stamp allocation GC overhead** | High young-gen allocation rate in Java | `AtomicStampedReference` allocates an internal `Pair` object on every `compareAndSet`! | In production Java, use `ConcurrentLinkedQueue` (`VarHandle` + GC prevents ABA without `Pair` boxing) |
+| **Missing memory ordering (C++/Rust)** | Consumer sees a node but a stale `value` | Relaxed atomics let the `next` publish reorder before the value write | Publish with release CAS and read with acquire loads; Java `AtomicReference` already gives volatile semantics |
 | **Use-after-free (C++/Rust)** | Segfault on `headNode.next` read | Thread B frees `headNode` while Thread A still inspects it | Use Hazard Pointers or Epoch-Based Reclamation |
 
 **What breaks first in practice:** `AtomicStampedReference` **allocation churn** under high throughput in Java (every `compareAndSet` allocates a new immutable `Pair(ref, stamp)` object on the heap!) and **CAS contention on `head`/`tail` cache lines** when dozens of threads hammer both ends simultaneously.
@@ -257,5 +258,6 @@ Enqueue takes two separate CAS steps (`tail.next` link, then `tail` advance); if
 - Always read `headNext.value` **before** the `head` CAS, and defend against ABA (stamps in unmanaged/pooled code; GC + `VarHandle` in JVM).
 - In production Java, prefer `ConcurrentLinkedQueue` (unbounded non-blocking) or `ArrayBlockingQueue`/Disruptor (bounded cache-friendly ring buffer) and verify custom lock-free code with `jcstress`.
 - SOLID & Concurrency: [Interface Segregation](../../02-solid-principles/04-interface-segregation.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Producer-Consumer](../../04-concurrency/producer-consumer.md), [Futures & Async Patterns](../../04-concurrency/futures-async-patterns.md).
+- Lock-free guarantees system-wide progress, not per-thread progress: one thread can starve in the CAS loop while others succeed; wait-free queues bound every thread's steps but cost far more complexity.
 - Practice next: [Design a Concurrent LRU Cache](35-design-concurrent-lru-cache.md), [Design a High-Contention Counter](36-design-high-contention-counter.md).
 - Frameworks: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md), [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md), [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md).

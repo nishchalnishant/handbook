@@ -67,6 +67,8 @@ Tracing everything is expensive in storage and processing, so you sample.
 | **Head-based** | At the first service; the decision propagates in the `sampled` flag | Cheap, simple, low overhead | Blind to which requests will turn out slow or failing |
 | **Tail-based** | After all spans arrive (Collector/Honeycomb/Jaeger) | Always keep errors and slow traces | Must buffer all spans of a trace; more memory and complexity |
 
+Head sampling must be *consistent*: if every service flipped its own coin, a 1% rate over 5 hops would keep complete traces only 1e-10 of the time. OTel's `ParentBased(TraceIdRatioBased(0.01))` sampler decides once at the root from the trace ID and every downstream service honors the parent's `sampled` flag. Baggage (key/value pairs in the `baggage` header, such as `tenant=acme`) travels the same path and lets downstream services tag their spans, but it is copied into every outgoing request, so keep it small and never put secrets in it.
+
 A common policy: keep roughly 1% of ordinary traffic and 100% of errors and requests above p99 latency (tail sampling), so rare failures are never sampled away.
 
 ### OpenTelemetry (OTel)
@@ -130,6 +132,15 @@ def process_order(order_id: str, user_id: int):
             raise
 ```
 
+Consistent head sampling in the SDK (decision made once at the root, honored downstream):
+
+```python
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
+
+provider = TracerProvider(sampler=ParentBased(root=TraceIdRatioBased(0.01)))
+```
+
 Manual propagation across a queue (where auto-instrumentation does not reach):
 
 ```python
@@ -172,6 +183,8 @@ service:
       processors: [tail_sampling, batch]
       exporters: [otlp/tempo]
 ```
+
+Tail sampling needs every span of a trace on one Collector. The usual topology is a first tier of Collectors with the `loadbalancing` exporter keyed on `traceID`, routing to a second tier that runs `tail_sampling`; otherwise round-robin splits a trace across instances and each sees only a fragment.
 
 ## 5. Failure Modes, Tradeoffs & Reality
 

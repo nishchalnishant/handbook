@@ -20,7 +20,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-After you draw the boxes, a senior interviewer fires questions to test whether you understand the machinery. "Use a cache" is a mid-level answer. "Cache-aside with a 30 s TTL plus jitter, single-flight on miss, accepting a stampede window of at most one DB call per key per TTL" is a staff-level answer. The difference is a number, a trade-off, and the condition where the default breaks. This deck has exactly 23 questions (5 storage, 3 caching, 3 messaging, 3 consistency, 3 scale math, 3 reliability, 3 design defence). It builds on the beginner [question bank](./02-interview-question-bank.md).
+Once the [45-minute walkthrough](./06-45-minute-walkthrough.md) has you through the boxes, a senior interviewer fires questions to test whether you understand the machinery. "Use a cache" is a mid-level answer. "Cache-aside with a 30 s TTL plus jitter, single-flight on miss, accepting a stampede window of at most one DB call per key per TTL" is a staff-level answer. The difference is a number, a trade-off, and the condition where the default breaks. This deck has exactly 23 questions (5 storage, 3 caching, 3 messaging, 3 consistency, 3 scale math, 3 reliability, 3 design defence). It builds on the beginner [question bank](./02-interview-question-bank.md); the questions that are pure arithmetic are worked in section 3 instead of repeated in section 6.
 
 ## 2. First-Principles Mechanics
 
@@ -204,7 +204,7 @@ Staff signal: coordinator-crash blocking and compensation.
 ### Reliability
 
 **[Hard] Retry policy for a flaky downstream.**
-"Naive fixed retries cause retry storms: the downstream hiccups, everyone retries in lockstep, and the synchronized load keeps it down. Use exponential backoff with jitter, a retry budget (cap retries to about 10% of requests so load never more than doubles), and a circuit breaker that fails fast when the downstream is clearly down. Retry only idempotent operations." See [retry and idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).
+"Naive fixed retries cause retry storms: the downstream hiccups, everyone retries in lockstep, and the synchronized load keeps it down. Use exponential backoff with jitter, a retry budget (cap retries at about 10% of request volume, so retries add at most 10% load instead of multiplying it), and a circuit breaker that fails fast when the downstream is clearly down. Retry only idempotent operations." See [retry and idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).
 Staff signal: jitter, budget, breaker, idempotency gating.
 
 **[Hard] Load-shedding strategy.**

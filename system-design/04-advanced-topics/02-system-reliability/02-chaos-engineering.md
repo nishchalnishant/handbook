@@ -69,6 +69,8 @@ Prod chaos is responsible only with guardrails:
 - **GameDay:** a scheduled, human-in-the-loop disaster rehearsal ("we fail over the primary region at 2 PM"). It validates runbooks and human response, not just code, and is the manual, higher-stakes cousin of automated continuous chaos.
 - **Continuous verification:** experiments run in CI/CD as a resilience regression suite so a newly introduced missing timeout or retry storm is caught before customers see it (see [Deployment Safety](04-deployment-safety.md)).
 
+Chaos also tests the tooling you will use during an incident. The 2021 AWS us-east-1 event slowed response because operator and monitoring tools shared the congested network (see [Incident Response](06-incident-response.md)), so a useful GameDay scenario is "dashboards and the deploy pipeline are unreachable; can on-call still roll back?". Netflix extended the idea beyond Chaos Monkey into a family (Latency Monkey, Chaos Kong for region evacuation) and later tools such as ChAP that run an experiment group against a control group at a controlled percentage, which is the same comparison discipline as a [canary](04-deployment-safety.md).
+
 Why production and not only staging? Staging lacks production's traffic mix, data volume, and topology, so it cannot reproduce the failure modes that actually page you. Run staging first to catch gross errors, then production with a small blast radius.
 
 ## 3. Worked Numerical / Trace Example

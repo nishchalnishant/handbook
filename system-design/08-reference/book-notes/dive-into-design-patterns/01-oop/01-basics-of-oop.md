@@ -1,104 +1,57 @@
 ---
 module: "System Design / Reference"
-topic: "Chapter 1 — Basics of OOP"
-tags: ["system-design", "08-reference"]
+topic: "Dive Into Design Patterns: Basics of OOP"
+subtopic: "Classes, objects, fields, methods, class hierarchies"
+difficulty: "beginner"
+tags: ["system-design", "08-reference", "oop", "book-notes"]
 status: "unread"
 ---
 
-# Chapter 1 — Basics of OOP
+# Basics of OOP
 
-> Object-oriented programming is a paradigm based on the concept of wrapping pieces of data,
-> and behavior related to that data, into special bundles called **objects**, which are constructed
-> from a set of "blueprints", defined by a programmer, called **classes**.
+**The point.** Everything later in the book (patterns, SOLID) assumes you are fluent in four words: class, object, state, behavior. A class is the blueprint, an object is one live instance, and a hierarchy is how you stop copy-pasting shared fields between related classes. Skim this note if you already write OO code daily; reread it only for the vocabulary.
 
-## 1.1 Objects and Classes
-
-- A **class** is a blueprint that defines the structure for objects.
-- An **object** is a concrete instance of a class.
-- Example: `Oscar` is an object, an instance of the `Cat` class.
+## Vocabulary
 
 | Term | Meaning |
 |---|---|
-| **Fields** (attributes) | The data a class holds: `name`, `sex`, `age`, `weight`, `color`, `favoriteFood` |
-| **Methods** | The behaviors: `breathe()`, `eat()`, `run()`, `sleep()`, `meow()` |
-| **Members** | Fields + methods, collectively |
-| **State** | Data stored inside the object's fields |
-| **Behavior** | All of the object's methods |
+| Class | Blueprint: declares fields and methods |
+| Object | One instance of a class, with its own field values |
+| Field (attribute) | Data slot declared by the class |
+| Method | Behavior declared by the class |
+| Member | A field or a method |
+| State | The current values of an object's fields |
+| Behavior | The set of methods the object responds to |
 
-```
-┌─────────────────────┐
-│        Cat          │   ← class (blueprint)
-├─────────────────────┤
-│ name: string        │
-│ sex: enum           │   ← fields
-│ age: int            │
-│ weight: float       │
-│ color: string       │
-│ favoriteFood: Food  │
-├─────────────────────┤
-│ breathe()           │
-│ eat(food)           │   ← methods
-│ run(destination)    │
-│ sleep(hours)        │
-│ meow()              │
-└─────────────────────┘
-        │  instantiates
-   ┌────┴─────┐
-   ▼          ▼
- Oscar       Luna        ← objects (instances)
- male        female
- 3 yrs       2 yrs
- 7 kg        4 kg
-```
+Two instances of the same class have identical fields and differ only in values. Two `Invoice` objects both have `amount` and `dueDate`; one holds 40 and the other 900.
 
-Luna, your friend's cat, is also an instance of the `Cat` class. It has the **same set of
-attributes** as Oscar — the difference is only in the **values** of those attributes.
+## Class hierarchies
 
-## 1.2 Class Hierarchies
+Once you have `Invoice` and `CreditNote`, you notice both carry `id`, `customer` and `issuedOn`. Pull those into a base class (`Document`) and let the two children add only what differs. The base is the superclass, the children are subclasses, and the children inherit state and behavior from every ancestor. A subclass can also override an inherited method, either replacing it outright or doing extra work around the parent's version.
 
-A real program contains more than a single class. Classes may be organized into **hierarchies**.
+```python
+class Document:
+    def __init__(self, doc_id: str, customer: str):
+        self.doc_id = doc_id
+        self.customer = customer
 
-Dogs and cats have a lot in common: `name`, `sex`, `age`, `color` are attributes of both.
-Both can `breathe`, `sleep` and `run`. So we extract a base `Animal` class holding the
-common attributes and behaviors.
+    def render(self) -> str:
+        return f"{self.doc_id} for {self.customer}"
 
-- A parent class is called a **superclass**.
-- Its children are **subclasses**.
-- Subclasses **inherit** state and behavior from their parent, defining only what differs.
-  - `Cat` adds `meow()`; `Dog` adds `bark()`.
 
-Given a related business requirement, we can go further and extract a more general
-`Organism` class, which becomes the superclass for `Animal` and `Plant`.
-Such a pyramid of classes is a **hierarchy**. In it, `Cat` inherits everything from
-**both** `Animal` and `Organism`.
+class Invoice(Document):
+    def __init__(self, doc_id: str, customer: str, amount: float):
+        super().__init__(doc_id, customer)
+        self.amount = amount
 
-```
-              Organism
-              ├─ position
-              └─ move()
-                  ▲
-        ┌─────────┴─────────┐
-      Animal              Plant
-      ├─ age              ├─ height
-      ├─ isAlive          └─ photosynthesize()
-      ├─ breathe()
-      ├─ eat()
-      └─ sleep()
-          ▲
-    ┌─────┴─────┐
-   Cat         Dog
-   └─ meow()   └─ bark()
+    def render(self) -> str:          # extends, does not discard, the parent
+        return super().render() + f" owes {self.amount}"
 ```
 
-> UML tip: classes in a diagram can be **simplified** (contents omitted) if it's more
-> important to show their relations than their contents.
+Hierarchies buy reuse cheaply but couple every child to its parent. That cost is the subject of [Design Principles](../03-principles/02-design-principles.md).
 
-Subclasses can **override** the behavior of methods they inherit. A subclass can either
-completely replace the default behavior or just enhance it with extra work.
+## Where this shows up in the handbook
 
-## Key Takeaways
-
-1. Class = blueprint; object = instance with concrete field values.
-2. Fields hold *state*, methods define *behavior*; together they are *members*.
-3. Hierarchies let you extract common state/behavior into superclasses.
-4. Subclasses inherit everything and may override or extend inherited methods.
+- [Introduction to OOP](../../../../06-lld/01-oop-fundamentals/introduction.md) and [Four pillars](../../../../06-lld/01-oop-fundamentals/four-pillars.md)
+- [Python OOP](../../../../06-lld/01-oop-fundamentals/python-oops.md) and [Java OOP](../../../../06-lld/01-oop-fundamentals/java-oops.md)
+- Next in this book: [Pillars of OOP](02-pillars-of-oop.md). Index: [book README](../README.md)

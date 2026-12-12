@@ -100,7 +100,7 @@ Four participants form the pattern:
 | **Receiver** | Domain object that performs the actual work | `Light`, `AC`, `TextDocument` |
 | **Invoker** | Triggers `command.execute()` and manages history/queues; knows zero receivers | `RemoteControl` |
 
-In Java, `Runnable` and `Callable` passed to `ExecutorService.submit()` are Commands without undo—since Java 8, simple one-off commands collapse cleanly to lambdas or method references. Once a request is an object, four capabilities unlock for free:
+In Java, `Runnable` and `Callable` passed to `ExecutorService.submit()` are Commands without undo—since Java 8, simple one-off commands collapse cleanly to lambdas or method references. Once a request is an object, four capabilities come for free:
 
 - **Multi-level undo/redo:** Push executed commands onto `undoStack`; `undo()` pops, calls `cmd.undo()`, and pushes onto `redoStack`. Any fresh `execute()` clears `redoStack` to prevent orphaned future branches.
 - **Macros:** A `MacroCommand` holds `List<Command>` (Composite + Command): `execute()` runs forward `0..k-1`, and `undo()` reverses `k-1..0`.
@@ -344,6 +344,14 @@ print(doc.text)  # "Hello"
 | **Non-reversible side effects** | `undo()` called on "Send Email" or "Charge Card" | External I/O cannot be un-executed in memory | Model explicit compensating commands (Saga) or mark `isUndoable() == false` |
 | **Class proliferation** | Dozens of tiny 10-line command classes | One class per trivial action without undo/queue | Use lambdas/`Runnable` when undo/serialization are not needed |
 
+### When not to use it
+
+If an action needs no undo, queueing, logging or serialization, a lambda or `Runnable` is the whole pattern and a class hierarchy is ceremony. Command also fits poorly when the operation cannot be reversed and you try to force an `undo()` (charging a card, sending email): use a compensating command or mark it non-undoable. When the question is only "which algorithm computes this", use [Strategy](strategy-pattern.md): a strategy is stateless and chosen by the caller, a command carries its receiver and arguments and has a lifecycle (created, queued, executed, maybe undone).
+
+### Where it shows up in real systems
+
+Job queues are commands over the wire: a Celery or Sidekiq task, a Kafka message describing "charge order 42", or an SQS payload is a serialized command whose invoker is a worker pool. Event-sourced stores and database write-ahead logs persist commands so state can be replayed. Editor undo stacks, `ExecutorService.submit(Runnable)` and CLI tools with `--dry-run` follow the same shape. Idempotency keys matter once commands cross a network, because at-least-once delivery will execute some twice.
+
 **What breaks first in practice:** commands that forget to capture prior state inside `execute()` (producing subtle corruption on undo, especially when the same command instance is clicked twice) and forgetting to clear `redoStack` on a new edit.
 
 ## 6. Interview Angles
@@ -371,3 +379,4 @@ Serialize each command as an immutable payload (`commandId`, `type`, `args`, `id
 - Sibling behavioral patterns: [Strategy](strategy-pattern.md), [Chain of Responsibility](chain-of-responsibility.md), [State](state-pattern.md), [Observer](observer-pattern.md), [Mediator](mediator-pattern.md), [Iterator](iterator-pattern.md), [Template Method](template-method-pattern.md), [Visitor](visitor-pattern.md), [Interpreter](interpreter-pattern.md).
 - Principles: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Applied in: [Design a Vending Machine](../../06-problems/01-core-problems/04-design-vending-machine.md), [Design an Order Management System](../../06-problems/03-domain-specific/21-design-order-management.md), [Design a Pub-Sub Messaging System](../../06-problems/03-domain-specific/23-design-pub-sub.md), [Design Tetris](../../06-problems/04-advanced-niche/28-design-tetris.md), [Design Version Control System](../../06-problems/04-advanced-niche/29-design-version-control.md), [Design Text Editor](../../06-problems/04-advanced-niche/31-design-text-editor.md), [Design Download Manager](../../06-problems/04-advanced-niche/32-design-download-manager.md).
+- Condensed book notes: [Command (Dive Into Design Patterns)](../../../08-reference/book-notes/dive-into-design-patterns/06-behavioral/02-command.md); overview of the family in [behavioral overview](../../../08-reference/book-notes/dive-into-design-patterns/06-behavioral/00-behavioral-overview.md).

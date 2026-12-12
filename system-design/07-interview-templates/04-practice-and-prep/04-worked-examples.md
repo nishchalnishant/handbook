@@ -24,7 +24,7 @@ sequenceDiagram
 
 ## 1. The Problem & Intuition
 
-Reading a design is not the same as hearing what a passing interview sounds like. System design is a conversation: the candidate clarifies, does math aloud, designs, and reacts to pushback without getting defensive. Two short annotated dialogues show the rhythm. For full designs, see the HLD write-ups: [notification service](../../05-hld-problems/02-medium/notification-service.md) and [rate limiter](../../05-hld-problems/01-easy/rate-limiter.md); this file shows only the conversation.
+After the [mock problems](./03-mock-interview-problems.md) you know what to design; this file shows how it sounds. Reading a finished design is not the same as hearing a passing interview, because the interview is a conversation: the candidate clarifies, does the math aloud, designs, and takes pushback without getting defensive. Two short annotated dialogues show the rhythm. Full designs live in the HLD write-ups ([notification service](../../05-hld-problems/02-medium/notification-service.md), [rate limiter](../../05-hld-problems/01-easy/rate-limiter.md)); this file shows only the conversation and why each line scores.
 
 ## 2. First-Principles Mechanics
 
@@ -56,10 +56,10 @@ What the interviewer is scoring in each exchange:
 
 **Interviewer:** "What if the worker crashes right after sending the email but before it tells Kafka it finished?"
 
-**Candidate:** "Kafka will treat the job as failed and hand it to another worker, so the user gets two emails. To fix that I use an idempotency key: before sending, the worker records the event ID in Redis, and the next worker sees the ID and skips it."
+**Candidate:** "Kafka will treat the job as failed, because the offset was not committed, and hand it to another worker, so the user gets two emails. To fix that I use an idempotency key: before sending, the worker records the event ID in Redis, and the next worker sees the ID and skips it. I would still tell you it is not perfect: if the worker dies between recording the key and sending, that email is lost. Which failure is worse depends on the notification; a password reset I would rather duplicate than drop, so for those I set the key only after a successful send."
 > `[ANNOTATION: Acknowledges the failure mode (duplicates) and gives a specific fix.]`
 
-Arithmetic: 10,000,000 / 86,400 = 115.7 per second average; a 10,000-per-second spike is about 86x the average, so size workers and queue depth for the burst (the queue absorbs it; workers drain it).
+Arithmetic: 10,000,000 / 86,400 = 115.7 per second average; a 10,000-per-second spike is about 86x the average (10,000 / 115.7 = 86.4). If the spike lasts 30 seconds, the queue must hold 300,000 messages. With 200 workers each sending 50 per second (10,000/s drain capacity) the backlog never forms; with 20 workers (1,000/s) the queue grows by 9,000 per second and holds 270,000 messages when the spike ends, which then drain at the 885/s net rate (1,000 minus the 115/s baseline) in about 305 seconds. So size workers for the delay you can tolerate, and let the queue absorb the rest.
 
 ### Example 2: Design a Rate Limiter
 
@@ -142,10 +142,11 @@ Depends on the cost of abuse versus outage. Button clicks: fail open. Login or p
 **Cross-questions to expect:** How do you fall back to a local limit? How do you avoid thundering herd on Redis recovery?
 **Trap:** One universal answer for all limiters.
 
-Four patterns to copy: ask before you draw; think out loud (say "10 million a day divided by 24 hours"); embrace failure questions instead of getting defensive; when forced to choose between two bad options, pick the one that annoys the user least.
+Four patterns to copy: ask before you draw; think out loud (say "10 million a day divided by 86,400 seconds"); welcome failure questions instead of getting defensive; when forced to choose between two bad options, pick the one that costs the user least and say what you gave up.
 
 ## 7. Takeaways & Connections
 
 - Two dialogues, four reusable behaviours: ask, speak math, welcome failure questions, choose by user impact.
 - The average is a distraction; the spike and the retry are the design.
-- Next: [Interview Question Bank](./02-interview-question-bank.md), [45-Minute Walkthrough](./06-45-minute-walkthrough.md), [Failure Recovery Playbook](../03-pitfalls-and-recovery/02-failure-recovery-playbook.md).
+- A scoring habit: after any mock, mark which of the five rubric moves in section 2 you actually made.
+- Next: [Mock Interview Problems](./03-mock-interview-problems.md), [Interview Question Bank](./02-interview-question-bank.md), [45-Minute Walkthrough](./06-45-minute-walkthrough.md), [Failure Recovery Playbook](../03-pitfalls-and-recovery/02-failure-recovery-playbook.md), [Interview anti-patterns](../03-pitfalls-and-recovery/01-interview-anti-patterns.md).

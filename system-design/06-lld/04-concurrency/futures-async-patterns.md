@@ -1,325 +1,248 @@
 ---
 module: "System Design / Low-Level Design"
-topic: "Concurrency"
-tags: ["06-lld", "system-design", "concurrency"]
+topic: "Futures & Async Patterns"
+subtopic: "Future vs CompletableFuture, thenApply/thenCompose chaining, allOf/anyOf fan-out, orTimeout fallbacks, promise bridging"
+prerequisites: ["README.md", "concurrency-patterns.md"]
+difficulty: "intermediate"
+tags: ["lld", "concurrency", "completablefuture", "async", "fan-out", "timeouts", "java"]
 status: "unread"
 ---
 
 # Futures & Async Patterns
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Futures and Async Patterns — how to perform asynchronous, non-blocking programming using `CompletableFuture` (Java's version of Promises).
->
-> **Key concepts:**
-> - The problem: standard `Future.get()` blocks the thread until the result is ready, wasting thread pool resources.
-> - `CompletableFuture`: allows chaining operations non-blocking. When task A finishes, trigger task B on the same thread pool.
-> - Chaining (`thenApply`, `thenAccept`): transforms the result or consumes it without blocking.
-> - Composition (`thenCompose`): chaining dependent async calls (e.g., fetch user ID -> use ID to fetch profile). Like `flatMap`.
-> - Parallel execution (`thenCombine`): run task A and task B in parallel, then merge their results (e.g., fetch price from Amazon + price from eBay, then compare).
-> - Multi-task (`allOf`, `anyOf`): wait for an array of futures to all complete (scatter-gather), or return as soon as the fastest one finishes.
-> - Error handling (`exceptionally`): cleanly handle exceptions in the async chain without breaking the flow.
->
-> **Key takeaway:** In modern LLD, blocking I/O is a bottleneck. If an interview asks "How do you query 3 microservices and combine the result?", your answer should be `CompletableFuture.allOf()` running on an `ExecutorService`.
-
-
-## Question
-
-Before reading the patterns below, reason through each scenario:
-
-1. **Future blocking**: You call `userService.getUser(id)` which takes 200ms. While waiting, your thread does nothing. In a 500-thread server handling 10,000 concurrent requests, what is the failure mode?
-
-2. **Sequential chaining**: You need to: fetch a user ID (100ms) → fetch their profile (150ms) → format the response (10ms). You call each step with `.get()` between them. Total latency?
-
-3. **Fan-out**: You need data from 3 independent services (each 200ms). You call them sequentially. Total latency? What is the theoretical minimum if you call them concurrently?
-
-4. **Timeout**: An external service sometimes takes 30 seconds. Your SLA requires 500ms response. Without a timeout, what happens to your threads?
-
-Try each before reading the corresponding section below.
-
----
-
-## Topic Mindmap
-
-```
-[Futures & Async Patterns — Java CompletableFuture / ExecutorService]
-├── Core Concept
-│   ├── What → Non-blocking async computation pipelines that free threads during I/O waits
-│   └── Why → Blocking get() wastes pooled threads; CompletableFuture chains work without pinning
-├── Key Operations
-│   ├── executor.submit() → run Callable in thread pool; returns Future
-│   ├── CompletableFuture.allOf() → run futures concurrently; wait for all (fan-out)
-│   ├── future.thenApply/thenCompose → chain transformations without blocking (sequential chaining)
-│   ├── CompletableFuture.anyOf() → race futures; first wins (hedged requests)
-│   ├── future.orTimeout(duration) → enforce deadline; raises TimeoutException on breach
-│   └── future.exceptionally / handle → error recovery at each stage
-├── When to Use
-│   ├── ✓ Multiple independent I/O calls (fetch user + fetch orders + fetch recommendations)
-│   ├── ✓ Dependent async steps that must sequence (get user_id → get profile → format)
-│   └── ✓ Timeout enforcement on external service calls
-├── When NOT to Use
-│   ├── ✗ CPU-bound work — use a ForkJoinPool / parallel streams instead
-│   └── ✗ Simple sequential single-threaded logic — adds complexity for no gain
-├── Trade-offs
-│   ├── Pro: Fan-out reduces latency from sum-of-latencies to max-of-latencies
-│   └── Con: composing many stages can get hard to read/debug (stack traces span threads)
-├── Real-World Examples
-│   ├── Product page → user, inventory, reviews fetched in parallel with CompletableFuture.allOf()
-│   └── Payment flow → auth → charge → notify chained with thenCompose
-└── Interview Angles
-    ├── Fan-out math → 3×200ms sequential = 600ms; concurrent = 200ms
-    ├── Timeout → future.orTimeout(500, TimeUnit.MILLISECONDS) raises TimeoutException
-    └── Code challenge: implement a parallel search across 3 databases returning fastest result
+```mermaid
+flowchart LR
+    R["Request"] --> F{"Calls independent?"}
+    F -->|"Yes"| A["allOf (fan-out)"]
+    F -->|"No, dependent"| C["thenCompose (chain)"]
+    A --> T["orTimeout (deadline)"]
+    C --> T
+    T --> E["exceptionally (fallback)"]
+    E --> J["join() at the sync boundary only"]
 ```
 
----
+## 1. The Problem & Intuition
 
-**Race conditions and failure modes derived per pattern:**
+A product page needs the user profile, their orders, and their balance. Each lives behind a different service that takes about 200ms. The naive code calls them one after another and blocks on each: `getProfile()`, then `getOrders()`, then `getBalance()`. The page takes 600ms, and the request thread sits idle for all 600ms of it.
 
-- **Future blocking**: Blocking `future.get()` pins a thread for the entire I/O duration. 10,000 concurrent requests × 200ms each = threads pile up waiting. With a 500-thread pool, Thread 501 cannot start until Thread 1 finishes its 200ms wait. Fix: don't block between I/O steps — use `CompletableFuture` chaining (`thenApply`/`thenCompose`) so no thread sits idle waiting on `.get()`.
+At low traffic that is only slow. Under load it is an outage. A server with a 500-thread pool, holding each thread for 600ms, can serve at most about 833 requests per second (500 / 0.6s). Request 501 queues until thread 1 is free. Now let one dependency degrade to 30 seconds. Every thread parks on that call, the pool drains, and the service stops answering even the endpoints that never touch the slow dependency. This is the classic cascade.
 
-- **Sequential chaining**: 100ms + 150ms + 10ms = 260ms minimum if you block between steps. With `CompletableFuture.thenCompose()` chaining, each stage runs as a callback when the previous stage completes — still 260ms of actual I/O, but no thread is parked blocking in between.
+Two ideas fix it, and every pattern in this lesson combines them:
 
-- **Fan-out sequential vs concurrent**: Sequential = 200ms + 200ms + 200ms = 600ms. Concurrent with `CompletableFuture.allOf()` = 200ms (all three in parallel). The constraint: independent operations must not be sequenced.
+1. **Don't block between steps.** Describe the pipeline as callbacks ("when A finishes, run B"), so no thread is pinned while I/O is in flight.
+2. **Don't sequence independent work.** Start all independent calls at once, so latency becomes the *max* of the calls, not their *sum*.
 
-- **Timeout**: Without timeout, one slow external call blocks the pipeline indefinitely. Under load, all pool threads drain and the service stops responding — cascade failure. Fix: `future.orTimeout(500, TimeUnit.MILLISECONDS)` completes the future exceptionally with `TimeoutException`, allowing the caller to use a fallback via `.exceptionally()`.
+A third idea keeps the first two safe: **every remote call gets a deadline and a fallback.**
 
----
+## 2. First-Principles Mechanics
 
-> Java async execution patterns for LLD interviews. Know these for any system involving parallel I/O, async pipelines, or non-blocking computation.
+`java.util.concurrent.Future` is a handle to a result that will exist later. Its only retrieval methods are `get()` and `get(timeout)`, and both block. It cannot say "when done, do X", so any multi-step workflow ends up blocking between steps.
 
----
+`CompletableFuture<T>` adds *completion stages*. Each `thenX` call registers a continuation that runs on completion: on the completing thread, or on a supplied executor for the `...Async` variants. The pipeline is a small dependency graph, and threads are needed only while a stage actually computes.
 
-## 1. Future (Basic Async Result)
+| Operation | Shape | Purpose |
+|---|---|---|
+| `supplyAsync(fn, executor)` | `() -> T` | Start async work on a chosen pool |
+| `thenApply(fn)` | `T -> R` | Synchronous transform (like `map`) |
+| `thenCompose(fn)` | `T -> CF<R>` | Dependent async call (like `flatMap`); avoids `CF<CF<R>>` |
+| `thenCombine(other, fn)` | `(T, U) -> R` | Merge two independent futures |
+| `allOf(fs...)` | `CF<Void>` | Wait for all; fails fast on the first exception |
+| `anyOf(fs...)` | `CF<Object>` | First to complete wins (hedged reads) |
+| `orTimeout(t, unit)` | `CF<T>` | Complete exceptionally with `TimeoutException` |
+| `completeOnTimeout(v, t, unit)` | `CF<T>` | Complete with a default on timeout |
+| `exceptionally(fn)` | `Throwable -> T` | Recover on failure only |
+| `handle((r, ex) -> ...)` | `(T, Throwable) -> R` | Runs on success *and* failure |
+| `whenComplete((r, ex) -> ...)` | side effect | Log or record metrics; result unchanged |
+| `new CompletableFuture<>()` | promise | Bridge a callback API with `complete` / `completeExceptionally` |
 
-**Problem**: Run a task on another thread and retrieve the result later.
+**Retrieval semantics.**
+- `get()` throws checked `ExecutionException`.
+- `join()` throws unchecked `CompletionException`.
+- `getNow(default)` never blocks.
+- `isDone()` polls without blocking.
+
+**Invariant:** block only at the sync boundary, such as `main` or a servlet-style handler. Never block inside a stage that another stage's progress depends on.
+
+**Executor choice matters.** Without an executor argument, async stages run on `ForkJoinPool.commonPool()`. That pool is sized to the CPU count and shared JVM-wide, so blocking I/O on it starves unrelated work. For I/O-bound calls, pass a dedicated, bounded executor.
+
+## 3. Worked Numerical / Trace Example
+
+Use the three-service dashboard above: profile 200ms, orders 200ms, balance 200ms. Add a dependent chain on the side: fetch the user ID (100ms), then fetch the profile by that ID (150ms), then format the result (10ms).
+
+| Scenario | Wall-clock latency | Thread time held |
+|---|---|---|
+| Sequential blocking, 3 independent calls | 200 + 200 + 200 = **600ms** | 600ms |
+| `allOf` fan-out, 3 independent calls | max(200, 200, 200) = **200ms** | ≈0 while I/O is in flight (non-blocking client) |
+| Dependent chain with `.get()` between steps | 100 + 150 + 10 = **260ms** | 260ms |
+| Dependent chain with `thenCompose` | still **260ms** (true dependencies) | only the 10ms format step |
+
+Chaining does not make dependent work faster. It frees the thread. Fan-out is what cuts latency.
+
+**Capacity impact.** With a 500-thread pool, the blocking version caps throughput at 500 / 0.6 ≈ 833 req/s. The fan-out version with a non-blocking HTTP client holds a thread only for the CPU work, say 5ms. That lifts the cap to about 100,000 req/s by the thread count alone, at which point CPU or downstream capacity becomes the real limit.
+
+**Timeout trace.** The SLA is 500ms, and the orders service occasionally stalls for 30s.
+
+| Time | Event |
+|---|---|
+| t=0ms | All three calls start; orders has `orTimeout(500ms)` |
+| t=200ms | Profile and balance complete |
+| t=500ms | Orders completes exceptionally with `TimeoutException`; `exceptionally` substitutes the cached orders |
+| t=501ms | `allOf` completes; the page renders with stale orders and the response goes out |
+
+Without the timeout, each such request holds its resources for 30s. At 833 req/s, the pool is gone in under a second.
+
+## 4. Minimal Code / Config / Execution Pattern
 
 ```java
+import java.util.List;
 import java.util.concurrent.*;
 
-ExecutorService executor = Executors.newFixedThreadPool(4);
+public class Dashboard {
+    // Dedicated bounded pool for I/O; never block the common pool.
+    private final ExecutorService io = new ThreadPoolExecutor(
+            32, 32, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(1000),
+            new ThreadPoolExecutor.CallerRunsPolicy());   // backpressure, not unbounded queueing
 
-Callable<Integer> task = () -> {
-    Thread.sleep(1000);
-    return 42;
-};
+    record Profile(String name) {}
+    record Orders(List<String> ids) {}
+    record Balance(long cents) {}
+    record Page(Profile p, Orders o, Balance b) {}
 
-Future<Integer> future = executor.submit(task);
-
-// Do other work here...
-
-Integer result = future.get();                        // blocks until done
-Integer result2 = future.get(2, TimeUnit.SECONDS);     // blocks with timeout; raises TimeoutException
-future.cancel(false);                                  // cancel if not yet running
-```
-
-**Limitations of `java.util.concurrent.Future`**: No chaining, no callbacks, no composition — use `CompletableFuture` for anything non-trivial.
-
----
-
-## 2. CompletableFuture — Async Pipeline
-
-**Problem**: Chain async operations without blocking between steps.
-
-```java
-import java.util.concurrent.CompletableFuture;
-
-CompletableFuture<String> pipeline() {
-    return CompletableFuture.supplyAsync(this::fetchUserId)          // start async
-            .thenCompose(this::fetchUserProfile)                     // transform result (dependent async call)
-            .thenApply(this::formatResponse)                         // another transform
-            .exceptionally(ex -> "fallback response");                // handle any error in chain
-}
-
-String result = pipeline().join();   // block at the end only
-```
-
-**Key operations:**
-
-| Operation | Input | Output | Notes |
-|-----------|-------|--------|-------|
-| `executor.submit(fn)` | Callable | Future | Start computation in thread pool |
-| `future.get()` / `.join()` | — | T | Block for result |
-| `CompletableFuture.supplyAsync(fn)` | Supplier | CompletableFuture\<T\> | Start async computation |
-| `future.thenApply(fn)` | T -> R | CompletableFuture\<R\> | Transform result, non-blocking |
-| `future.thenCompose(fn)` | T -> CF\<R\> | CompletableFuture\<R\> | Chain dependent async calls (flatMap) |
-| `CompletableFuture.allOf(futures...)` | futures | CompletableFuture\<Void\> | Fan-out; all run concurrently |
-| `future.orTimeout(t, unit)` | — | CompletableFuture\<T\> | Enforce deadline; raises TimeoutException |
-| `CompletableFuture.anyOf(futures...)` | futures | CompletableFuture\<Object\> | Race; first wins |
-| `future.exceptionally(fn)` | Throwable -> T | CompletableFuture\<T\> | Recover from any error in the chain |
-| `new CompletableFuture<>()` | — | CompletableFuture | Bridge callback APIs into async pipeline |
-
----
-
-## 3. Combining Multiple Futures (Fan-Out)
-
-**Problem**: Fan out N async calls, then aggregate results.
-
-```java
-import java.util.concurrent.CompletableFuture;
-
-void fanOut(String userId) {
-    CompletableFuture<Profile> profileF = fetchProfileAsync(userId);
-    CompletableFuture<Orders> ordersF = fetchOrdersAsync(userId);
-    CompletableFuture<Balance> balanceF = fetchBalanceAsync(userId);
-
-    // Wait for ALL — allOf runs futures concurrently
-    CompletableFuture.allOf(profileF, ordersF, balanceF)
-            .thenRun(() -> buildDashboard(profileF.join(), ordersF.join(), balanceF.join()))
-            .join();
-}
-
-// Wait for FIRST — useful for hedged requests / race
-Object hedgedRead() {
-    CompletableFuture<Object> replica1 = replica1Async();
-    CompletableFuture<Object> replica2 = replica2Async();
-    CompletableFuture<Object> replica3 = replica3Async();
-
-    Object firstResult = CompletableFuture.anyOf(replica1, replica2, replica3).join();
-
-    // cancel the remaining replicas
-    for (CompletableFuture<Object> f : List.of(replica1, replica2, replica3)) {
-        f.cancel(false);
+    CompletableFuture<Profile> fetchProfile(String id) {
+        return CompletableFuture.supplyAsync(() -> new Profile("nis"), io);
     }
-    return firstResult;
+    CompletableFuture<Orders> fetchOrders(String id) {
+        return CompletableFuture.supplyAsync(() -> new Orders(List.of("o1")), io);
+    }
+    CompletableFuture<Balance> fetchBalance(String id) {
+        return CompletableFuture.supplyAsync(() -> new Balance(4200), io);
+    }
+
+    // Fan-out with a per-call deadline and fallback.
+    CompletableFuture<Page> page(String userId) {
+        CompletableFuture<Profile> p = fetchProfile(userId)
+                .orTimeout(500, TimeUnit.MILLISECONDS);
+        CompletableFuture<Orders> o = fetchOrders(userId)
+                .completeOnTimeout(new Orders(List.of()), 500, TimeUnit.MILLISECONDS);
+        CompletableFuture<Balance> b = fetchBalance(userId)
+                .orTimeout(500, TimeUnit.MILLISECONDS)
+                .exceptionally(ex -> new Balance(-1));    // degrade, don't fail the page
+
+        return CompletableFuture.allOf(p, o, b)
+                .thenApply(v -> new Page(p.join(), o.join(), b.join()));  // join is safe: all done
+    }
+
+    // Dependent chain: each step needs the previous result.
+    CompletableFuture<String> profileView(String session) {
+        return CompletableFuture.supplyAsync(() -> "user-" + session, io)
+                .thenCompose(this::fetchProfile)           // async dependency (flatMap)
+                .thenApply(Profile::name)                  // sync transform (map)
+                .handle((name, ex) -> ex == null ? name : "guest");
+    }
+
+    // Hedged read: first replica wins; cancel the rest.
+    Object hedgedRead(List<CompletableFuture<Object>> replicas) {
+        Object first = CompletableFuture.anyOf(replicas.toArray(new CompletableFuture[0])).join();
+        replicas.forEach(f -> f.cancel(false));
+        return first;
+    }
+
+    // Promise bridge: adapt a callback API.
+    interface Callback<T> { void ok(T v); void fail(Throwable t); }
+    interface Client { void get(String url, Callback<String> cb); }
+
+    CompletableFuture<String> fetchAsync(Client client, String url) {
+        CompletableFuture<String> f = new CompletableFuture<>();
+        client.get(url, new Callback<>() {
+            public void ok(String v) { f.complete(v); }
+            public void fail(Throwable t) { f.completeExceptionally(t); }
+        });
+        return f;
+    }
+
+    public static void main(String[] args) {
+        Dashboard d = new Dashboard();
+        System.out.println(d.page("u1").join());   // block only here, at the sync boundary
+        d.io.shutdown();
+    }
 }
 ```
 
-**`CompletableFuture.allOf` vs `CompletableFuture.anyOf`**:
-- `allOf`: all must complete; join() each individually to aggregate results; propagates first failure
-- `anyOf`: first to complete wins; hedged reads, failover
-
----
-
-## 4. Timeout and Fallback
-
-**Problem**: Enforce deadline on async call; return default on timeout or failure.
-
-```java
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-
-CompletableFuture<String> withTimeout() {
-    return fetchRemoteData()
-            .orTimeout(500, TimeUnit.MILLISECONDS)   // raises TimeoutException on breach
-            .exceptionally(ex -> "default value");    // fallback on timeout
-}
-
-// completeOnTimeout — return default instead of raising
-CompletableFuture<String> withTimeoutFallback() {
-    return fetchRemoteData()
-            .completeOnTimeout("cached fallback", 500, TimeUnit.MILLISECONDS);
-}
-```
-
----
-
-## 5. Async Exception Handling (CompletableFuture)
-
-**Problem**: Handle errors at different stages of the pipeline without breaking the chain.
-
-```java
-import java.util.concurrent.CompletableFuture;
-import java.util.logging.Logger;
-
-CompletableFuture<String> pipelineWithErrorHandling() {
-    return callExternalService()
-            .exceptionally(ex -> {
-                logger.log(Level.SEVERE, "External service failed", ex);
-                return "fallback";
-            })
-            // transform runs whether we got real value or fallback
-            .thenApply(this::transform);
-}
-```
-
-**Error handling patterns**:
-- `.exceptionally(fn)`: runs only on failure; recovery only
-- `.handle((result, ex) -> ...)`: runs on both success and failure; most flexible
-- `.whenComplete((result, ex) -> ...)`: side-effect on completion (success or failure), doesn't change the result
-
----
-
-## 6. CompletableFuture as a Promise
-
-**Problem**: Bridge callback-based API (e.g., async HTTP client) into a `CompletableFuture`.
-
-```java
-import java.util.concurrent.CompletableFuture;
-
-CompletableFuture<Response> fetchAsync(String url) {
-    CompletableFuture<Response> future = new CompletableFuture<>();
-
-    httpClient.get(url,
-            response -> future.complete(response),       // on success
-            exc -> future.completeExceptionally(exc));    // on failure
-
-    return future;  // caller uses: Response response = fetchAsync(url).join();
-}
-```
-
----
-
-## 7. Blocking vs Non-Blocking Retrieval
-
-```java
-// java.util.concurrent.Future (thread-based)
-future.get();                       // blocks; throws ExecutionException if task failed
-future.get(2, TimeUnit.SECONDS);    // blocks with timeout; throws TimeoutException
-future.isDone();                    // poll without blocking — true if finished or cancelled
-
-// CompletableFuture (callback-based, non-blocking chaining)
-future.thenApply(result -> ...);    // non-blocking continuation
-future.isDone();                    // poll without blocking
-future.getNow(defaultValue);        // get result if done; else return default, doesn't block
-future.join();                      // blocks; unchecked CompletionException on failure
-```
-
-**Rule**: Chain with `.thenApply`/`.thenCompose` instead of blocking mid-pipeline. Use `future.get(timeout)` or `.join()` only at the sync boundary where you must block (e.g., top-level `main`, or a non-async request handler). Never block inside a thread that's itself running async callbacks.
-
----
-
-## Pattern Decision Matrix
+**Pattern decision matrix**
 
 | Need | Use |
-|------|-----|
-| Single async task, block for result | `executor.submit()` + `future.get()` |
-| Chain transformations without blocking | `future.thenApply()` / `.thenCompose()` |
-| Fan-out N calls, aggregate | `CompletableFuture.allOf()` |
-| First of N wins (hedged request) | `CompletableFuture.anyOf()` |
-| Enforce deadline on async call | `future.orTimeout(n, unit)` |
-| Recover from failure in chain | `future.exceptionally()` / `.handle()` |
-| Bridge callback API to CompletableFuture | `new CompletableFuture<>()` + `.complete()` / `.completeExceptionally()` |
-| Async inside thread pool safely | `CompletableFuture.supplyAsync(fn, executor)` |
+|---|---|
+| One async task, block for the result | `executor.submit()` + `future.get(timeout)` |
+| Transform a result without blocking | `thenApply` |
+| Next async call depends on the previous result | `thenCompose` |
+| Merge two independent results | `thenCombine` |
+| Fan out N calls and aggregate | `allOf` + `join` each (safe after `allOf`) |
+| First of N wins | `anyOf` + cancel the losers |
+| Enforce a deadline | `orTimeout` or `completeOnTimeout` |
+| Recover from failure | `exceptionally` / `handle` |
+| Wrap a callback API | `new CompletableFuture<>()` + `complete` |
 
----
+## 5. Failure Modes, Tradeoffs & Reality
 
-## Quick Revision
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Thread-pool exhaustion | Latency spikes everywhere; healthy endpoints time out | Blocking `get()` on I/O inside pooled threads | Chain with `thenCompose`; block only at the boundary |
+| Common-pool starvation | Parallel streams and unrelated async work stall | `supplyAsync` without an executor doing blocking I/O | Pass a dedicated, bounded I/O executor |
+| Missing deadline | One slow dependency takes the whole service down | No `orTimeout` on remote calls | A timeout on every remote stage, plus a fallback |
+| Swallowed exception | Future never observed; silent data loss | Nobody calls `join` or attaches `exceptionally` | Always terminate chains with `handle`/`whenComplete` plus logging |
+| Nested future | Type `CF<CF<T>>`; code blocks to unwrap | Used `thenApply` for an async call | Use `thenCompose` |
+| `allOf` hides partial results | One failure fails the whole page | `allOf` fails fast | Give each branch its own `exceptionally` before `allOf` |
+| Cancel doesn't stop work | Losing hedged requests keep consuming capacity | `cancel` doesn't interrupt `CompletableFuture` tasks | Make downstream calls cancellable themselves (client-side abort) |
+| Unbounded queue | Memory grows; latency drifts to seconds | `Executors.newFixedThreadPool` uses an unbounded queue | Bounded queue plus a rejection policy (`CallerRunsPolicy`) |
+| Lost context | Missing trace IDs or MDC in logs | Thread hops between stages | Propagate context explicitly or with a context-aware executor |
 
-- **java.util.concurrent.Future**: basic async result from thread pool; blocking `.get()`; no chaining — use only for simple cases
-- **CompletableFuture**: composable; `.thenApply()`/`.thenCompose()` for sequential steps; `.allOf()` for fan-out
-- **CompletableFuture.allOf()**: fan-out then aggregate all results (join each future); `.anyOf()`: race / hedged read
-- **future.orTimeout(n, unit)**: completes exceptionally with `TimeoutException` on deadline breach; pair with `.exceptionally()` to return a default
-- **`.exceptionally()`/`.handle()`** on a `CompletableFuture` handle both success path and failure recovery
-- **Promise bridge**: `new CompletableFuture<>()` + `.complete()` / `.completeExceptionally()` in a callback
-- Never block (`future.get()`/`.join()`) inside a thread that other async callbacks depend on — chain instead, or offload to a dedicated thread pool
+**What breaks first in practice:** a missing timeout on one dependency, combined with blocking calls on a shared pool. Fan-out makes this *worse* if it is unguarded, because one request now holds N in-flight calls. Deadlines and bounded pools come before cleverness.
 
----
+Async pipelines also cost debuggability. Stack traces span threads, so the frame that "caused" the failure is often absent. Budget for structured logging per stage.
 
-## Applied In
+## 6. Interview Angles
 
-This concept is used by **8 problems** in this repo:
+**[Easy] What's the difference between `Future` and `CompletableFuture`?**
+`Future` is a read-only handle with blocking `get()`: no callbacks, no composition, and no way to complete it manually. `CompletableFuture` implements `CompletionStage`, so you can chain (`thenApply`, `thenCompose`), combine (`allOf`, `thenCombine`), recover (`exceptionally`, `handle`), add deadlines (`orTimeout`), and complete it yourself (`complete`), which makes it a promise.
+**Cross-questions to expect:** What do `get()` and `join()` throw? (`ExecutionException`, checked; `CompletionException`, unchecked.)
+**Trap:** Saying `CompletableFuture` makes code "faster". Chaining frees threads; only parallelizing independent calls reduces latency.
 
-**Low-Level Design**
+**[Medium] You need data from 3 services, each with 200ms p50. Design the call and its failure behaviour.**
+Start all three concurrently with `supplyAsync` on a dedicated I/O executor. Wrap each in `orTimeout(500ms)` with its own `exceptionally` fallback (a cached value or a degraded section), then `allOf(...).thenApply(...)` to assemble. Latency is about 200ms (the max), and a single slow dependency degrades one section instead of failing the page.
+**Cross-questions to expect:** Why per-branch fallbacks rather than one at the end? (`allOf` fails fast and you lose the successful results.) What does p99 look like? (The slowest of three tails, so fan-out amplifies tail latency; consider hedging.)
+**Trap:** Calling `.join()` on each future in sequence *before* starting the others, which silently makes it sequential again.
 
-- [Design Notification System](../06-problems/02-frequent-problems/16-design-notification-system.md)
-- [Design a Ride Sharing System](../06-problems/03-domain-specific/22-design-ride-sharing.md)
-- [Design a Pub-Sub Messaging System](../06-problems/03-domain-specific/23-design-pub-sub.md)
-- [Design S3 Object Storage / File System](../06-problems/04-advanced-niche/26-design-s3-object-storage.md)
-- [Design HTTP Tunneling Service](../06-problems/04-advanced-niche/30-design-tunneling-service.md)
-- [Design Download Manager](../06-problems/04-advanced-niche/32-design-download-manager.md)
-- [Design Lock-Free Queue](../06-problems/04-advanced-niche/34-design-lock-free-queue.md)
-- [Design High-Contention Counter](../06-problems/04-advanced-niche/36-design-high-contention-counter.md)
+**[Hard] Implement a hedged read across 3 replicas. What can go wrong?**
+Issue the read to the primary; if it hasn't answered by roughly the p95 latency, issue to a second replica (or issue to all three at once), then `anyOf` and cancel the losers. Risks:
+- Load amplification: up to 3x the reads, so hedge only after a delay and cap the hedge rate at about 5%.
+- `cancel(false)` does not interrupt a `CompletableFuture`'s underlying work, so the losers keep consuming replica capacity unless the client supports aborts.
+- `anyOf` completes with the first *exceptional* result too, so filter failures (complete a manual promise only on success, and fail it only when all have failed).
 
+**Cross-questions to expect:** How does this interact with retries? (Hedges and retries multiply; use a shared retry budget.) Are reads idempotent? (They must be. Never hedge non-idempotent writes.)
+**Trap:** Using `anyOf` naively and returning the fastest *error*.
+
+## 7. Takeaways & Connections
+
+- Blocking between I/O steps wastes threads; under load, wasted threads become an outage.
+- `thenCompose` handles dependent steps, `allOf` handles independent ones, and latency becomes max instead of sum.
+- Every remote stage gets `orTimeout`/`completeOnTimeout` plus a per-branch fallback.
+- Use a dedicated bounded executor for I/O; never block `ForkJoinPool.commonPool()`.
+- Block (`join`) only at the sync boundary.
+
+**Related:**
+- [Concurrency Patterns](./concurrency-patterns.md)
+- [Producer-Consumer](./producer-consumer.md)
+- [Thread-Safe Singleton](./thread-safe-singleton.md)
+- [Overload Control & Timeouts](../../03-scaling/06-overload-control-and-timeouts.md)
+- [Queueing & Tail Latency](../../03-scaling/05-queueing-and-tail-latency.md)
+
+**Applied in:**
+- [Notification System](../06-problems/02-frequent-problems/16-design-notification-system.md)
+- [Ride Sharing](../06-problems/03-domain-specific/22-design-ride-sharing.md)
+- [Pub-Sub](../06-problems/03-domain-specific/23-design-pub-sub.md)
+- [S3 Object Storage](../06-problems/04-advanced-niche/26-design-s3-object-storage.md)
+- [Tunneling Service](../06-problems/04-advanced-niche/30-design-tunneling-service.md)
+- [Download Manager](../06-problems/04-advanced-niche/32-design-download-manager.md)
+- [Lock-Free Queue](../06-problems/04-advanced-niche/34-design-lock-free-queue.md)
+- [High-Contention Counter](../06-problems/04-advanced-niche/36-design-high-contention-counter.md)

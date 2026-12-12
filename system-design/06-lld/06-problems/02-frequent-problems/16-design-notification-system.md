@@ -3,7 +3,7 @@ module: "System Design / Low-Level Design"
 topic: "Design Notification System"
 subtopic: "Pluggable channel Strategy, preference-ordered fallback, exponential-backoff retries, and rate limiting"
 prerequisites: ["../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../03-design-patterns/03-behavioral/chain-of-responsibility.md", "../../04-concurrency/producer-consumer.md"]
-difficulty: "medium"
+difficulty: "intermediate"
 tags: ["06-lld", "lld", "notification-system", "strategy", "observer", "chain-of-responsibility"]
 status: "unread"
 ---
@@ -402,3 +402,4 @@ Decouple a **Policy / Eligibility Service** ahead of the transport queues: evalu
 - **Production architecture:** Offload retries to async queues (`DeliveryWorker`), enforce category-scoped frequency caps, and isolate critical transactional alerts from bulk traffic.
 - Patterns & principles: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Chain of Responsibility](../../03-design-patterns/03-behavioral/chain-of-responsibility.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [Open/Closed](../../02-solid-principles/02-open-closed.md).
 - Companion lessons & problems: [Producer-Consumer](../../04-concurrency/producer-consumer.md), [Futures & Async Patterns](../../04-concurrency/futures-async-patterns.md), [Design Pub/Sub](../03-domain-specific/23-design-pub-sub.md), [Design Rate Limiter](../01-core-problems/02-design-rate-limiter.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- HLD counterpart: [Notification Service](../../../05-hld-problems/02-medium/notification-service.md) covers the same fan-out at queue, provider and multi-region scale.

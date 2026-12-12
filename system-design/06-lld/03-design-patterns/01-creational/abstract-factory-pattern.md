@@ -353,6 +353,10 @@ CheckoutService(USFactory(), "stripe").complete_order(49.99)
 
 **What breaks first in practice:** Product-dimension creep. Teams adopt Abstract Factory for 2 products across 3 themes or regions, then keep adding tangential methods (`createLogger()`, `createValidator()`, `createNotifier()`) until every concrete factory becomes a bloated catch-all and adding a new test mock requires stubbing 12 methods. When products do not strictly depend on each other for compatibility, split them into independent single-product factories or inject them individually via DI.
 
+### Versus the nearest pattern, and when not to use it
+
+The nearest neighbour is Factory Method: it varies one product through subclassing, while Abstract Factory varies a whole family through composition. If you only ever have one product axis, the extra factory interface is ceremony. Skip Abstract Factory when there is a single product type, when families will never be swapped at runtime or wiring time, or when new product kinds (a fourth member of the family) are likely, because adding one forces a change to the factory interface and every concrete factory. A plain DI-wired set of collaborators is usually enough for two or three regions.
+
 ## 6. Interview Angles
 
 **[Easy] What is the difference between Factory Method and Abstract Factory?**
@@ -381,3 +385,4 @@ Adding `createTaxCalculator()` and `createFraudChecker()` to `RegionFactory` for
 - Sibling creational patterns: [Factory Pattern](factory-pattern.md) (single product), [Builder Pattern](builder-pattern.md) (many optional parameters), [Prototype Pattern](prototype-pattern.md) (cloning costly pre-built objects), [Singleton Pattern](singleton.md) (single shared instance).
 - Principle backing: [Open/Closed Principle](../../02-solid-principles/02-open-closed.md), [Interface Segregation](../../02-solid-principles/04-interface-segregation.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md).
 - Methodology & overview: [Creational Patterns Overview](README.md), [Spotting the Pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Condensed book notes: [Abstract Factory (Dive Into Design Patterns)](../../../08-reference/book-notes/dive-into-design-patterns/04-creational/02-abstract-factory.md).

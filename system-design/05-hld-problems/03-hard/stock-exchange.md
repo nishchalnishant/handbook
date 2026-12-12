@@ -25,7 +25,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Asked at Jane Street, Citadel, Goldman Sachs, Amazon, and Google. A stock exchange accepts buy and sell orders (market, limit, stop) across thousands of tickers, matches buyers with sellers under strict **price-time priority**, publishes real-time order book depth and trade feeds to participants, and guarantees zero lost orders and byte-identical recovery on crash.
+Most designs in this handbook buy throughput by adding machines and weakening consistency; an exchange does the opposite, because fairness demands one global order of events per symbol. The [consensus](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md) and [consistency](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md) ideas are used here to make a single logical thread survivable, not to scale writes out. A stock exchange accepts buy and sell orders (market, limit, stop) across thousands of tickers, matches buyers with sellers under strict **price-time priority**, publishes real-time order book depth and trade feeds to participants, and guarantees zero lost orders and byte-identical recovery on crash.
 
 **Functional requirements:** submit and cancel market/limit orders via FIX or REST; match bids against asks strictly by best price then earliest arrival time; stream real-time Level 1/Level 2 market data (best bid/ask and depth) and trade executions; report fills to clearing and settlement.
 
@@ -57,11 +57,17 @@ In live equities markets, cancel/replace traffic dwarfs actual fills (often 10:1
 2. **A doubly-linked FIFO list at each price level:** appending a new resting order is O(1) and directly enforces time priority.
 3. **A side hash map `order_map[order_id] -> node_ptr`:** cancelling an arbitrary order unlinks its node from the doubly-linked list in **O(1)** time, only touching the price-level tree in O(log P) when that level's queue becomes empty.
 
+### The sequencer: one total order is the whole design
+
+The component that makes everything else simple is the **sequencer**. Gateways validate and risk-check orders, but they do not decide ordering; every accepted command is stamped with a monotonically increasing `seq_no` by the sequencer (per symbol shard, or one global stream for a small venue), appended to the replicated log, and only then handed to the matching core. After that point the system is a replicated state machine: the book is a pure function of the ordered log. Three consequences follow. Time priority is defined by `seq_no`, never by client timestamps or by whichever thread won a race. A standby that consumes the same log reaches the same book, so failover needs no reconciliation. And audit or replay is just re-running the log, which is also how regulators and test teams reproduce a disputed trade.
+
+Determinism has to be protected deliberately. The matching core must not read the wall clock (timestamps are carried in the sequenced event), must not iterate hash maps whose order varies between runs, must not use floating point for prices (integer ticks only), and must not depend on thread scheduling. Anything non-deterministic, such as the `executed_at` timestamp in a trade report, is attached by the sequencer or publisher, not computed inside the match.
+
 ### Single-threaded LMAX Disruptor and deterministic matching
 
 At a 100 µs latency budget, mutex acquisition, context switches, and cache-line bouncing destroy tail latency. Inspired by the **LMAX Disruptor**, the Order Gateway sequences inbound commands onto a **lock-free pre-allocated ring buffer** (eliminating heap allocations and GC pauses) consumed by a **single-threaded matching core pinned to an isolated CPU core** (with kernel-bypass NICs like DPDK).
 
-Sharding by symbol across cores gives horizontal throughput while keeping each symbol strictly single-threaded. Crucially, single-threaded execution guarantees **determinism**: the engine never reads wall-clock `time.now()` during matching decisions—it relies solely on the input `seq_no`. Given the same input log, any replica produces byte-identical trades. When an incoming taker crosses the spread, the fill always prints at the **resting maker's price** (giving price improvement to the incoming order).
+Sharding by symbol across cores gives horizontal throughput while keeping each symbol strictly single-threaded. Single-threaded execution also guarantees **determinism**: the engine never reads wall-clock `time.now()` during matching decisions—it relies solely on the input `seq_no`. Given the same input log, any replica produces byte-identical trades. When an incoming taker crosses the spread, the fill always prints at the **resting maker's price** (giving price improvement to the incoming order).
 
 ### Durability, Raft/Aeron replication, and < 100 ms failover
 
@@ -71,17 +77,20 @@ Using [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory
 
 ### Market data fan-out and co-location physics
 
-Unicast TCP to 500 institutional subscribers at 1M updates/sec requires 500M sends/sec—impossible without stalling slow receivers and creating unfair timing advantages. Instead, the Market Data Publisher broadcasts sequenced binary deltas (ITCH/OUCH style) over **UDP Multicast** so one packet hits the switch and reaches every co-located rack simultaneously. Subscribers use monotonic `seq_no` gaps to detect dropped UDP packets and fetch missing frames over a separate TCP retransmission channel. Co-location matters because light in fiber travels only ~20 km in 100 µs: placing racks meters from the exchange switch keeps wire latency near ~5 µs versus ~1 ms at 150 km.
+Unicast TCP to 500 institutional subscribers at 1M updates/sec requires 500M sends/sec—impossible without stalling slow receivers and creating unfair timing advantages. Instead, the Market Data Publisher broadcasts sequenced binary deltas (ITCH/OUCH style) over **UDP Multicast** so one packet hits the switch and reaches every co-located rack simultaneously. Subscribers use monotonic `seq_no` gaps to detect dropped UDP packets and fetch missing frames over a separate TCP retransmission channel. Order types beyond limit add rules but no new machinery: **IOC** matches what it can and cancels the rest, **FOK** matches fully or not at all, **stop** orders sit outside the book until the trigger price prints, and **self-trade prevention** cancels or decrements one side when the same participant would trade with itself. Pre-trade risk checks (position limits, fat-finger price bands) run in the gateway, before sequencing, so a rejected order never costs a sequence number. Per-symbol circuit breakers halt matching when price moves beyond a band; the halt itself is a sequenced event so every replica pauses at the same point.
+
+Co-location matters because light in fiber travels only ~20 km in 100 µs: placing racks meters from the exchange switch keeps wire latency near ~5 µs versus ~1 ms at 150 km.
 
 ## 3. Worked Numerical / Trace Example
 
 ```text
 Order load:         500K orders/s (x2 sides = ~1M book mutations/s); 30% fill rate = 150K trades/s
-Memory footprint:   5,000 symbols x 100 price levels x 2 sides x 100 B = ~100 MB (fits inside L3 cache on 1 NUMA node)
+Memory footprint:   5,000 symbols x 100 price levels x 2 sides x 100 B = ~100 MB total; split across ~20 pinned cores that is ~5 MB per core, which stays cache-resident
 Latency budget:     5 µs (co-lo rack NIC) + 2 µs (FIX parse) + 10-15 µs (Aeron/Raft quorum log)
                     + 1 µs (book lookup) + 5 µs (match) + 2 µs (serialize) = ~25-30 µs critical path (< 100 µs SLA)
 Market data:        1M msgs/s x 100 B = 100 MB/s single multicast stream (vs 50 GB/s impossible TCP unicast x 500 firms)
-7-yr audit storage: (500K orders x 300 B + 150K trades x 200 B) = 180 MB/s raw -> ~40 PB raw -> ~8 PB LZ4 compressed
+7-yr audit storage: (500K orders x 300 B + 150K trades x 200 B) = 180 MB/s at peak; a 6.5 h session = 4.2 TB/day x 252 days x 7 yr = ~7.4 PB raw (~1.5 PB compressed).
+                    Sizing 24x365 at peak would give 40 PB, a useful upper bound but not how exchanges run
 ```
 
 **Price-time priority matching trace (`AAPL`):**
@@ -286,6 +295,8 @@ if __name__ == "__main__":
 | Unfair/dropped UDP market data | Trading firms miss ticks or see uneven latency | Slow TCP subscribers cause head-of-line blocking or UDP packet loss | Sequenced UDP multicast + out-of-band TCP gap-recovery server |
 | Split-brain primary | Two engines accept conflicting orders after network partition | Uncoordinated primary/backup failover | Raft/Aeron quorum replication with fencing epoch tokens |
 | Slow cold WAL recovery | Restart takes minutes replaying full market day | Replaying tens of millions of events from market open | Periodic memory snapshots + replay only WAL tail since snapshot |
+| Runaway algo floods the book | Order rate 10x normal, matching latency climbs for everyone | No per-participant throttle at the edge | Gateway rate limits and kill-switch per participant (see [Overload Control](../../03-scaling/06-overload-control-and-timeouts.md)) |
+| Standby diverges after a bug | Replica books differ from primary after a software release | Non-determinism introduced in matching code | Run primary and standby on the same binary, compare periodic book hashes, canary replay of yesterday's log before release |
 | GC / mutex pause | 10 ms jitter triggers adverse selection / regulatory complaint | Heap allocations or shared locks on hot path | Pre-allocated LMAX ring buffer, pinned CPU core, zero-GC/off-heap structs |
 
 **What breaks first in practice:** **tail-latency jitter from locks, GC pauses, or synchronous per-order disk `fsync`**—long before raw CPU instructions per match become limiting (500K orders/s is only 2 µs per order). On the market-data side, slow TCP consumers backpressure the publisher unless decoupled onto sequenced UDP multicast.
@@ -301,6 +312,11 @@ Price-time priority matches the best opposing price first (lowest ask for buys, 
 Single-threading on a pinned core eliminates mutexes, lock contention, and non-deterministic interleavings, while an LMAX lock-free ring buffer passes orders from NIC/gateway threads without allocation stalls; scaling across thousands of symbols partitions symbols across independent cores. Durability comes from the log-then-ack invariant: group-commit to NVMe WAL paired with Aeron/Raft consensus replication to an in-memory hot standby so failover promotes an already-caught-up book in < 100 ms.
 **Cross-questions to expect:** How do you prevent clock skew from affecting time priority? How do snapshots bound WAL recovery time?
 **Trap:** Calling `time.time()` inside the matching loop or acknowledging an order before it is durably replicated/logged.
+
+**[Hard] Where does ordering come from, and how do you make failover not change the outcome?**
+A sequencer stamps every accepted command with a `seq_no` and writes it to the replicated log before the matching core sees it; the order acknowledgement is released only after a quorum has the entry. The matcher is a pure function of that log (integer prices, no wall clock, no hash-order iteration), so a standby replaying the same log holds an identical book and can take over after a leader-election timeout with no reconciliation. Orders that were in flight but never reached quorum were never acknowledged, so the client retries them with its client order ID and the gateway dedupes.
+**Cross-questions to expect:** What if the sequencer itself fails? How do you upgrade matching code without breaking replica equality? How do you prove determinism (replay and compare book hashes)?
+**Trap:** Describing failover as "promote the replica" without saying how the replica is guaranteed to have every acknowledged order.
 
 **[Hard] Design 1M msg/s fair market-data broadcast, cross-symbol atomic orders, and anti-front-running defenses.**
 Broadcast binary market-data deltas over UDP multicast with monotonic sequence numbers so every co-located rack receives the wire frame simultaneously, backed by TCP replay servers for gap recovery and WebSocket fan-out for retail. For multi-leg/cross-symbol orders, either co-locate correlated symbols on one matching shard or route through a coordinator with explicit IOC (Immediate-or-Cancel) risk reservations rather than distributed locks across cores. Prevent front-running by enforcing equal-length co-location fiber spools, deterministic gateway sequencing before inspection, and optional randomized/batched micro-auctions (e.g., IEX speed bumps).

@@ -140,7 +140,7 @@ A 99.9% monthly SLO allows 43.2 minutes of failure. With budget left, the team s
 **Trap:** Treating the budget as a target to hit rather than a limit to stay within.
 
 **[Hard] Design alerting for a payments API with a 99.9% SLO that avoids pager fatigue yet catches fast outages.**
-Define the SLI as the ratio of non-5xx, under-latency-threshold responses at the load balancer. Use multi-window burn-rate alerts: page at 14.4x over 1 hour confirmed by 5 minutes (2% of budget per hour), page at 6x over 6 hours, ticket at 1x over 3 days. Cause metrics (CPU, queue depth, connection pool) are dashboard-only, used for diagnosis. Add tracing to find the slow span and a runbook per alert.
+Define the SLI as the ratio of non-5xx, under-latency-threshold responses at the load balancer. Use multi-window burn-rate alerts: page at 14.4x over 1 hour confirmed by 5 minutes (2% of budget per hour), open a ticket at 6x over 6 hours (5% of budget; Google's workbook pages here too, so choose one policy and apply it consistently), ticket at 1x over 3 days. Cause metrics (CPU, queue depth, connection pool) are dashboard-only, used for diagnosis. Add tracing to find the slow span and a runbook per alert.
 **Cross-questions to expect:** "Why two windows?" (long window for significance, short for recovery detection) "How do you alert at low traffic?" (burn-rate alerts misfire with few requests; add synthetic probes or a minimum-request guard) "How do you set the threshold?"
 **Trap:** Alerting on raw error count, which pages on traffic growth and misses slow burns.
 

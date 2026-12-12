@@ -21,7 +21,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Your `AreaCalculator` handles circles and rectangles with an `instanceof` chain and works perfectly. Product asks for a triangle, so you open the class and add an `else if`. Three months later comes a hexagon, and you open it again. Each visit edits code that is already tested and in production, so each visit risks breaking the rectangle branch. Every class that depends on `AreaCalculator` must be retested too. The class that sums areas should never need to know individual shape formulas, yet it grows forever.
+[Single Responsibility](01-single-responsibility.md) keeps a class small; OCP decides how that class grows when requirements do. Your `AreaCalculator` handles circles and rectangles with an `instanceof` chain and works perfectly. Product asks for a triangle, so you open the class and add an `else if`. Three months later comes a hexagon, and you open it again. Each visit edits code that is already tested and in production, so each visit risks breaking the rectangle branch. Every class that depends on `AreaCalculator` must be retested too. The class that sums areas should never need to know individual shape formulas, yet it grows forever.
 
 The mental model is a vending machine: you add new product slots (extension) without rewiring the dispensing mechanism (modification). Put differently, find the part of the system that varies, hide it behind a stable interface, and let new variants arrive as new classes.
 
@@ -216,7 +216,7 @@ class NotificationSender {
 }
 ```
 
-Python equivalent using a registry so even the factory is closed:
+Python equivalent. A registry decorator keeps the factory closed as well, because a new shape registers itself and the lookup code never changes:
 
 ```python
 import math
@@ -244,8 +244,28 @@ class Triangle(Shape):
         return 0.5 * self.b * self.h
 
 
+_REGISTRY: dict[str, type] = {}
+
+
+def register(name: str):
+    def deco(cls):
+        _REGISTRY[name] = cls
+        return cls
+    return deco
+
+
+def make(name: str, *args) -> Shape:
+    return _REGISTRY[name](*args)
+
+
 def total_area(shapes: list[Shape]) -> float:
     return sum(s.area() for s in shapes)
+
+
+register("circle")(Circle)
+register("triangle")(Triangle)
+
+assert abs(total_area([make("circle", 1), make("triangle", 4, 5)]) - (math.pi + 10)) < 1e-9
 ```
 
 ## 5. Failure Modes, Tradeoffs & Reality

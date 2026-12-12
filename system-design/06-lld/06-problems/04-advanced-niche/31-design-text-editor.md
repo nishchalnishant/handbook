@@ -122,7 +122,7 @@ Trace of `GapBuffer` (starting `GAP_SIZE = 4` for clarity) and `Editor` stacks:
 
 ## 4. Minimal Code / Schema / Execution Pattern
 
-Complete Java implementation with `GapBuffer`, `Command` hierarchy, `Editor`, `LineIndex` for $O(\log L)$ `(line, col)` lookup, `Clipboard`, and right-to-left `replaceAll`:
+Complete Java implementation with `GapBuffer`, `Command` hierarchy (including an undoable `ReplaceAllCommand` that snapshots the prior text, trading $O(N)$ memory for one undo slot), `Editor`, `LineIndex` for $O(\log L)$ `(line, col)` lookup (not wired into `Editor` here; it would be updated from `InsertCommand`/`DeleteCommand`), `Clipboard`, and right-to-left `replaceAll`:
 
 ```java
 import java.util.*;
@@ -258,6 +258,43 @@ class DeleteCommand implements Command {
     }
 }
 
+class ReplaceAllCommand implements Command {
+    private final String before;
+    private final List<Integer> positions;
+    private final String query;
+    private final String replacement;
+    private int cursorBefore;
+
+    public ReplaceAllCommand(String before, List<Integer> positions, String query, String replacement) {
+        this.before = before;
+        this.positions = positions;
+        this.query = query;
+        this.replacement = replacement;
+    }
+
+    @Override
+    public void execute(GapBuffer buffer, Cursor cursor) {
+        cursorBefore = cursor.getPosition();
+        // Replace right-to-left so earlier match indices remain valid
+        for (int i = positions.size() - 1; i >= 0; i--) {
+            int pos = positions.get(i);
+            buffer.moveCursor(pos + query.length());
+            for (int j = 0; j < query.length(); j++) buffer.delete();
+            for (int j = 0; j < replacement.length(); j++) buffer.insert(replacement.charAt(j));
+            cursor.setPosition(pos + replacement.length());
+        }
+    }
+
+    @Override
+    public void undo(GapBuffer buffer, Cursor cursor) {
+        buffer.moveCursor(buffer.contentLength());
+        while (buffer.delete() != null) { }
+        for (int i = 0; i < before.length(); i++) buffer.insert(before.charAt(i));
+        buffer.moveCursor(cursorBefore);
+        cursor.setPosition(cursorBefore);
+    }
+}
+
 class LineIndex {
     private final List<Integer> newlines = new ArrayList<>();
 
@@ -367,15 +404,13 @@ class Editor {
     }
 
     public void replaceAll(String query, String replacement) {
+        if (query == null || query.isEmpty()) return;
         List<Integer> positions = find(query);
-        // Replace right-to-left so earlier match indices remain valid
-        for (int i = positions.size() - 1; i >= 0; i--) {
-            int pos = positions.get(i);
-            buffer.moveCursor(pos + query.length());
-            for (int j = 0; j < query.length(); j++) buffer.delete();
-            for (int j = 0; j < replacement.length(); j++) buffer.insert(replacement.charAt(j));
-            cursor.setPosition(pos + replacement.length());
-        }
+        if (positions.isEmpty()) return;
+        Command cmd = new ReplaceAllCommand(buffer.toText(), positions, query, replacement);
+        cmd.execute(buffer, cursor);
+        pushUndo(cmd);
+        redoStack.clear();
     }
 
     public String getContent() { return buffer.toText(); }
@@ -414,6 +449,9 @@ public class Main {
 | **Left-to-right `replaceAll` shift** | Later replacements overwrite wrong offsets | Replacing index 0 changes length of string for later matches | Iterate match positions right-to-left (`i = size - 1` down to `0`) |
 | **Per-char paste fills undo stack** | 100-char paste wipes prior undo history | Creating 100 `InsertCommand` instances instead of 1 | Batch entire pasted string into one `InsertCommand` |
 | **Unchecked cursor jump** | `ArrayIndexOutOfBoundsException` in `moveCursor` | Target position `< 0` or `> contentLength()` | Validate bounds before shifting characters across the gap |
+| **`replaceAll` bypasses undo** | Undo after a replace corrupts text or throws | Buffer edited directly while earlier commands still hold old offsets | Wrap the whole replace in one `ReplaceAllCommand` that stores the prior text (shown in the code) |
+| **UTF-16 surrogate split** | Emoji becomes two broken glyphs after backspace | `char` is a UTF-16 unit, not a code point | Delete by code point (`Character.charCount`) or store `int[]` code points |
+| **`LineIndex` insert cost** | Typing in a long file slows down | `onInsert` shifts every later newline offset, $O(L)$ | Store line lengths in a Fenwick tree, or per-node newline counts in a rope |
 | **Unbounded `ArrayDeque` OOM** | Heap grows endlessly over multi-hour session | No eviction on `undoStack` | Evict bottom element (`removeLast()`) when `size == MAX_UNDO` |
 
 **What breaks first in practice:** replacing left-to-right without adjusting offsets, and splitting a pasted block into single-character commands (which overflows the undo cap and slows undo). Also note that `toText()` is $O(N)$—call it only on save or viewport queries, never per keystroke.
@@ -426,7 +464,7 @@ A plain array shifts $O(N)$ elements on every mid-document insert or backspace. 
 **Trap:** Saying `GapBuffer` makes *all* edits $O(1)$ without mentioning the $O(k)$ cursor-jump penalty.
 
 **[Medium] Gap Buffer vs Rope vs Piece Table, and how does undo/redo work with `Command`?**
-Gap Buffer wins for simplicity and local single-cursor editing; Rope (balanced tree of chunks) gives $O(\log N)$ everywhere for multi-MB files with frequent random jumps; Piece Table tracks an immutable original buffer plus an append-only add buffer (great for zero-copy file loading and trivial snapshot undo). Each mutating action builds a `Command` capturing the deleted char or inserted string + offset; `Editor` pushes executed commands onto a bounded `undoStack` and clears `redoStack` on every new edit.
+Gap Buffer wins for simplicity and local single-cursor editing (one contiguous array, fast `toText()`); Rope (balanced tree of chunks) gives $O(\log N)$ everywhere for multi-MB files with frequent random jumps; Piece Table tracks an immutable original buffer plus an append-only add buffer (great for zero-copy file loading and trivial snapshot undo). Each mutating action builds a `Command` capturing the deleted char or inserted string + offset; `Editor` pushes executed commands onto a bounded `undoStack` and clears `redoStack` on every new edit.
 **Cross-questions to expect:** How do you support `replaceAll` cleanly? How do you compute `(line, col)` in $O(\log L)$?
 **Trap:** Forgetting to clear `redoStack` on a new edit, or letting a 1,000-character paste create 1,000 undo entries.
 
@@ -440,6 +478,8 @@ Choose **CRDT (sequence CRDT like RGA or Yjs/Automerge run-length blocks)** for 
 - **Gap Buffer** gives $O(1)$ amortized local edits at the cursor and $O(k)$ cursor movement; upgrade to a **Rope** or **Piece Table** when files grow huge or remote edits jump everywhere.
 - **Command + two stacks** (`undoStack` capped at `MAX_UNDO`, `redoStack` cleared on fresh edits) cleanly handles multi-level undo/redo and macro/paste batching.
 - Replace matches **right-to-left** so earlier offsets remain valid.
+- A piece table (original buffer plus append-only add buffer, edits as piece-list splices) is what VS Code's text model descends from; a rope is the choice when the document is huge and edits land anywhere.
+- HLD counterpart: [Design a Collaborative Editor](../../../05-hld-problems/03-hard/collaborative-editor.md), where OT or CRDTs replace the single-user undo stack.
 - Patterns applied: [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md), [Iterator Pattern](../../03-design-patterns/03-behavioral/iterator-pattern.md), [Memento Pattern](../../03-design-patterns/03-behavioral/memento-pattern.md).
 - SOLID & practice: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [Design Version Control](29-design-version-control.md), [Design Search Engine](27-design-search-engine.md).
 - Methodology & templates: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md), [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md), [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md).

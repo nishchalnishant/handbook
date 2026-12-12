@@ -23,7 +23,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon, Stripe, Cloudflare and Uber. A client that exceeds a configured threshold (for example 100 requests/minute) receives `429 Too Many Requests`. The limiter must work across a fleet of servers, not just one process.
+Asked at Amazon, Stripe, Cloudflare and Uber. The [rate limiting lesson](../../02-building-blocks/02-performance/02-rate-limiting.md) explains how one bucket or window decides yes or no; this problem asks what happens when that decision must be made consistently by hundreds of servers in about a millisecond. A client that exceeds a configured threshold (for example 100 requests/minute) receives `429 Too Many Requests`. The limiter must work across a fleet of servers, not just one process.
 
 **Functional requirements:** reject requests above a threshold; limit by user ID, API key, IP or endpoint; support token bucket (steady rate with burst) and sliding window (burst control); return `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` on every response and `Retry-After` on 429; rules configurable per endpoint and per tier without a deploy.
 
@@ -62,7 +62,7 @@ else: reject
 
 ### Distributed enforcement
 
-All servers share one Redis cluster as the authority; Redis is single-threaded per shard, so a Lua script (read, compute, write) is atomic with no race. Redis P99 inside a datacenter is about 0.3 ms, inside the 1 ms budget. Rules (endpoint-and-tier, then tier default, then global default) live in a config service (for example DynamoDB) and are cached locally for 60 s, so only the counter check touches Redis. Prefer enforcement at the gateway (Nginx, Envoy) for central control; add application-layer limits for fine-grained per-feature rules.
+All servers share one Redis cluster as the authority; Redis is single-threaded per shard, so a Lua script (read, compute, write) is atomic with no race. Redis P99 inside a datacenter is about 0.3 ms, inside the 1 ms budget. Rules (endpoint-and-tier, then tier default, then global default) live in a config service (for example DynamoDB) and are cached locally for 60 s, so only the counter check touches Redis. Envoy ships this split as two filters: a local rate limit (a per-proxy token bucket, no network call) and a global rate limit that calls an external gRPC service backed by Redis; the usual pattern is a generous local limit to shed floods cheaply and a global one for precise per-key quotas. Prefer enforcement at the gateway (Nginx, Envoy) for central control; add application-layer limits for fine-grained per-feature rules.
 
 ### When Redis is down
 
@@ -76,7 +76,7 @@ Choose the policy against the cost of what the limiter protects: bypass on auth 
 
 ### Multi-region and hot keys
 
-Multi-region: (1) route a user to a home region by hash (accurate, adds latency for distant users); (2) enforce independently per region (simple, allows up to 2x over-limit); (3) async-replicate counters globally (lag causes slight inaccuracy, practical for most APIs). Hot key: a celebrity key checked by every server concentrates load on one Redis slot. Shard it as `ratelimit:{user}:{server_id}:{window}` and sum periodically (about 1 s accounting lag), or give each server a local token lease. Allowlists skip internal services and health checks; a local Bloom filter (refreshed every 60 s) denies known bad actors without a Redis call.
+Multi-region: (1) route a user to a home region by hash (accurate, adds latency for distant users); (2) enforce independently per region (simple, allows up to 2x over-limit); (3) async-replicate counters globally (lag causes slight inaccuracy, practical for most APIs). Hot key: a celebrity key checked by every server concentrates load on one Redis slot. Shard it as `ratelimit:{user}:{server_id}:{window}` and sum periodically (about 1 s accounting lag), or give each server a local token lease. Redis Cluster adds one more constraint: a Lua script may only touch keys in the same hash slot, so the previous and current window keys must share a hash tag, for example `rl:{user42}:1735689` and `rl:{user42}:1735688`. Allowlists skip internal services and health checks; a local Bloom filter (refreshed every 60 s) denies known bad actors without a Redis call.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -92,6 +92,8 @@ Sliding log (cmp):  50M users * 1.6 KB       = 80 GB -> why the counter wins
 Network:            2M req/s * ~100 B round trip = 200 MB/s = 1.6 Gbps across shards
 Local-cache win:    rule lookups = 0 network hops (60s TTL), counters are the only Redis traffic
 ```
+
+The Redis `TIME` call inside the script (rather than a server-supplied `now`) removes clock skew between app servers; with script effects replication (default since Redis 5) it is safe to call before writing.
 
 Sliding-counter trace: limit 100/min, window length 60 s. Previous window count 80, current window count 30, we are 15 s into the current window (elapsed/window = 0.25). Estimated rate = 80 x (1 - 0.25) + 30 = 90 < 100, so allow and increment to 31. At 40 s in: 80 x (1 - 0.667) + 60 = 86.7 for example; once the estimate reaches 100, return 429 with `Retry-After` equal to the time until the estimate drops below the limit.
 
@@ -153,7 +155,28 @@ def sliding_window_counter(redis, key, limit, window=60):
     return True
 ```
 
-The Python version has a small race between read and increment; for strict atomicity port it to a Lua script like the token bucket above.
+The Python version has a small race between read and increment, because two requests can both read 99 and both increment. The Lua port closes it and also returns the wait time for `Retry-After`:
+
+```lua
+-- Sliding window counter. KEYS[1]=prev window key, KEYS[2]=curr window key (same hash tag)
+-- ARGV: limit, window_seconds
+local limit  = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local t      = redis.call('TIME')
+local now    = tonumber(t[1]) + tonumber(t[2]) / 1000000
+local elapsed = (now % window) / window
+local prev = tonumber(redis.call('GET', KEYS[1]) or '0')
+local curr = tonumber(redis.call('GET', KEYS[2]) or '0')
+local estimate = prev * (1 - elapsed) + curr
+if estimate >= limit then
+  return {0, math.ceil(window * (1 - elapsed))}   -- denied, upper bound on seconds until the window rolls
+end
+redis.call('INCR', KEYS[2])
+redis.call('EXPIRE', KEYS[2], window * 2)
+return {1, 0}
+```
+
+The `Retry-After` value here is a conservative upper bound (the end of the current window); computing the exact moment the estimate drops under the limit is possible but rarely worth the extra arithmetic.
 
 ## 5. Failure Modes, Tradeoffs & Reality
 
@@ -166,6 +189,9 @@ The Python version has a small race between read and increment; for strict atomi
 | Hot key | One Redis slot at 100% | Celebrity or shared API key | Shard key by server, local token leases |
 | Slow checks | P99 above 1 ms | Cross-region Redis, no connection pooling | Same-AZ Redis, pipelining, local pre-check |
 | Stale rules | New limit ignored for a minute | 60 s local cache TTL | Accept, or push invalidation |
+| Retry storm | Denied clients retry immediately, load stays high | Clients ignore `Retry-After` | Return `Retry-After` with jitter, document exponential backoff, rate limit denials cheaply at the edge |
+| Redis failover resets counters | Brief window of extra admits after a primary switch | Async replication loses the last counter updates | Accept (limits are soft), or keep strict counters only for billing-grade quotas |
+| Cross-slot Lua error | `CROSSSLOT` errors on Redis Cluster | Keys for one user hash to different slots | Use a shared `{user}` hash tag |
 | Clock skew | Bucket refill errors across servers | Server-supplied `now` | Use Redis `TIME` inside the script |
 
 **What breaks first in practice:** the limiter's own dependency on Redis (latency tails and failover) and hot keys, not the algorithm. A missing failure-policy decision turns a Redis blip into a full API outage.
@@ -194,4 +220,4 @@ Multi-region: home-region routing for accuracy, independent per-region limits fo
 - The failure policy is the real design question: open, closed, or local fallback, chosen per endpoint.
 - Cache rules locally so only the counter hits Redis; shard hot keys.
 
-Related: [Rate limiting (algorithms)](../../02-building-blocks/02-performance/02-rate-limiting.md), [Redis internals](../../04-advanced-topics/03-internals/04-redis-internals.md), [Circuit breaker](../../02-building-blocks/02-performance/03-circuit-breaker.md), [Distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [Unique ID generator](unique-id-generator.md), [Notification service (medium)](../02-medium/notification-service.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).
+Run it: [Lab 02: rate limiters](../../labs/02_rate_limiters.py) implements the algorithms above so you can compare their burst behavior. Related: [Rate limiting (algorithms)](../../02-building-blocks/02-performance/02-rate-limiting.md), [Redis internals](../../04-advanced-topics/03-internals/04-redis-internals.md), [Circuit breaker](../../02-building-blocks/02-performance/03-circuit-breaker.md), [Overload control and timeouts](../../03-scaling/06-overload-control-and-timeouts.md), [API gateway](../../02-building-blocks/01-networking/03-api-gateway.md), [Distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [Unique ID generator](unique-id-generator.md), [Notification service (medium)](../02-medium/notification-service.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

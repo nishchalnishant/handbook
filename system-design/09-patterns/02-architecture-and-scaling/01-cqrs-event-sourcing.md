@@ -22,6 +22,8 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
+The [outbox pattern](../01-data-consistency/01-outbox-pattern.md) gives you a reliable stream of committed changes; CQRS and event sourcing are what you build on the receiving end of that stream, and what you pay for it in consistency.
+
 Consider a Twitter-like system. Writes are about 5,000 per second and need strict validation (spam, length limits, invariants). Reads are about 500,000 per second and need to be blindingly fast, usually served from pre-joined, denormalized shapes. One normalized database tuned for transactional integrity makes reads slow and expensive; one tuned for reads makes validation awkward. A single model trying to be perfect for both is perfect for neither.
 
 **CQRS** (Command Query Responsibility Segregation) splits the model. The command side validates and records changes in a strict store; the query side serves denormalized views built from those changes. A government office is the analogy: registering a car goes through a slow, rule-heavy counter; asking about parking rules goes to a kiosk with pre-printed brochures. When the counter changes a file it sends a memo (an event) so the kiosk can reprint.
@@ -76,6 +78,19 @@ User places order O-9 at t = 0 on the command side.
 | t <= 1,060 ms | Query side reflects the order |
 
 A query at t = 500 ms returns no order: **read-your-writes violation**. Mitigations: return the new aggregate version in the command response and have the query side wait or fall back to the write side until its projection reaches that version; or read the user's own recent writes from the command store.
+
+### 3.1b Concurrent writers: optimistic concurrency with a conflict injected
+
+Order O-9 is at sequence 3 (`Placed`, `Paid`, `ItemAdded`). Two commands load it at the same time.
+
+| Step | Writer A (`ShipOrder`) | Writer B (`CancelOrder`) |
+|---|---|---|
+| 1 | Loads events 1..3, expected next seq = 4 | Loads events 1..3, expected next seq = 4 |
+| 2 | Validates (paid, not shipped), raises `OrderShipped` | Validates (paid, not shipped), raises `OrderCancelled` |
+| 3 | `INSERT (O-9, 4, OrderShipped)` succeeds | `INSERT (O-9, 4, OrderCancelled)` fails: primary key violation |
+| 4 | Returns | Reloads events 1..4, re-validates: order already shipped, rejects the cancel |
+
+No lock was held between load and append. The primary key made the loser retry against fresh state, and the second validation produced the correct business outcome (reject the cancel, offer a return instead).
 
 ### 3.2 Lag under sustained overload
 
@@ -201,5 +216,6 @@ Measure arrival rate versus projector throughput (here 5,000/s vs 4,000/s means 
 - The read side is eventually consistent; measure projection lag in seconds and design read-your-writes explicitly.
 - Snapshots bound replay cost; versioned events and upcasters keep history readable.
 - Feed projections reliably with the [outbox](../01-data-consistency/01-outbox-pattern.md) or [CDC](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md); make projectors idempotent ([retry and idempotency](03-retry-and-idempotency.md)).
+- Event-sourced aggregates are the natural place to emit saga events; message-broker mechanics are in [message brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), and partitioning for per-aggregate order is in [sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md).
 - Related: [Saga](../01-data-consistency/03-saga-pattern.md), [Two-phase commit](../01-data-consistency/02-two-phase-commit.md).
 - Applied in: [E-Commerce Platform](../../05-hld-problems/02-medium/e-commerce-platform.md).

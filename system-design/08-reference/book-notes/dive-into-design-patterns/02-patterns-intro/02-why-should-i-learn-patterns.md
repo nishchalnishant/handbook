@@ -1,28 +1,24 @@
 ---
 module: "System Design / Reference"
-topic: "Chapter 5 — Why Should I Learn Patterns?"
-tags: ["system-design", "08-reference"]
+topic: "Dive Into Design Patterns: Why Learn Patterns"
+subtopic: "Patterns as a toolkit and a shared vocabulary"
+difficulty: "beginner"
+tags: ["system-design", "08-reference", "design-patterns", "book-notes"]
 status: "unread"
 ---
 
-# Chapter 5 — Why Should I Learn Patterns?
+# Why Learn Patterns
 
-The truth is that you **might manage to work as a programmer for many years without knowing
-about a single pattern**. A lot of people do just that. Even in that case, though, you might
-be implementing some patterns without even knowing it.
+**The point.** You can ship code for years without knowing a single pattern name, and you will probably reinvent a few anyway. The case for learning them is practical: they are tested answers to recurring problems, and they give a team a one-word way to describe a design.
 
-So why spend time learning them? Two reasons:
+## Two reasons
 
-### 1. A toolkit of tried and tested solutions
+1. **Toolkit.** Even if a given problem never reaches you, working through patterns trains you to separate what varies from what stays, to depend on interfaces, and to prefer composition. Those habits transfer.
+2. **Shared vocabulary.** "Wrap the payment SDK in an Adapter and put a Decorator on it for retries" conveys a structure in one sentence, in code review and in an interview alike.
 
-Design patterns are a toolkit of tried and tested solutions to common problems in software
-design. **Even if you never encounter these problems**, knowing patterns is still useful
-because it teaches you **how to solve all sorts of problems using principles of
-object-oriented design**.
+A caveat the book underplays: a pattern applied without a real variation point only adds classes. Reach for one when a requirement actually changes along that axis.
 
-### 2. A common language
+## Where this shows up in the handbook
 
-Design patterns define a common language that you and your teammates can use to communicate
-more efficiently. You can say, *"Oh, just use a Singleton for that,"* and everyone will
-understand the idea behind your suggestion. No need to explain what a singleton is if you
-know the pattern and its name.
+- [Design patterns overview](../../../../06-lld/03-design-patterns/README.md), [Interview playbook](../../../../06-lld/00-methodology/07-interview-playbook.md)
+- Previous: [What is a design pattern](01-what-is-a-design-pattern.md). Next: [Features of good design](../03-principles/01-features-of-good-design.md)

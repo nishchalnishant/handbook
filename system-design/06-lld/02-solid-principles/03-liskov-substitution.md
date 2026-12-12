@@ -20,7 +20,7 @@ flowchart TD
 
 ## 1. The Problem & Intuition
 
-You have `processPayment(PaymentMethod p)` which calls `p.refund()`. Someone adds `GiftCardPayment extends PaymentMethod`, and now a call with a gift card throws `UnsupportedOperationException` because gift cards are not refundable. The caller accepted a contract that promised `refund()` would work; the subclass broke that promise at runtime. Now every caller must `instanceof`-check before calling `refund()`, which defeats polymorphism and drags OCP down with it. The subtype is not substitutable for its base type.
+[Open/Closed](02-open-closed.md) lets callers stay unchanged while new subtypes arrive, but that only works if every subtype keeps the base type's promises, which is exactly what LSP states. You have `processPayment(PaymentMethod p)` which calls `p.refund()`. Someone adds `GiftCardPayment extends PaymentMethod`, and now a call with a gift card throws `UnsupportedOperationException` because gift cards are not refundable. The caller accepted a contract that promised `refund()` would work; the subclass broke that promise at runtime. Now every caller must `instanceof`-check before calling `refund()`, which defeats polymorphism and drags OCP down with it. The subtype is not substitutable for its base type.
 
 Mental model: inheritance is a promise about behavior, not about shape. "Is-a" in mathematics is not "is-a" in code. A square is a rectangle in geometry, but if a caller holds a `Rectangle` and calls `setWidth(5)`, it expects the height to stay put. A `Square` that changes both dimensions breaks that expectation silently.
 
@@ -367,6 +367,6 @@ OCP relies on substitution: adding a subtype is safe only if it honors the contr
 - Test: run the parent's tests against every subclass.
 - Previous: [Open/Closed](02-open-closed.md). Next: [Interface Segregation](04-interface-segregation.md), then [Dependency Inversion](05-dependency-inversion.md). Start: [Single Responsibility](01-single-responsibility.md).
 - Foundations: [Four pillars (inheritance, polymorphism)](../01-oop-fundamentals/four-pillars.md).
-- Patterns: [Strategy](../03-design-patterns/03-behavioral/strategy-pattern.md) and [Adapter](../03-design-patterns/02-structural/adapter-pattern.md) as composition alternatives to risky inheritance.
+- Patterns and principles: [Strategy](../03-design-patterns/03-behavioral/strategy-pattern.md) and [Adapter](../03-design-patterns/02-structural/adapter-pattern.md) as composition alternatives to risky inheritance, [Template Method](../03-design-patterns/03-behavioral/template-method-pattern.md) where overriding is constrained to fixed hook points, and [State](../03-design-patterns/03-behavioral/state-pattern.md) to replace subclass-per-mode hierarchies.
 - Method: [Relationships and UML](../00-methodology/03-relationships-and-uml.md); framework: [LLD template](../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Applied in: [Chess](../06-problems/02-frequent-problems/07-design-chess.md), [Coupon System](../06-problems/02-frequent-problems/17-design-coupon-system.md).

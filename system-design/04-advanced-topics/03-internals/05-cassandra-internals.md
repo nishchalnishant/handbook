@@ -24,6 +24,8 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
+[Consistent hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md) shows how to place keys on a ring without a coordinator; Cassandra is the system that built its whole architecture on that idea.
+
 A leader-based database funnels every write through one primary. When it dies, writes stall during election, and its single disk and CPU cap write throughput. For workloads like IoT telemetry, messaging history or activity logs that need 100% write availability and near-linear scale, that single point is unacceptable. Cassandra removes it: every node is a peer, any node can coordinate any request, data is spread by consistent hashing, and the client chooses per query how many replicas must agree. Writes are made cheap by an LSM-tree storage engine that never seeks on write.
 
 The trade is that without a leader, replicas can diverge, so Cassandra needs explicit machinery for deciding how many replicas to consult (tunable consistency) and for healing stale ones (read repair, hinted handoff, anti-entropy repair). It also punishes data models that fight the storage engine.
@@ -40,7 +42,7 @@ There is no central membership service. Every second each node exchanges state (
 
 ### LSM write path and read path
 
-A write appends to the **commit log** (sequential, durable), updates the in-memory **memtable**, and is acknowledged. No disk seek and no read-before-write. When the memtable fills it is flushed to an immutable **SSTable**. A read merges the memtable and candidate SSTables, reconciling by timestamp (last write wins); **Bloom filters** per SSTable, a partition index/summary, and the key and row caches avoid touching irrelevant files. This is the LSM trade from [Index structures](01-index-structures.md): fast sequential writes, read amplification paid back by compaction.
+A write appends to the **commit log** (sequential), updates the in-memory **memtable**, and is acknowledged. No disk seek and no read-before-write. The commit log syncs in `periodic` mode by default (`commitlog_sync_period` 10 s), so a single node crash can lose up to that window and durability really comes from replication; `batch` mode syncs before acknowledging at a latency cost. When the memtable fills it is flushed to an immutable **SSTable**. A read merges the memtable and candidate SSTables, reconciling by timestamp (last write wins); **Bloom filters** per SSTable, a partition index/summary, and the key and row caches avoid touching irrelevant files. This is the LSM trade from [Index structures](01-index-structures.md): fast sequential writes, read amplification paid back by compaction.
 
 ### Compaction strategies
 
@@ -52,7 +54,7 @@ Compaction merges SSTables, drops overwritten data and expired tombstones, and b
 | LCS (leveled) | Read-heavy | About one SSTable per level per key; high write amplification |
 | TWCS (time-window) | Time series with TTL | Whole expired windows dropped cheaply; poor for out-of-order updates |
 
-STCS on a read-heavy table gives read latency; LCS on a write-heavy table lets SSTables pile up because compaction cannot keep up.
+STCS on a read-heavy table gives poor read latency because a hot key can sit in many SSTables; LCS on a write-heavy table lets SSTables pile up in L0 because compaction cannot keep up. Cassandra 5.0 adds the Unified Compaction Strategy (UCS), which tunes between these behaviours per table, and storage-attached indexes (SAI) as a better secondary index, though partition-key design still comes first.
 
 ### Tunable consistency and quorum math
 

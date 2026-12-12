@@ -34,6 +34,7 @@ You need orders of magnitude, not precision. The method that uses these constant
 | L1 cache reference | 0.5 ns | about 1 CPU cycle |
 | Branch mispredict | 5 ns | pipeline flush |
 | L2 cache reference | 7 ns | 14x L1 |
+| L3 cache reference | about 10 ns | shared across cores |
 | Mutex lock/unlock | 25 ns | uncontended |
 | Main memory reference | 100 ns | 200x L1 |
 | Compress 1 KB with Snappy | 3 us | |
@@ -48,7 +49,7 @@ You need orders of magnitude, not precision. The method that uses these constant
 
 Scaled to human time, with L1 = 1 second: L2 = 14 s, RAM = 200 s (about 3 minutes), SSD 1 MB read = 2,000,000 s (about 23 days), HDD seek = 20,000,000 s (about 231 days), cross-continent round trip = 300,000,000 s (about 9.5 years).
 
-Ratios worth memorizing: RAM is about 100,000x faster than an HDD seek (100 ns vs 10 ms); SSD random reads (about 0.1 ms) are about 100x faster than HDD seeks; sequential disk access is far faster than random; a same-datacenter hop is about 300x cheaper than a cross-region one (0.5 ms vs 150 ms).
+Ratios worth memorizing: RAM is about 100,000x faster than an HDD seek (100 ns vs 10 ms); SSD random reads (about 0.1 ms) are about 100x faster than HDD seeks; sequential disk access is far faster than random; a same-datacenter hop is about 300x cheaper than a cross-region one (0.5 ms vs 150 ms). Network distance comes in three bands: same datacenter about 0.5 ms, same region about 5-10 ms, cross-continent about 100-150 ms. Five design rules follow: cache aggressively (RAM beats SSD by about 1,000x at random access), minimize and batch round trips, keep data near compute, prefer sequential over random I/O, and compress before sending when the network is the bottleneck.
 
 ### 2.2 Bandwidth and storage throughput
 

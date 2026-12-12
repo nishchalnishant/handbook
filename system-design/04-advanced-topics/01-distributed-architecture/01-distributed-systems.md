@@ -46,12 +46,19 @@ Peter Deutsch's list (Sun Microsystems) is the checklist of assumptions that mak
 
 ### Unreliable clocks
 
-Wall-clock timestamps from different machines cannot be compared safely. Quartz drift, NTP corrections, and leap seconds mean one server can be seconds ahead of another, and a single machine's clock can jump backwards. Sorting events by timestamp therefore produces wrong orders. Two families of fixes exist. Logical clocks (Lamport, vector; see the [toolkit](02-distributed-concepts.md)) give up on real time and track only causality. Bounded-uncertainty clocks, such as Spanner's TrueTime (GPS plus atomic clocks exposing an interval `[earliest, latest]`), make the uncertainty explicit and wait it out before committing.
+Wall-clock timestamps from different machines cannot be compared safely. Quartz drift, NTP corrections, and leap seconds mean one server can be seconds ahead of another, and a single machine's clock can jump backwards. Sorting events by timestamp therefore produces wrong orders. Three families of fixes exist:
+
+- **Logical clocks** (Lamport, vector; see the [toolkit](02-distributed-concepts.md) and the runnable [CRDT and vector clock lab](../../labs/08_crdt_and_vector_clocks.py)) give up on real time and track only causality.
+- **Hybrid logical clocks (HLC)**, used by CockroachDB and YugabyteDB, pair a physical timestamp with a small logical counter. The timestamp stays close to wall-clock time, so you can still ask "what did the table look like at 14:00", but if a message arrives from a node whose clock is ahead, the receiver takes `max(local, remote)` and bumps the counter, so causality is never violated even when NTP is off by tens of milliseconds.
+- **Bounded-uncertainty clocks** such as Spanner's TrueTime (GPS plus atomic clocks) expose an interval `[earliest, latest]`, typically under 7 ms wide. Spanner assigns a commit timestamp at the top of the interval and then waits out the uncertainty (**commit wait**) before releasing locks, which is what makes its timestamps externally consistent.
+
+Systems without such hardware, like Cassandra's last-write-wins, silently lose the "older" write when a skewed clock stamps it later. That is the practical cost of trusting wall clocks.
 
 ### Impossibility results that bound the design space
 
 - **Two Generals:** over a lossy channel no finite exchange of messages guarantees both sides agree. This is the root reason exactly-once *delivery* is impossible. You get at-least-once plus idempotent consumers, or at-most-once.
 - **FLP impossibility:** in a fully asynchronous network, no deterministic consensus protocol can guarantee both safety and liveness if even one node may crash, because a slow node is indistinguishable from a dead one. Real protocols (Raft, Paxos) keep safety always and obtain liveness through timeouts and randomized elections.
+- **Failure detection is only ever a guess:** in an asynchronous system a perfect failure detector is impossible, so every detector (heartbeat timeout, phi-accrual, SWIM gossip; see the [toolkit](02-distributed-concepts.md)) is a tuned trade between false positives and detection time.
 - **Byzantine faults:** all of the above assume nodes fail by stopping. Nodes that lie need BFT protocols, which are usually out of scope inside one trust domain, but name the distinction.
 
 ### CAP, stated precisely

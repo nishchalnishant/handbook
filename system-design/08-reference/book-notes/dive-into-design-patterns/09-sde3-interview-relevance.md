@@ -1,51 +1,59 @@
 ---
 module: "System Design / Reference"
-topic: "SDE-3 Interview Relevance"
-tags: ["system-design", "08-reference"]
+topic: "Dive Into Design Patterns: SDE-3 Interview Relevance"
+subtopic: "Tiering of GoF patterns by how often they surface in LLD and design rounds"
+difficulty: "intermediate"
+tags: ["system-design", "08-reference", "design-patterns", "interview", "book-notes"]
 status: "unread"
 ---
 
 # SDE-3 Interview Relevance
 
-Ranking of all 23 GoF patterns by how often they actually surface in SDE-3-level interviews — LLD rounds, system-design rounds, and "walk me through your design" follow-ups. Tier 1 = come prepared to design and code these cold. Tier 2 = recognize and use when the problem calls for it. Tier 3 = know the definition; rarely the point of the question.
+**The point.** Not all patterns earn equal prep time. This tiering is a judgment call based on what LLD and "walk me through your design" rounds tend to ask, not data. Tier 1 means code it from a blank page; Tier 2 means recognize it and apply it when the prompt fits; Tier 3 means give a clear definition and one example.
 
-## Tier 1 — Design and code these cold
+What interviewers grade is rarely the pattern name. They look for (1) recognizing the variation point from a vague prompt, (2) defending it against the simpler alternative (why not an `if`/`else`, why not a plain static), and (3) combining two or three patterns sensibly, such as Factory + Strategy + Observer in an order pipeline.
 
-| Pattern | Why it shows up at SDE-3 |
-|---|---|
-| [Strategy](06-behavioral/08-strategy.md) | Default answer to "how do you make this pricing/sorting/routing logic pluggable without a giant if/else." Extremely common in LLD problems (parking fee calculators, ride pricing, payment processing). |
-| [Factory Method](04-creational/01-factory-method.md) | Comes up any time object creation needs to vary by type — notification systems, shape/vehicle factories, connector creation. Baseline expectation. |
-| [Observer](06-behavioral/06-observer.md) | Core of any pub/sub, event system, or "notify dependents on state change" design — stock tickers, chat systems, order-status updates. Also the conceptual basis for webhooks/event buses discussed at the system-design level. |
-| [Decorator](05-structural/04-decorator.md) | Classic for "add optional behaviors/pricing add-ons without subclass explosion" (coffee shop, pizza toppings, middleware/interceptor chains). Middleware chains in real backend systems are literally this pattern. |
-| [Singleton](04-creational/05-singleton.md) | Comes up constantly (config managers, connection pools, logger) — interviewers also probe here on thread-safety (double-checked locking, enum singleton), which is the real SDE-3 differentiator, not the pattern itself. |
-| [Builder](04-creational/03-builder.md) | Expected whenever an object has many optional fields — HTTP request builders, immutable domain objects. Also a strong signal of coding maturity (fluent APIs, immutability). |
-| [Facade](05-structural/05-facade.md) | Comes up implicitly in almost every LLD problem when wiring subsystems together (e.g., a `BookingService` facade over payment/inventory/notification). Interviewers rarely name it, but expect you to reach for it. |
-| [Adapter](05-structural/01-adapter.md) | Common in "integrate with a third-party/legacy API" framing — payment gateway integration, legacy system wrapping. Frequently asked directly. |
+## Tier 1: code these cold
 
-## Tier 2 — Recognize and apply when the problem calls for it
+| Pattern | Typical prompt or use | Handbook lesson |
+|---|---|---|
+| Strategy | Pluggable pricing, routing, payment, sorting | [Strategy](../../../06-lld/03-design-patterns/03-behavioral/strategy-pattern.md) |
+| Factory Method | Create notifiers, vehicles, connectors by type | [Factory](../../../06-lld/03-design-patterns/01-creational/factory-pattern.md) |
+| Observer | Pub/sub, order status, stock ticker, chat | [Observer](../../../06-lld/03-design-patterns/03-behavioral/observer-pattern.md) |
+| Decorator | Add-ons without subclass explosion; middleware chains | [Decorator](../../../06-lld/03-design-patterns/02-structural/decorator-pattern.md) |
+| Singleton | Config, pool, logger; real test is thread safety | [Singleton](../../../06-lld/03-design-patterns/01-creational/singleton.md) |
+| Builder | Many optional fields, immutable objects | [Builder](../../../06-lld/03-design-patterns/01-creational/builder-pattern.md) |
+| Facade | A `BookingService` over payment, inventory, notifications | [Facade](../../../06-lld/03-design-patterns/02-structural/facade-pattern.md) |
+| Adapter | Wrap a third-party or legacy API | [Adapter](../../../06-lld/03-design-patterns/02-structural/adapter-pattern.md) |
 
-| Pattern | Why it's second-tier |
-|---|---|
-| [State](06-behavioral/07-state.md) | Shows up in workflow/status-machine LLDs (order lifecycle, vending machine, traffic light, elevator) — common but more niche than Strategy. |
-| [Command](06-behavioral/02-command.md) | Useful for undo/redo, job queues, task scheduling designs — comes up when the problem explicitly needs deferred/queued execution. |
-| [Chain of Responsibility](06-behavioral/01-chain-of-responsibility.md) | Natural fit for validation pipelines, middleware, approval workflows — asked when a request needs to pass through ordered handlers. |
-| [Composite](05-structural/03-composite.md) | Comes up for hierarchical/tree structures (file systems, org charts, UI component trees) — solid but problem-specific. |
-| [Proxy](05-structural/07-proxy.md) | Relevant for caching, lazy loading, access control layers — often discussed conceptually in system design (reverse proxies, API gateways) more than coded in LLD. |
-| [Template Method](06-behavioral/09-template-method.md) | Comes up in "shared algorithm skeleton, varying steps" designs (report generators, data pipelines, test harnesses) — useful but inheritance-based, so less favored than Strategy in modern interviews. |
-| [Abstract Factory](04-creational/02-abstract-factory.md) | Occasionally asked for cross-platform/theme/family-of-related-objects problems (UI toolkits) — real but less common than plain Factory Method. |
-| [Mediator](06-behavioral/04-mediator.md) | Comes up in chat rooms, air traffic control, or "many objects need to talk without direct coupling" problems — a recognizable but less-requested design. |
+Singleton is the one interviewers use to probe concurrency: double-checked locking, enum or holder-class singletons. See [Thread-safe singleton](../../../06-lld/04-concurrency/thread-safe-singleton.md).
 
-## Tier 3 — Know the definition; rarely the crux of the question
+## Tier 2: recognize and apply
 
-| Pattern | Why it's lower priority |
-|---|---|
-| [Iterator](06-behavioral/03-iterator.md) | Mostly language-provided (Java's `Iterable`/`Iterator`) — asked about conceptually, almost never designed from scratch. |
-| [Bridge](05-structural/02-bridge.md) | Conceptually important (decoupling abstraction from implementation) but rarely the explicit ask; mostly shows up as a "how is this different from Adapter/Strategy" follow-up. |
-| [Prototype](04-creational/04-prototype.md) | Comes up for expensive-to-construct object cloning, but infrequent as a primary interview topic. |
-| [Flyweight](05-structural/06-flyweight.md) | Niche — memory-optimization framing (text editors, game object pooling); occasionally referenced in system-design answers about caching shared state, rarely a dedicated LLD question. |
-| [Memento](06-behavioral/05-memento.md) | Undo/snapshot use cases exist but are usually solved with simpler state-copying in interviews rather than the full pattern. |
-| [Visitor](06-behavioral/10-visitor.md) | Conceptually advanced (double dispatch) but rarely expected at SDE-3; more common in senior/staff-level compiler/AST-style discussions. |
+| Pattern | Typical prompt or use | Handbook lesson |
+|---|---|---|
+| State | Order lifecycle, vending machine, elevator, traffic light | [State](../../../06-lld/03-design-patterns/03-behavioral/state-pattern.md) |
+| Command | Undo/redo, job queues, scheduling | [Command](../../../06-lld/03-design-patterns/03-behavioral/command-pattern.md) |
+| Chain of Responsibility | Validation, approval flow, middleware | [Chain of Responsibility](../../../06-lld/03-design-patterns/03-behavioral/chain-of-responsibility.md) |
+| Composite | File system, org chart, UI tree | [Composite](../../../06-lld/03-design-patterns/02-structural/composite-pattern.md) |
+| Proxy | Caching, lazy load, access control; more often discussed in HLD (gateways) | [Proxy](../../../06-lld/03-design-patterns/02-structural/proxy-pattern.md) |
+| Template Method | Report or pipeline skeleton; inheritance-based, so Strategy is often preferred | [Template Method](../../../06-lld/03-design-patterns/03-behavioral/template-method-pattern.md) |
+| Abstract Factory | Themes, cross-platform UI kits | [Abstract Factory](../../../06-lld/03-design-patterns/01-creational/abstract-factory-pattern.md) |
+| Mediator | Chat room, air traffic control | [Mediator](../../../06-lld/03-design-patterns/03-behavioral/mediator-pattern.md) |
 
-## Interviewer's real focus at SDE-3
+## Tier 3: know the definition
 
-The pattern name matters less than: (1) recognizing *when* a pattern applies from a vague prompt, (2) justifying the tradeoff against simpler alternatives (why not just an if/else, why not a hardcoded singleton), and (3) combining 2-3 patterns naturally in one design (e.g., Factory + Strategy + Observer in an order-processing system) rather than reciting one in isolation.
+| Pattern | Why it ranks low | Handbook lesson |
+|---|---|---|
+| Iterator | Built into languages | [Iterator](../../../06-lld/03-design-patterns/03-behavioral/iterator-pattern.md) |
+| Bridge | Shows up as "how is it different from Adapter or Strategy" | [Bridge](../../../06-lld/03-design-patterns/02-structural/bridge-pattern.md) |
+| Prototype | Cloning is rarely the main ask | [Prototype](../../../06-lld/03-design-patterns/01-creational/prototype-pattern.md) |
+| Flyweight | Memory optimization niche; cited in caching discussions | [Flyweight](../../../06-lld/03-design-patterns/02-structural/flyweight-pattern.md) |
+| Memento | Undo usually solved by copying state | [Memento](../../../06-lld/03-design-patterns/03-behavioral/memento-pattern.md) |
+| Visitor | Double dispatch; mostly compilers and ASTs | [Visitor](../../../06-lld/03-design-patterns/03-behavioral/visitor-pattern.md) |
+| Interpreter | Not in the book; grammar or expression evaluators | [Interpreter](../../../06-lld/03-design-patterns/03-behavioral/interpreter-pattern.md) |
+
+## Where this shows up in the handbook
+
+- [LLD problems](../../../06-lld/06-problems/README.md), [Interview playbook](../../../06-lld/00-methodology/07-interview-playbook.md)
+- Previous: [Mnemonics](08-mnemonics-cheatsheet.md). Index: [book README](README.md)

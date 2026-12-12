@@ -1,557 +1,123 @@
 ---
 module: "System Design / Reference"
 topic: "System Design Glossary"
-tags: ["08-reference", "system-design", "reference"]
+subtopic: "One-sentence definitions of distributed-systems, storage, networking, reliability and ML-serving terms, each linked to the lesson that teaches it"
+prerequisites: ["numbers-to-know.md"]
+difficulty: "intermediate"
+tags: ["system-design", "glossary", "reference", "distributed-systems"]
 status: "unread"
 ---
 
 # System Design Glossary
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** A comprehensive glossary defining the most important vocabulary and terminology used in System Design interviews.
->
-> **Key concepts:**
-> - Data concepts: Sharding, Partitioning, Replication, Consistent Hashing.
-> - Consistency models: Strong Consistency, Eventual Consistency, Linearizability.
-> - Networking concepts: CDN, Load Balancer, API Gateway, Reverse Proxy.
-> - Concurrency concepts: Race condition, Deadlock, Semaphore, Mutex.
->
-> **Key takeaway:** Using the exact right terminology (e.g., "We will use Consistent Hashing to minimize cache invalidation during node failure") immediately signals seniority to the interviewer. Use this glossary to refine your technical vocabulary.
-
-
-> **Essential vocabulary for SDE-3 level system design interviews. Master these terms to speak with authority about distributed systems.**
-
----
-
-## Reference Mindmap
-
-```
-System Design Glossary
-├── Core Problem
-│   └── Imprecise language signals junior thinking; precise vocabulary signals seniority
-├── Consistency Models
-│   ├── Linearizability → strongest; read always sees latest write; Spanner, Zookeeper
-│   ├── Sequential Consistency → global order agreed by all nodes, not wall-clock
-│   ├── Eventual Consistency → all replicas converge given no new writes; Cassandra, DynamoDB
-│   └── Causal Consistency → causally related ops seen in order; unrelated ops may differ
-├── CAP Theorem
-│   ├── C → Consistency (every read sees latest write)
-│   ├── A → Availability (every request gets a response)
-│   ├── P → Partition Tolerance (system works despite network splits)
-│   └── Rule → cannot guarantee all 3; partition is unavoidable → choose C or A
-├── ACID vs BASE
-│   ├── ACID → Atomicity, Consistency, Isolation, Durability (RDBMS guarantee)
-│   └── BASE → Basically Available, Soft state, Eventually consistent (NoSQL trade-off)
-├── SLA / SLO / SLI
-│   ├── SLI → metric being measured (e.g., request success rate)
-│   ├── SLO → target for the SLI (e.g., 99.9% success rate)
-│   └── SLA → contract with penalty if SLO is missed
-├── RPO / RTO
-│   ├── RPO (Recovery Point Objective) → max acceptable data loss (time-based)
-│   └── RTO (Recovery Time Objective) → max acceptable downtime to restore service
-├── Key Abbreviations
-│   ├── WAL → Write-Ahead Log (crash recovery in Postgres, Kafka)
-│   ├── CDC → Change Data Capture (stream DB changes; Debezium)
-│   ├── CAS → Compare-And-Swap (optimistic locking primitive)
-│   └── HLC → Hybrid Logical Clock (distributed timestamp combining physical + logical)
-└── Interview Angles
-    ├── "What consistency does your DB provide?" → name the model and its cost
-    ├── "What's the RPO for this system?" → drives backup frequency and replication lag budget
-    └── "CP or AP system?" → know which side of CAP your design falls on and why
-```
-
----
-
-## Consistency
-
-### Linearizability (Strong Consistency)
-
-The strongest consistency model. Every operation appears to execute instantaneously at some point between its invocation and response, and all operations appear in a globally consistent order.
-
-**Key property**: After a write completes, any subsequent read (from any client, on any replica) sees that write or a later one.
-
-**Real example**: Google Spanner, Apache Zookeeper. Your bank balance — if you withdraw $100, any ATM in the world immediately shows the reduced balance.
-
-**Cost**: Every read/write must go through a consensus round (Paxos/Raft) → higher latency.
-
----
-
-### Sequential Consistency
-
-Operations appear to execute in some global sequential order, consistent with the program order of each individual process. Weaker than linearizability (doesn't require real-time ordering).
-
-**Key property**: All nodes agree on the order of operations, but that order doesn't have to match wall-clock time.
-
-**Real example**: CPU memory models without special memory barriers.
-
----
-
-### Causal Consistency
-
-If operation A causally precedes operation B (A happened before B and B was aware of A), then every process sees A before B.
-
-**Key property**: Causally related operations are seen in the same order by all nodes. Concurrent operations (no causal relationship) may be seen in different orders.
-
-**Real example**: MongoDB sessions, DynamoDB consistent reads per partition key. Social media — if you post a reply to a comment, anyone who sees your reply must also see the original comment.
-
----
-
-### Eventual Consistency
-
-If no new updates are made, eventually all replicas will converge to the same value. No guarantees about when.
-
-**Key property**: Reads may return stale data. The system guarantees convergence, not freshness.
-
-**Real example**: DNS propagation, S3, Cassandra (default), DynamoDB (default). Shopping cart on Amazon — your cart may look different on different devices for a few seconds.
-
----
-
-### Read-Your-Writes Consistency (Session Consistency)
-
-A user always sees their own writes. Reads by the same user reflect their own previous writes.
-
-**Key property**: Subset of causal consistency. Only guarantees your own writes are visible to you.
-
-**Real example**: Standard web apps. You update your profile → you immediately see the update. Others may see the old version for a few seconds.
-
----
-
-## Distributed Systems Fundamentals
-
-### CAP Theorem
-
-**C**onsistency + **A**vailability + **P**artition Tolerance — pick any two.
-
-```
-Partition: Network failure splits nodes into groups that can't communicate.
-
-CP systems: Consistent + Partition Tolerant
-  During partition: reject writes to maintain consistency
-  Examples: HBase, Zookeeper, etcd
-  
-AP systems: Available + Partition Tolerant
-  During partition: serve reads/writes (may be stale)
-  Examples: Cassandra, DynamoDB, CouchDB
-
-CA systems: Only possible without partitions (single server)
-  Not realistic for distributed systems
-```
-
-**Modern nuance**: "C" in CAP = linearizability (very strong). Many "CP" systems provide weaker consistency. The real trade-off is **consistency vs latency vs availability** (PACELC theorem).
-
----
-
-### PACELC Theorem
-
-Extension of CAP. **PA/ELC**: When there's a **P**artition, trade **A**vailability for **C**onsistency (or vice versa). **E**lse (no partition), trade **L**atency for **C**onsistency.
-
-```
-DynamoDB: PA/EL — Available during partition; low latency (eventual consistency) normally
-Spanner:  PC/EC — Consistent during partition; consistent (but higher latency) normally
-MySQL:    PC/EC — Synchronous replication; trades latency for consistency
-Cassandra: PA/EL — Available during partition; tunable (eventual by default)
-```
-
----
-
-### Linearizability vs Serializability
-
-Often confused. They are **different** properties:
-
-| | Linearizability | Serializability |
-|--|----------------|----------------|
-| **Applies to** | Single operations (reads/writes) | Transactions (groups of operations) |
-| **Constraint** | Must respect real-time ordering | Must be equivalent to some serial execution |
-| **Scope** | Any operation | Only transactions |
-| **Level** | Object/register | Database |
-
-**Strict serializability** = Linearizability + Serializability (both properties, strongest combined guarantee). Used by Google Spanner.
-
----
-
-### Vector Clocks
-
-A mechanism for tracking causality in distributed systems without requiring synchronized clocks.
-
-```
-Each node maintains a vector of counters, one per node.
-
-Node A: [A:1, B:0, C:0]  ← A performed 1 operation
-Node B: [A:0, B:1, C:0]
-A sends message to B: B receives A's vector [A:1, B:0, C:0]
-B merges: B's vector = [max(A:0,A:1), max(B:1,B:0), max(C:0,C:0)] = [A:1, B:1, C:0]
-
-Causality: Event X happened-before Event Y if X's vector ≤ Y's vector (component-wise)
-Concurrent events: Neither vector dominates the other
-```
-
-**Used by**: Amazon Dynamo, Riak, distributed version control systems (Git uses similar concepts).
-
----
-
-### Hybrid Logical Clocks (HLC)
-
-Combines physical time (wall clock) with logical time (vector clock-like counters). Allows events to be ordered by physical time when clocks are synchronized, and by logical time when they diverge.
-
-```
-HLC timestamp: (physical_time, logical_counter)
-
-If physical clocks agree: timestamps sort by physical time → real-time ordering
-If clocks disagree (drift): logical counter breaks ties → still causal ordering
-
-Used by: CockroachDB, YugabyteDB, MongoDB cluster transactions
-Advantage over pure vector clocks: timestamps are compact and comparable to wall time
-```
-
----
-
-### Paxos
-
-A consensus algorithm for getting a distributed system to agree on a single value, even when nodes fail.
-
-```
-Phases:
-  Prepare: Proposer sends "Prepare(n)" with ballot number n
-           Acceptors promise not to accept lower ballot numbers
-  Accept:  Proposer sends "Accept(n, value)"
-           Acceptors accept if no higher ballot promised
-  Learn:   Proposer announces the committed value
-
-Properties:
-  Safety: Only one value is ever chosen (no two values accepted)
-  Liveness: Eventually a value is chosen (given sufficient non-faulty nodes)
-
-Multi-Paxos: Extends to a sequence of values (log replication)
-Used by: Google Chubby, Apache Zookeeper (ZAB — a variant), original Google Spanner
-```
-
----
-
-### Raft
-
-A consensus algorithm designed to be more understandable than Paxos. Decomposes consensus into:
-
-```
-Leader Election:
-  One node becomes leader (heartbeats to maintain authority)
-  If leader fails: election with randomized timeout (prevents split vote)
-
-Log Replication:
-  All writes go through leader
-  Leader appends to log, replicates to followers
-  Committed when majority (quorum) acknowledge
-
-Safety:
-  Leader has all committed entries (election only succeeds if candidate's log ≥ majority)
-  At most one leader per term
-
-Used by: etcd (Kubernetes), CockroachDB, TiKV, Consul
-```
-
----
-
-### ZAB (Zookeeper Atomic Broadcast)
-
-ZooKeeper's consensus protocol. Similar to Raft:
-- **Leader** proposes changes
-- **Followers** acknowledge
-- Committed when majority acknowledge
-- Primary ordering: all changes from a leader have consistent ordering
-
----
-
-## Data Structures
-
-### CRDT (Conflict-free Replicated Data Type)
-
-A data structure that can be updated independently on multiple replicas without coordination, and guarantees convergence to a consistent value when replicas merge.
-
-```
-Types:
-  G-Counter: Grow-only counter. Each node has its own count; total = sum of all.
-  PN-Counter: Positive-Negative counter. Supports both increment and decrement.
-  OR-Set: Observed-Remove Set. Add/remove operations with unique tags.
-  LWW-Register: Last-Write-Wins Register. Each update has a timestamp; highest wins.
-  
-Merge operation:
-  Always deterministic and commutative: merge(A, B) = merge(B, A)
-  No coordination needed — merge wherever/whenever
-  
-Used by: Redis CRDT, Riak, Cassandra counters, Apple Notes sync
-```
-
----
-
-### LSM Tree (Log-Structured Merge-Tree)
-
-A data structure that optimizes write performance by converting random writes into sequential writes.
-
-```
-Write path:
-  1. Write to in-memory buffer (MemTable) — very fast
-  2. When MemTable full: flush to immutable SSTable on disk (sequential write)
-  3. Background compaction: merge multiple SSTables, remove duplicates/tombstones
-
-Read path:
-  1. Check MemTable (in-memory)
-  2. Check SSTable level 0, then 1, then 2... (Bloom filter per SSTable reduces I/O)
-
-Trade-off:
-  Writes: Much faster than B-Tree (sequential vs random I/O)
-  Reads: Slower than B-Tree (may check multiple SSTables)
-  
-Used by: LevelDB, RocksDB, Cassandra, HBase, ClickHouse, TiKV
-```
-
----
-
-### B-Tree vs LSM Tree
-
-| | B-Tree | LSM Tree |
-|--|--------|---------|
-| Write pattern | Random I/O (in-place update) | Sequential I/O (append-only) |
-| Read performance | Fast (O(log N) one lookup) | Slower (check multiple levels) |
-| Write performance | Slower at high throughput | Much faster |
-| Space amplification | Low | Higher (multiple copies during compaction) |
-| Write amplification | Lower | Higher (data rewritten during compaction) |
-| Use case | OLTP reads (PostgreSQL, MySQL) | Write-heavy (Cassandra, RocksDB, HBase) |
-
----
-
-## Networking
-
-### TCP vs UDP
-
-| | TCP | UDP |
-|--|-----|-----|
-| Connection | Connection-oriented (3-way handshake) | Connectionless |
-| Reliability | Guaranteed delivery, ordering, error detection | No guarantees |
-| Throughput | Lower (overhead of ACKs, flow control) | Higher |
-| Latency | Higher (ACKs, head-of-line blocking) | Lower |
-| Use cases | HTTP, databases, file transfer | Video streaming, DNS, gaming, VoIP |
-
-### HTTP/1.1 vs HTTP/2 vs HTTP/3
-
-```
-HTTP/1.1:
-  One request per connection (or keep-alive with pipelining — buggy)
-  Head-of-line blocking: requests queued, one slow response blocks others
-  Text-based headers (repeated every request)
-
-HTTP/2:
-  Multiplexing: multiple requests on one TCP connection simultaneously
-  Binary framing: more efficient than text
-  Header compression (HPACK)
-  Server push (proactively send resources before requested)
-  Still has TCP head-of-line blocking (one dropped packet stalls all streams)
-
-HTTP/3 (QUIC):
-  Runs on UDP (not TCP)
-  No head-of-line blocking (streams are independent)
-  Built-in TLS 1.3 (faster handshake)
-  Connection migration (seamless switch between WiFi → cellular)
-  Used by: Chrome, Cloudflare, Facebook
-```
-
----
-
-## Operations
-
-### RTO vs RPO
-
-```
-RTO (Recovery Time Objective):
-  Maximum acceptable time a system can be down after a failure.
-  "After a disaster, we must be back online within 4 hours."
-  Drives: Failover speed, hot standby vs cold backup, automation.
-
-RPO (Recovery Point Objective):
-  Maximum acceptable amount of data that can be lost (measured in time).
-  "We can afford to lose at most 1 hour of data."
-  Drives: Backup frequency, replication mode (sync vs async).
-
-Relationship:
-  Lower RTO → More expensive (hot standby, faster provisioning)
-  Lower RPO → More expensive (synchronous replication, frequent backups)
-  RPO=0 + RTO=0 → Synchronous active-active (very expensive, complex)
-```
-
-### SLI / SLO / SLA
-
-```
-SLI (Service Level Indicator):
-  A metric that measures a service's performance.
-  Examples: request latency P99, error rate, uptime percentage.
-  "P99 latency = 120ms, error rate = 0.02%"
-
-SLO (Service Level Objective):
-  A target value for an SLI.
-  "P99 latency < 200ms, error rate < 0.1%"
-  Internal goal — not a contract.
-
-SLA (Service Level Agreement):
-  A contractual commitment with penalties for breach.
-  "99.9% uptime guaranteed; if we violate this, you get a credit."
-  External commitment — legal/financial consequences.
-
-Error Budget:
-  Error budget = 1 - SLO = allowance for failures.
-  99.9% SLO → 0.1% error budget → 8.76 hours/year of allowed downtime.
-  When budget is consumed: prioritize reliability over feature work.
-```
-
----
-
-## Resilience & Scaling Patterns
-
-### Idempotency
-
-A property where performing the same operation multiple times produces the same result as performing it once — critical for safe retries over unreliable networks.
-
-**Key property**: An idempotency key (client-generated UUID sent with the request) lets the server recognize and deduplicate a retried request instead of double-processing it.
-
-**Real example**: Payment APIs (Stripe) require an `Idempotency-Key` header — retrying a charge request after a timeout doesn't charge the card twice.
-
----
-
-### Backpressure
-
-A mechanism for a consumer to signal to a producer that it's overwhelmed, so the producer slows down instead of the consumer's queue growing unbounded and crashing.
-
-**Real example**: Reactive Streams (`request(n)`) — a subscriber pulls only as many items as it can handle; TCP flow control is backpressure at the transport layer.
-
-**Without it**: Unbounded queue growth → OOM, or the consumer falls further and further behind (unbounded lag).
-
----
-
-### Circuit Breaker
-
-A pattern that stops calling a failing downstream dependency after a failure threshold, failing fast instead of piling up latency/threads on a doomed call.
-
-```
-States: Closed (calls flow normally) → Open (calls fail immediately, no network call)
-        → Half-Open (a trial call checks if the dependency recovered) → Closed or Open
-```
-
-**Real example**: Netflix Hystrix / resilience4j — protects a service from cascading failure when one downstream dependency is slow or down.
-
----
-
-### Fan-out (Push vs. Pull)
-
-Distributing one event to many consumers. Fan-out-on-write (push) does the distribution work at write time; fan-out-on-read (pull) defers it to read time.
-
-**Real example**: Twitter's feed — for most users, fan-out-on-write pushes a new tweet into every follower's feed cache immediately; for celebrity accounts with millions of followers, fan-out-on-read is used instead to avoid a write storm (the "celebrity problem").
-
----
-
-### Geohashing / Quadtree
-
-Techniques for indexing 2D location data so "find nearby points" is an efficient range query instead of a full scan.
-
-**Geohash**: Encodes lat/long into a base32 string where shared prefixes mean spatial proximity — nearby locations share a longer prefix, enabling a simple string-prefix range query.
-
-**Quadtree**: Recursively subdivides 2D space into 4 quadrants until each leaf holds few enough points — denser areas get subdivided more, giving natural load balancing for uneven point density.
-
-**Real example**: Uber (H3 hexagonal grid, a geohash variant), Google Maps.
-
----
-
-### Consumer Group / Offset
-
-In a partitioned log (Kafka), a consumer group is a set of consumers that split a topic's partitions among themselves so each message is processed once per group; the offset is the position of the last-consumed message per partition.
-
-**Key property**: Committing an offset after processing (not before) gives at-least-once delivery; committing before gives at-most-once.
-
----
-
-### Rate Limiting Algorithms
-
-```
-Token Bucket:   bucket refills at fixed rate; each request consumes a token; allows bursts up to bucket size
-Leaky Bucket:   requests queue and drain at fixed rate; smooths bursts, no burst allowance
-Fixed Window:   counter resets every N seconds; simple but allows 2x burst at window boundary
-Sliding Window: weights current + previous window by time elapsed; avoids the boundary burst problem
-```
-
-**Interview angle**: Naming "token bucket" vs. just "rate limiter" is the difference between an SDE-2 and SDE-3 answer — know the boundary-burst flaw of fixed window and why sliding window fixes it.
-
----
-
-### Saga Pattern
-
-Manages a distributed transaction across multiple services as a sequence of local transactions, each with a compensating action to undo it if a later step fails.
-
-**Key property**: Avoids distributed locks/2PC's availability cost by trading atomicity for eventual consistency plus explicit rollback logic.
-
-**Real example**: An order-placement saga: reserve inventory → charge payment → schedule shipping; if shipping fails, a compensating transaction refunds the payment and releases inventory.
-
----
-
-### Two-Phase Commit (2PC)
-
-A protocol for atomic commit across multiple nodes: a coordinator asks all participants to "prepare" (vote), then commits only if all voted yes, else aborts all.
-
-**Cost**: Blocking — if the coordinator crashes after prepare but before commit, participants hold locks indefinitely. This is why Saga is often preferred for long-lived distributed transactions.
-
----
-
-### Gossip Protocol
-
-A peer-to-peer communication style where nodes periodically exchange state with a few random peers, spreading information across the cluster in O(log N) rounds without a central coordinator.
-
-**Real example**: Cassandra and Riak use gossip for cluster membership and failure detection.
-
----
-
-### Cache Stampede (Thundering Herd)
-
-When a popular cache key expires, many concurrent requests simultaneously miss the cache and hit the database at once, potentially overwhelming it.
-
-**Fix**: Request coalescing (only one request recomputes, others wait), probabilistic early expiration, or locking around the recompute.
-
----
-
-### Hot Key / Hot Partition
-
-A single key or shard receiving disproportionate traffic relative to others, becoming a bottleneck even though the system is horizontally scaled overall.
-
-**Real example**: A celebrity's user ID in a sharded social graph, or a viral URL in a URL shortener's cache — consistent hashing distributes keys evenly but can't fix uneven *access* to one key.
-
-**Fix**: Key-level replication/caching, splitting a hot key into sub-keys with a suffix (`key#1`, `key#2`, ...) and merging on read.
-
----
-
-### Snowflake ID
-
-A 64-bit unique ID scheme combining a timestamp, a machine/worker ID, and a per-millisecond sequence number, generated locally with no coordination between nodes.
-
-```
-| 1 bit unused | 41 bits timestamp | 10 bits worker ID | 12 bits sequence |
-```
-
-**Key property**: Roughly time-sortable (higher timestamp → higher ID) and collision-free across machines without a central counter.
-
-**Real example**: Originated at Twitter; used in most "unique ID generator" HLD answers.
-
----
-
-## Idiomatic Interview Phrasings
-
-| Term | Use This Instead of... |
-|------|----------------------|
-| "Strong consistency" | ❌ "Up-to-date data" |
-| "Eventual consistency" | ❌ "It might not be consistent" |
-| "Linearizable" | Use for operations (not transactions) |
-| "Serializable" | Use for transactions |
-| "Idempotent" | ❌ "Safe to retry" |
-| "Exactly-once semantics" | ❌ "No duplicates" |
-| "Partition tolerant" | ❌ "Handles network failures" |
-| "Consensus (Raft/Paxos)" | ❌ "Voting" |
-| "Write amplification" | ❌ "Lots of writes to disk" |
-| "Tombstone" | Deleted record marker in LSM/Cassandra |
-| "Compaction" | Background merge of SSTables |
-| "WAL" | Write-Ahead Log — pre-write for crash recovery |
-| "Fence token" | Anti-phantom lock invalidation token |
+Each entry is one sentence, in alphabetical order, with a link to the lesson that teaches the term properly. Capacity figures live in [numbers-to-know.md](numbers-to-know.md), and selection logic lives in [decision-trees.md](decision-trees.md).
+
+- **2PC (two-phase commit)**: An atomic-commit protocol in which a coordinator collects prepare votes from all participants and then commits or aborts everywhere, at the cost of blocking with locks held if the coordinator dies between the phases. ([lesson](../09-patterns/01-data-consistency/02-two-phase-commit.md))
+- **ACID**: The relational transaction guarantees of atomicity, consistency (invariants preserved), isolation and durability. ([lesson](../01-foundations/03-database-foundations/01-databases.md))
+- **Active-active**: A multi-region topology in which every region accepts writes, which buys write availability and locality but forces conflict resolution whenever one row can be written in two places. ([lesson](../03-scaling/04-global-distribution.md))
+- **Active-passive**: A topology in which a standby region replicates from the primary and takes over only on failover, trading idle capacity for simple, conflict-free writes. ([lesson](../03-scaling/04-global-distribution.md))
+- **Anti-entropy**: A background process (Merkle-tree comparison in Cassandra and Dynamo) that finds and repairs divergence between replicas without waiting for reads to touch the bad data. ([lesson](../04-advanced-topics/03-internals/05-cassandra-internals.md))
+- **API gateway**: A single entry point that handles authentication, rate limiting, routing and protocol translation for a set of backend services. ([lesson](../02-building-blocks/01-networking/03-api-gateway.md))
+- **At-least-once delivery**: A delivery guarantee that retries until acknowledged, so no message is lost but duplicates are possible and consumers must be idempotent. ([lesson](../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md))
+- **At-most-once delivery**: A fire-and-forget guarantee with no retries, so messages may be lost but are never duplicated. ([lesson](../02-building-blocks/04-coordination/01-message-brokers.md))
+- **Availability**: The fraction of time (or requests) a system answers correctly, usually quoted in nines, where 99.9% allows about 8.76 hours of downtime per year. ([lesson](numbers-to-know.md))
+- **Backpressure**: A signal from a slow consumer to its producers (blocking, bounded queues, credits or explicit rejection) that stops a fast producer from overrunning it. ([lesson](../03-scaling/06-overload-control-and-timeouts.md))
+- **BASE**: A looser alternative to ACID (basically available, soft state, eventually consistent) that describes systems favouring availability over immediate agreement. ([lesson](../01-foundations/03-database-foundations/01-databases.md))
+- **Blast radius**: The portion of users or services affected when one component fails, which cells, shards and bulkheads exist to bound. ([lesson](../04-advanced-topics/02-system-reliability/05-blast-radius-isolation.md))
+- **Bloom filter**: A bit-array structure that answers set membership with no false negatives and a tunable false-positive rate, used to skip disk lookups for absent keys. ([lesson](../02-building-blocks/02-performance/04-bloom-filter.md))
+- **B-tree**: A balanced, page-oriented sorted index that updates in place, giving predictable reads at the cost of random writes and write amplification compared with an LSM tree. ([lesson](../04-advanced-topics/03-internals/01-index-structures.md))
+- **Bulkhead**: A pattern that partitions resources such as thread pools or connection pools per dependency so one slow dependency cannot exhaust capacity for the others. ([lesson](../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md))
+- **Cache-aside**: A caching pattern in which the application reads the cache first, loads from the database on a miss and populates the cache itself, so a cache failure only slows reads. ([lesson](../02-building-blocks/02-performance/01-caching-layer.md))
+- **Cache stampede**: A burst of concurrent misses on a hot key that has just expired, all recomputing the value and hitting the database at once; fixed by request coalescing, locking, probabilistic early refresh or TTL jitter. ([lesson](../02-building-blocks/02-performance/01-caching-layer.md))
+- **Canary release**: A rollout that sends a small fraction of traffic to the new version and promotes it only if error and latency metrics stay healthy. ([lesson](../04-advanced-topics/02-system-reliability/04-deployment-safety.md))
+- **CAP theorem**: During a network partition a system must choose between consistency (linearizable reads) and availability (every request answered), and partitions cannot be ruled out. ([lesson](../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md))
+- **Causal consistency**: A model in which operations that are causally related are seen by every node in the same order, while concurrent operations may be seen in different orders. ([lesson](../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md))
+- **CDC (change data capture)**: A technique that streams a database's committed changes, typically read from its write-ahead log, to downstream consumers such as caches, search indexes and warehouses. ([lesson](../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md))
+- **CDN**: A geographically distributed cache network that serves content from a point of presence near the user to cut latency and origin load. ([lesson](../02-building-blocks/01-networking/05-cdn.md))
+- **Circuit breaker**: A wrapper that stops calling a failing dependency after an error threshold, fails fast while open, and probes with a few trial calls before closing again. ([lesson](../02-building-blocks/02-performance/03-circuit-breaker.md))
+- **Compaction**: The background merge of immutable SSTables in an LSM tree that discards overwritten values and expired tombstones and bounds read amplification. ([lesson](../03-scaling/02-database-internals.md))
+- **Consensus**: The problem of getting a set of nodes to agree on a single value or log order despite crashes and delays, solved in practice by Raft, Paxos and ZAB. ([lesson](../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md))
+- **Consistent hashing**: A key-to-node mapping on a hash ring in which adding or removing a node remaps only about 1/N of the keys, usually with virtual nodes to even out load. ([lesson](../02-building-blocks/03-data-partitioning/03-consistent-hashing.md))
+- **Consumer group**: A set of consumers that share a topic's partitions so that each partition is read by exactly one member of the group at a time, with its own committed offsets. ([lesson](../04-advanced-topics/03-internals/03-kafka-internals.md))
+- **CQRS**: A pattern that separates the write model from one or more read models, often kept in sync by events, so each side can be shaped and scaled independently. ([lesson](../09-patterns/02-architecture-and-scaling/01-cqrs-event-sourcing.md))
+- **CRDT**: A replicated data type whose merge operation is commutative, associative and idempotent, so replicas that receive the same updates in any order converge without coordination. ([lesson](../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md))
+- **Dead-letter queue**: A side queue that receives messages which still fail after the retry limit so they can be inspected without blocking the main flow. ([lesson](../02-building-blocks/04-coordination/01-message-brokers.md))
+- **Denormalization**: Duplicating data across tables or documents so a read needs no join, trading write cost and consistency risk for read speed. ([lesson](../03-scaling/03-database-scaling.md))
+- **Distributed lock**: A lock that coordinates processes on different machines, which is only safe when it uses leases together with fencing tokens. ([lesson](../02-building-blocks/04-coordination/02-distributed-locks.md))
+- **Durability**: The guarantee that acknowledged writes survive crashes, normally achieved by a write-ahead log flushed to disk and by replication. ([lesson](../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md))
+- **Error budget**: The allowed unreliability implied by an SLO (0.1% for 99.9%), spent on releases and risk and used to decide when to freeze launches. ([lesson](../07-interview-templates/01-frameworks/04-monitoring-slo-template.md))
+- **Event sourcing**: Storing state as an append-only sequence of events from which current state is derived by replay. ([lesson](../09-patterns/02-architecture-and-scaling/01-cqrs-event-sourcing.md))
+- **Eventual consistency**: A guarantee that replicas converge to the same value if writes stop, with no bound on how long reads may be stale. ([lesson](../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md))
+- **Exactly-once semantics**: The effect of processing each message once, achieved in practice by at-least-once delivery combined with idempotent or transactional consumers rather than by the network itself. ([lesson](../04-advanced-topics/01-distributed-architecture/05-stream-processing.md))
+- **Failover**: Promotion of a standby node or region to primary after the current primary is detected as failed. ([lesson](../02-building-blocks/03-data-partitioning/02-replication.md))
+- **Fan-out**: The number of downstream deliveries one event triggers; fan-out on write precomputes per-reader results, while fan-out on read merges at query time. ([lesson](../05-hld-problems/02-medium/twitter-news-feed.md))
+- **Feature store**: A system that defines each ML feature once and serves it from an offline store for training and an online store for inference, preventing training-serving skew. ([lesson](../05-hld-problems/04-ml-systems/08-feature-store-and-training-pipeline.md))
+- **Fencing token**: A monotonically increasing number issued with each lock grant that the protected resource uses to reject writes from a holder whose lease has expired. ([lesson](../02-building-blocks/04-coordination/02-distributed-locks.md))
+- **Geohash**: A string encoding of a latitude/longitude cell in which shared prefixes mean nearby locations, used to index points for proximity queries. ([lesson](../05-hld-problems/03-hard/proximity-service.md))
+- **Gossip protocol**: A peer-to-peer scheme in which each node periodically exchanges state with a few random peers, spreading membership and failure information in O(log N) rounds with no central coordinator. ([lesson](../04-advanced-topics/03-internals/05-cassandra-internals.md))
+- **gRPC**: An RPC framework that uses Protobuf messages over HTTP/2 with streaming and generated clients, well suited to internal service-to-service calls. ([lesson](../04-advanced-topics/01-distributed-architecture/08-grpc-rest-graphql.md))
+- **Head-of-line blocking**: A stall in which one slow or lost item delays everything queued behind it, as with TCP packet loss under HTTP/2 multiplexing. ([lesson](../01-foundations/02-hardware-and-networking/02-networking.md))
+- **Hedged request**: A second copy of a request sent to another replica after a short delay, with the first response winning, to trim tail latency at the cost of extra load. ([lesson](../03-scaling/05-queueing-and-tail-latency.md))
+- **HLC (hybrid logical clock)**: A timestamp that combines physical time with a logical counter so events stay causally ordered while remaining close to wall-clock time. ([lesson](../04-advanced-topics/01-distributed-architecture/02-distributed-concepts.md))
+- **Hot key**: A single key or partition that receives disproportionate traffic so it saturates one node even when the cluster is balanced, mitigated by replication, local caching or key salting. ([lesson](../02-building-blocks/02-performance/01-caching-layer.md))
+- **HTTP/2 and HTTP/3**: Successors to HTTP/1.1 that multiplex many streams on one connection, with HTTP/3 running over QUIC (UDP) to remove TCP head-of-line blocking. ([lesson](../01-foundations/02-hardware-and-networking/02-networking.md))
+- **Idempotency**: The property that applying an operation many times has the same effect as applying it once, which makes retries safe. ([lesson](../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md))
+- **Idempotency key**: A client-generated unique identifier sent with a request so the server can detect and deduplicate retries. ([lesson](../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md))
+- **Inverted index**: A map from each term to the list of documents containing it, the core structure of full-text search engines. ([lesson](../04-advanced-topics/03-internals/09-elasticsearch-internals.md))
+- **ISR (in-sync replicas)**: The set of Kafka replicas that are caught up with the partition leader and are eligible to take over leadership without losing acknowledged data. ([lesson](../04-advanced-topics/03-internals/03-kafka-internals.md))
+- **Jitter**: Random variation added to retry delays or TTLs so that many clients do not retry or expire at the same instant. ([lesson](../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md))
+- **KV cache**: The stored attention keys and values of already-processed tokens in an LLM, which avoids recomputing them at each decode step and dominates inference memory. ([lesson](../../ai-engineering/09-model-architectures-and-families/02-memory-efficient-attention-and-kv-cache.md))
+- **Leader election**: The process by which a group of nodes picks one to coordinate writes or tasks, normally using a consensus system such as Raft, ZooKeeper or etcd. ([lesson](../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md))
+- **Lease**: A time-limited grant of a lock or leadership that expires automatically if the holder stops renewing it. ([lesson](../02-building-blocks/04-coordination/02-distributed-locks.md))
+- **Linearizability**: A consistency model in which every operation appears to take effect atomically at one point between its invocation and response, so reads always see the latest completed write. ([lesson](../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md))
+- **Little's law**: The identity L = lambda x W (items in system equal arrival rate times time in system), used to size pools, queues and concurrency. ([lesson](../03-scaling/05-queueing-and-tail-latency.md))
+- **Load balancer**: A component that spreads requests across backends by algorithm (round robin, least connections, consistent hash) at layer 4 or layer 7, with health checks. ([lesson](../02-building-blocks/01-networking/01-load-balancers.md))
+- **Load shedding**: Deliberately rejecting excess or low-priority requests under overload so that the remaining requests still meet their latency targets. ([lesson](../03-scaling/06-overload-control-and-timeouts.md))
+- **LSM tree**: A write-optimised structure that buffers writes in a memtable, flushes sorted immutable SSTables and merges them by compaction, as in Cassandra, RocksDB and HBase. ([lesson](../03-scaling/02-database-internals.md))
+- **Materialized view**: A precomputed and stored query result that is refreshed on a schedule or incrementally to make expensive reads cheap. ([lesson](../01-foundations/03-database-foundations/01-databases.md))
+- **Message broker**: Middleware that decouples producers from consumers through queues or logs, with delivery guarantees, buffering and replay depending on the product. ([lesson](../02-building-blocks/04-coordination/01-message-brokers.md))
+- **Microservices**: An architecture of independently deployable services that each own their data, trading in-process simplicity for team independence and network failure modes. ([lesson](../04-advanced-topics/01-distributed-architecture/03-microservices.md))
+- **Monotonic reads**: A session guarantee that a client never sees data older than what it has already read. ([lesson](../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md))
+- **mTLS**: TLS in which both client and server present certificates, giving mutual authentication between services. ([lesson](../01-foundations/04-security/01-security.md))
+- **MVCC**: Multi-version concurrency control, which keeps several versions of each row so readers see a consistent snapshot without blocking writers. ([lesson](../04-advanced-topics/03-internals/06-postgresql-internals.md))
+- **OAuth 2.0**: An authorization framework in which a client obtains scoped access tokens from an authorization server on behalf of a user. ([lesson](../01-foundations/04-security/02-oauth-jwt.md))
+- **Offset**: A consumer's position in a partitioned log, committed so that processing can resume or be replayed from that point. ([lesson](../04-advanced-topics/03-internals/03-kafka-internals.md))
+- **Outbox pattern**: Writing a business row and its outgoing event in one local transaction and publishing the event afterwards from the outbox table, so the database and the broker cannot diverge. ([lesson](../09-patterns/01-data-consistency/01-outbox-pattern.md))
+- **PACELC**: An extension of CAP stating that during a partition you trade availability against consistency, and else (in normal operation) you trade latency against consistency. ([lesson](../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md))
+- **Paxos**: A family of consensus protocols in which proposers, acceptors and learners agree on a value through prepare and accept rounds with majority quorums. ([lesson](../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md))
+- **Percentile latency (p50, p99)**: The latency below which a given fraction of requests complete, with the tail (p99, p99.9) mattering most because fan-out multiplies its probability. ([lesson](../03-scaling/05-queueing-and-tail-latency.md))
+- **Point-in-time join**: A feature join that uses each feature's value as of the label's timestamp rather than the current value, preventing target leakage in training data. ([lesson](../05-hld-problems/04-ml-systems/08-feature-store-and-training-pipeline.md))
+- **Quorum**: A majority (or R + W > N) overlap of replicas that must acknowledge a read or write so any read quorum intersects the latest write quorum. ([lesson](../04-advanced-topics/01-distributed-architecture/02-distributed-concepts.md))
+- **Raft**: A consensus algorithm built around a single elected leader that replicates a log to followers and commits entries once a majority has stored them. ([lesson](../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md))
+- **RAG**: Retrieval-augmented generation, in which documents retrieved at query time are inserted into an LLM prompt to ground its answer. ([lesson](../05-hld-problems/03-hard/rag-system.md))
+- **Rate limiting**: Capping how many requests a client may make per time window, commonly with token bucket, leaky bucket or sliding-window algorithms. ([lesson](../02-building-blocks/02-performance/02-rate-limiting.md))
+- **Read repair**: Fixing stale replicas opportunistically when a read finds that replicas returned different versions. ([lesson](../04-advanced-topics/03-internals/05-cassandra-internals.md))
+- **Read-your-writes**: A session guarantee that a client always sees its own earlier writes, typically via sticky routing or reading from the leader. ([lesson](../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md))
+- **Replication**: Keeping copies of data on several nodes for durability, availability and read scale, using single-leader, multi-leader or leaderless schemes. ([lesson](../02-building-blocks/03-data-partitioning/02-replication.md))
+- **Reverse proxy**: A server in front of backends that terminates TLS, caches, compresses and routes requests on their behalf. ([lesson](../02-building-blocks/01-networking/02-reverse-proxy.md))
+- **RPO**: Recovery point objective, the maximum amount of data (measured in time) the business accepts losing in a disaster. ([lesson](../03-scaling/04-global-distribution.md))
+- **RTO**: Recovery time objective, the maximum time the business accepts to restore service after a disaster. ([lesson](../03-scaling/04-global-distribution.md))
+- **Saga**: A sequence of local transactions across services in which each step has a compensating action that is run if a later step fails. ([lesson](../09-patterns/01-data-consistency/03-saga-pattern.md))
+- **Serializability**: A transaction-level guarantee that concurrent transactions produce a result equal to some serial execution, in contrast with linearizability, which is about single-object operations in real time. ([lesson](../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md))
+- **Service discovery**: The mechanism (DNS, a registry or a mesh control plane) by which services find the current addresses of their dependencies. ([lesson](../02-building-blocks/01-networking/04-service-discovery.md))
+- **Shadow traffic**: Copying live requests to a new version or model whose responses are recorded but not returned to users. ([lesson](../04-advanced-topics/02-system-reliability/04-deployment-safety.md))
+- **Sharding**: Splitting data horizontally across nodes by a shard key (hash, range or directory) so that storage and write load scale beyond one machine. ([lesson](../02-building-blocks/03-data-partitioning/01-sharding.md))
+- **SLA**: Service level agreement, the external contract that attaches penalties or credits to missing a stated level of service. ([lesson](../07-interview-templates/01-frameworks/04-monitoring-slo-template.md))
+- **SLI**: Service level indicator, a measured quantity such as the fraction of requests succeeding under 300 ms. ([lesson](../07-interview-templates/01-frameworks/04-monitoring-slo-template.md))
+- **SLO**: Service level objective, the internal target for an SLI over a window, for example 99.9% over 30 days. ([lesson](../07-interview-templates/01-frameworks/04-monitoring-slo-template.md))
+- **Snowflake ID**: A 64-bit identifier made of a timestamp, a worker ID and a per-millisecond sequence (41, 10 and 12 bits), generated locally and roughly time-sortable. ([lesson](../05-hld-problems/01-easy/unique-id-generator.md))
+- **Split brain**: A failure in which two nodes both believe they are primary, accept divergent writes and corrupt state, prevented by quorums and fencing. ([lesson](../02-building-blocks/03-data-partitioning/02-replication.md))
+- **SSTable**: A sorted, immutable on-disk file produced by flushing an LSM memtable. ([lesson](../03-scaling/02-database-internals.md))
+- **Strangler fig**: A migration pattern that routes functionality piece by piece from a legacy system to its replacement until the old system can be retired. ([lesson](../09-patterns/03-migration-and-pitfalls/01-strangler-fig.md))
+- **Tail latency**: The slowest few percent of requests, which dominate user experience in fan-out systems because the slowest of N calls decides the response time. ([lesson](../03-scaling/05-queueing-and-tail-latency.md))
+- **Token bucket**: A rate-limiting algorithm in which tokens refill at a fixed rate up to a capacity and each request spends one, allowing bursts up to the bucket size. ([lesson](../02-building-blocks/02-performance/02-rate-limiting.md))
+- **Tombstone**: A marker written in place of a deleted record in an LSM-based store, retained until compaction (and replica repair) can safely drop it. ([lesson](../04-advanced-topics/03-internals/05-cassandra-internals.md))
+- **Training-serving skew**: A mismatch between how features are computed in training and in production, which makes offline metrics fail to predict online behaviour. ([lesson](../05-hld-problems/04-ml-systems/08-feature-store-and-training-pipeline.md))
+- **Vector clock**: A per-node counter vector attached to versions that lets a system tell whether one update happened before another or whether they are concurrent conflicts. ([lesson](../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md))
+- **Virtual node**: One of many ring positions assigned to a physical node in consistent hashing so that load spreads evenly and rebalancing moves small pieces. ([lesson](../02-building-blocks/03-data-partitioning/03-consistent-hashing.md))
+- **WAL (write-ahead log)**: An append-only log written and flushed before data pages change, enabling crash recovery, replication and CDC. ([lesson](../04-advanced-topics/03-internals/06-postgresql-internals.md))
+- **Watermark**: A stream-processing marker asserting that no events with an earlier event time are expected, which decides when a window can be closed despite late data. ([lesson](../04-advanced-topics/01-distributed-architecture/05-stream-processing.md))
+- **WebSocket**: A persistent, full-duplex connection upgraded from HTTP for low-latency bidirectional messaging, which makes servers stateful and harder to balance. ([lesson](../02-building-blocks/01-networking/06-websockets-sse.md))
+- **ZAB**: ZooKeeper Atomic Broadcast, the leader-based protocol that gives ZooKeeper a totally ordered, durable log of state changes. ([lesson](../04-advanced-topics/03-internals/10-zookeeper-internals.md))
+
+For modern LLM terms beyond KV cache (attention variants, quantization, ANN indexes), see [../../ai-engineering/](../../ai-engineering/README.md) and [llm-system-design-cheatsheet.md](llm-system-design-cheatsheet.md).

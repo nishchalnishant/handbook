@@ -47,6 +47,8 @@ Memorize these anchors: about 9.6 bits per element for 1% false positives (k=7),
 
 The cost of a false positive is not corruption but a wasted fallback (one extra DB query or disk seek), so tune `p` against the fallback cost.
 
+The Bloom filter answers one question (is this item in the set?). Related questions have their own structures: "how many times has this item occurred?" is a count-min sketch, and "how many distinct items have I seen?" is HyperLogLog. Both are covered in [Probabilistic Data Structures](05-probabilistic-data-structures.md).
+
 In practice, `k` hash functions are simulated from two hashes using `h_i = h1 + i * h2` (Kirsch-Mitzenmacher double hashing) with no loss in asymptotic false-positive rate.
 
 ### Variants
@@ -73,6 +75,10 @@ Use cases: Chrome checks a few-MB local filter of malicious URLs before asking G
 ### Small checked example
 
 `n = 1,000`, `p = 1%`: `m = ceil(1000 x 9.585) = 9,586` bits (about 1.2 KB), `k = 7`. Check the formula: `kn/m = 7000/9586 = 0.730`, `e^-0.730 = 0.482`, `(1 - 0.482)^7 = 0.518^7 = 0.0100`, about 1%. Running the code in section 4 with 1,000 inserted items and 100,000 absent probes measured 0.97% false positives, and every inserted item was found (no false negatives).
+
+### Why the optimum is k = (m/n) ln 2
+
+Each of the `k` hashes is a chance to find a zero bit and prove absence, so more hashes help, but each insert also sets more bits, which raises the fraction of ones. Write the false-positive rate as `p = (1 - e^(-kn/m))^k`; its minimum over `k` is where the fraction of set bits is exactly one half. Check with `m/n = 9.585`: at `k = 7` the rate is 1.00%, at `k = 5` it is `(1 - e^(-0.522))^5 = 0.407^5 = 1.1%`, and at `k = 10` it is `(1 - e^(-1.043))^10 = 0.647^10 = 1.3%`. Both sides of the optimum are worse, but the curve is flat near the minimum, so rounding `k` is harmless.
 
 ### Saturation
 
@@ -117,6 +123,8 @@ def username_taken(name: str, bloom: BloomFilter, db) -> bool:
         return False                 # definitely not taken: zero DB queries
     return db.exists(name)           # probably taken: confirm with the source of truth
 ```
+
+A runnable version that measures the false-positive rate empirically is in [Lab 05: Probabilistic Structures](../../labs/05_probabilistic_structures.py).
 
 Redis offers filters natively through the RedisBloom module (`BF.RESERVE users 0.01 1000000000`, `BF.ADD`, `BF.EXISTS`).
 
@@ -170,4 +178,4 @@ To skip disk reads for SSTables that definitely lack the key; a 1% false positiv
 - Size for peak `n` and monitor fill ratio; deletions need counting or cuckoo variants.
 - Pair with a cache to stop penetration, and with LSM stores to skip disk.
 
-Related lessons: [Caching Layer](01-caching-layer.md), [Sharding](../03-data-partitioning/01-sharding.md), [Numbers to Know](../../08-reference/numbers-to-know.md). Applied in: [Web Crawler](../../05-hld-problems/01-easy/web-crawler.md), [Autocomplete](../../05-hld-problems/01-easy/autocomplete.md), [Typeahead Search](../../05-hld-problems/02-medium/typeahead-search.md), [Ad Click Aggregator](../../05-hld-problems/03-hard/ad-click-aggregator.md), [Web Search Engine](../../05-hld-problems/03-hard/search-system.md).
+Related lessons: [Caching Layer](01-caching-layer.md), [Probabilistic Data Structures](05-probabilistic-data-structures.md), [Rate Limiting](02-rate-limiting.md), [Sharding](../03-data-partitioning/01-sharding.md), [Numbers to Know](../../08-reference/numbers-to-know.md). Applied in: [Web Crawler](../../05-hld-problems/01-easy/web-crawler.md), [Autocomplete](../../05-hld-problems/01-easy/autocomplete.md), [Typeahead Search](../../05-hld-problems/02-medium/typeahead-search.md), [Ad Click Aggregator](../../05-hld-problems/03-hard/ad-click-aggregator.md), [Web Search Engine](../../05-hld-problems/03-hard/search-system.md).

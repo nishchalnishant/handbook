@@ -272,6 +272,10 @@ print(ast.interpret({"age": 15, "country": "US"}))  # False
 
 **What breaks first in practice:** teams underestimate grammar growth—what starts as `AND`/`OR`/`>` quickly gains `IN`, `NOT`, parentheses, arithmetic, date functions, and type coercion, turning a hand-rolled Interpreter into a brittle half-compiler.
 
+### When not to use it
+
+Skip Interpreter when the grammar has more than a dozen or so rules, changes often, or needs error recovery and precedence handling: every rule is a class, so the class count grows with the grammar and the hand-rolled parser becomes the real maintenance cost. Reach for ANTLR, a PEG library, or an embedded engine (CEL, SpEL, JsonLogic) instead. Also skip it when the "language" is really a handful of fixed options, where a [Strategy](strategy-pattern.md) per option or a plain `switch` is shorter and easier to test. Interpreter walks a tree to *evaluate* it; if you need several operations over the same tree (eval, validate, print), move those into a [Visitor](visitor-pattern.md).
+
 ## 6. Interview Angles
 
 **[Easy] What is the Interpreter pattern and when should you NOT use it?**
@@ -298,3 +302,4 @@ Parse rules once at publish time (using ANTLR or a small recursive-descent parse
 - Sibling behavioral patterns: [Strategy](strategy-pattern.md), [Command](command-pattern.md), [Chain of Responsibility](chain-of-responsibility.md), [State](state-pattern.md), [Observer](observer-pattern.md), [Mediator](mediator-pattern.md), [Iterator](iterator-pattern.md), [Memento](memento-pattern.md), [Template Method](template-method-pattern.md).
 - Principles: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Applied in: [Design a Coupon System](../../06-problems/02-frequent-problems/17-design-coupon-system.md), [Design a Search Engine](../../06-problems/04-advanced-niche/27-design-search-engine.md), [Design a Logger Library](../../06-problems/03-domain-specific/19-design-logger-library.md).
+- Behavioral overview in the book notes: [Dive into Design Patterns, Behavioral overview](../../../08-reference/book-notes/dive-into-design-patterns/06-behavioral/00-behavioral-overview.md).

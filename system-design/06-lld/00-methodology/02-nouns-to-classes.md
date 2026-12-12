@@ -77,6 +77,10 @@ class Trip {                                          // entity: identity by id
 }
 ```
 
+Java records generate value-based `equals`/`hashCode` and are immutable, which is exactly the value-object contract. Never use a record for an entity whose fields change, because two trips with equal fields at one instant would compare equal. Trip's mutable `status` is also why `equals` must use only `id`: if `status` took part, a trip stored in a `HashSet` would become unfindable after `complete()` changed its hash.
+
+The classes Step 3 will connect are now fixed: Rider, Driver, Trip (entities), Location, Money (values), TripStatus (enum).
+
 ## 5. Failure Modes, Tradeoffs & Reality
 
 | Failure Mode | Symptom | Root Cause | Fix |

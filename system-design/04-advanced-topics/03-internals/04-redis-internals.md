@@ -22,6 +22,8 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
+The [caching layer](../../02-building-blocks/02-performance/01-caching-layer.md) lesson says to put hot data in RAM in front of the database; Redis is the most common place that RAM lives, and this lesson explains why it is fast and where it bites.
+
 Reading a profile from a disk-backed database costs milliseconds because of disk seeks, buffer-pool management and lock coordination. If hot data fits in RAM, the work shrinks to a hash lookup measured in microseconds. Redis takes that to its logical end: all data lives in memory, in purpose-built data structures, and commands execute on a **single thread**. That sounds like a waste of a 64-core machine, but locks and context switches are what cost multi-threaded in-memory stores their throughput; with one executor, every command is atomic for free and a single core can serve on the order of 100,000 operations per second.
 
 The price is that RAM is finite and volatile. Everything interesting about Redis internals follows from three questions: what happens when memory fills (eviction), what happens when the power fails (RDB and AOF), and what happens when one core or one node is not enough (replication and Cluster).
@@ -30,11 +32,11 @@ The price is that RAM is finite and volatile. Everything interesting about Redis
 
 ### Event loop and threading
 
-Redis multiplexes thousands of client sockets with `epoll`/`kqueue`: the OS reports which sockets are readable, the loop reads a command, executes it to completion, and writes the reply. Because data is in RAM, a typical command takes microseconds, so the single thread keeps up. Modern Redis (6+) can use extra I/O threads for socket reads and writes, and background threads for lazy freeing and fsync, but **command execution remains single-threaded**. Consequence: one slow command blocks every client.
+Redis multiplexes thousands of client sockets with `epoll`/`kqueue`: the OS reports which sockets are readable, the loop reads a command, executes it to completion, and writes the reply. Because data is in RAM, a typical command takes microseconds, so the single thread keeps up. Modern Redis (6+) can use extra I/O threads (`io-threads`, off by default) for socket reads and writes, which helps when network parsing rather than command execution is the bottleneck, and background threads for lazy freeing and fsync, but **command execution remains single-threaded**. Consequence: one slow command blocks every client.
 
 ### Data structures
 
-The keyspace is a hash table (`dict`) with incremental rehashing: when it grows, buckets migrate gradually so no single operation stalls. Values are typed objects with compact encodings: strings (SDS; short ones embedded), lists (listpack/quicklist), hashes and sets (listpack when small, hash table when large), sorted sets (skiplist plus hash table, giving O(log N) rank and range operations, ideal for leaderboards), plus streams, bitmaps and HyperLogLog. Small collections use packed encodings to save memory, then convert when they pass size thresholds.
+The keyspace is a hash table (`dict`) with incremental rehashing: when it grows, buckets migrate gradually so no single operation stalls. Values are typed objects with compact encodings: strings (SDS; short ones embedded), lists (listpack/quicklist), hashes and sets (listpack when small, hash table when large), sorted sets (skiplist plus hash table, giving O(log N) rank and range operations, ideal for leaderboards), plus streams, bitmaps and HyperLogLog. Small collections use packed encodings to save memory, then convert when they pass size thresholds: hashes, lists and sorted sets stay in a listpack up to 128 entries or 64 bytes per value (`hash-max-listpack-entries`, `hash-max-listpack-value` and siblings), sets of integers use a compact sorted `intset` up to 512 entries, and past those limits the encoding converts to a hash table or skiplist, which can multiply memory per element several times. Storing a million small objects as one hash per object (under the listpack limits) is therefore often far cheaper than a million top-level keys.
 
 ### Persistence: RDB and AOF
 
@@ -59,7 +61,7 @@ LRU and LFU are **approximate**: Redis samples a few keys (default 5) and evicts
 
 ### Replication, Sentinel, Cluster
 
-Replication is asynchronous by default: the primary streams its command log to replicas, so a failover can lose the last few acknowledged writes, and replica reads are eventually consistent. **Sentinel** monitors a primary and promotes a replica (HA, not sharding). **Redis Cluster** shards the keyspace into **16,384 hash slots** (`CRC16(key) mod 16384`); each primary owns a range of slots. Multi-key commands, transactions and Lua scripts only work when all keys are in one slot, which you force with **hash tags** (`{user123}:profile`, `{user123}:cart`).
+Replication is asynchronous by default: a new replica receives a full RDB transfer, then the primary streams its command log to it, and a briefly disconnected replica does a **partial resync** from the in-memory replication backlog (`repl-backlog-size`, 1 MB by default, usually worth raising) using the replication ID and offset. Because it is asynchronous, so a failover can lose the last few acknowledged writes, and replica reads are eventually consistent. **Sentinel** monitors a primary and promotes a replica (HA, not sharding). **Redis Cluster** shards the keyspace into **16,384 hash slots** (`CRC16(key) mod 16384`); each primary owns a range of slots. Nodes talk over a gossip **cluster bus** (client port + 10000), detect failure by majority vote of primaries, and promote a replica of the failed primary; if a slot range has no reachable owner the cluster stops accepting writes for it (`cluster-require-full-coverage`). Resharding moves slots online: during migration a client may get `ASK` redirects for keys already moved, which unlike `MOVED` is a one-off redirect and does not update the slot map. Multi-key commands, transactions and Lua scripts only work when all keys are in one slot, which you force with **hash tags** (`{user123}:profile`, `{user123}:cart`).
 
 ### Atomicity
 
@@ -106,7 +108,7 @@ save 900 1
 save 300 10
 ```
 
-Atomic token-bucket style limiter in Lua (runs without interleaving):
+Atomic fixed-window limiter in Lua (runs without interleaving):
 
 ```lua
 -- KEYS[1] = counter key, ARGV[1] = limit, ARGV[2] = window seconds

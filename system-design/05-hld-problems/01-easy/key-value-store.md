@@ -25,7 +25,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon (DynamoDB), Google (Bigtable) and Meta. The task is `get`, `put`, `delete` on a dataset that no single machine can hold, with replicas for durability and availability.
+This lesson assembles the building blocks from [consistent hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md) and [replication](../../02-building-blocks/03-data-partitioning/02-replication.md) into one system. Asked at Amazon (DynamoDB), Google (Bigtable) and Meta. The task is `get`, `put`, `delete` on a dataset that no single machine can hold, with replicas for durability and availability.
 
 **Functional requirements:** `put(key, value)` overwrites; `get(key)` returns the value or null; `delete(key)`; optional per-key TTL; per-request consistency level (strong or eventual).
 
@@ -55,11 +55,11 @@ A write is replicated to the next N-1 distinct physical nodes clockwise (N=3). W
 | W=2, R=2 (N=3) | Quorum, `R+W>N` so read and write sets overlap; tolerates 1 node down |
 | W=3, R=3 | Strongest, highest latency, no failure tolerance on writes |
 
-Overlap guarantees a read sees at least one replica with the latest acknowledged write, but with sloppy quorums and clock issues it is not full linearizability.
+Overlap guarantees a read sees at least one replica with the latest acknowledged write, but with sloppy quorums (writes accepted by stand-in nodes outside the preference list during failures) and clock issues it is not full linearizability. For the consistency models behind this, see [lab 08](../../labs/08_crdt_and_vector_clocks.py) for vector clocks and CRDTs.
 
 ### Storage engine: LSM tree
 
-Write path: append to the commit log (durability, sequential I/O), insert into the in-memory memtable, flush to immutable sorted SSTables, compact in the background. Read path: memtable, then SSTables newest to oldest, with a [Bloom filter](../../02-building-blocks/02-performance/04-bloom-filter.md) per SSTable to skip files that cannot contain the key. Deletes write a tombstone marker; TTL is enforced by a background sweeper and compaction. All disk writes are sequential, which is why LSM beats B-trees on write-heavy loads.
+Write path: append to the commit log (durability, sequential I/O), insert into the in-memory memtable, flush to immutable sorted SSTables, compact in the background. Read path: memtable, then SSTables newest to oldest, with a [Bloom filter](../../02-building-blocks/02-performance/04-bloom-filter.md) per SSTable to skip files that cannot contain the key. Deletes write a tombstone marker; TTL is enforced by a background sweeper and compaction. All disk writes are sequential, which is why LSM beats B-trees on write-heavy loads. The price is write amplification: with leveled compaction a byte is rewritten roughly 10x per level it descends, while size-tiered compaction writes less but leaves more overlapping SSTables, so reads touch more files and space amplification can reach 2x during a compaction. Cassandra defaults to size-tiered; RocksDB defaults to leveled.
 
 ### Conflicts
 
@@ -197,4 +197,4 @@ Gossip and phi accrual mark the node down; the coordinator stores hinted handoff
 - LSM trees (commit log, memtable, SSTable, Bloom filter) fit write-heavy workloads; compaction is the hidden cost.
 - Hinted handoff keeps writes up during failure; Merkle anti-entropy converges afterwards.
 
-Related: [Consistent hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Replication](../../02-building-blocks/03-data-partitioning/02-replication.md), [Consistency and conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), [DynamoDB internals](../../04-advanced-topics/03-internals/08-dynamodb-internals.md), [Cassandra internals](../../04-advanced-topics/03-internals/05-cassandra-internals.md), [Distributed cache (hard)](../03-hard/distributed-cache.md), [URL shortener](url-shortener.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).
+Related: [Consistent hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md) ([lab 01](../../labs/01_consistent_hashing.py)), [Replication](../../02-building-blocks/03-data-partitioning/02-replication.md), [Consistency and conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), [DynamoDB internals](../../04-advanced-topics/03-internals/08-dynamodb-internals.md), [Cassandra internals](../../04-advanced-topics/03-internals/05-cassandra-internals.md), [Distributed cache (hard)](../03-hard/distributed-cache.md), [URL shortener](url-shortener.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

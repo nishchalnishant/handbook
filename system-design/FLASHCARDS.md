@@ -12,9 +12,9 @@ tags:
 status: complete
 ---
 
-# System Design Flashcards — 90 Active-Recall Questions
+# System Design Flashcards — 150 Active-Recall Questions
 
-Use these 90 expandable Q&A cards for spaced-repetition practice before coding or architecture interviews. Attempt each question mentally before expanding the answer, and follow up on weak cards in the linked study modules.
+Use these 150 expandable Q&A cards for spaced-repetition practice before coding or architecture interviews. Attempt each question mentally before expanding the answer, and follow up on weak cards in the linked study modules.
 
 ---
 
@@ -512,7 +512,7 @@ Subtypes must be safely substitutable anywhere their base type is expected witho
 </details>
 
 <details>
-<summary>64. How does Dependency Inversion Principle (DIP) unlock clean unit testing?</summary>
+<summary>64. Why does the Dependency Inversion Principle (DIP) make unit testing easy?</summary>
 
 High-level policy (`OrderService`) and low-level details (`StripeGateway`, `PostgresRepo`) both depend on an **abstraction** (`PaymentProcessor` protocol/interface) owned by the domain layer. Tests swap in a fast deterministic in-memory fake/stub implementing that interface with zero network calls or monkeypatching.
 
@@ -713,5 +713,553 @@ While no two coroutines execute Python bytecode simultaneously, **any `await` st
 2. **Concurrency Model:** Single-threaded library, multi-threaded single process, or multi-instance DB-backed?
 3. **Extensibility Axis:** Which rules will likely vary next (pricing strategies, vehicle types, notification channels)?
 4. **Error & Edge Behavior:** Return typed exceptions, error codes, or silent no-ops on invalid state transitions/exhausted resources?
+
+</details>
+
+---
+
+## 7. Overload, Queueing, API Contracts, Caching, Networking & Security (Cards 91–110)
+
+<details>
+<summary>91. Why must an idempotency key be inserted before the business write, not recorded after it?</summary>
+
+If the key is recorded after the work completes, two simultaneous retries both pass the check and both execute, double-charging the customer. Insert the key row first under a unique constraint, in the same transaction as the business write. The losing request waits and returns the stored result, or gets `409`. Reusing a key with a different body is a client bug and returns `422`. Content hashing is not a substitute, because two identical payments minutes apart can both be legitimate.
+
+**Source:** [API Design Contracts](02-building-blocks/05-composition/02-api-design-contracts.md)
+
+</details>
+
+<details>
+<summary>92. How does `ETag` with `If-Match` prevent a lost update, and what does the server return on a mismatch?</summary>
+
+`GET` returns `ETag: "7"`. The update sends `If-Match: "7"`, and the server runs `UPDATE ... WHERE id=? AND version=7`, so the check and the write are one atomic step. On a mismatch it returns `412 Precondition Failed` (or `409`). A `428 Precondition Required` response can force clients to send `If-Match` at all.
+
+**Source:** [API Design Contracts](02-building-blocks/05-composition/02-api-design-contracts.md)
+
+</details>
+
+<details>
+<summary>93. By Little's Law, how many requests are in flight at 10,000 req/s with 200 ms latency, and what happens when latency doubles?</summary>
+
+`L = λ × W = 10,000 × 0.200 = 2,000` in flight, so a 2,500-slot pool gives 25% headroom. If latency rises to 400 ms with traffic unchanged, `L = 4,000` and the 2,500-slot pool saturates. Latency is a multiplier on concurrency, so a slow dependency travels upstream as pool exhaustion even though no extra requests were sent.
+
+**Source:** [Queueing and Tail Latency](03-scaling/05-queueing-and-tail-latency.md)
+
+</details>
+
+<details>
+<summary>94. What is the utilization knee, and what latency multiplier does 90% utilization imply?</summary>
+
+In the simple single-queue model, response time scales as `1 / (1 − ρ)` relative to an idle server: 50% gives 2x, 80% gives 5x, 90% gives 10x, and 95% gives 20x. The curve is non-linear, which is why latency-sensitive request paths target 50–70% utilization. CPU-based autoscaling is late because CPU is a lagging indicator; queue depth, in-flight concurrency, and p99 are leading indicators.
+
+**Source:** [Queueing and Tail Latency](03-scaling/05-queueing-and-tail-latency.md)
+
+</details>
+
+<details>
+<summary>95. A request fans out to 100 parallel calls, each fast with probability 0.99. What share of requests sees at least one slow call?</summary>
+
+All 100 must be fast: `0.99^100 = 0.366`, so 63.4% of requests hit at least one slow dependency. The p99 of each dependency becomes the common case for the whole request. Caching helps the average, but the tail lives on the miss path, so the fixes are hedging, tied requests, and fewer calls.
+
+**Source:** [Queueing and Tail Latency](03-scaling/05-queueing-and-tail-latency.md)
+
+</details>
+
+<details>
+<summary>96. How do hedged requests cut fan-out tail latency, and when do they fail?</summary>
+
+After the p95 latency has elapsed, send a duplicate to another replica and take the first response, which adds at most about 5% load. If each attempt is slow with probability 0.01 and replicas are independent, a call stays slow only when both attempts are slow (0.0001). For 100 fanned-out calls, the request-slow probability falls from 63% to about 1% (`1 − 0.9999^100 ≈ 0.00995`). Hedging fails when slowness is systemic, such as an overloaded fleet or a shared dependency, because each hedge adds load to a struggling system. It needs a budget and should stop under overload.
+
+**Source:** [Queueing and Tail Latency](03-scaling/05-queueing-and-tail-latency.md)
+
+</details>
+
+<details>
+<summary>97. Why propagate a shrinking deadline instead of a static timeout at each hop?</summary>
+
+A deadline is an absolute point in time. Each hop subtracts elapsed time and forwards the remainder, keeping a reserve for its own response. Example: the client deadline is `t = 5.0 s` and the service calls its dependency at `t = 0.5`, leaving 4.5 s; keeping 0.5 s in reserve gives a dependency timeout of 4.0 s. Static 3 s timeouts across 3 hops can reach 9 s, far beyond a 5 s client budget that is already gone. Over HTTP the deadline travels in a header; gRPC carries it natively.
+
+**Source:** [Overload Control and Timeouts](03-scaling/06-overload-control-and-timeouts.md)
+
+</details>
+
+<details>
+<summary>98. How do you size a queue bound from the client timeout?</summary>
+
+Queue depth is latency: depth divided by drain rate is the wait of the last entry. A 1,000-entry queue drained at 500/s makes the last entry wait `1000 / 500 = 2 s`. With a 1 s client timeout, every entry beyond position 500 is dead on arrival, so cap the queue near 500, or near 250 if half the budget should remain for processing. Choose the full-queue policy explicitly: block the producer, drop, use a timed offer, or reject with `503`.
+
+**Source:** [Overload Control and Timeouts](03-scaling/06-overload-control-and-timeouts.md)
+
+</details>
+
+<details>
+<summary>99. State the load-shedding ladder in order.</summary>
+
+**Shed selectively > degrade features > queue (bounded) > fall over.** Shed early at the edge by declared priority, so background refreshes go before checkout. Degrade next with brownout (stale cache, no recommendations, smaller page). Propagate backpressure through bounded queues that reject when full, and cap concurrency at the entry with admission control. Clients back off on `503` using `Retry-After` with jitter. Criticality tiers must be declared in advance, not decided mid-incident.
+
+**Source:** [Overload Control and Timeouts](03-scaling/06-overload-control-and-timeouts.md)
+
+</details>
+
+<details>
+<summary>100. With capacity of 2,000 in-flight slots and 15,000 req/s offered, what does an admission cap change?</summary>
+
+Without admission control the backlog grows by 5,000/s, and with a 2 s client timeout the wait passes the timeout at a backlog of 20,000, after 4 s; goodput then approaches zero. With an in-flight cap of 2,000 the system serves 10,000/s and rejects 5,000/s (33%) with fast `503`s, and every admitted request completes in about 200 ms. Rate limiting is the per-caller form of the same rung.
+
+**Source:** [Overload Control and Timeouts](03-scaling/06-overload-control-and-timeouts.md)
+
+</details>
+
+<details>
+<summary>101. What cost ceiling does the autonomous research agent case imply, and which controls contain it?</summary>
+
+500K tasks/day at a hard cap of \$0.50 per task gives a worst-case ceiling of \$250K/day, so the cap must be enforced per task rather than assumed from averages. The design wraps every call in a budget controller and loop detector, limits the run to a 15-step ceiling, and bounds each tool call to 30 s, with a p95 target under 5 minutes.
+
+**Source:** [LLM System Design Case Catalog](08-reference/llm-system-design-cheatsheet.md)
+
+</details>
+
+<details>
+<summary>102. How does the personalized e-commerce assistant's TTFT budget add up?</summary>
+
+Query understanding 50 + embed 20 + ANN 80 + constraints 30 + rerank 100 + assembly 50 + LLM 800 + cards 200 = **1,330 ms**, inside a TTFT target of under 1.5 s. The 48M queries/day average about 555 QPS and peak near 2,780. The catalog of 50M products at 768-d FP32 is about 150 GB, or about 225 GB with HNSW overhead.
+
+**Source:** [LLM System Design Case Catalog](08-reference/llm-system-design-cheatsheet.md)
+
+</details>
+
+<details>
+<summary>103. Why does delete-on-write still leave a cache race, and which fixes actually close it?</summary>
+
+A reader misses the cache and reads `v1` from the database. A writer then updates to `v2` and deletes the key. The reader's stale `SET cache = v1` lands after the delete, so the cache holds `v1` while the database holds `v2`, and nothing self-corrects. A TTL only bounds how long the error lasts. A delayed double delete mostly closes the window but is hacky. Versioned keys (`user:123:v7`, bumped on write) and CDC invalidation from the binlog close it fully. Never dual-write with `UPDATE db` followed by `SET cache`.
+
+**Source:** [Caching Layer](02-building-blocks/02-performance/01-caching-layer.md)
+
+</details>
+
+<details>
+<summary>104. What is Power of Two Choices (P2C), and why is it preferred over exact least connections at scale?</summary>
+
+Pick two backends at random and send the request to the one with fewer connections. Exact least connections needs every load-balancer instance to hold live state for every backend, a synchronization problem that is stale by the time it is read. P2C needs two local lookups and no shared state, and its maximum load stays within a constant factor of the true minimum. Pair it with outlier detection, because least connections misreads a fast-failing host (instant 500s, near-zero connections) as the most available one.
+
+**Source:** [Load Balancers](02-building-blocks/01-networking/01-load-balancers.md)
+
+</details>
+
+<details>
+<summary>105. How should a retry budget be set, and why is a per-request count of 3 dangerous?</summary>
+
+Cap retries fleet-wide at about 10–20% of total requests, which Envoy and gRPC implement. Isolated failures retry freely, while widespread failure exhausts the budget and stops retries on its own. A per-request count of 3 is still a 3x load multiplier when every backend is failing, which turns a partial outage into a total one. Add jittered exponential backoff and retry only idempotent requests or those carrying an idempotency key.
+
+**Source:** [Load Balancers](02-building-blocks/01-networking/01-load-balancers.md)
+
+</details>
+
+<details>
+<summary>106. What is the claim-check pattern, and when do you use it?</summary>
+
+Store a large payload in object storage and send only its URL or key through the broker. Message bodies stay small, so the broker is not used as a file transport, and the consumer fetches the blob by reference when it needs it. Use it whenever payloads are large enough that copying them through the queue on every hop costs more than the extra lookup.
+
+**Source:** [Message Brokers](02-building-blocks/04-coordination/01-message-brokers.md)
+
+</details>
+
+<details>
+<summary>107. Why can a DNS change take hours to propagate, and what does that mean for failover?</summary>
+
+Each record carries a TTL, typically 300 s to 86,400 s, and resolvers may keep the answer that long. A 24-hour TTL means some resolvers keep the old IP for up to 24 hours, so DNS is a slow failover mechanism. For fast failover, put a load balancer with a stable virtual IP behind the name. Before a migration, lower the TTL (for example to 60 s) a few days ahead.
+
+**Source:** [Networking](01-foundations/02-hardware-and-networking/02-networking.md)
+
+</details>
+
+<details>
+<summary>108. What is GeoDNS, and how does it differ from anycast?</summary>
+
+GeoDNS returns a different IP per client location (for example in Route 53 or Cloudflare) so each client reaches the nearest healthy region. Its control point is DNS, so TTL caching applies. Anycast announces one IP from many places via BGP, and the network routes each packet to the nearest announcer, so failover happens without DNS changes. Anycast suits CDNs and public resolvers, while GeoDNS gives more explicit control over region selection.
+
+**Source:** [Networking](01-foundations/02-hardware-and-networking/02-networking.md)
+
+</details>
+
+<details>
+<summary>109. What is the difference between a salt and a pepper in password storage?</summary>
+
+A **salt** is a per-user random value stored alongside the hash. It defeats precomputed rainbow tables and makes identical passwords hash differently. A **pepper** is an additional secret kept outside the database, in KMS or application config, so a stolen database dump alone is not enough to crack the hashes. The work factor (iterations or memory cost) makes each guess deliberately slow.
+
+**Source:** [Security](01-foundations/04-security/01-security.md)
+
+</details>
+
+<details>
+<summary>110. Why is plain SHA-256 unacceptable for passwords, and what do the lesson's numbers show?</summary>
+
+A GPU can compute on the order of `10^10` plain SHA-256 hashes per second, so an 8-character lowercase password space (about `2 × 10^11`) falls in seconds. bcrypt at cost 12 takes roughly 250 ms per hash, which limits an attacker to thousands of guesses per second per device and stretches seconds into years. The defender pays about 250 ms once per login. Prefer Argon2id, with bcrypt as a strong alternative.
+
+**Source:** [Security](01-foundations/04-security/01-security.md)
+
+</details>
+
+---
+
+## 8. ML Systems, Probabilistic Structures & New Hard Designs (Cards 111–150)
+
+<details>
+<summary>111. What are the seven steps of an ML system design answer, in order?</summary>
+
+Problem framing, metrics (offline, online and guardrail), data and labels, features, training pipeline, serving, then monitoring and feedback loops. Each step constrains the next, so the interviewer listens for the order as much as the content.
+
+**Source:** [ML System Design Framework](05-hld-problems/04-ml-systems/01-ml-system-design-framework.md)
+
+</details>
+
+<details>
+<summary>112. Which serving modes does the framework name, and what latency does each allow?</summary>
+
+Batch precompute serves a stored result in about 1 ms after an offline run that takes hours. Online inference takes 10 to 100 ms. Streaming reacts within seconds to an event. Hybrid precomputes candidates and ranks online in 20 to 80 ms, which is the usual shape for recommenders.
+
+**Source:** [ML System Design Framework](05-hld-problems/04-ml-systems/01-ml-system-design-framework.md)
+
+</details>
+
+<details>
+<summary>113. Why does the framework rank point-in-time correctness above model choice?</summary>
+
+Labels arrive late and are biased by the policy that logged them, and a feature computed one way in training and another way in serving degrades the model silently. A stronger architecture cannot repair a leaked or skewed training set, so the data path comes first.
+
+**Source:** [ML System Design Framework](05-hld-problems/04-ml-systems/01-ml-system-design-framework.md)
+
+</details>
+
+<details>
+<summary>114. Why do recommenders use a retrieval, ranking and re-ranking funnel?</summary>
+
+A heavy model cannot score a whole catalog within the latency budget. Retrieval narrows the catalog cheaply, a ranker scores the survivors with rich features, and re-ranking applies diversity and business rules to the final list.
+
+**Source:** [Recommendation System](05-hld-problems/04-ml-systems/02-recommendation-system.md)
+
+</details>
+
+<details>
+<summary>115. What does two-tower plus ANN buy, and what does it cost?</summary>
+
+Items are embedded offline, so serving only embeds the user and runs an approximate nearest-neighbour search. The cost is version coupling between the two towers and no feature crosses between user and item at retrieval time.
+
+**Source:** [Recommendation System](05-hld-problems/04-ml-systems/02-recommendation-system.md)
+
+</details>
+
+<details>
+<summary>116. How does a recommender handle a new item that has no interactions yet?</summary>
+
+A content-based item tower (text, image or audio embeddings) gives the item a vector immediately. An exploration quota sends 1 to 2 percent of impressions to items with under 1000 views, using bandit logic so the exploration is measured rather than random.
+
+**Source:** [Recommendation System](05-hld-problems/04-ml-systems/02-recommendation-system.md)
+
+</details>
+
+<details>
+<summary>117. How does a feed ranker combine many predictions into one score?</summary>
+
+It uses an explicit, tunable value model over calibrated multi-task predictions, such as the probability of a click, a like or a hide. Negative signals like hide and report are terms in the score, not afterthoughts, and the weights are product decisions that can be tuned.
+
+**Source:** [News Feed Ranking](05-hld-problems/04-ml-systems/03-news-feed-ranking.md)
+
+</details>
+
+<details>
+<summary>118. How is freshness handled in a news feed?</summary>
+
+Freshness is a decay on item age combined with a quota reserved for new items, so an engagement-only score does not bury recent posts. The counters that feed freshness and engagement need a shared stream pipeline.
+
+**Source:** [News Feed Ranking](05-hld-problems/04-ml-systems/03-news-feed-ranking.md)
+
+</details>
+
+<details>
+<summary>119. Why measure a feed ranker against long-term holdouts instead of the weekly click metric?</summary>
+
+A ranker tuned for clicks can raise short-term engagement while lowering retention. A holdout group that keeps the old ranker shows what happens over weeks, which the click metric cannot reveal.
+
+**Source:** [News Feed Ranking](05-hld-problems/04-ml-systems/03-news-feed-ranking.md)
+
+</details>
+
+<details>
+<summary>120. Why is ad click prediction a calibration problem as well as a ranking problem?</summary>
+
+The predicted click probability multiplied by the bid is the expected revenue of an impression, so a probability that is off by 2x misprices every auction. Ranking quality alone does not guarantee this, so calibrate per slice and monitor the ratio of predicted to actual clicks.
+
+**Source:** [Ad Click Prediction](05-hld-problems/04-ml-systems/04-ad-click-prediction.md)
+
+</details>
+
+<details>
+<summary>121. How do you correct a CTR model trained on down-sampled negatives?</summary>
+
+If negatives are kept with rate w, the corrected probability is p_true = p_s / (p_s + (1 - p_s) / w), where p_s is the predicted value on the sampled data. With w = 0.1 and p_s = 0.2, p_true is about 0.0244. The correction is then checked per slice.
+
+**Source:** [Ad Click Prediction](05-hld-problems/04-ml-systems/04-ad-click-prediction.md)
+
+</details>
+
+<details>
+<summary>122. How does the 100 ms budget shape an ad ranking design?</summary>
+
+It forces a cascade: a cheap pre-filter cuts the candidate set, and the full model scores only the survivors. The budget applies to the tail, so p99 latency, not the mean, decides whether the design fits.
+
+**Source:** [Ad Click Prediction](05-hld-problems/04-ml-systems/04-ad-click-prediction.md)
+
+</details>
+
+<details>
+<summary>123. Why set a fraud threshold from a cost matrix instead of 0.5?</summary>
+
+A missed fraud and a blocked good payment have different costs, so the best cut-off depends on both. For a calibrated score, the cost-minimizing threshold is c_FP / (c_FP + c_FN). With $5 of friction against a $95 loss, the threshold is 0.05.
+
+**Source:** [Fraud Detection](05-hld-problems/04-ml-systems/05-fraud-detection.md)
+
+</details>
+
+<details>
+<summary>124. Why are velocity features central to fraud detection, and what is their main risk?</summary>
+
+Counts such as transactions per card in the last minute or hour are among the strongest fraud signals. The risk is skew: the streaming window used in serving must match the batch window used in training exactly, or the model behaves differently in production.
+
+**Source:** [Fraud Detection](05-hld-problems/04-ml-systems/05-fraud-detection.md)
+
+</details>
+
+<details>
+<summary>125. How should a team train a fraud model when labels are late and biased?</summary>
+
+Train on matured data, meaning events whose chargeback window has closed. Keep a random audit sample that humans review, so you can measure what the rules and model missed. Use rules, anomaly detection and supervised models together because each reacts at a different speed.
+
+**Source:** [Fraud Detection](05-hld-problems/04-ml-systems/05-fraud-detection.md)
+
+</details>
+
+<details>
+<summary>126. What are the three learning-to-rank loss families?</summary>
+
+Pointwise regresses or classifies each document and ignores list structure. Pairwise, as in RankNet, penalizes misordered pairs. Listwise, as in LambdaMART, weights each gradient by how much NDCG would change if two items were swapped.
+
+**Source:** [Search Ranking](05-hld-problems/04-ml-systems/06-search-ranking.md)
+
+</details>
+
+<details>
+<summary>127. What does Reciprocal Rank Fusion do, and what is a worked value?</summary>
+
+RRF merges ranked lists from lexical and dense retrieval by summing 1 / (k + rank) for each list an item appears in, with k commonly 60. It needs no score calibration between BM25 and cosine similarity. An item ranked 1st in one list and 3rd in another scores 1/61 + 1/63, about 0.0323.
+
+**Source:** [Search Ranking](05-hld-problems/04-ml-systems/06-search-ranking.md)
+
+</details>
+
+<details>
+<summary>128. What is position bias, and why does it matter for search labels?</summary>
+
+Users click higher results more because they see them, not only because they are more relevant. Treating raw clicks as relevance labels teaches the ranker to copy the current order, so the bias is handled explicitly with position features or inverse propensity weighting.
+
+**Source:** [Search Ranking](05-hld-problems/04-ml-systems/06-search-ranking.md)
+
+</details>
+
+<details>
+<summary>129. Why do batching and utilization decide model serving economics?</summary>
+
+An idle GPU is expensive, and batching spreads fixed per-call overhead over many requests, which raises throughput per GPU. The cost is queueing delay, so the batch window has to fit inside the latency budget.
+
+**Source:** [Model Serving Platform](05-hld-problems/04-ml-systems/07-model-serving-platform.md)
+
+</details>
+
+<details>
+<summary>130. What should autoscaling watch, and what risk does model loading add?</summary>
+
+Scale on queue depth rather than CPU, because queue depth shows waiting requests before latency climbs. Loading a large model can take minutes, so capacity has to be added before demand arrives, and the plan must allow for slow cold starts.
+
+**Source:** [Model Serving Platform](05-hld-problems/04-ml-systems/07-model-serving-platform.md)
+
+</details>
+
+<details>
+<summary>131. How do you roll out a new model, and why is rollback cheap?</summary>
+
+Go in stages: shadow first, where the new model scores live traffic but its output is not served; then a canary on a small share; then a ramp. Both versions stay deployed, so rollback is a routing change rather than a redeploy.
+
+**Source:** [Model Serving Platform](05-hld-problems/04-ml-systems/07-model-serving-platform.md)
+
+</details>
+
+<details>
+<summary>132. How do the offline and online feature stores differ?</summary>
+
+The offline store (Iceberg or Delta on S3, BigQuery, Hive) holds petabytes of history and is scanned for training in minutes. The online store (Redis, DynamoDB, Cassandra, Bigtable) holds hundreds of GB of latest values and serves key lookups in 1 to 5 ms.
+
+**Source:** [Feature Store and Training Pipeline](05-hld-problems/04-ml-systems/08-feature-store-and-training-pipeline.md)
+
+</details>
+
+<details>
+<summary>133. What is a point-in-time join, and what goes wrong without one?</summary>
+
+Each training label is joined to the feature values that existed at its event time, not to the latest values. Joining to the latest values leaks future information into training, so offline metrics look better than the live system delivers.
+
+**Source:** [Feature Store and Training Pipeline](05-hld-problems/04-ml-systems/08-feature-store-and-training-pipeline.md)
+
+</details>
+
+<details>
+<summary>134. Why must backfills be idempotent and run through the production feature code?</summary>
+
+An idempotent backfill gives the same result when rerun, so retries do not duplicate rows. Running the production code path avoids a second implementation that drifts, which is a common source of training-serving skew.
+
+**Source:** [Feature Store and Training Pipeline](05-hld-problems/04-ml-systems/08-feature-store-and-training-pipeline.md)
+
+</details>
+
+<details>
+<summary>135. Why does a two-column lat/lng B-tree index fail for nearby search?</summary>
+
+A range on latitude and a range on longitude each return a wide slab, and intersecting the two scans far more rows than the answer needs. The fix is one space-filling key in which a shared prefix means a shared 2D cell.
+
+**Source:** [Proximity Service](05-hld-problems/03-hard/proximity-service.md)
+
+</details>
+
+<details>
+<summary>136. How does a geohash work, and what is its main weakness?</summary>
+
+Bits from latitude and longitude are interleaved and written in base 32, so a shared prefix means a shared enclosing cell. Cells have boundary discontinuities, so two points on either side of an edge can have very different prefixes. The fix is to query the cell and its neighbours, then filter by exact distance.
+
+**Source:** [Proximity Service](05-hld-problems/03-hard/proximity-service.md)
+
+</details>
+
+<details>
+<summary>137. When would you choose a quadtree over a geohash?</summary>
+
+A quadtree splits a node into four once it holds more than about 100 businesses, so dense areas get finer cells automatically and k-nearest queries are natural. It lives in memory, is rebuilt on restart and is harder to shard, and skew is handled with adaptive cells.
+
+**Source:** [Proximity Service](05-hld-problems/03-hard/proximity-service.md)
+
+</details>
+
+<details>
+<summary>138. What is the central difference between OT and CRDT for collaborative editing?</summary>
+
+OT relies on a server to order operations and transforms concurrent ones against each other. A CRDT gives each character a stable id so operations commute and no coordinator is needed. The CRDT price is per-character metadata, meaning ids and tombstones.
+
+**Source:** [Collaborative Editor](05-hld-problems/03-hard/collaborative-editor.md)
+
+</details>
+
+<details>
+<summary>139. Why is central OT the simplest scalable path for a Google Docs style editor?</summary>
+
+One owner orders each document's operations, so the transform logic only reconciles concurrent edits against that order, and the metadata stays small. The operation log is the source of truth, and snapshots keep reads and history cheap.
+
+**Source:** [Collaborative Editor](05-hld-problems/03-hard/collaborative-editor.md)
+
+</details>
+
+<details>
+<summary>140. How is document ownership kept safe during failover?</summary>
+
+Each document is routed to one owner through a lease, and a fencing token lets storage reject writes from a stale owner that was paused, for example by a GC pause. Presence and cursors stay ephemeral and throttled, and cursor positions are transformed with the operations.
+
+**Source:** [Collaborative Editor](05-hld-problems/03-hard/collaborative-editor.md)
+
+</details>
+
+<details>
+<summary>141. Why split metadata from data in an object store?</summary>
+
+Metadata is small, ordered and needs strong consistency. Data is large and bulk and suits erasure coding. Separate paths let each be replicated, scaled and repaired in the way that fits it.
+
+**Source:** [Object Storage](05-hld-problems/03-hard/object-storage.md)
+
+</details>
+
+<details>
+<summary>142. What is the write ordering rule for an object put?</summary>
+
+Write the data first and commit the metadata second. If the metadata commit fails, the data is an orphan that garbage collection removes. Reversing the order could expose metadata that points at bytes which were never written.
+
+**Source:** [Object Storage](05-hld-problems/03-hard/object-storage.md)
+
+</details>
+
+<details>
+<summary>143. How does erasure coding change storage overhead, and what does it cost?</summary>
+
+Triple replication stores 3 bytes per byte of data. Erasure coding brings that to about 1.5x. The price is repair bandwidth when a disk fails, since rebuilding needs reads from many fragments, and weaker handling of small objects. Durability depends on repair speed and on spreading fragments across failure domains.
+
+**Source:** [Object Storage](05-hld-problems/03-hard/object-storage.md)
+
+</details>
+
+<details>
+<summary>144. Why not keep an exact counter map for trending topics?</summary>
+
+The key space is unbounded, so memory grows with every distinct key seen. Fixed-memory sketches such as Count-Min, or Space-Saving counters, bound the memory and give approximate counts in return.
+
+**Source:** [Top-K and Heavy Hitters](05-hld-problems/02-medium/top-k-heavy-hitters.md)
+
+</details>
+
+<details>
+<summary>145. What is the division of labor between a sketch and a candidate table?</summary>
+
+The sketch estimates the count of any key but cannot list the keys. A heap or table of candidates tracks the likely heavy keys, and their ranking comes from the sketch's estimates.
+
+**Source:** [Top-K and Heavy Hitters](05-hld-problems/02-medium/top-k-heavy-hitters.md)
+
+</details>
+
+<details>
+<summary>146. How do you build a trending window, and when is a Lambda architecture worth it?</summary>
+
+Use per-minute buckets merged linearly across the window, or exponential decay. Lambda adds an exact batch pipeline next to the streaming approximation, which gives exactness but doubles the pipelines, so it is worth the cost only when exact counts are required.
+
+**Source:** [Top-K and Heavy Hitters](05-hld-problems/02-medium/top-k-heavy-hitters.md)
+
+</details>
+
+<details>
+<summary>147. Which probabilistic structure fits which question?</summary>
+
+Membership: Bloom, or Cuckoo when deletes are needed. Frequency: Count-Min. Distinct count: HyperLogLog. Quantiles: t-digest. Set similarity: MinHash, usually with LSH for near-duplicates.
+
+**Source:** [Probabilistic Data Structures](02-building-blocks/02-performance/05-probabilistic-data-structures.md)
+
+</details>
+
+<details>
+<summary>148. How much memory does a Bloom filter need at a 1 percent false-positive rate?</summary>
+
+About 9.6 bits per item, from m/n = -ln(p) / (ln 2)^2, with about 7 hash functions. One million items fit in roughly 1.2 MB. A Bloom filter never returns a false negative, but about 1 in 100 absent keys reports as present.
+
+**Source:** [Probabilistic Data Structures](02-building-blocks/02-performance/05-probabilistic-data-structures.md)
+
+</details>
+
+<details>
+<summary>149. What does HyperLogLog give you, and what can it not do?</summary>
+
+It counts distinct items in about 12 KB per counter in Redis, with a standard error of about 0.81 percent from 1.04 / sqrt(m) with m = 16,384 registers. Sketches merge by taking the register maximum. It does not give exact intersections, so overlap between two sets is not reliable.
+
+**Source:** [Probabilistic Data Structures](02-building-blocks/02-performance/05-probabilistic-data-structures.md)
+
+</details>
+
+<details>
+<summary>150. Which lab exercises the probabilistic structures, and what does it check?</summary>
+
+labs/05_probabilistic_structures.py checks the Bloom filter's measured false-positive rate against its sizing, runs Count-Min Sketch heavy-hitter detection, and measures HyperLogLog error. The nine labs are stdlib-only, and labs/tests/test_labs.py pins their invariants with pytest.
+
+**Source:** [System Design Labs](labs/README.md)
 
 </details>

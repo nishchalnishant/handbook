@@ -1,108 +1,35 @@
 ---
 module: "System Design / Reference"
-topic: "Book Summaries"
-subtopic: "Head First Ooand"
-tags: ["08-reference", "system-design", "book-notes"]
+topic: "Head First OOA&D"
+subtopic: "Introduction: how to use the book"
+difficulty: "beginner"
+tags: ["08-reference", "system-design", "book-notes", "ooad"]
 status: "unread"
 ---
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The introduction to the *Head First OOA&D* learning approach.
->
-> **Key concepts:**
-> - Metacognition: Tricking your brain into thinking this material matters through visual learning, exercises, and redundancy.
-> - OOA&D defined: Object-Oriented Analysis (figuring out what the system needs to do) and Object-Oriented Design (figuring out how the code should be structured).
->
-> **Key takeaway:** Like all Head First books, you need to actively engage with the material to retain the complex architectural concepts introduced later.
+# Chapter 0: Introduction
 
-# Introduction: Introduction
+**The point.** The introduction is about method, not content. The book assumes you already write Java and have seen UML boxes, and it wants you to learn design by working through one evolving codebase instead of memorizing definitions. For interview prep the useful reading is: design skill is built by repeatedly changing a system, not by reading about it.
 
-**Source**: Head First Object-Oriented Analysis & Design | **Pages**: 24-35
+## What to take from it
 
-## 🎯 Learning Objectives
+- Design is learned in loops. Each chapter takes a working program, introduces a change, and shows where the structure bends or breaks. Reproduce that loop yourself: write a small parking lot, then add a new vehicle type and a new pricing rule, and watch which classes you have to edit.
+- Prerequisites are modest: basic Java syntax, classes and interfaces, and the ability to read a class diagram. If those are shaky, start with the OOP basics before the analysis chapters.
+- The book mixes prose with exercises. Skip the puzzles. The part worth your time is sketching the design on paper before reading the author's version, then diffing the two.
 
-Master object-oriented analysis and design principles for building flexible, maintainable software.
+## How I would use it for LLD interviews
 
-## 📚 Key Concepts
+The book is the analysis half of a low-level design round: gather requirements, write use cases, extract classes, spot variation, and argue about risk. It says little about concurrency, persistence or scale, so pair it with the handbook lessons below.
 
-- OOA&D fundamentals
-- Object-oriented thinking
-- Design approach
+| Interview step | Book chapters | Handbook lesson |
+|---|---|---|
+| Clarify scope | 2, 3 | [problem decomposition](../../../06-lld/00-methodology/01-problem-decomposition.md) |
+| Find classes | 4, 5 | [nouns to classes](../../../06-lld/00-methodology/02-nouns-to-classes.md) |
+| Draw relationships | 5, 6 | [relationships and UML](../../../06-lld/00-methodology/03-relationships-and-uml.md) |
+| Pick patterns, defend choices | 7, 8 | [spotting the pattern](../../../06-lld/00-methodology/05-spotting-the-pattern.md) |
 
----
+## Where this shows up in the handbook
 
-## 📖 Detailed Notes
-
-*This chapter focuses on practical OOA&D principles and techniques for real-world software development.*
-
-### 1. OOA&D fundamentals
-
-*Essential for mastering object-oriented analysis and design.*
-
-**Key Principles**:
-- Focus on creating flexible, maintainable software
-- Apply OO thinking to real-world problems
-- Use proper analysis before implementation
-
-### 2. Object-oriented thinking
-
-*Essential for mastering object-oriented analysis and design.*
-
-**Key Principles**:
-- Focus on creating flexible, maintainable software
-- Apply OO thinking to real-world problems
-- Use proper analysis before implementation
-
-### 3. Design approach
-
-*Essential for mastering object-oriented analysis and design.*
-
-**Key Principles**:
-- Focus on creating flexible, maintainable software
-- Apply OO thinking to real-world problems
-- Use proper analysis before implementation
-
----
-
-## 💡 Three Key Takeaways
-
-1. **OOA&D fundamentals** - Core principle for this chapter
-2. **Object-oriented thinking** - Applying concepts in practice
-3. **Design approach** - Industry standards and approaches
-
----
-
-## ✅ Self-Check Questions
-
-1. What are the main OOA&D concepts covered in this chapter?
-2. How do these principles improve software design?
-3. Can you apply these concepts to a real project?
-4. What are the trade-offs of different design approaches?
-
-## 🔄 Quick Revision Checklist
-
-- [ ] OOA&D fundamentals
-- [ ] Object-oriented thinking
-- [ ] Design approach
-
----
-
-## 📝 Practice Exercises
-
-1. Apply the chapter concepts to your current project
-2. Create diagrams and models using the techniques learned
-3. Review existing code and identify improvement opportunities
-4. Discuss design decisions with your team
-
-## 🔗 Related Topics
-
-- Software architecture patterns
-- Design principles and best practices
-- UML diagrams and modeling
-- Agile development practices
-
----
-
-*For complete details, case studies, and examples, refer to Head First OOA&D, pages 24-35.*
+- Methodology overview: [06-lld/00-methodology](../../../06-lld/00-methodology/README.md)
+- OOP refresher: [introduction](../../../06-lld/01-oop-fundamentals/introduction.md)
+- Next in this book: [Chapter 1](chapter-01-well-designed-apps-rock.md); index: [README](README.md)

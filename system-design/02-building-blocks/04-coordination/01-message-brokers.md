@@ -40,7 +40,11 @@ The price of decoupling is a new set of questions that every broker-based design
 
 **Point-to-point (task queue):** one message is consumed by exactly one consumer and deleted after ack. Competing consumers share the work. Use it for payment processing, email sending, PDF generation. Tools: RabbitMQ, AWS SQS, ActiveMQ.
 
-**Publish/subscribe (event stream):** one message fans out to every subscriber group independently. Each consumer group tracks its own position, so adding a new group (say, a fraud detector) does not disturb existing ones, and the broker retains messages for the retention window so new groups can replay history. Use it for event-driven architecture, audit logs, change data capture and real-time analytics. Tools: Apache Kafka, AWS SNS+SQS fan-out, Google Pub/Sub.
+**Publish/subscribe (event stream):** one message fans out to every subscriber group independently. Each consumer group tracks its own position, so adding a new group (say, a fraud detector) does not disturb existing ones, and the broker retains messages for the retention window so new groups can replay history. Use it for event-driven architecture, audit logs, change data capture and real-time analytics. Tools: Apache Kafka, AWS SNS+SQS fan-out, Google Pub/Sub, and Redis Streams when you want a lightweight, low-latency log.
+
+A third shape layers on the first: **request/reply**. The client publishes to a request queue with a reply-to address, the server answers on a reply queue, and a correlation ID matches the two. It gives RPC-like semantics over async infrastructure, at the cost of the latency and failure handling you were trying to avoid, so reserve it for cases where the work genuinely needs a queue in the middle.
+
+Queues themselves are either durable (persisted to disk, survive a broker restart) or transient (memory only). A message carries a body plus metadata such as headers, TTL, priority and routing key; a message with an expired TTL is dropped or dead-lettered rather than delivered late. Keep bodies small: for large payloads use the claim-check pattern, storing the blob in object storage and sending only its URL or key in the message.
 
 ### Delivery guarantees
 
@@ -78,6 +82,10 @@ Consumer lag is the number of messages in the broker not yet consumed. Rising la
 
 If a consumer fails a message after N retries (typically 3 to 5), the broker moves it to a DLQ rather than blocking the queue. This prevents a poison pill (malformed payload, reference to deleted data, a bug trigger) from halting all processing. DLQ depth should page on-call, and messages must be inspectable and replayable once the root cause is fixed.
 
+### RabbitMQ routing: exchanges, bindings and vhosts
+
+RabbitMQ is a smart broker with dumb consumers: producers never write to a queue directly but to an **exchange**, and **bindings** (rules joining an exchange to a queue) decide where each message lands. A *direct* exchange matches the routing key exactly, a *fanout* exchange broadcasts to every bound queue, a *topic* exchange matches wildcard patterns on the key (`orders.*.eu`), and a *headers* exchange routes on message header attributes. **Virtual hosts** partition exchanges, queues and permissions for multi-tenancy. The broker also supplies per-message TTL, priority queues and dead-letter exchanges natively, and speaks AMQP, MQTT and STOMP. Kafka inverts the model: a custom binary protocol, no broker-side routing, and consumers that pull and own their offset, which is exactly why it is faster and why it cannot do priorities or content-based routing. Kafka's partitions are replicated across brokers, with cluster metadata held by ZooKeeper in older deployments and by KRaft in current ones.
+
 ### Kafka vs RabbitMQ vs SQS
 
 | | Kafka | RabbitMQ | SQS |
@@ -90,7 +98,11 @@ If a consumer fails a message after N retries (typically 3 to 5), the broker mov
 | Exactly-once | Transactional API | Plugin-based | No (at-least-once) |
 | Best for | Event streaming, audit, CDC, pipelines | Task queues, routing, priority | Serverless, simple async on AWS |
 
-Rule of thumb: replay, long retention or high throughput means Kafka; flexible routing or priority queues means RabbitMQ; already on AWS and wanting managed simplicity means SQS. Kafka's partitions, ISR and log segments are covered in [Kafka internals](../../04-advanced-topics/03-internals/03-kafka-internals.md).
+SQS has semantics worth stating precisely. A consumer that receives a message does not delete it; the message becomes invisible for the **visibility timeout** (30 s by default), and if the consumer has not deleted it by then it reappears, which is where SQS duplicates come from. Set the timeout above your worst-case processing time. A redrive policy moves a message to a DLQ after `maxReceiveCount` receives. SQS FIFO orders by **message group ID** (the analog of a Kafka key: strict order within a group, parallelism across groups) and deduplicates by deduplication ID within a 5-minute window. SNS in front of several SQS queues gives pub/sub fan-out on AWS.
+
+Kafka has its own versions of these controls: a consumer group assigns each partition to at most one member, offsets are committed per group, and a failed record has no built-in DLQ, so the application publishes it to a retry or dead-letter topic itself (the usual shape is `orders`, `orders.retry.5m`, `orders.dlq`).
+
+Rule of thumb: replay, long retention or high throughput means Kafka; flexible routing or priority queues means RabbitMQ; already on AWS and wanting managed simplicity means SQS. Kafka pays for its throughput with operational weight and somewhat higher per-message latency, so it is overkill for a simple background-job queue; conversely it can replace RabbitMQ in many designs, and mixed systems are legitimate (Kafka as the event backbone, RabbitMQ for task distribution). Kafka's partitions, ISR and log segments are covered in [Kafka internals](../../04-advanced-topics/03-internals/03-kafka-internals.md).
 
 ## 3. Worked Numerical / Trace Example
 
@@ -203,7 +215,7 @@ Use `user_id` as the Kafka key. Same key, same partition, one consumer per parti
 **Trap:** Promising global ordering; Kafka only orders within a partition.
 
 **[Hard] Consumer lag keeps growing. What do you do?**
-Instrument first: if lag grows on one partition, suspect a stuck consumer or poison pill (check the DLQ); if on all partitions, scale consumers up to the partition count, batch DB writes and cut round trips, then increase partitions with a planned rebalance. Apply upstream backpressure if the burst is sustained.
+Instrument first: if lag grows on one partition, suspect a stuck consumer or poison pill (check the DLQ); if on all partitions, scale consumers up to the partition count, batch DB writes and cut round trips, then increase partitions with a planned rebalance. Apply upstream backpressure if the burst is sustained. Where loss is acceptable (metrics), dropping messages is a legitimate fourth lever.
 **Cross-questions to expect:** Why can't you scale beyond the partition count? How do you burn down a backlog without starving live traffic? When do you drop messages?
 **Trap:** Adding consumers beyond the partition count; the extras sit idle.
 
@@ -218,5 +230,6 @@ It solves the dual-write problem: a DB write and a broker publish cannot be atom
 - Default to at-least-once plus idempotent consumers; reserve transactional exactly-once for money and inventory.
 - Order comes from keying by entity, not from the broker.
 - Bound retries and always have a DLQ with an alert.
+- Per-key ordering and consumer scaling both rest on the same partition mapping as [consistent hashing](../03-data-partitioning/03-consistent-hashing.md); Kafka's leader-follower log replication is described in [replication](../03-data-partitioning/02-replication.md).
 - Link-outs: [outbox](../../09-patterns/01-data-consistency/01-outbox-pattern.md), [saga](../../09-patterns/01-data-consistency/03-saga-pattern.md), [retry and idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [CDC](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md), [Kafka internals](../../04-advanced-topics/03-internals/03-kafka-internals.md), [sharding](../03-data-partitioning/01-sharding.md), [distributed locks](02-distributed-locks.md).
 - Used in HLD problems such as [Notification Service](../../05-hld-problems/02-medium/notification-service.md), [WhatsApp](../../05-hld-problems/02-medium/whatsapp.md), [Chat System](../../05-hld-problems/03-hard/chat-system.md), and [Distributed Job Scheduler](../../05-hld-problems/03-hard/distributed-job-scheduler.md).

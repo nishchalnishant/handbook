@@ -61,7 +61,7 @@ Three participants carry the pattern:
 
 ### Object adapter vs class adapter
 
-Java and most modern languages favor the **object adapter** (composition: holding an `Adaptee` field) over the **class adapter** (multiple inheritance: subclassing both `Target` and `Adaptee`). Composition works when `Adaptee` is `final`, works seamlessly with subclasses of `Adaptee`, and avoids diamond inheritance issues (class adapters require C++-style multiple inheritance or single-class inheritance constraints).
+Java and most modern languages favor the **object adapter** (composition: holding an `Adaptee` field) over the **class adapter** (multiple inheritance: subclassing both `Target` and `Adaptee`). Composition works when `Adaptee` is `final`, works with subclasses of `Adaptee`, and avoids diamond inheritance issues (class adapters require C++-style multiple inheritance or single-class inheritance constraints).
 
 ### Adapter vs Facade vs Decorator vs Proxy
 
@@ -192,6 +192,10 @@ class CheckoutService:
 
 **What breaks first in practice:** **leaky error and precision semantics**, not method signatures. A signature adapter looks clean in a diagram, then leaks a vendor-specific timeout exception or truncates `19.99 * 100` floating-point arithmetic in production. Always translate errors and units at the adapter boundary.
 
+### When not to use it
+
+Do not write an Adapter for an interface you control: change the interface instead. Skip it when the mismatch is semantic rather than syntactic (sync versus async, at-most-once versus at-least-once), because a wrapper will hide the difference and the bug shows up in production. If one wrapper starts to coordinate many subsystem calls, it has become a Facade, and if it adds behaviour such as retries or caching on the same contract, it is a Decorator or Proxy. Adapters per vendor also multiply quickly, so keep each one thin and test it against recorded vendor responses.
+
 ## 6. Interview Angles
 
 **[Easy] What problem does Adapter solve, and give a real-world JDK or production example?**
@@ -216,3 +220,4 @@ Adapters normalize method names, field formats, currency units (`BigDecimal` -> 
 - Keep adapters thin—no domain logic—and do not mask incompatible async/sync semantics behind a misleading signature.
 - Siblings: [Facade](facade-pattern.md) (simplifies many classes), [Decorator](decorator-pattern.md) (adds behavior, same interface), [Proxy](proxy-pattern.md) (controls access, same interface), [Bridge](bridge-pattern.md) (upfront dual-hierarchy split).
 - Principles & method: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md), [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md), [Strangler Fig](../../../09-patterns/03-migration-and-pitfalls/01-strangler-fig.md).
+- Condensed book notes: [Adapter (Dive Into Design Patterns)](../../../08-reference/book-notes/dive-into-design-patterns/05-structural/01-adapter.md).

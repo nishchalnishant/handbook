@@ -33,7 +33,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Every product team eventually needs to tell users something: an order shipped, someone followed you, here is your OTP, here is a promo. If each team calls FCM or Twilio directly, you get duplicated retry logic, no shared opt-out handling, and a marketing blast that starves password-reset messages.
+Delivery here rests on the broker guarantees from the prerequisites: a queue gives durability and decoupling, and idempotency makes redelivery safe. Every product team eventually needs to tell users something: an order shipped, someone followed you, here is your OTP, here is a promo. If each team calls FCM or Twilio directly, you get duplicated retry logic, no shared opt-out handling, and a marketing blast that starves password-reset messages.
 
 ### Requirements
 
@@ -75,6 +75,10 @@ Preferences live in Postgres, cached in Redis. Quiet hours turn delivery into a 
 ### Device tokens
 
 APNs tokens rotate on reinstall (`410 Gone` for dead ones); FCM returns `NOT_REGISTERED`. Treat those errors as a token-hygiene feedback loop: mark the token invalid immediately, stop sending, and sweep tokens not refreshed in 90 days. The app upserts its token on every launch. A user may have several devices; send one request per token (FCM batch allows up to 500 tokens per request).
+
+### Templates, frequency caps, and delivery receipts
+
+Producers send a `template_id` plus data, never rendered text, so copy and localization change without redeploying producers and one template can render per channel (short for push, HTML for email). A per-user, per-type frequency cap (for example at most 3 marketing pushes per 24 hours) is a token bucket in Redis, the same mechanism as in [Rate Limiting](../../02-building-blocks/02-performance/02-rate-limiting.md) and the [rate limiter lab](../../labs/02_rate_limiters.py); critical types skip it. Delivery state comes back asynchronously: SES/SendGrid webhooks and FCM/APNs responses write `delivered`, `bounced`, or `failed` rows to the delivery store keyed by `notification_id`, and hard bounces and spam complaints feed an email suppression list so the sender reputation survives bulk sends.
 
 | Decision | Choice | Why | Cost |
 |---|---|---|---|

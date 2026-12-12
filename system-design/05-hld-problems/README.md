@@ -74,6 +74,12 @@ Hard problems stress multi-region durability, consensus, strict invariants, doub
 | 34 | Stock Exchange | [stock-exchange.md](03-hard/stock-exchange.md) | Single-threaded LMAX order book, Raft log replication, deterministic UDP multicast | 75 min |
 | 35 | LLM Chat System | [llm-chat-system.md](03-hard/llm-chat-system.md) | SSE backpressure, continuous batching, PagedAttention & KV-cache routing | 75 min |
 | 36 | RAG System | [rag-system.md](03-hard/rag-system.md) | Hybrid BM25 + HNSW retrieval, ACL filtering, chunking & grounding evals | 75 min |
+| 37 | Top-K / Heavy Hitters | [top-k-heavy-hitters.md](02-medium/top-k-heavy-hitters.md) | Count-Min Sketch, Space-Saving, sliding windows | 60 min |
+| 38 | Proximity Service | [proximity-service.md](03-hard/proximity-service.md) | Geohash and quadtree indexes, read replicas | 75 min |
+| 39 | Collaborative Editor | [collaborative-editor.md](03-hard/collaborative-editor.md) | OT vs CRDT convergence, operation log, presence | 75 min |
+| 40 | Object Storage (S3) | [object-storage.md](03-hard/object-storage.md) | Metadata/data split, erasure coding, durability math | 75 min |
+
+**ML systems track:** [ML Systems — HLD Problems](04-ml-systems/README.md) covers the framework plus recommendation, feed ranking, ad CTR, fraud, search ranking, model serving and feature stores.
 
 ---
 
@@ -99,4 +105,4 @@ Hard problems stress multi-region durability, consensus, strict invariants, doub
 | **Amazon** | Rate Limiter, Distributed Message Queue, Unique ID Generator, E-Commerce Platform, Locker/S3 |
 | **Uber** | Ride Sharing, Distributed Message Queue, Distributed Job Scheduler, Booking System |
 | **Stripe / FinTech** | Payment System, Stock Exchange, Ad Click Aggregator |
-| **OpenAI / Anthropic / AI Infra** | LLM Chat System, RAG System ([AI Engineering System Cases](../../ai-engineering/16-ai-system-design-cases/README.md)) |
+| **OpenAI / Anthropic / AI Infra** | LLM Chat System, RAG System ([AI Engineering System Cases](../../ai-engineering/17-ai-system-design-cases/README.md)) |

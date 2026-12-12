@@ -26,7 +26,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon, Google, and Microsoft. A distributed web crawler starts from seed URLs, systematically fetches pages, extracts outlinks (breadth-first search), and feeds fresh content into a search index without overwhelming target websites or crawling the same content endlessly.
+Asked at Amazon, Google, and Microsoft. Two earlier building blocks carry most of the weight: the [Bloom filter](../../02-building-blocks/02-performance/04-bloom-filter.md) for cheap membership tests and the [message broker](../../02-building-blocks/04-coordination/01-message-brokers.md) for decoupling fetch from processing. A distributed web crawler starts from seed URLs, systematically fetches pages, extracts outlinks (breadth-first search), and feeds fresh content into a search index without overwhelming target websites or crawling the same content endlessly.
 
 **Clarifying scope and functional requirements:** fetch pages from seed URLs, extract and normalize outlinks, obey `robots.txt` and `Crawl-delay`, avoid fetching duplicate URLs or indexing duplicate content, schedule periodic recrawls, and enforce domain/type scope filters.
 
@@ -38,7 +38,7 @@ Asked at Amazon, Google, and Microsoft. A distributed web crawler starts from se
 - Politeness: at most 1 request/s per domain (unless `robots.txt` specifies slower).
 - Freshness: high-change pages recrawled within 24 hours; static long-tail pages every 30 days.
 
-**Why the naive design breaks.** Pushing all discovered URLs into one shared priority queue lets a single large site with millions of queued links monopolize all 1,000 fetchers—hammering that domain with 1,000 req/s and getting your crawler IP banned. Using DFS falls straight into infinite calendar or pagination traps. Checking an external SQL database for every extracted link (tens of thousands of links/s) saturates disk lookups before pages are even fetched.
+**Why the naive design breaks.** Pushing all discovered URLs into one shared priority queue lets a single large site with millions of queued links monopolize all 1,000 fetchers—hammering that domain with 1,000 req/s and getting your crawler IP banned. Politeness also caps parallelism in a way that surprises people: at 1 request/s per domain, 1,000 pages/s needs at least 1,000 distinct domains in flight at all times, and a single 1M-page site takes 11.6 days to crawl alone. Using DFS falls straight into infinite calendar or pagination traps. Checking an external SQL database for every extracted link (tens of thousands of links/s) saturates disk lookups before pages are even fetched.
 
 ## 2. First-Principles Mechanics
 
@@ -49,7 +49,7 @@ Politeness is a per-domain invariant that fights global throughput. A Mercator-s
 1. **Front queues (priority):** Multiple FIFO/priority queues scored by domain authority (PageRank), inlink count, user search demand, and historical change frequency.
 2. **Router + Back queues (politeness):** A consistent-hashing router maps each URL's hostname to one dedicated per-domain queue, and maps each queue to a specific fetcher thread/worker pool. Only one request per domain can be in flight or within `crawl_delay` (`now - last_crawled_at >= crawl_delay`).
 
-On startup or first visit to a domain, the fetcher retrieves `https://domain.com/robots.txt`, parses `Disallow` and `Crawl-delay` rules, and caches them in Redis for 24 hours. On `429 Too Many Requests`, `503`, or rising response latency, the domain queue applies exponential backoff proactively.
+On startup or first visit to a domain, the fetcher retrieves `https://domain.com/robots.txt`, parses `Disallow` and `Crawl-delay` rules, and caches them in Redis for 24 hours. A `404` on `robots.txt` means everything is allowed, but a `5xx` or timeout should be treated as temporarily disallow-all, since crawling through a broken robots file is how crawlers get banned. On `429 Too Many Requests`, `503`, or rising response latency, the domain queue applies exponential backoff proactively.
 
 ### Two-stage deduplication and normalization
 
@@ -57,11 +57,11 @@ Because an average page contains 40–100 links, URL discovery far exceeds fetch
 
 | Stage | Structure | Error Direction | Cost at 1B URLs | Role |
 |---|---|---|---|---|
-| 1. Pre-filter | Bloom filter | ~1% false positive, **0% false negative** | ~1.25–5 GB RAM | O(1) discard of already-seen URLs |
-| 2. Exact URL check | Sharded Redis `SET` / RocksDB | Exact | ~100 GB (8-byte URL hashes) | Verifies candidates that pass Bloom |
+| 1. Pre-filter | Bloom filter | ~1% false positive, **0% false negative** | ~1.25–5 GB RAM | "Definitely new" short-circuits; "maybe seen" is treated as seen |
+| 2. Exact URL store | Sharded Redis `SET` / RocksDB | Exact | ~100 GB (8-byte URL hashes + metadata) | Per-URL state (last crawl, change rate); optional exact check on Bloom "maybe" |
 | 3. Content dedup | SHA-256 + 64-bit SimHash | Near-duplicate tolerance | 8 bytes/page | Skips mirror sites & boilerplate clones |
 
-Choosing a Bloom filter plays to its asymmetric error mode: **zero false negatives** guarantees you never waste bandwidth re-crawling an already-seen URL, while a 1% false positive merely skips a tiny fraction of newly discovered links (acceptable at web scale). Separating **URL dedup** from **content dedup** (SimHash Hamming distance <= 3) prevents indexing identical pages served under different URLs or tracking parameters.
+A Bloom filter has an asymmetric error mode: **zero false negatives** means a URL it calls new really is new, while a 1% false positive means about 1 in 100 genuinely new URLs is wrongly treated as seen and skipped. At web scale that loss is acceptable (the page is likely reachable through other links), so many crawlers use the Bloom filter as the seen-set and keep the exact store only for per-URL metadata. If you cannot tolerate any loss, send every "maybe seen" answer to the exact store; you pay one lookup per repeated link instead of one per link. Near-duplicate lookup is not a linear scan: with 64-bit SimHash and Hamming distance <= 3, split the fingerprint into 4 blocks of 16 bits and keep permuted tables so any near-duplicate must match exactly on at least one block (Manku et al.), turning the search into a handful of hash lookups. Separating **URL dedup** from **content dedup** (SimHash Hamming distance <= 3) prevents indexing identical pages served under different URLs or tracking parameters.
 
 ### Recrawl scheduling within a fixed crawl budget
 
@@ -92,7 +92,7 @@ Domain metadata:    10M domains * 2 KB       = ~20 GB in Redis (robots.txt + las
 
 1. Link Extractor parses a fetched page and extracts `https://Example.COM:443/news?b=2&a=1#comments`.
 2. Normalizer canonicalizes it to `https://example.com/news?a=1&b=2`.
-3. Bloom filter returns `0` (definitely unseen); exact hash lookup confirms unseen and adds the 8-byte hash.
+3. Bloom filter reports the URL as definitely unseen; the crawler adds it to the filter and records the 8-byte hash and metadata in the exact store.
 4. Front queue scores the URL using `example.com` authority and routes it to the back queue owned by fetcher shard `hash("example.com")`.
 5. Shard checks Redis `robots:example.com` (cached 24h TTL): `/news` is allowed and `Crawl-delay: 1`. Because `now - last_crawled_at >= 1.0 s`, an async worker executes `HTTP GET`.
 6. Response `200 OK` arrives (280 KB HTML). Worker computes 64-bit SimHash (`0x9a3f...`), confirms it is not a near-duplicate, writes gzipped bytes to S3, publishes metadata to Kafka `crawled-pages`, and schedules `next_crawl_at` into the frontier `ZSET`.
@@ -190,7 +190,7 @@ BFS discovers high-level important pages across many domains early and avoids di
 **Trap:** Storing raw 500 KB HTML payloads inside a relational table or indexing synchronously inside the fetcher thread.
 
 **[Medium] How do you enforce 1 req/s per domain across 1,000 parallel workers, and how does the Bloom filter tradeoff work?**
-Use a two-level frontier where front queues rank priority and consistent hashing routes each domain into its own back queue owned by one worker/scheduler enforcing `crawl_delay`. A Bloom filter offers O(1) lookup with zero false negatives (never re-fetches a known URL) in ~1.25–5 GB of RAM; its ~1% false positive rate only skips a tiny fraction of unseen URLs, which is acceptable at web scale and backed by an exact Redis/RocksDB check for candidates.
+Use a two-level frontier where front queues rank priority and consistent hashing routes each domain into its own back queue owned by one worker/scheduler enforcing `crawl_delay`. A Bloom filter offers O(1) lookup with zero false negatives in ~1.25–5 GB of RAM, so a URL it calls new really is new; its ~1% false positive rate wrongly skips a small fraction of new URLs, which is acceptable at web scale, or you route every "maybe seen" to an exact Redis/RocksDB check if you cannot lose any.
 **Cross-questions to expect:** How do you detect and stop crawl traps? What happens when a site returns `429` or slows down?
 **Trap:** Putting a global distributed lock around every domain on every worker pop instead of sharding domains to back queues.
 
@@ -206,4 +206,4 @@ At 10B URLs, pure in-RAM Redis (`~1 TB` for exact hashes + queues) is too expens
 - Normalize URLs and cap depth/parameters early so crawl traps cannot exhaust your 1,000 pages/s budget.
 - Allocate recrawl frequency dynamically via `change_rate` so fixed throughput tracks moving content.
 
-Related: [Bloom Filter](../../02-building-blocks/02-performance/04-bloom-filter.md), [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [Rate Limiting](../../02-building-blocks/02-performance/02-rate-limiting.md), [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Typeahead Search](../02-medium/typeahead-search.md), [GitHub Code Repo](../03-hard/github-code-repo.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).
+Run it: [Lab 05: probabilistic structures](../../labs/05_probabilistic_structures.py) builds a Bloom filter and measures its false-positive rate, and [Lab 01](../../labs/01_consistent_hashing.py) shows the domain-to-worker mapping. Related: [Bloom Filter](../../02-building-blocks/02-performance/04-bloom-filter.md), [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [Rate Limiting](../../02-building-blocks/02-performance/02-rate-limiting.md), [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Overload control and timeouts](../../03-scaling/06-overload-control-and-timeouts.md), [Typeahead Search](../02-medium/typeahead-search.md), [GitHub Code Repo](../03-hard/github-code-repo.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

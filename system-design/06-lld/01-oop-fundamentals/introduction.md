@@ -148,7 +148,7 @@ Model answer: It is a god class: multiple reasons to change in one unit, so unre
 **Trap:** Splitting by technical layer (all getters in one class) instead of by responsibility.
 
 **[Hard] Encapsulation is in place, yet changing `Customer`'s address type still breaks 30 call sites. Why?**
-Model answer: Callers chain through it (`order.getCustomer().getAddress().getCity()`), so they depend on the internal structure even though fields are private. Fix with the Law of Demeter: expose `order.getCustomerCity()` or a tell-don't-ask method so the structure can change behind it. Private fields alone do not limit coupling; the shape of the public API does.
+Model answer: Callers chain through it (`order.getCustomer().getAddress().getCity()`), so they depend on the internal structure even though fields are private. Fix with the Law of Demeter (worked in detail in [principles.md](principles.md)): expose `order.getCustomerCity()` or a tell-don't-ask method so the structure can change behind it. Private fields alone do not limit coupling; the shape of the public API does.
 **Cross-questions to expect:** When is chaining acceptable (fluent builders)? How do you detect Demeter violations in review?
 **Trap:** Believing getters equal encapsulation.
 

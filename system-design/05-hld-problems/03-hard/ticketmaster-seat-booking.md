@@ -24,7 +24,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon, Ticketmaster, StubHub, Airbnb, and Google. Millions of fans hit refresh at 10:00 AM for a 50,000-seat stadium concert, pick exact seats on a venue chart, hold them during checkout, pay, and join a fair waitlist if sold out. The system must guarantee **zero double-bookings** under extreme contention without collapsing under a 1,000x flash-sale thundering herd.
+The [easy booking system](../01-easy/booking-system.md) gets away with a database transaction per reservation because contention is low; here the same seat is wanted by thousands of people in the same second. Millions of fans hit refresh at 10:00 AM for a 50,000-seat stadium concert, pick exact seats on a venue chart, hold them during checkout, pay, and join a fair waitlist if sold out. The system must guarantee **zero double-bookings** under extreme contention without collapsing under a 1,000x flash-sale thundering herd.
 
 **Functional requirements:** browse events and live seat maps; temporarily hold specific seats (e.g., 10 minutes) while checking out; confirm purchase and issue tickets (or release the hold on payment failure/timeout); throttle flash-sale spikes fairly via a virtual waiting room; support FIFO waitlists for sold-out shows and booking cancellations.
 
@@ -61,6 +61,8 @@ Every seat follows an explicit finite state machine: `AVAILABLE -> HELD (10-min 
 
 **Two-tier lock architecture:** Use **Redis `SET seat_hold:{event_id}:{seat_id} {user_id} NX EX 600`** (via Lua for multi-seat all-or-nothing holds) to absorb 100K/s hold races with zero database contention. Once the user submits payment, charge the PSP (never inside a DB lock), then execute a durable **optimistic CAS commit in PostgreSQL** verifying the hold hasn't expired and transitioning `status` from `available` (or `held` by `user_id`) to `booked`. If payment fails or the Redis hold expires before DB commit, a compensating action releases the Redis key (`DEL` only if value matches `user_id` via Lua) and flips the bitmask back to `0`. What if Redis crashes mid-hold? PostgreSQL's `seat_holds` / `seats` CAS constraint remains the source of truth so a seat can *never* be double-booked even if Redis loses a hold key (worst case: a user's soft hold expires early and someone else legitimately acquires it).
 
+Redis Cluster rejects a multi-key script whose keys land in different slots, so all keys for one event's holds share a hash tag (`seat_hold:{e123}:s456`). That pins one event to one shard, which is acceptable at 100K holds/s (10% of a shard) and keeps the all-or-nothing script atomic. Two holds expiring on the same second are harmless; what needs care is the bitmask, which is not cleared by key expiry. A sweeper (or keyspace-notification consumer) clears bits for expired holds, and a hold that is lost early is simply re-acquirable.
+
 ### Flash-sale load shedding: Virtual waiting room & bitmask reads
 
 A virtual waiting room converts an **unbounded 10M-user spike** into a **bounded admission rate** (e.g., 83 users/sec) that downstream services can comfortably sustain:
@@ -68,6 +70,8 @@ A virtual waiting room converts an **unbounded 10M-user spike** into a **bounded
 1. **Randomized pre-sale queue (Redis Sorted Set):** Users arriving before 10:00 AM join `ZADD queue:{event_id} {score} {user_id}` (randomized at gate open so bot bursts don't win by millisecond jitter; FIFO timestamps for post-open arrivals). An admission worker advances `queue_cutoff` steadily and issues short-lived 15-minute `admitted:{event_id}:{user_id}` tokens.
 2. **Static vs dynamic read split:** Cache the heavy 500 KB venue SVG + seat coordinates on the **CDN** (99% edge hit rate). Serve live seat status from a compact **Redis bitfield/bitmask** (`SETBIT` / `GETBIT` / `BITCOUNT`), where 1 bit = 1 seat (`0 = available`, `1 = held/booked`). A 50,000-seat stadium requires just **6.25 KB** (`5,000 seats = 625 bytes`), easily served at 5M reads/sec across a 5-node Redis read cluster.
 3. **Per-user hold cap:** Enforce max 4 seats per user via Redis `INCR holds:{event_id}:{user_id}` with `EXPIRE 600` to stop scalper hoarding.
+
+**Hot seats and "best available".** Everyone wants the same front-row seats, so per-seat `SET NX` produces a storm of failed attempts on a few keys. Offering a "best available in section" button moves allocation server-side: the service scans the section's bitmask for the best contiguous run, tries the hold, and on a conflict moves to the next candidate without a client round trip. Admission can also be adaptive: the waiting room releases users in proportion to remaining inventory (when 90% is gone, slow admission) rather than at a fixed 83/s.
 
 ### Fair waitlist via `FOR UPDATE SKIP LOCKED`
 
@@ -224,6 +228,7 @@ if __name__ == "__main__":
 | PSP charged, DB commit fails | Customer billed but seat shows available | Network crash or expired hold between Stripe charge and DB write | Keep hold TTL > payment timeout; retry DB idempotently; else auto-refund via Saga |
 | Redis hold key evicted/lost | Hold disappears early before 10 min | Redis node failover without synchronous replication | PostgreSQL `seat_holds` / `seats` CAS prevents double-booking; only soft-hold UX degrades |
 | Stale availability bitmask | Users keep clicking already-taken seats | Redis `SETBIT` out of sync with DB after hold expiry | Sync bitmask from keyspace-expiry / sweeper job; rely on `409` on hold as truth |
+| Bot hoarding | Inventory held by scripts, humans locked out | Cheap holds with no identity cost | Per-user cap of 4, admission tokens bound to a verified account, CAPTCHA at admission, hold cooldown after repeated abandon |
 | Duplicate waitlist offers | Two users get offered the same cancelled seat | Competing Kafka workers query `LIMIT 1` without lock skip | `SELECT ... FOR UPDATE SKIP LOCKED` inside transaction |
 
 **What breaks first in practice:** **thundering-herd origin bandwidth on the seating chart** and **database lock queues during hot-seat contention**, long before confirmed-booking throughput (~1,667 writes/s) challenges PostgreSQL. Without the virtual waiting room and CDN/bitmask split, 10M browsers overwhelm TCP sockets before a single ticket is sold.

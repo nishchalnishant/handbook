@@ -59,7 +59,7 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon, Google, and LinkedIn. Design an in-memory full-text search engine that indexes documents into a positional inverted index, supports document updates and deletions, handles keyword and boolean `AND` queries, generates contextual snippets, and ranks top-K results using length-normalized TF-IDF.
+This lesson builds on the [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md) for pluggable tokenization and the [Producer-Consumer](../../04-concurrency/producer-consumer.md) model for concurrent indexing. Asked at Amazon, Google, and LinkedIn. Design an in-memory full-text search engine that indexes documents into a positional inverted index, supports document updates and deletions, handles keyword and boolean `AND` queries, generates contextual snippets, and ranks top-K results using length-normalized TF-IDF.
 
 **Clarifying Q&A and scope:**
 
@@ -406,6 +406,10 @@ public class SearchEngineDemo {
 | Tokenizer/stemmer skew | Query misses indexed stemmed words | Different normalization at index vs query time | Share the exact same `Tokenizer` pipeline on both paths |
 | Stopword scan explosion | Common terms slow `AND` intersection | Intersecting longest posting list first | Filter stopwords + sort `AND` candidate sets smallest-first |
 | Concurrent index-vs-search race | `ConcurrentModificationException` during updates | Unsynchronized `HashMap` / `ArrayList` mutations | Guard `SearchEngine` with `ReentrantReadWriteLock` |
+| Torn update visible to readers | A search sees a document with no postings, or half of them | Delete and re-add done under two separate lock acquisitions | Keep `removeDoc` and the new postings inside one write-lock section, as `indexDocument` does |
+| Duplicate query terms double-count | `"data data"` scores twice as high as `"data"` | `scoreQuery` loops over raw `queryTerms` | Deduplicate query terms (or keep query-term weights deliberately) |
+| Snippet misses with stemming | Snippet falls back to the first 40 characters | `snippet()` searches content for the stemmed term, not the surface form | Use stored `positions` to map back to original character offsets |
+| Shared `Document` mutation | Re-indexing the same object from two threads corrupts `wordCount` | `setWordCount` mutates the caller's object | Store `wordCount` in the engine's own metadata, or pass immutable documents |
 
 **What breaks first in practice:** **O(vocab) document deletion scans** when indexing updates heavily (solved via forward-index term tracking or Lucene-style tombstones + segment compaction) and **unpruned high-frequency term intersections**.
 
@@ -431,5 +435,6 @@ Evaluate ranking changes offline against curated `(query, doc, graded_relevance)
 - **Positional inverted index + `forwardTerms`** gives `O(1)` term lookup, phrase-ready offsets, and `O(doc_terms)` updates/deletes.
 - **Length-normalized TF-IDF + min-heap top-K** bounds ranking complexity to `O(M log K)` without bias toward long documents.
 - **Shortest-first `AND` intersection** and **shared `Tokenizer`/`Stemmer` pipelines** keep multi-term queries fast and consistent.
+- Run the demo with `java -ea`, otherwise the `assert` lines are skipped silently.
 
 Related: [Iterator Pattern](../../03-design-patterns/03-behavioral/iterator-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Interpreter Pattern](../../03-design-patterns/03-behavioral/interpreter-pattern.md), [Interface Segregation](../../02-solid-principles/04-interface-segregation.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md), [Producer-Consumer](../../04-concurrency/producer-consumer.md), [Design S3 Object Storage](26-design-s3-object-storage.md), [Design Text Editor](31-design-text-editor.md), [HLD Web Search Engine](../../../05-hld-problems/03-hard/search-system.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

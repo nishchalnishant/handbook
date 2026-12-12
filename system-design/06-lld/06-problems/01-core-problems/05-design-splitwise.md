@@ -55,6 +55,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+The Strategy lesson lets split rules vary independently of the ledger; Splitwise adds a money-correctness constraint, since splitting \$100 three ways must still sum to exactly \$100.
+
 Asked at Amazon, Uber, and Flipkart. Design an expense-sharing system where users log shared bills using pluggable split rules (`Equal`, `Exact`, `Percentage`), query who owes whom in O(1)/O(peers) time, and simplify a group's tangle of IOUs into the minimum number of settlement transfers.
 
 **Clarifying Q&A and scope:**

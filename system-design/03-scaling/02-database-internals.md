@@ -98,6 +98,17 @@ with filters   : expected extra probes = 5 x 0.01 = 0.05, plus 1 real probe ~ 1.
 
 **B-tree depth.** 8 KB page, ~16 bytes per key+pointer gives fanout about 500. `500^3 = 1.25 x 10^8`, `500^4 = 6.25 x 10^10`, so 1 billion rows fit in 4 levels.
 
+**MVCC snapshot trace.** Row `balance = 100` was written by txn 10. Txn 20 starts a read (snapshot sees txns up to 20). Txn 25 then updates the row to 70 and commits.
+
+```text
+versions on disk: (balance=100, xmin=10, xmax=25)  (balance=70, xmin=25)
+txn 20 reads  -> 100   (25 is after its snapshot, so the new version is invisible; no lock taken)
+txn 30 reads  -> 70
+vacuum may remove the old version only after every snapshot older than 25 has finished
+```
+
+A single forgotten long transaction therefore pins the old version, which is the mechanism behind table bloat in the failure table below.
+
 ## 4. Minimal Code / Config / Execution Pattern
 
 ```sql

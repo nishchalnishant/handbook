@@ -21,6 +21,8 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
+Building on [consistent hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md) and [replication](../../02-building-blocks/03-data-partitioning/02-replication.md), DynamoDB is the managed system that hides the ring entirely and sells you capacity units instead.
+
 A relational database slows as data grows: bigger indexes, join planning, lock contention, and a vertical-scaling ceiling. Amazon wanted latency that stays in single-digit milliseconds whether the table holds a gigabyte or a petabyte. The trade is flexibility. DynamoDB gives no joins, no ad-hoc filters, and no full-table queries as a normal access path. Every request must name the partition key, so the router can go to one partition in O(1).
 
 That bargain moves work to design time. You must know your access patterns before you create the table, because changing the key means rebuilding the table. It also moves the failure mode: tables rarely fail from total load, they fail because one partition gets too much traffic while the rest sit idle.
@@ -42,11 +44,13 @@ Throughput is rented in units, not servers.
 
 Item sizes round up to the next 4KB (reads) or 1KB (writes). A strongly consistent read costs 2x an eventually consistent one.
 
-Capacity modes: **provisioned** (cheaper for steady load, throttles on spikes unless autoscaled) and **on-demand** (pay per request, absorbs spikes, roughly 5 to 7 times the per-request price).
+Capacity modes: **provisioned** (cheaper for steady load, throttles on spikes unless autoscaled) and **on-demand** (pay per request, absorbs spikes, several times the per-request price of well-utilised provisioned capacity; a new on-demand table can serve up to 4,000 writes/s and 12,000 reads/s immediately and scales to double its previous peak). Items are capped at 400 KB, a `Query` page at 1 MB, and a `Scan` reads (and bills for) every item it touches, filters included.
 
 ### The throttle is per partition
 
-Each partition tops out around 3,000 RCU, 1,000 WCU, and about 10GB. Your table capacity is spread across partitions, so a single hot PK throttles even when the table total is far below its limit. Adaptive capacity and burst capacity soften short skews, but cannot rescue a truly concentrated key.
+Each partition tops out around 3,000 RCU and 1,000 WCU, and splits at about 10GB. A partition's throughput is a slice of the table's, so a single hot PK can throttle while the table total is far below its limit. Early DynamoDB divided provisioned capacity evenly across partitions, which made skew brutal; today **adaptive capacity** shifts unused capacity to hot partitions and can isolate a hot item onto its own partition within minutes, and **burst capacity** banks up to 300 seconds of unused throughput. Both soften moderate skew, but neither lifts the hard ceiling: one partition key cannot sustain more than about 1,000 writes/s or 3,000 reads/s, because all of its items live on one replica group with one leader that serialises writes.
+
+Writes go to the partition's leader, are replicated to a second replica's log, and are acknowledged once two of the three replicas have them, which is why an eventually consistent read (served by any replica) can be briefly stale while a strongly consistent read goes to the leader.
 
 ### Consistency, transactions, conditions
 
@@ -66,7 +70,7 @@ A GSI is effectively a second, asynchronously maintained table: you pay double s
 
 ### Single-table design, Streams, TTL
 
-With no joins, related entities share one table with overloaded keys (`USER#123` / `PROFILE`, `USER#123` / `ORDER#456`), so one query returns a user and their orders. **DynamoDB Streams** emit an ordered per-item change log for CDC to search or analytics (see [outbox and CDC](../../09-patterns/01-data-consistency/01-outbox-pattern.md)); **TTL** expires items without consuming write capacity.
+With no joins, related entities share one table with overloaded keys (`USER#123` / `PROFILE`, `USER#123` / `ORDER#456`), so one query returns a user and their orders. **DynamoDB Streams** emit an ordered per-item change log for CDC to search or analytics (see [outbox and CDC](../../09-patterns/01-data-consistency/01-outbox-pattern.md)); Streams keep records for 24 hours, so a consumer that is down longer loses events. **TTL** expires items without consuming write capacity, typically within a couple of days of the timestamp rather than instantly, so filter expired items in reads that must not see them.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -87,22 +91,21 @@ Add a GSI projecting all attributes: 4 WCU more per write -> +800 = 1,600 WCU to
 Transactional writes would double the base to 1,600 on the table alone
 ```
 
-### Partition count
+### Hot key against the table total
 
-Table provisioned at 12,000 RCU and 4,000 WCU with 200GB of data:
+Table provisioned at 12,000 RCU and 4,000 WCU. A celebrity key takes 1,500 writes of 1KB per second, which is 1,500 WCU, only 37.5 percent of the table's 4,000.
 
 ```text
-by throughput: 12,000/3,000 + 4,000/1,000 = 4 + 4 = 8 partitions
-by size:       200GB / 10GB                = 20 partitions
-partitions = max(8, 20) = 20
-per partition: 12,000/20 = 600 RCU, 4,000/20 = 200 WCU
+Table-level check : 1,500 WCU < 4,000 WCU  -> looks fine
+Partition ceiling : ~1,000 WCU per partition -> 500 writes/s rejected
+Adaptive capacity moves spare table capacity to this partition, but cannot exceed the ceiling
 ```
 
-Each partition only gets 200 WCU of the table's 4,000. A celebrity key taking 500 writes/s of 1KB items (500 WCU) is throttled even though the table is at 12.5 percent of its write capacity (500 of 4,000).
+Throttling here is a property of the key, not of the table, which is why raising provisioned capacity does nothing. Storage drives partition count too: 200GB of data implies at least 20 partitions at the 10GB split size, so throughput per partition averages 600 RCU and 200 WCU at this provisioning; adaptive capacity is what keeps a skewed key from being stuck at that average.
 
 ### Write sharding the hot key
 
-Append a random suffix `0..3` to the PK: `celeb#42#0` ... `celeb#42#3`. Writes spread across four logical keys at about 125 WCU each, under the 200 WCU per-partition share. Reads become a scatter-gather of 4 queries merged by the client. This costs 4x the read requests, so shard only keys that need it.
+Append a random suffix `0..3` to the PK: `celeb#42#0` ... `celeb#42#3`. Writes spread across four logical keys, so the 1,500 writes/s above become about 375 WCU per key, comfortably under the per-partition ceiling. Reads become a scatter-gather of 4 queries merged by the client. This costs 4x the read requests, so shard only keys that need it.
 
 ## 4. Minimal Code / Config / Execution Pattern
 
@@ -158,9 +161,9 @@ The partition key is hashed to pick the partition and must be matched exactly in
 **Trap:** Believing a Query can filter across partitions without the PK.
 
 **[Medium]** Plenty of provisioned capacity but requests throttle. Why?
-Per-partition limits (about 1,000 WCU and 3,000 RCU) bind before table limits when traffic concentrates on one key. Shard the key with a suffix and scatter-read, or pick a higher-cardinality PK.
+Per-partition limits (about 1,000 WCU and 3,000 RCU) bind before table limits when traffic concentrates on one key, and adaptive capacity cannot raise that ceiling. Shard the key with a suffix and scatter-read, or pick a higher-cardinality PK.
 **Cross-questions to expect:** What does adaptive capacity do? Cost of scatter-read? On-demand vs provisioned?
-**Trap:** Raising table capacity, which only raises the per-partition share slowly.
+**Trap:** Raising table capacity, which does not lift the per-key ceiling.
 
 **[Hard]** Model users and orders without joins, and keep a search index in sync.
 Single-table design: `PK=USER#id`, SK prefixes `PROFILE` and `ORDER#...`, one query returns the item collection. Add a GSI for the secondary access pattern. Stream item changes via DynamoDB Streams to Lambda and index into a search store with idempotent, at-least-once consumers.

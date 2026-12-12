@@ -267,6 +267,14 @@ print(alert.triggered)  # [('AAPL', 152.0), ('AAPL', 160.0)]
 
 **What breaks first in practice:** the **lapsed-listener memory leak** in long-lived applications and **one slow or throwing observer** stalling or aborting notifications for every other subscriber.
 
+### From in-process Observer to distributed pub/sub
+
+Observer holds object references and calls them on the publisher's thread, so it cannot survive a process boundary, a slow subscriber, or a restart. The distributed version replaces the subscriber list with a broker (Kafka, RabbitMQ, SNS/SQS, Redis Streams) and replaces the method call with a message. That buys you what Observer lacks: durability (a subscriber that was down can replay from its offset), independent consumer lag, fan-out across machines, and per-partition ordering (all `AAPL` ticks keyed to one partition arrive in order). It costs you at-least-once delivery, so subscribers must be idempotent, and you give up the immediate, synchronous feedback of a method call. The mechanics are covered in [Message Brokers](../../../02-building-blocks/04-coordination/01-message-brokers.md); the LLD exercise [Design a Pub-Sub Messaging System](../../06-problems/03-domain-specific/23-design-pub-sub.md) builds the in-process core.
+
+### When not to use it
+
+Do not use Observer when the order of reactions matters or one reaction must complete before the next starts; that is a pipeline, so use [Chain of Responsibility](chain-of-responsibility.md) or an explicit sequence. Do not use it when listeners need to talk back and coordinate (use [Mediator](mediator-pattern.md)), or for a single known dependent, where a direct call is easier to read and debug. Implicit notification chains are hard to trace in a stack trace, so keep the fan-out shallow.
+
 ## 6. Interview Angles
 
 **[Easy] What is the Observer pattern, and what is the difference between Push and Pull?**
@@ -292,3 +300,5 @@ In-process Observer is synchronous with direct object references; Pub-Sub decoup
 - Sibling behavioral patterns: [Mediator](mediator-pattern.md) (many-to-many coordination vs one-way broadcast), [State](state-pattern.md), [Strategy](strategy-pattern.md), [Command](command-pattern.md), [Chain of Responsibility](chain-of-responsibility.md), [Iterator](iterator-pattern.md), [Memento](memento-pattern.md), [Template Method](template-method-pattern.md), [Visitor](visitor-pattern.md), [Interpreter](interpreter-pattern.md).
 - Principles: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Applied in: [Design a Nested Comment System](../../06-problems/02-frequent-problems/10-design-comment-system.md), [Design a Food Delivery System](../../06-problems/02-frequent-problems/14-design-food-delivery.md), [Design Locker Service](../../06-problems/02-frequent-problems/15-design-locker-service.md), [Design Notification System](../../06-problems/02-frequent-problems/16-design-notification-system.md), [Design Mentorship Platform](../../06-problems/03-domain-specific/18-design-mentorship-platform.md), [Design a Library Management System](../../06-problems/03-domain-specific/20-design-library-management.md), [Design an Order Management System](../../06-problems/03-domain-specific/21-design-order-management.md), [Design a Ride Sharing System](../../06-problems/03-domain-specific/22-design-ride-sharing.md), [Design a Pub-Sub Messaging System](../../06-problems/03-domain-specific/23-design-pub-sub.md).
+- Condensed book notes: [Dive into Design Patterns, Observer](../../../08-reference/book-notes/dive-into-design-patterns/06-behavioral/06-observer.md).
+- Distributed counterpart: [Message Brokers](../../../02-building-blocks/04-coordination/01-message-brokers.md).

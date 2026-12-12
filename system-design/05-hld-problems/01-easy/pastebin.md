@@ -24,7 +24,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon, Google and Dropbox. Users paste text (code, logs, notes), get a short URL, and share it publicly, unlisted or privately, with an optional expiry.
+Pastebin reuses the [URL shortener](url-shortener.md) core (short ID maps to stored data) but swaps a 100-byte redirect target for a payload up to 10 MB, which changes where the bytes live. Asked at Amazon, Google and Dropbox. Users paste text (code, logs, notes), get a short URL, and share it publicly, unlisted or privately, with an optional expiry.
 
 **Functional requirements:** create a paste and receive a unique short URL; read by URL; optional TTL (1 hour, 1 day, 1 week, forever); syntax highlighting; private or unlisted visibility (unlisted means the URL is the only access control).
 
@@ -52,7 +52,7 @@ Reuse the [URL shortener](url-shortener.md) approach: a distributed counter (or 
 
 - **Read:** CDN serves cached pages for popular public pastes. On miss the app server reads metadata from PostgreSQL and content from S3 (or the Redis hot cache) and renders. For pastes over 100 KB, return a presigned S3 URL so the body bypasses app-server bandwidth.
 - **Write:** generate `paste_id`, upload the blob to S3, then insert the metadata row. Write the blob first so a visible row always has content; if the insert fails, a sweeper removes orphan blobs.
-- **Deduplication:** SHA-256 of the content; identical content maps to one S3 object via a `hash -> s3_key` table, saving space on common snippets such as license headers.
+- **Deduplication:** SHA-256 of the content; identical content maps to one S3 object via a `hash -> s3_key` table, saving space on common snippets such as license headers. Dedupe has a catch: several pastes can share one S3 object, so the expiry sweeper must not delete a blob while another live paste references it. Keep a reference count on the `hash -> s3_key` row (decrement on delete, remove the object at zero), or skip dedupe for private pastes, which also avoids leaking through timing whether someone else stored the same content.
 
 ### Expiration
 
@@ -174,4 +174,4 @@ At roughly 3,300 req/s on one key, the CDN-miss herd hits the origin first; coal
 - Unlisted means the URL is a secret, so IDs must be unguessable.
 - Abuse prevention is an architectural pillar with a latency budget, not an add-on.
 
-Related: [URL shortener](url-shortener.md), [Rate limiter](rate-limiter.md), [CDN](../../02-building-blocks/01-networking/05-cdn.md), [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Storage fundamentals](../../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md), [Google Drive (hard)](../03-hard/google-drive.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).
+Related: [URL shortener](url-shortener.md), [Rate limiter](rate-limiter.md), [CDN](../../02-building-blocks/01-networking/05-cdn.md), [Overload control](../../03-scaling/06-overload-control-and-timeouts.md), [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Storage fundamentals](../../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md), [Google Drive (hard)](../03-hard/google-drive.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

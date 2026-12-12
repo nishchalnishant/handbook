@@ -1,91 +1,59 @@
 ---
 module: "System Design / Reference"
-topic: "Book Summaries"
-subtopic: "Head First Java"
-tags: ["08-reference", "system-design", "book-notes"]
+topic: "Head First Java: Appendix A"
+subtopic: "Bit ops, String immutability, access modifiers, assertions"
+difficulty: "intermediate"
+tags: ["08-reference", "system-design", "book-notes", "java"]
 status: "unread"
 ---
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Leftover topics that didn't fit into the main chapters, including bit manipulation, immutability, and access modifiers.
->
-> **Key concepts:**
-> - Bitwise Operators: Manipulating individual bits (`&`, `|`, `^`, `~`) and shifting bits (`<<`, `>>`, `>>>`).
-> - Immutability: Why `String` is immutable. It makes Strings thread-safe and allows the JVM to cache them efficiently (String Pool).
-> - Access Modifiers: `public` (anywhere), `protected` (same package + subclasses anywhere), `default` (same package only), `private` (same class only).
-> - Assertions: Using the `assert` keyword to test assumptions during development (they are ignored in production by default).
->
-> **Key takeaway:** Access modifiers are your primary tool for encapsulation. A solid grasp of when to use `protected` vs `default` (package-private) is a hallmark of an experienced Java developer.
+# Appendix A: Additional Topics
 
-# Appendix: Additional Topics
+The point: a grab bag of things the main chapters skip. Access modifiers and `String` immutability are the two that come up in interviews.
 
-**Source**: Head First Java, Second Edition | **Pages**: 693-722
+## Access modifiers
 
-## 🎯 Learning Objectives
+| Modifier | Same class | Same package | Subclass elsewhere | Anywhere |
+|---|---|---|---|---|
+| `private` | yes | no | no | no |
+| (default, package-private) | yes | yes | no | no |
+| `protected` | yes | yes | yes (via inheritance) | no |
+| `public` | yes | yes | yes | yes |
 
-Supplementary Java concepts
+Default to `private`, widen only with a reason. Package-private is underused and is a good way to keep helpers visible to tests without exporting them. A `protected` member is part of your API for every subclass author, so treat it as public to that audience. With Java modules (9+), `public` also depends on whether the package is `exports`ed.
 
-## 📚 Key Concepts
+## String immutability
 
-- Various advanced topics
+`String` cannot change after creation. That makes it safe to share across threads, safe as a `HashMap` key (its hash can be cached), and allows the string pool to reuse literals. The cost shows up in loops:
 
----
-
-## 📖 Detailed Notes
-
-### 1. Various advanced topics
-
-*Essential concept for mastering Java and OOP.*
-
-**Example**:
 ```java
-String s = “0”;
-for (int x = 1; x < 10; x++) {
-  s = s + x;
+String s = "0";
+for (int i = 1; i < 10; i++) {
+    s = s + i;          // allocates a new String each pass
+}
+
+StringBuilder sb = new StringBuilder("0");
+for (int i = 1; i < 10; i++) {
+    sb.append(i);       // mutates one buffer
 }
 ```
 
+`StringBuilder` is unsynchronized; `StringBuffer` is the synchronized older sibling and rarely needed. Remember `new String("a") == "a"` is false while `"a" == "a"` is usually true because of the pool; always compare with `equals`.
 
----
+## Bit operations
 
-## 💡 Important Points to Remember
+`&`, `|`, `^`, `~` work on bits; `<<` shifts left, `>>` shifts right keeping the sign, `>>>` shifts right filling zeros. Common uses are flags in an `int`, power-of-two checks (`(n & (n - 1)) == 0`), and hash mixing.
 
-- to remember that when you create a 
-- your Java programs can run on 
-- that when you create a 
-- from 
-- StringBxxxx refers to either StringBuffer or StringBuilder, as appropriate.
+## Assertions
 
----
+`assert cond : "message";` is checked only when the JVM runs with `-ea`. Use it for internal invariants, never for validating user input or anything with side effects.
 
-## ✅ Self-Check Questions
+## Modern Java
 
-Test your understanding:
+Text blocks (`"""`) replace string concatenation for multi-line text, and `String.repeat`, `isBlank`, `strip` cover many old utility-class uses. The compiler now handles `+` concatenation with `invokedynamic`, so the loop above is less costly than it used to be, but `StringBuilder` is still right inside hot loops.
 
-1. Can you explain the main concepts covered in this chapter?
-2. Can you write code examples demonstrating these concepts?
-3. Do you understand when and why to use these features?
-4. Can you explain the benefits and tradeoffs?
+## Where this shows up in the handbook
 
-## 🔄 Quick Revision Points
-
-- [ ] Various advanced topics
-
----
-
-## 📝 Practice Exercises
-
-1. Write your own code examples for each key concept
-2. Modify existing examples to test edge cases
-3. Explain concepts to someone else
-4. Create a small project using these concepts
-
-## 🔗 Related Chapters
-
-Review related concepts from other chapters to build comprehensive understanding.
-
----
-
-*For complete details, diagrams, and all examples, refer to Head First Java Second Edition, pages 693-722.*
+- [Java OOP and encapsulation](../../../06-lld/01-oop-fundamentals/java-oops.md)
+- [Four pillars](../../../06-lld/01-oop-fundamentals/four-pillars.md)
+- Previous in book: [Chapter 18](./chapter-18-distributed-computing.md)

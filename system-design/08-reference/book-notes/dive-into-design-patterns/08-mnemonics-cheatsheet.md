@@ -1,59 +1,71 @@
 ---
 module: "System Design / Reference"
-topic: "Design Pattern Mnemonics Cheatsheet"
-tags: ["system-design", "08-reference"]
+topic: "Dive Into Design Patterns: Mnemonics Cheatsheet"
+subtopic: "Memory aids and one-line intents for the GoF patterns"
+difficulty: "beginner"
+tags: ["system-design", "08-reference", "design-patterns", "mnemonics", "book-notes"]
 status: "unread"
 ---
 
-# Design Pattern Mnemonics Cheatsheet
+# Mnemonics Cheatsheet
 
-A quick reference guide for recalling the 22 Gang of Four (GoF) design patterns covered in *Dive into Design Patterns*.
+**The point.** Memory aids for recalling the pattern list and one-line intent of each. GoF defines 23 patterns: 5 creational, 7 structural, 11 behavioral. The book covers 22 because it leaves out Interpreter (behavioral); the handbook includes it, linked below. Counts in this sheet: 5 + 7 + 10 = 22 from the book, 23 with Interpreter.
 
----
+## Creational (5)
 
-## 1. Creational Patterns (5)
-*How objects are created.*
+Acronym **FAB PS**: **F**ive **A**rchitects **B**uild **P**erfect **S**ystems.
 
-**Acronym**: `FAB PS`
-**Phrase**: **F**ive **A**rchitects **B**uild **P**erfect **S**ystems
+| Letter | Pattern | Intent |
+|---|---|---|
+| F | [Factory Method](../../../06-lld/03-design-patterns/01-creational/factory-pattern.md) | Subclass chooses the concrete class |
+| A | [Abstract Factory](../../../06-lld/03-design-patterns/01-creational/abstract-factory-pattern.md) | Families of matching objects |
+| B | [Builder](../../../06-lld/03-design-patterns/01-creational/builder-pattern.md) | Construct step by step |
+| P | [Prototype](../../../06-lld/03-design-patterns/01-creational/prototype-pattern.md) | Clone an existing object |
+| S | [Singleton](../../../06-lld/03-design-patterns/01-creational/singleton.md) | One instance, global access |
 
-1. **F**actory Method: Subclasses decide the concrete class.
-2. **A**bstract Factory: Families of related objects.
-3. **B**uilder: Step-by-step construction.
-4. **P**rototype: Clone existing objects.
-5. **S**ingleton: One instance, global access.
+## Structural (7)
 
----
+Acronym **ABCD FFP**: **A**ll **B**rave **C**ats **D**o **F**ly **F**or **P**rey.
 
-## 2. Structural Patterns (7)
-*How objects are composed into larger structures.*
+| Letter | Pattern | Intent |
+|---|---|---|
+| A | [Adapter](../../../06-lld/03-design-patterns/02-structural/adapter-pattern.md) | Make incompatible interfaces cooperate |
+| B | [Bridge](../../../06-lld/03-design-patterns/02-structural/bridge-pattern.md) | Split abstraction from implementation |
+| C | [Composite](../../../06-lld/03-design-patterns/02-structural/composite-pattern.md) | Treat a tree like a single object |
+| D | [Decorator](../../../06-lld/03-design-patterns/02-structural/decorator-pattern.md) | Add behavior by wrapping |
+| F | [Facade](../../../06-lld/03-design-patterns/02-structural/facade-pattern.md) | Simple front for a complex subsystem |
+| F | [Flyweight](../../../06-lld/03-design-patterns/02-structural/flyweight-pattern.md) | Share common state to save memory |
+| P | [Proxy](../../../06-lld/03-design-patterns/02-structural/proxy-pattern.md) | Stand-in that controls access |
 
-**Acronym**: `ABCD FFP`
-**Phrase**: **A**ll **B**rave **C**ats **D**o **F**ly **F**or **P**rey
+## Behavioral (10 in the book, 11 in GoF)
 
-1. **A**dapter: Make incompatible interfaces work together.
-2. **B**ridge: Split abstraction from implementation.
-3. **C**omposite: Tree structures treated uniformly.
-4. **D**ecorator: Add behavior via wrappers.
-5. **F**acade: Simple interface for a complex subsystem.
-6. **F**lyweight: Share intrinsic state to save RAM.
-7. **P**roxy: Placeholder to control access.
+The original aid was written as "VIM COMICS S", which does not spell the pattern order. The phrase below does: take the first letters in alphabetical order, **CCIMMOSSTV**.
 
----
+**C**razy **C**oding **I**nterviews **M**ake **M**e **O**bserve **S**tate **S**trategy **T**o **V**ictory.
 
-## 3. Behavioral Patterns (10)
-*How objects communicate and assign responsibilities.*
+| Letter | Pattern | Intent |
+|---|---|---|
+| C | [Chain of Responsibility](../../../06-lld/03-design-patterns/03-behavioral/chain-of-responsibility.md) | Handlers in a pipeline |
+| C | [Command](../../../06-lld/03-design-patterns/03-behavioral/command-pattern.md) | Request as an object (queue, undo) |
+| I | [Iterator](../../../06-lld/03-design-patterns/03-behavioral/iterator-pattern.md) | Traverse without exposing internals |
+| M | [Mediator](../../../06-lld/03-design-patterns/03-behavioral/mediator-pattern.md) | Central hub for peer communication |
+| M | [Memento](../../../06-lld/03-design-patterns/03-behavioral/memento-pattern.md) | Snapshot and restore state |
+| O | [Observer](../../../06-lld/03-design-patterns/03-behavioral/observer-pattern.md) | Publish/subscribe |
+| S | [State](../../../06-lld/03-design-patterns/03-behavioral/state-pattern.md) | Behavior follows internal state |
+| S | [Strategy](../../../06-lld/03-design-patterns/03-behavioral/strategy-pattern.md) | Swappable algorithms |
+| T | [Template Method](../../../06-lld/03-design-patterns/03-behavioral/template-method-pattern.md) | Fixed skeleton, overridable steps |
+| V | [Visitor](../../../06-lld/03-design-patterns/03-behavioral/visitor-pattern.md) | New operations over a stable hierarchy |
 
-**Acronym**: `VIM COMICS S`
-**Phrase**: **C**razy **C**oding **I**nterviews **M**ake **M**e **O**bserve **S**tate **S**trategy **T**o **V**ictory!
+The 11th GoF behavioral pattern, [Interpreter](../../../06-lld/03-design-patterns/03-behavioral/interpreter-pattern.md), models a small grammar as a class tree.  Treat it as a bonus item rather than rewriting the phrase.
 
-1. **C**hain of Responsibility: Pipeline of handlers.
-2. **C**ommand: Requests as standalone objects (undoable).
-3. **I**terator: Uniform traversal.
-4. **M**ediator: Centralized communication (no spaghetti).
-5. **M**emento: Save/restore state snapshots.
-6. **O**bserver: Publish-subscribe events.
-7. **S**tate: Behavior changes based on internal state.
-8. **S**trategy: Swappable algorithms.
-9. **T**emplate Method: Fixed skeleton, variable steps.
-10. **V**isitor: External operations on a class hierarchy.
+## Look-alike pairs worth memorizing
+
+- Strategy vs State: strategies are chosen by the client and don't know each other; states switch themselves.
+- Decorator vs Proxy: decorator adds behavior; proxy controls access to the same interface.
+- Adapter vs Facade: adapter fixes one interface mismatch; facade simplifies many classes.
+- Factory Method vs Abstract Factory: one product via subclassing vs a family of products via composition.
+
+## Where this shows up in the handbook
+
+- [Design patterns overview](../../../06-lld/03-design-patterns/README.md)
+- Previous: [Conclusion](07-conclusion.md). Next: [SDE-3 interview relevance](09-sde3-interview-relevance.md)

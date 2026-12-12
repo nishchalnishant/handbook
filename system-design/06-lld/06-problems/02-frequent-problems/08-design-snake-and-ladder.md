@@ -57,6 +57,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+The [Strategy pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md) pays off whenever a behavior you need to vary (here, randomness) would otherwise be hardwired into the class that must be tested. Snake and Ladder is small enough to hold in your head, which makes it a good place to practice that separation along with eager validation of external configuration.
+
 **Prompt:** Design a Snake and Ladder game for 2 or more players with a configurable 100-cell board, snakes, ladders, dice rolling, and win detection.
 
 **Clarifying dialogue:**
@@ -93,15 +95,15 @@ Note the clean modeling shortcut: conceptually, snakes (`start > end`) and ladde
 
 ## 3. Worked Numerical / Trace Example
 
-Board: size `100`, ladder `4 -> 14`, snake `17 -> 7`. Players: Alice (`0`), Bob (`0`). Loaded dice rolls: `[4, 6, 3, 94]` (or sequence ending with Bob at `97` rolling `3`):
+Board: size `100`, ladder `4 -> 14`, snake `17 -> 7`. Players: Alice (`0`), Bob (`0`). The first three rows use a `LoadedDice([4, 6, 3])`. The last two rows skip ahead to a late-game state in which Bob already stands on `97`, which is how you would set up an endgame test without playing 20 turns:
 
 | Turn | Player | Start Pos | Roll | Raw Target | `board.resolve()` | End Pos | Notes |
 |---|---|---|---|---|---|---|---|
 | 1 | Alice | `0` | `4` | `4` | Ladder `4 -> 14` | `14` | Climbs ladder |
 | 2 | Bob | `0` | `6` | `6` | `6` | `6` | Normal move |
 | 3 | Alice | `14` | `3` | `17` | Snake `17 -> 7` | `7` | Slides down snake |
-| N | Bob | `97` | `5` | `102 > 100` | Overshoot -> stay | `97` | Exact roll required |
-| N+2 | Bob | `97` | `3` | `100` | `100` | `100` | `Bob` wins (`is_over() == True`) |
+| late | Bob | `97` | `5` | `102 > 100` | Overshoot -> stay | `97` | Exact roll required, turn passes to Alice |
+| late+2 | Bob | `97` | `3` | `100` | `100` | `100` | `Bob` wins (`is_over() == True`) |
 
 ## 4. Minimal Code / Schema / Execution Pattern
 
@@ -247,6 +249,7 @@ class Game:
 | Infinite jumper cycle | `take_turn()` hangs forever | Allowing chained jumps + unchecked config (`14->4` & `4->14`) | Resolve jumps once (no chaining) AND validate `tail < head`, `top > base`, disjoint starts |
 | Snake on final cell `100` | Player lands on `100` and slides down instead of winning | Missing `head < size` check in board validation | Enforce `1 <= tail < head < size` at `Board` construction |
 | Moves after game over | Loser takes extra turn and overwrites `winner` | Missing `if is_over(): return None` guard | Reject turns cleanly once `winner` is set |
+| Concurrent turns on one game | Two clients call `take_turn()` together, one player moves twice or `current_index` skips | Unsynchronized read-modify-write on `current_index` and `position` | Serialize each `Game` behind one lock (or a single-threaded actor per game); validate the caller is the current player |
 | Over-engineered architecture | Kafka/DB/Redis proposed for local turn loop | Treating a simple OOP game like a distributed system | Keep it in-memory until online multiplayer persistence/replay is requested |
 
 **What breaks first in practice:** **untestable coupled randomness** (`random()` inside `Game`) and **invalid board setups** (snake on cell 100 or overlapping head/base) when configs come from external JSON.
@@ -273,5 +276,6 @@ For a 2–4 player turn-based board game, adding microservices, Kafka, or distri
 - Inject `Dice` as a **Strategy** so `StandardDice`, `LoadedDice` (testing), and `DiceSet` (multi-dice) swap cleanly.
 - Validate board invariants (`1 <= tail < head < size`, `base < top`, no overlapping starts) eagerly at setup inside `Board` / `Board.from_config`.
 - Keep the model minimal—knowing when *not* to add microservices or unnecessary abstractions is part of senior judgment.
+- Extension follow-ups to be ready for: two dice with a bonus turn on a double six, a cap of three consecutive sixes, and chained jumpers (which require cycle detection at setup).
 - Related patterns: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Practice next: [Design Tic-Tac-Toe](../01-core-problems/03-design-tic-tac-toe.md), [Design Minesweeper](../04-advanced-niche/25-design-minesweeper.md).

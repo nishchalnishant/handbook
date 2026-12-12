@@ -1,38 +1,26 @@
 ---
 module: "System Design / Reference"
-topic: "Conclusion"
-tags: ["system-design", "08-reference"]
+topic: "Dive Into Design Patterns: What to Study Next"
+subtopic: "Study path after the catalog: refactoring to patterns, practice problems"
+difficulty: "intermediate"
+tags: ["system-design", "08-reference", "design-patterns", "book-notes"]
 status: "unread"
 ---
 
-# Conclusion
+# What to Study Next
 
-Congrats! You have reached the end of the book!
+**The point.** The book ends by pointing past itself: the catalog is a starting set, and the skill that matters is spotting when a pattern fits. Reading all 22 chapters is the easy half. The other half is practice, so this note lists a study order using material already in this handbook.
 
-However, there are many other patterns in the world. I hope that the book will become your starting point for learning patterns and developing superhero program design abilities.
+## Suggested order
 
-Here are a couple of ideas that will help you decide what to do next.
+1. **Re-implement five patterns from memory** in your interview language: Strategy, Factory Method, Observer, Decorator, Builder. Compare against the [06-lld pattern lessons](../../../06-lld/03-design-patterns/README.md) and note what you forgot.
+2. **Read the patterns you have not met.** The book covers 22 of the 23 GoF patterns; Interpreter is missing, and the handbook has it: [Interpreter](../../../06-lld/03-design-patterns/03-behavioral/interpreter-pattern.md).
+3. **Solve LLD problems** and name the patterns you used: [LLD problems](../../../06-lld/06-problems/README.md). Start with the core set, then the frequent set.
+4. **Practice spotting patterns from vague requirements** with [Spotting the pattern](../../../06-lld/00-methodology/05-spotting-the-pattern.md) and the [Practice drills](../../../06-lld/00-methodology/08-practice-drills.md).
+5. **Learn the refactoring direction.** Patterns are often reached by refactoring working code rather than designed up front. Joshua Kerievsky's *Refactoring to Patterns* is the standard text. Start from a smell (long conditional, duplicated subclass logic) and refactor toward Strategy, State or Template Method. Handbook lessons mention these moves in [SRP](../../../06-lld/02-solid-principles/01-single-responsibility.md) and [OCP](../../../06-lld/02-solid-principles/02-open-closed.md).
+6. **Revise with the cheat tools** in this book: [Mnemonics](08-mnemonics-cheatsheet.md) and [Interview relevance](09-sde3-interview-relevance.md).
 
-- Don't forget that you also have access to an archive of downloadable **code samples in different programming languages**.
-- Read Joshua Kerievsky's **"Refactoring To Patterns"**.
-- Know nothing about refactoring? I have a course for you.
-- Print out these **patterns cheat sheets** and put them somewhere where you'll be able to see them all the time.
-- **Leave feedback** on this book. I'll be very excited to learn your opinion, even a highly critical one.
+## Where this shows up in the handbook
 
----
-
-## Footnotes
-
-1. *A Pattern Language: Towns, Buildings, Construction*: https://refactoring.guru/pattern-language-book
-
-2. *Design Patterns: Elements of Reusable Object-Oriented Software*: https://refactoring.guru/gof-book
-
-3. *Erich Gamma on Flexibility and Reuse*: https://refactoring.guru/gamma-interview
-
-4. *Agile Software Development, Principles, Patterns, and Practices*: https://refactoring.guru/principles-book
-
-5. This principle is named by Barbara Liskov, who defined it in 1987 in the work *Data abstraction and hierarchy*: https://refactoring.guru/liskov/dah
-
-6. "Gang of Four" is a nickname given to the four authors of the original book about design patterns: *Design Patterns: Elements of Reusable Object-Oriented Software* https://refactoring.guru/gof-book
-
-7. **Aggregation:** object A contains objects B; B can live without A. **Composition:** object A consists of objects B; A manages life cycle of B; B can't live without A.
+- [LLD overview](../../../06-lld/README.md), [LLD problems](../../../06-lld/06-problems/README.md)
+- Previous: [Behavioral overview](06-behavioral/00-behavioral-overview.md). Next: [Mnemonics](08-mnemonics-cheatsheet.md). Index: [book README](README.md)

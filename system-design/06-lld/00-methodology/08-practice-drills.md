@@ -17,7 +17,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-[Step 7](07-interview-playbook.md) described the clock; the skill only forms by running the process under it without a worked example in front of you. These drills are prompts only. Do not open a self-check problem until you have produced your own full output, otherwise you are reading, not practicing.
+A playbook you have only read decays within a week, because the failure under interview pressure is sequencing, not knowledge. [Step 7](07-interview-playbook.md) described the clock; the skill only forms by running the process under it without a worked example in front of you. These drills are prompts only. Do not open a self-check problem until you have produced your own full output, otherwise you are reading, not practicing.
 
 ## 2. First-Principles Mechanics
 
@@ -69,7 +69,18 @@ Scoring a Tier 2 drill (Notification System, 30 minutes) against the checklist:
 | Rejected | Singleton/Factory unless required | rejections named aloud |
 | Time | under 30 minutes | record actual |
 
-Track minutes per step across drills; the goal is Step 1 under 5 minutes by Tier 2.
+A 30-minute budget that works for most Tier 2 prompts:
+
+| Step | Output | Minutes | Running total |
+|---|---|---|---|
+| 1. Requirements | R1..Rn list, clarifying answers | 5 | 5 |
+| 2. Nouns to classes | Class table with entity/VO/enum tags | 5 | 10 |
+| 3. Relationships | Diagram with cardinality | 5 | 15 |
+| 4. Verbs to methods | Method table, interfaces flagged | 7 | 22 |
+| 5. Patterns | Pattern list with reasons, rejections | 5 | 27 |
+| Buffer | One extension test (add a channel) | 3 | 30 |
+
+Track minutes per step across drills; the goal is Step 1 under 5 minutes by Tier 2. If Step 4 regularly overruns, your Step 2 class table is probably too large, so cut classes that own no method before moving on.
 
 ## 4. Minimal Code / Config / Execution Pattern
 
@@ -116,4 +127,5 @@ Trace each element to a requirement line, re-run the justification check and own
 ## 7. Takeaways & Connections
 
 - Drills are only valuable timed and unscripted; compare structure, not names.
+- Drills pair with the [OOP fundamentals](../01-oop-fundamentals/README.md) and [SOLID](../02-solid-principles/README.md) lessons: when a self-check differs from your design, the cause is usually a principle from those lessons.
 - Previous: [Step 7](07-interview-playbook.md). This ends the methodology sequence; return to the [methodology overview](README.md), the [LLD template](../../07-interview-templates/01-frameworks/02-lld-template.md), and the [solved problems](../06-problems/README.md).

@@ -46,6 +46,14 @@ Replication is asynchronous by default, so replicas lag, typically under a secon
 2. **Sticky reads:** pin a user to one replica (consistent hash on `user_id`). It may lag, but it is monotonic: the user never sees data go backward.
 3. **LSN token:** the primary returns a log sequence number on write; the app passes it on later reads and the replica serves only if its applied LSN is at least the token, otherwise it waits or redirects to the primary.
 
+### Connection pooling
+
+Before adding any replica, check the connection count. A PostgreSQL backend is a whole OS process using roughly 5 to 10 MB, and throughput usually peaks with active connections near 2 to 4 times the core count; beyond that, context switching and lock contention make the database slower. A fleet of 200 app instances each holding a 20-connection pool opens 4,000 connections against a primary that wants a few hundred. The fix is a pooler between the two (PgBouncer, ProxySQL, RDS Proxy) running in transaction mode, which lends a server connection to a client only for the duration of a transaction, so thousands of clients share tens of connections. The costs: session state (`SET`, advisory locks, session-level prepared statements) does not survive across transactions in that mode. Size the app-side pool from Little's Law (`rps x query latency`) and keep the sum across instances below the pooler's server-side limit. When latency rises, concurrency rises with it, which is how a slow query turns into "too many connections" with no traffic change; see [Queueing and Tail Latency](05-queueing-and-tail-latency.md).
+
+### CQRS as the read-scaling escape hatch
+
+When replicas and caches still cannot serve a read pattern (a dashboard joining five tables, full-text search over orders), stop forcing one schema to serve both jobs. CQRS (command query responsibility segregation) keeps a normalized write model on the primary and builds one or more read models, such as a denormalized table, an Elasticsearch index or a Redis projection, fed by [CDC](../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md) or an event stream. Reads become single-key lookups at the price of eventual consistency and a projection pipeline to operate. Reach for it per query pattern, not per system; the full treatment is in [CQRS and event sourcing](../09-patterns/02-architecture-and-scaling/01-cqrs-event-sourcing.md).
+
 ### Step 4: Sharding
 
 Sharding partitions data across independent nodes, each owning a subset and having no cross-shard joins. Shard when write throughput exceeds a single primary (typically on the order of 50 to 100 K writes/s), the dataset exceeds one machine, or replication lag is too high even with semi-sync.
@@ -116,6 +124,8 @@ shards = 100,000 / 10,000 = 10 ; with 2x headroom -> 20 shards
 storage = 1B x 2 KB = 2 TB ; at ~1 TB per shard cap, 2 TB fits in 2, so writes (20) decide
 ```
 
+**Connection math.** 200 instances x 20 pooled connections = 4,000 client connections. A 16-core primary performs best near 32 to 64 active connections, so a transaction-mode pooler with 64 server connections serves all 4,000 clients; at 5 ms per transaction those 64 connections sustain about `64 / 0.005 = 12,800` transactions/s.
+
 **Resharding cost.** Modulo hashing 4 to 8 shards: a key stays only if `h % 8 == h % 4`, which is half the keys, so 50% of data moves. Consistent hashing from 4 to 5 shards moves about `1/5 = 20%`.
 
 **Replication-lag trace.** Write at t=0 hits primary; replica applies at t=200 ms. A read at t=50 ms from the replica returns stale data. With a 2 s "recent write" flag the read goes to the primary and is correct; after t=2 s, replica reads resume.
@@ -177,6 +187,7 @@ def salted_key(post_id, n=4):
 | Resharding downtime | Outage or data loss at split | Modulo remap, no migration plan | Consistent hashing, double-write and backfill |
 | Cross-shard query slow | Latency scales with N | Scatter-gather on non-shard-key | Denormalize, global secondary index |
 | Directory outage | All routing fails | Shard map SPOF | Replicate and cache the map |
+| Too many connections | `FATAL: sorry, too many clients`, throughput drops as clients grow | Per-instance pools multiplied by fleet size; latency spike raised concurrency | Transaction-mode pooler, cap pool from Little's Law |
 | Over-indexing | Slow inserts, disk growth | Index on every column | Index by query plan only |
 | Failover data loss | Last writes missing | Async replication | Semi-sync, accept RPO knowingly |
 
@@ -213,7 +224,9 @@ Default to cache-first: serve the celebrity's content from Redis or CDN so reads
 
 - Climb the staircase: index, cache, replicas, shard; each step adds a consistency problem.
 - Replication lag demands a read-your-writes strategy; semi-sync narrows the loss window.
+- Pool connections before adding hardware; use CQRS read models when one schema cannot serve both reads and writes.
 - Shard key: high cardinality, uniform, access-aligned, stable; it is nearly permanent.
 - Consistent hashing and double-write backfill make growth survivable.
 - Related: [sharding](../02-building-blocks/03-data-partitioning/01-sharding.md), [replication](../02-building-blocks/03-data-partitioning/02-replication.md), [consistent hashing](../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [CDC](../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md), [saga](../09-patterns/01-data-consistency/03-saga-pattern.md).
+- Also: [CQRS and event sourcing](../09-patterns/02-architecture-and-scaling/01-cqrs-event-sourcing.md), [caching layer](../02-building-blocks/02-performance/01-caching-layer.md); lab: [capacity estimator](../labs/07_capacity_estimator.py).
 - Previous: [database internals](02-database-internals.md); next: [global distribution](04-global-distribution.md); capacity method: [capacity estimation](../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md).

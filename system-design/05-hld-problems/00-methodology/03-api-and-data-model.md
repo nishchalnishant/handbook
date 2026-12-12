@@ -23,6 +23,8 @@ flowchart LR
 
 You now have requirements and numbers, but boxes drawn before a contract exists tend to drift: endpoints nobody asked for, fields invented on the fly, and a schema that leaks storage details into the API. This step is intentionally mechanical. It translates the numbered list from [Step 1](01-requirements-and-scope.md) into endpoints, then translates the endpoint payloads into entities, then picks storage from the actual access pattern and the volumes computed in [Step 2](02-capacity-estimation.md). Treating it as translation, not creativity, keeps every field traceable to a requirement.
 
+Two details separate a sketch from a usable contract. Retries are guaranteed on mobile networks, so `POST /articles` should accept an `Idempotency-Key` header (or dedupe on `(userId, normalizedUrl)`) so a double tap does not save twice. And errors need stable codes (`400` bad URL, `401` unauthenticated, `404` not yours, `429` rate limited, `410` content purged) because clients branch on them. Auth is a header or token on every call and never appears as a body field.
+
 It also surfaces architecture early. Any requirement involving a processing delay (fetching, cleaning, transcoding) forces an asynchronous API response, which foreshadows a queue in Step 4. Seeing that here, rather than discovering it later, is a visible signal of rigor.
 
 ## 2. First-Principles Mechanics
@@ -162,5 +164,6 @@ Model answer: argue from the access pattern: one query shape (a user's articles 
 - Every endpoint maps to a numbered requirement; every field comes from a payload.
 - Cursor pagination, async `202` for delayed work, blobs by reference.
 - Choose storage last, from access pattern plus Step 2 volume.
-- Previous: [02-capacity-estimation.md](02-capacity-estimation.md). Next: [04-deriving-the-architecture.md](04-deriving-the-architecture.md).
+- Previous: [02-capacity-estimation.md](02-capacity-estimation.md). Next: [04-deriving-the-architecture.md](04-deriving-the-architecture.md), which reads the `202`, the object-store reference and the `userId` shard key off this page and turns each into a component.
+- Partitioning detail: [data partitioning](../../02-building-blocks/03-data-partitioning/README.md).
 - References: [decision trees](../../08-reference/decision-trees.md), [API design template](../../07-interview-templates/01-frameworks/03-api-design-template.md), [database selection tree](../../07-interview-templates/02-cheat-sheets/03-database-selection-tree.md).

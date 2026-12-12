@@ -65,7 +65,7 @@ Three participants carry the pattern:
 - **Subsystem classes (`InventoryService`, `PaymentService`, `Amplifier`, `Projector`)**: implement the actual domain work and know nothing about the facade.
 - **Clients (`OrderController`)**: call the facade instead of orchestrating subsystem calls directly.
 
-Crucially, a Facade **simplifies without forbidding**: subsystem classes remain public and independently usable for advanced or low-level callers. In Java/Spring, `@Service` orchestration classes and logging facades like SLF4J (`LoggerFactory` hiding Logback/Log4j2 backends) or `java.net.URL.openConnection()` (hiding sockets and protocol handlers) are everyday facades.
+A Facade **simplifies without forbidding**: subsystem classes remain public and independently usable for advanced or low-level callers. In Java/Spring, `@Service` orchestration classes and logging facades like SLF4J (`LoggerFactory` hiding Logback/Log4j2 backends) or `java.net.URL.openConnection()` (hiding sockets and protocol handlers) are everyday facades.
 
 ### Facade vs Adapter vs Proxy
 
@@ -193,6 +193,14 @@ class OrderFacade:
 | Concrete `new` inside Facade | Impossible to unit-test `HomeTheaterFacade` with mocks | Facade instantiates `new Amplifier()` in constructor | Inject subsystems via constructor (Dependency Inversion) |
 | Blocking power users | Callers forced to add weird boolean flags to `watchMovie()` | Hiding subsystems as package-private when advanced tweaks are needed | Keep subsystem classes accessible or layer smaller sub-facades |
 
+### When not to use it
+
+Do not add a Facade over a subsystem that already has three or four clear methods, because the extra layer only forces readers through another indirection. Avoid it as a way to hide a bad subsystem API permanently (fix the subsystem instead), and avoid putting business rules inside it: a facade orchestrates calls, the domain objects own the rules. If callers need different views of the same subsystem, several small facades beat one general one.
+
+### Where it shows up in real systems
+
+An API gateway or backend-for-frontend is a Facade at service scale: one `GET /home` call fans out to profile, recommendations and cart services. SLF4J hides Logback and Log4j2, and Spring's `JdbcTemplate` hides connection, statement and result-set handling. The same failure applies at both scales: once a facade coordinates several side effects, partial failure needs a compensating step or a saga, not a silent catch.
+
 **What breaks first in practice:** the facade turning into a **God Object** and **partial-failure inconsistency** during multi-step workflows. Teams start with a clean `OrderFacade`, keep adding every feature (`refundOrder`, `applyPromo`, `generateTaxReport`) into the same class, and forget that orchestrating 5 services means step 3 failing requires compensating steps 1–2.
 
 ## 6. Interview Angles
@@ -219,3 +227,4 @@ A naive sequential Facade leaves inventory reserved and money charged without a 
 - Facade *simplifies many* classes with a new API; [Adapter](adapter-pattern.md) *translates one* incompatible API; [Proxy](proxy-pattern.md) *controls access* through the same API.
 - Principles & method: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md), [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Applied in: [S3 Object Storage](../../06-problems/04-advanced-niche/26-design-s3-object-storage.md).
+- Condensed book notes: [Facade (Dive Into Design Patterns)](../../../08-reference/book-notes/dive-into-design-patterns/05-structural/05-facade.md); overview of the family in [structural overview](../../../08-reference/book-notes/dive-into-design-patterns/05-structural/00-structural-overview.md).

@@ -27,7 +27,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Riders request a trip; the system must find nearby available drivers, pick the best one in seconds, track the trip live, price it dynamically, and settle payment.
+The sharding lesson ([Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md)) assumes keys that spread evenly; locations are the opposite, because people cluster in downtown cells, so the spatial index is the first thing that has to be designed carefully. Riders request a trip; the system must find nearby available drivers, pick the best one in seconds, track the trip live, price it dynamically, and settle payment.
 
 **Requirements.** 5M concurrent drivers, 10M concurrent riders, 1M trips/hour; match within 5 s of a request; GPS propagation under 2 s; 99.99% availability; driver location accurate to about 10 m; re-match if a driver declines.
 
@@ -44,6 +44,14 @@ Riders request a trip; the system must find nearby available drivers, pick the b
 ### Geospatial indexing: pre-bucket on write
 
 Turn nearest-neighbor search into a set union over precomputed cells. **H3** divides the globe into hexagonal cells at 16 resolutions. Resolution 8 has an average edge of about 0.46 km (area about 0.74 km^2); center-to-center neighbor distance is about 0.8 km. Hexagons have six equidistant neighbors, so a k-ring (cells within k steps) is a distance-uniform disk; geohash squares have diagonal neighbors 1.4x farther and suffer boundary artifacts where adjacent points land in non-adjacent prefixes. A k-ring contains 3k(k+1) + 1 cells: k = 6 gives 127 cells, covering about 6 x 0.8 = 4.8 km, close to the 5 km search radius. S2 (Google) is the square-cell analogue.
+
+| Index | Cell shape | Neighbor query | Notes |
+|---|---|---|---|
+| Geohash | Rectangles from a base-32 string prefix | Prefix match plus 8 neighbor prefixes | Easy to store in any KV or SQL `LIKE 'prefix%'`; cell shape and size vary with latitude; two adjacent points can have unrelated prefixes across a boundary, so you must query neighbors |
+| S2 (Google) | Square cells on a cube projection, 64-bit cell IDs on a Hilbert curve | Covering of a region by a set of cell ID ranges | Hierarchical, near-uniform area, range scans on sorted IDs work well in Bigtable/Spanner-style stores |
+| H3 (Uber) | Hexagons, 16 resolutions | `grid_disk(cell, k)` (k-ring) | Six equidistant neighbors, so distance grows uniformly with k; hexagons cannot nest exactly (children approximate the parent), which only matters for roll-ups |
+
+The pure-geometry comparison and the static-points case (restaurants, stores) are covered in [Proximity Service](proximity-service.md). Ride-sharing differs because the points move: the index is rewritten on every cell crossing, so it lives in memory and the choice that matters is how few writes a ping causes.
 
 Each driver is stored in a hash (`lat`, `lng`, `status`, `updated_at`) and in a set per cell (`h3:{cell}`). **Update the cell set only when the driver crosses into a new cell.** At 35 km/h (about 9.7 m/s) a driver needs about 80 s to cross a 0.8 km cell, which is about 20 pings, so cell-set writes drop by roughly 20x versus per-ping updates.
 
@@ -154,7 +162,13 @@ def match(r, origin_cell, k_ring, eta, trip_id, max_offers=3):
         candidates |= r.smembers(f"h3:{c}")
     available = [d for d in candidates if r.hget(f"driver:{d}", "status") == "available"]
     ranked = sorted(available, key=lambda d: eta(d, origin_cell))
-    return [d for d in ranked if offer(r, d, trip_id)][:max_offers]
+    offered = []
+    for d in ranked:               # lock lazily: never hold offers on drivers we will not use
+        if offer(r, d, trip_id):
+            offered.append(d)
+            if len(offered) == max_offers:
+                break
+    return offered
 
 def surge_multiplier(demand, supply):
     ratio = demand / max(supply, 1)
@@ -166,6 +180,8 @@ def surge_multiplier(demand, supply):
         return 2.0
     return min(ratio, 5.0)
 ```
+
+The `match` function takes locks lazily and stops at `max_offers`; locking every ranked candidate up front would strand dozens of drivers in `offered` state for 15 s each. In a real deployment the `hget` filter and the lock are pipelined or done in one Lua script per shard.
 
 Stale cell-set members (a driver expired by TTL but still in `h3:{cell}`) are tolerated and filtered out by the failed `HGET`, with a periodic sweep to compact the sets.
 
@@ -181,6 +197,7 @@ Stale cell-set members (a driver expired by TTL but still in `h3:{cell}`) are to
 | Surge oscillation | Prices flap minute to minute | Unsmoothed ratio feeding behavior | Smoothed window, step function, cap, hysteresis |
 | Price dispute | Rider charged more than quote | Surge changed after confirmation | Lock multiplier on the trip at quote time |
 | Duplicate charge | Rider billed twice | Retried completion | Idempotency key on completion and payment |
+| Cell-set shard imbalance | One Redis shard saturated while others idle | Cell sets keyed by cell ID put a whole downtown on one node | Shard driver hashes by driver_id and cell sets by cell ID with a salted sub-key for hot cells (see [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md)) |
 | Routing service slow | Match latency blows 5 s | ETA service on critical path | Cache routes by cell pair, fallback to straight-line estimate |
 
 **What breaks first in practice.** The location write path and hot cells. Memory is tiny, but 1.25M pings per second concentrate in dense downtown cells during events, so cell sets get hot, and the driver-response timer (human latency) dominates the 5 s budget regardless of how fast the servers are. Matching quality under scarcity also matters: greedy nearest-driver assignment is locally optimal but globally worse than batched matching that solves a small assignment problem every 1-2 seconds across all pending riders in a region.
@@ -215,4 +232,4 @@ Ping into Kafka for durability and analytics, with location service consumers wr
 - Surge is a damped feedback controller whose output is locked into the quote.
 - Human response time dominates the match budget; prefetch and parallelism beat micro-optimization.
 
-Related: [Google Maps](google-maps.md) · [Payment system](payment-system.md) · [WebSockets and SSE](../../02-building-blocks/01-networking/06-websockets-sse.md) · [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md) · [Distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md) · [Message brokers](../../02-building-blocks/04-coordination/01-message-brokers.md) · [Global distribution](../../03-scaling/04-global-distribution.md) · [Patterns](../../09-patterns/README.md) · [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)
+Related: [Proximity Service](proximity-service.md) · [Google Maps](google-maps.md) · [Payment system](payment-system.md) · [WebSockets and SSE](../../02-building-blocks/01-networking/06-websockets-sse.md) · [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md) · [Distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md) · [Message brokers](../../02-building-blocks/04-coordination/01-message-brokers.md) · [Global distribution](../../03-scaling/04-global-distribution.md) · [Patterns](../../09-patterns/README.md) · [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)

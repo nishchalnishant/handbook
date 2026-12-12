@@ -48,7 +48,7 @@ You have requirements ([Step 1](01-requirements-and-scope.md)), numbers ([Step 2
 | Real-time push to many clients | **WebSockets/long-poll + pub-sub fanout** | HTTP request/response cannot push |
 | Many writers hitting one hot key | **Batching/buffering or counter service** | Avoids lock contention on one row |
 
-Building blocks are explained in [02-building-blocks](../../02-building-blocks/README.md); the decision trees and glossary are in [decision trees](../../08-reference/decision-trees.md) and the [glossary](../../08-reference/system-design-glossary.md). For scale tiers see [architecture by scale](../../07-interview-templates/02-cheat-sheets/04-architecture-by-scale.md).
+Cache policy details (write-through, write-around, stampede) are in [caching layer](../../02-building-blocks/02-performance/01-caching-layer.md). Building blocks are explained in [02-building-blocks](../../02-building-blocks/README.md); the decision trees and glossary are in [decision trees](../../08-reference/decision-trees.md) and the [glossary](../../08-reference/system-design-glossary.md). For scale tiers see [architecture by scale](../../07-interview-templates/02-cheat-sheets/04-architecture-by-scale.md).
 
 ### Build order
 
@@ -96,7 +96,7 @@ def list_articles(user_id, cursor, cache, shards):
     return rows
 ```
 
-Note `hash % N` is only acceptable if the shard count is fixed; if shards will be added, use consistent hashing or a directory to avoid mass reshuffling.
+Cache invalidation is deliberately cheap here: the 60 s TTL bounds staleness, and a mark-read simply deletes the user's first-page keys. Add jitter to the TTL so keys written together do not expire together, and use single-flight on a miss if one user's list is hot enough to stampede the shard. Note `hash % N` is only acceptable if the shard count is fixed; if shards will be added, use consistent hashing or a directory to avoid mass reshuffling.
 
 ## 5. Failure Modes, Tradeoffs & Reality
 
@@ -132,5 +132,5 @@ Model answer: the requirement says only read state may lag; the article list aft
 - Each component is the answer to a written symptom; no symptom, no box.
 - Draw along the request path first, async branches last.
 - State "no sharding yet" or "shard by user" as an explicit, number-backed decision.
-- Previous: [03-api-and-data-model.md](03-api-and-data-model.md). Next: [05-identifying-the-bottleneck.md](05-identifying-the-bottleneck.md).
+- Previous: [03-api-and-data-model.md](03-api-and-data-model.md) (the `202` and `contentRef` there are why the queue and object store appear). Next: [05-identifying-the-bottleneck.md](05-identifying-the-bottleneck.md).
 - Lookup side of LLD: [spotting the pattern](../../06-lld/00-methodology/05-spotting-the-pattern.md). Framework: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md).

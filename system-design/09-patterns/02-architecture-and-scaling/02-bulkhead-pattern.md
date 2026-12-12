@@ -22,6 +22,8 @@ flowchart TB
 
 ## 1. The Problem & Intuition
 
+A [circuit breaker](../../02-building-blocks/02-performance/03-circuit-breaker.md) reacts after a dependency has been failing for a while; the bulkhead is what limits the damage during the seconds before it trips.
+
 An e-commerce site serves Login, Search, Cart, Recommendations and Payments from one process with 200 worker threads, any of which can handle any request. The Payments database becomes slow: each payment call now blocks for 30 seconds. Payment requests keep arriving, each takes a thread and holds it, and within seconds all 200 threads are stuck waiting on Payments. A customer who only wants to Search finds no thread available, so Search fails too. One slow dependency has killed unrelated features. This is a **cascading failure by resource exhaustion**: the shared pool is the shared fate.
 
 Ships solved this with **bulkheads**: steel walls divide the hull into watertight compartments, so a hole floods one compartment instead of the whole ship. In software we partition scarce resources per dependency or per workload: dedicate, say, 30 threads to Payments and 20 to Auth. When Payments degrades, its 30 threads block and further payment calls are rejected immediately, but the other 170 threads keep serving. You deliberately trade a little average efficiency (idle capacity in one compartment cannot help another) for a big gain in blast-radius containment.
@@ -50,7 +52,11 @@ Too small and healthy traffic is rejected with `BulkheadFullException`; too larg
 
 Bulkheads are rarely used alone. A **timeout** bounds how long any thread waits (otherwise the bulkhead just fills and stays full). The **bulkhead** bounds how many threads one dependency can take. The **[circuit breaker](../../02-building-blocks/02-performance/03-circuit-breaker.md)** stops calling a dependency that is consistently failing, giving it time to recover and returning fast failures instead of waiting. Retries (see [retry and idempotency](03-retry-and-idempotency.md)) run inside the bulkhead with backoff. When the bulkhead is full, the caller needs a **fallback** (cached value, degraded response, friendly error) that does not call another remote service, or it could exhaust a different bulkhead.
 
-### 2.4 Libraries and real usage
+### 2.4 Static versus adaptive limits, and tenant isolation
+
+Fixed pool sizes go stale when latency shifts. Adaptive concurrency limits (Netflix's `concurrency-limits` library, Envoy's adaptive concurrency filter) apply TCP-style AIMD: raise the limit while latency is flat, cut it when latency rises, which is Little's law applied continuously. The same idea works per tenant: a noisy customer gets its own pool or quota, and at larger scale entire tenant groups get a **cell** (a full copy of the stack), so a poison request or a bad deploy takes down one cell instead of everyone. For the queueing math behind why a bounded pool plus fast rejection beats a long queue, see [queueing and tail latency](../../03-scaling/05-queueing-and-tail-latency.md) and [overload control and timeouts](../../03-scaling/06-overload-control-and-timeouts.md).
+
+### 2.5 Libraries and real usage
 
 Netflix Hystrix pioneered thread-pool bulkheads and is now in maintenance; Resilience4j (`ThreadPoolBulkhead`, `SemaphoreBulkhead`, `BulkheadRegistry`) is the modern Java choice. Service meshes apply the same idea at the sidecar.
 
@@ -93,7 +99,7 @@ public class BulkheadConfig {
 }
 ```
 
-Semaphore bulkhead with fallback (Python sketch):
+Semaphore bulkhead with fallback (Python, runnable; the demo holds all 30 slots and shows the 31st caller getting the fallback immediately):
 
 ```python
 import threading
@@ -111,7 +117,12 @@ class Bulkhead:
             self._sem.release()
 
 payments = Bulkhead(30)
-result = payments.call(lambda: "charged", lambda: "payment queued, try later")
+for _ in range(30):                                 # simulate 30 stuck payment calls
+    payments._sem.acquire()
+assert payments.call(lambda: "charged", lambda: "payment queued, try later") == "payment queued, try later"
+for _ in range(30):
+    payments._sem.release()
+assert payments.call(lambda: "charged", lambda: "payment queued, try later") == "charged"
 ```
 
 Separate DB pools (YAML sketch):
@@ -165,4 +176,5 @@ It gets an immediate `BulkheadFullException` and a local fallback (cached or deg
 - Partition scarce resources (threads, connections, instances) per dependency or workload so one failure stays in its compartment.
 - Size with Little's law (L = lambda x W) plus headroom; too small rejects good traffic, too big gives no isolation.
 - Always combine with timeouts, [circuit breakers](../../02-building-blocks/02-performance/03-circuit-breaker.md) and local fallbacks; retries live inside with backoff ([retry and idempotency](03-retry-and-idempotency.md)).
+- Related: [Payment System](../../05-hld-problems/03-hard/payment-system.md) and [API gateway](../../02-building-blocks/01-networking/03-api-gateway.md) are where per-dependency pools usually live; [queueing and tail latency](../../03-scaling/05-queueing-and-tail-latency.md) and [overload control and timeouts](../../03-scaling/06-overload-control-and-timeouts.md) give the math behind rejecting early.
 - Related: [Rate limiting](../../02-building-blocks/02-performance/02-rate-limiting.md), [Anti-patterns](../03-migration-and-pitfalls/02-anti-patterns.md) (synchronous call chains, thundering herd), [Failure recovery playbook](../../07-interview-templates/03-pitfalls-and-recovery/02-failure-recovery-playbook.md).

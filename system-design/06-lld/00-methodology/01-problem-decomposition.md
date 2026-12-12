@@ -40,6 +40,8 @@ Ask from all five categories every time. The specific questions change per domai
 
 The non-functional category is the one candidates skip most and interviewers care about most. It is where Strategy, Observer, and thread-safety requirements originate. "Pluggable pricing" is a request for the Strategy pattern, stated as a requirement instead of a pattern name. If the interviewer stays silent on a question, that means "use reasonable judgment": state your assumption out loud and move on.
 
+A parking lot shows the same pattern at small scale. "Does a motorcycle take a car-sized spot?" and "Is pricing per hour or per day-slab?" look like trivia, but the first decides whether `Spot` needs a size and the second decides whether pricing is a Strategy. Every answer should either add a requirement line or remove a class from consideration.
+
 ### From answers to a requirements list
 
 The deliverable of Step 1 is a flat, numbered list of roughly 8 to 12 concrete lines. If you cannot write that list, you are not ready to draw classes; go back and ask more. Each line should be testable: a reader should be able to say whether a design satisfies it.
@@ -88,7 +90,7 @@ There is no code in Step 1, but the requirements list is best captured as a stru
  */
 ```
 
-Later, annotate each class with the requirement ids it serves (`// serves R4`). That is how you prove traceability at the end.
+The list also gives you an exit check at minute 40: read it top to bottom and confirm each line is satisfied by a named class or method. Later, annotate each class with the requirement ids it serves (`// serves R4`). That is how you prove traceability at the end.
 
 ## 5. Failure Modes, Tradeoffs & Reality
 

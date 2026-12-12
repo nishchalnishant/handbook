@@ -48,6 +48,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+The [State pattern](../../03-design-patterns/03-behavioral/state-pattern.md) is about letting an object's legal actions depend on its phase, and an elevator car is the textbook case: a car that is `MOVING_UP` must behave differently from one in `EMERGENCY`. The new difficulty here is that several cars share one stream of requests, so a dispatch policy (Strategy) sits on top of the per-car state machine.
+
 **Prompt:** Design a multi-elevator control system for a building handling both external hall calls (`floor, UP/DOWN`) and internal cabin selections (`destination floor`), with efficient directional scheduling and step-based simulation.
 
 **Clarifying dialogue:**
@@ -84,6 +86,24 @@ When an external `FloorRequest(floor, dir)` arrives, `SCANStrategy` scores each 
 2. **`IDLE`:** `score = distance + 1` (slight preference to keep an already-moving aligned car serving in-flight).
 3. **Opposite direction / already passed:** `score = distance + 100` (last resort).
 4. **Anti-starvation aging:** subtract `max(0, age_ticks - threshold) * boost` so a long-waiting floor request eventually wins highest priority.
+
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> MOVING_UP : "destination above"
+    IDLE --> MOVING_DOWN : "destination below"
+    MOVING_UP --> MOVING_DOWN : "nothing ahead, stops below"
+    MOVING_DOWN --> MOVING_UP : "nothing ahead, stops above"
+    MOVING_UP --> IDLE : "queue empty"
+    MOVING_DOWN --> IDLE : "queue empty"
+    MOVING_UP --> MAINTENANCE : "queue drained, flag set"
+    MOVING_DOWN --> MAINTENANCE : "queue drained, flag set"
+    IDLE --> EMERGENCY : "alarm"
+    MOVING_UP --> EMERGENCY : "alarm"
+    MOVING_DOWN --> EMERGENCY : "alarm"
+```
+
+The code below implements the `LOOKStrategy` variant; `SCANStrategy` differs only in always travelling to the shaft extremes before reversing, so it is left as an exercise.
 
 ### Patterns applied and rejected
 
@@ -274,6 +294,7 @@ class ElevatorController:
 | Floor starvation | Top-floor caller waits minutes during heavy mid-floor traffic | Continuous opposite-direction or closer requests win every dispatch | Apply age-based urgency boost past `starvation_threshold` (or C-SCAN) |
 | Duplicate dispatch | Two elevators arrive for the exact same hall press | Calling `assign` concurrently without marking request assigned | Dispatch through `assign` once and track pending external requests |
 | Global lock bottleneck | All 10 elevators stall while 1 updates | Synchronizing on `ElevatorController` instead of per-car locks | Lock each `Elevator` individually; read lightweight snapshots in `assign` |
+| Stale score between `assign` and `add_destination` | Car chosen as nearest is already past the floor by the time the stop is queued | `assign()` reads a snapshot, then another thread (or the next tick) moves the car before `add_destination` runs | Accept it (the stop is served on the next sweep) or re-validate inside the car's lock and retry once |
 | Emergency deadlock | Cars keep accepting new hall requests during fire alarm | Missing `EMERGENCY` guard in `add_destination` & `assign` | Reject normal requests in `EMERGENCY` and clear queue to ground floor `0` |
 
 **What breaks first in practice:** **directional starvation** during morning/evening rush peaks (e.g., lobby-to-top traffic starving intermediate floors) and **inconsistent state snapshots** if `assign()` reads an elevator's `current_floor` and `state` unsynchronized mid-step.
@@ -300,6 +321,7 @@ Inject `SchedulingStrategy` via an atomic reference (`AtomicReference` / thread-
 - Sweep directionally (**LOOK/SCAN**) over sorted destinations rather than bouncing on FIFO.
 - Isolate dispatch heuristics behind **`SchedulingStrategy`** so SCAN, LOOK, aging, and A/B-tested algorithms swap without touching `Elevator`.
 - Lock **per elevator** (`snapshot()` + `add_destination()` + `move_step()`) rather than locking the entire building controller.
+- Extension follow-ups to be ready for: express and sky-lobby zoning, destination dispatch (passengers enter the target floor in the lobby so the controller can batch riders), and weight-limit rejection of new stops.
 - Related patterns: [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Producer-Consumer](../../04-concurrency/producer-consumer.md).
 - SOLID & method: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Practice next: [Design Locker Service](15-design-locker-service.md), [Design Download Manager](../04-advanced-niche/32-design-download-manager.md).

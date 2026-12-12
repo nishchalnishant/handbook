@@ -51,7 +51,7 @@ These tools solve adjacent problems and are layered:
 | Bulkhead | One slow dependency eating all threads | Separate pools per dependency ([bulkhead lesson](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md)) |
 | Rate limiter | Callers overwhelming a service | Cap inbound rate ([rate limiting](02-rate-limiting.md)) |
 
-Order matters: retries run inside the breaker, so when the breaker is Open no attempt is made at all. Retries need exponential backoff with jitter, or every client retries in lockstep and re-kills the service the moment it recovers. Retrying a failing dependency without a breaker multiplies its load by the retry count.
+Order matters: retries run inside the breaker, so when the breaker is Open no attempt is made at all. Retries need exponential backoff with jitter, or every client retries in lockstep and re-kills the service the moment it recovers. Retrying a failing dependency without a breaker multiplies its load by the retry count: three attempts per call at 1,000 requests per second is 3,000 requests per second against a service that is already failing. A retry budget (retries capped at, say, 10% of recent request volume, as in Envoy and the Finagle/gRPC retry throttling designs) bounds that amplification even before the breaker trips. Where the breaker sits relative to [load shedding and timeouts](../../03-scaling/06-overload-control-and-timeouts.md) is the same layering question: timeouts bound one call, the breaker bounds a pattern of calls, shedding bounds total load.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -157,6 +157,8 @@ class CircuitBreaker:
         self.results.clear()
 ```
 
+Two refinements matter in production. A slow-call threshold (Resilience4j's `slowCallDurationThreshold` and `slowCallRateThreshold`) counts calls above, say, 2 seconds as failures even when they eventually succeed, which catches the slow-dependency case that exceptions alone miss. And the open duration should back off (30 s, then 60 s, then 120 s) while probes keep failing, so a long outage is not probed every 30 seconds forever.
+
 Production systems usually use a library (Resilience4j on the JVM, Polly on .NET, a service mesh such as Envoy outlier detection) rather than hand-rolled code. The sketch also leaves out slow-call thresholds and per-instance breakers, which matter in practice.
 
 ## 5. Failure Modes, Tradeoffs & Reality
@@ -210,4 +212,4 @@ Inject faults (latency, errors, dropped connections) with chaos tools, confirm t
 - Pair with timeouts, jittered retries inside the breaker, bulkheads, and meaningful fallbacks.
 - Alert on breaker state; tuning and observability decide whether it helps or hurts.
 
-Related lessons: [Retries, Backoff, and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [Bulkhead Pattern](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md), [Rate Limiting](02-rate-limiting.md), [Failure Recovery Playbook](../../07-interview-templates/03-pitfalls-and-recovery/02-failure-recovery-playbook.md). Applied in: [Design a Rate Limiter](../../05-hld-problems/01-easy/rate-limiter.md), [E-Commerce Platform](../../05-hld-problems/02-medium/e-commerce-platform.md), [Notification Service](../../05-hld-problems/02-medium/notification-service.md), [LLM Chat System](../../05-hld-problems/03-hard/llm-chat-system.md), [Stock Exchange](../../05-hld-problems/03-hard/stock-exchange.md).
+Related lessons: [Overload Control and Timeouts](../../03-scaling/06-overload-control-and-timeouts.md), [Queueing and Tail Latency](../../03-scaling/05-queueing-and-tail-latency.md), [Retries, Backoff, and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [Bulkhead Pattern](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md), [Rate Limiting](02-rate-limiting.md), [Failure Recovery Playbook](../../07-interview-templates/03-pitfalls-and-recovery/02-failure-recovery-playbook.md). Applied in: [Design a Rate Limiter](../../05-hld-problems/01-easy/rate-limiter.md), [E-Commerce Platform](../../05-hld-problems/02-medium/e-commerce-platform.md), [Notification Service](../../05-hld-problems/02-medium/notification-service.md), [LLM Chat System](../../05-hld-problems/03-hard/llm-chat-system.md), [Stock Exchange](../../05-hld-problems/03-hard/stock-exchange.md).

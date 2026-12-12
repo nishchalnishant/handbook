@@ -15,7 +15,7 @@ classDiagram
     class StorageService {
         -buckets: Map~String, Bucket~
         +createBucket(caller, name) Bucket
-        +putObject(caller, bucket, key, data, contentType) ObjectMetadata
+        +putObject(caller, bucket, key, data, contentType, versioned) ObjectMetadata
         +getObject(caller, bucket, key) StorageObject
         +listObjects(caller, bucket, prefix) List
     }
@@ -54,7 +54,7 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon, Dropbox, and Google. Design an S3-style object store supporting buckets, prefix-filtered object CRUD, metadata separated from binary payloads, per-bucket and per-object ACLs, plus optional versioning, multipart uploads, and a Composite hierarchical file-system abstraction.
+This lesson builds on the [Composite Pattern](../../03-design-patterns/02-structural/composite-pattern.md) for the file tree and the [Facade Pattern](../../03-design-patterns/02-structural/facade-pattern.md) for the service entry point. Asked at Amazon, Dropbox, and Google. Design an S3-style object store supporting buckets, prefix-filtered object CRUD, metadata separated from binary payloads, per-bucket and per-object ACLs, plus optional versioning, multipart uploads, and a Composite hierarchical file-system abstraction.
 
 **Clarifying Q&A and scope:**
 
@@ -88,7 +88,7 @@ Asked at Amazon, Dropbox, and Google. Design an S3-style object store supporting
 ## 3. Worked Numerical / Trace Example
 
 1. Alice calls `createBucket("alice", "photos")` -> creates `Bucket("photos")` granting `alice -> {READ, WRITE, DELETE}`.
-2. Alice calls `putObject("alice", "photos", "2024/june/vacation.jpg", bytes, "image/jpeg")` -> computes MD5 ETag (`"5d41402a..."`), inserts under `TreeMap` key `"2024/june/vacation.jpg"`.
+2. Alice calls `putObject("alice", "photos", "2024/june/vacation.jpg", bytes, "image/jpeg")` -> computes a SHA-256 hex ETag, inserts under `TreeMap` key `"2024/june/vacation.jpg"`.
 3. Alice calls `listObjects("alice", "photos", "2024/june/")` -> `TreeMap.subMap("2024/june/", "2024/june/\uffff")` jumps directly to matching keys in `O(log N + k)`.
 4. Bob calls `getObject("bob", "photos", "2024/june/vacation.jpg")` -> `bucket.acl("bob", READ)` is `false`, `obj.acl("bob", READ)` is `false`, `isPublic` is `false` -> throws `SecurityException`.
 5. Alice grants `"*" -> {READ}` on the object -> Bob retries `getObject` and receives `(bytes, metadata)`.
@@ -437,6 +437,10 @@ public class S3StorageDemo {
 | Concurrent list/put exception | `ConcurrentModificationException` under load | Unsynchronized `TreeMap` read during write | Guard each `Bucket` with `ReentrantReadWriteLock` |
 | Metadata reads touch disk blobs | `HEAD` / `LIST` latency spikes | Metadata bundled inside large binary objects | Separate fast metadata index from blob storage path |
 | Stale cache / silent corruption | Clients read corrupted bytes | No content integrity digest | Compute and verify `ETag` (MD5/SHA-256) on put/get |
+| Multipart overflow | `assemble()` returns a wrong-sized or negative-length array past 2 GB | Part sizes summed with `mapToInt` into an `int` | Sum with `long`, cap object size, and stream parts to disk instead of one `byte[]` |
+| Abandoned multipart leak | Disk fills with parts from uploads never completed | No abort or expiry on `MultipartUpload` | Add `abortUpload` and a lifecycle sweep that drops uploads idle for 7 days |
+| Prefix upper bound off | `subMap(prefix, prefix + "\uffff")` skips keys with supplementary characters | `\uffff` is not the largest string suffix | Compute the exclusive upper bound by incrementing the prefix's last character |
+| Delete skips authorization | Any caller removes an object | `deleteObject` listed in scope but missing from the `DELETE` ACL check in code | Check `DELETE` on bucket and object ACL, as `getObject` does for `READ` |
 | Out-of-order multipart bug | Assembled video file corrupted | Parts concatenated in arrival order instead of part number | Buffer in `TreeMap<Integer, byte[]>` keyed by `partNumber` |
 
 **What breaks first in practice:** **O(N) full-bucket scans for prefix listing** and **metadata-payload coupling** as object counts reach millions and object sizes reach gigabytes.
@@ -444,7 +448,7 @@ public class S3StorageDemo {
 ## 6. Interview Angles
 
 **[Easy] How does S3 simulate folders when buckets are flat, and what is the `ETag`?**
-S3 has no physical directories—keys are flat strings like `"images/2024/photo.jpg"`, and `listObjects(prefix="images/2024/")` queries keys matching that prefix. The `ETag` is the content digest (MD5/SHA-256) stored in `ObjectMetadata` for integrity verification and `If-None-Match` cache validation.
+S3 has no physical directories—keys are flat strings like `"images/2024/photo.jpg"`, and `listObjects(prefix="images/2024/")` queries keys matching that prefix. The `ETag` is the content digest (SHA-256 in this code; real S3 uses MD5 for single-part uploads) stored in `ObjectMetadata` for integrity verification and `If-None-Match` cache validation.
 **Cross-questions to expect:** Why separate `ObjectMetadata` from `data`? How does ACL evaluation fall through from bucket to object?
 **Trap:** Storing an actual recursive directory tree inside S3 `Bucket` when asked for flat prefix-keyed object storage.
 
@@ -460,6 +464,7 @@ Combine three-AZ replication for hot/small objects (or **Reed-Solomon erasure co
 
 ## 7. Takeaways & Connections
 
+- HLD counterpart: [HLD Object Storage (S3)](../../../05-hld-problems/03-hard/object-storage.md) for the metadata/data split, erasure coding and durability math; [HLD Google Drive](../../../05-hld-problems/03-hard/google-drive.md) for the sync layer built on top.
 - **Separate metadata from bytes** so `HEAD` and `LIST` never read multi-gigabyte payloads.
 - **`NavigableMap` + `ReentrantReadWriteLock` per bucket** turns prefix queries into `O(log N + k)` range scans with parallel readers.
 - **Composite (`FileSystemEntry`)** models recursive POSIX trees cleanly, while **`TreeMap` parts** keep parallel multipart uploads ordered.

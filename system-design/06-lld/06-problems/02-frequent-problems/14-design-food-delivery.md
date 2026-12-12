@@ -20,7 +20,22 @@ flowchart LR
     Strat -->|"claims"| Agent["DeliveryAgent (AVAILABLE -> BUSY)"]
 ```
 
+```mermaid
+stateDiagram-v2
+    [*] --> PLACED
+    PLACED --> CONFIRMED : "restaurant accepts, agent assigned"
+    PLACED --> CANCELLED : "cancel"
+    CONFIRMED --> PREPARING
+    CONFIRMED --> CANCELLED : "cancel"
+    PREPARING --> PICKED_UP
+    PICKED_UP --> DELIVERED
+    DELIVERED --> [*]
+    CANCELLED --> [*]
+```
+
 ## 1. The Problem & Intuition
+
+The [Observer pattern](../../03-design-patterns/03-behavioral/observer-pattern.md) keeps producers of events ignorant of their consumers, and a delivery platform has many consumers of one event: the customer app, the restaurant tablet, the courier app and analytics all care when an order changes state. This lesson combines that fan-out with a strict state DAG and a contended resource (couriers).
 
 **Prompt:** Design a food delivery platform (like Swiggy, UberEats, or DoorDash) where customers browse restaurant menus, manage a cart, place orders, track status from placement to delivery, and get matched automatically with an available delivery agent.
 
@@ -427,6 +442,8 @@ if __name__ == "__main__":
 | `Order` references mutable `Cart` | Past order prices/items change when menu updates or cart resets | Missing snapshot at `place_order()` | Copy cart into immutable `OrderLine` tuples with `unit_price_cents` |
 | Double-assigning one courier | Two simultaneous orders claim the same `DeliveryAgent` | Scanning `status == AVAILABLE` and assigning without lock | Lock `DeliveryAgent.try_claim()` (or DB CAS `WHERE status='AVAILABLE'`) |
 | $O(N)$ agent scan under load | Dispatch latency spikes at 100k active couriers | Linearly computing Haversine against all agents | Index locations via Redis `GEOSEARCH` / PostGIS / H3 cells and rank top-$K$ candidates |
+| No agent available at confirmation | `assign_agent` returns `None`, order is `CONFIRMED` with no courier and nobody notices | The sketch ignores the return value | Treat `None` as a retryable state: re-queue assignment with backoff, alert after a timeout, and let the customer cancel for free |
+| Concurrent updates to one order | Restaurant tablet and customer cancel race; both pass the transition check | `update_status` is check-then-set without a lock | Per-order lock in memory, or a conditional write (`UPDATE ... WHERE status = :expected`) in the database |
 | Restaurant goes offline mid-order | Orders stuck in `PLACED`/`CONFIRMED` forever | No offline cascade handler | Auto-cancel + refund `PLACED`/`CONFIRMED` orders; let `PREPARING`+ finish |
 | Client polling floods API | 1M active orders polling every 5 s = 200k QPS | `GET /orders/{id}/status` polling loop | Use WebSockets / SSE for live map screens and FCM/APNS push for milestone transitions |
 
@@ -455,4 +472,5 @@ Replace linear agent scans with spatial bucketing (H3/geohash or Redis `GEOSEARC
 - **Scaling dispatch:** Move from $O(N)$ Haversine scan to spatial indexing (`GEOSEARCH`/H3) + batched ETA-aware matching.
 - **Resilience:** Guard restaurant offline transitions, courier rejections, and one-review-per-order constraints explicitly.
 - Patterns & principles: [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md).
+- HLD counterpart for the platform behind this: [E-commerce Platform](../../../05-hld-problems/02-medium/e-commerce-platform.md) (order pipeline) and [Notification Service](../../../05-hld-problems/02-medium/notification-service.md) (observer fan-out at scale).
 - Related lessons & problems: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Design Ride-Sharing](../03-domain-specific/22-design-ride-sharing.md), [Design Order Management](../03-domain-specific/21-design-order-management.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

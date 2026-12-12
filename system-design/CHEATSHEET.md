@@ -84,3 +84,77 @@ Memorize exact orders of magnitude for live back-of-the-envelope calculations ([
 3. **`301` vs `302` Redirect in URL Shortener:** Using permanent `301` lets browsers cache redirects forever, blinding analytics completely.
 4. **Polling Instead of Distributed Locks with Fencing Tokens:** Redis `SET NX` alone allows a stalled GC-paused client to overwrite storage *after* lock expiry — pair locks with monotonic **fencing tokens** checked at storage ([Distributed Locks](02-building-blocks/04-coordination/02-distributed-locks.md)).
 5. **Forgetting Lock Ordering in LLD Transfer/Booking:** Transferring from account `A -> B` while another thread locks `B -> A` causes deadlock — always acquire locks in strict canonical order (`min(id), max(id)`).
+
+## 6. Overload, Queueing & API Contracts
+
+Overload is a queueing problem before it is a capacity problem: once utilization passes the knee, every extra request adds waiting time for everyone. Bound the queue, shed early, and pass a shrinking deadline down the call chain.
+
+| Quantity | Rule | Worked value |
+|---|---|---|
+| Little's Law | `L = λ × W` | 10,000 req/s × 0.200 s = 2,000 in flight |
+| Utilization knee | latency multiplier `1 / (1 − ρ)` | 50% → 2x, 80% → 5x, 90% → 10x, 95% → 20x |
+| Amdahl ceiling | max speedup `1 / s` | `s = 0.05` → 20x; N = 100 gives 16.8x |
+| Fan-out tail | `1 − (1 − p)^n` | `p = 0.01`, `n = 100` → 63.4% of requests see a slow call |
+| Hedged request | duplicate after p95, both slow | `0.01²` = 0.0001 per call; about 0.995% of 100-call requests stay slow (+5% load) |
+| Queue wait | depth ÷ drain rate | 1,000 entries at 500/s = 2 s; cap at 500 for a 1 s client timeout |
+| Admission cap | served = in-flight ÷ latency | 2,000 slots at 0.2 s = 10,000/s; 15,000/s offered rejects 5,000/s (33%) |
+| Retry budget | fleet-wide retry share | 10–20% of total requests, not a per-request count |
+| Research agent ceiling | tasks × per-task cap | 500K/day × $0.50 = $250K/day |
+| E-commerce TTFT | sum of stages | 50 + 20 + 80 + 30 + 100 + 50 + 800 + 200 = 1,330 ms against a 1.5 s target |
+| Password hashing | guess rate | plain SHA-256 ~10^10/s on GPU; bcrypt cost 12 ~250 ms per hash |
+| DNS failover | TTL caching | 300 s to 86,400 s; a 24 h TTL can keep a dead IP for 24 h |
+
+**Rules that follow from the table:**
+
+- **Deadlines, not timeouts:** forward the absolute deadline and subtract elapsed time at each hop. A 4.0 s dependency timeout inside a 2 s user budget keeps doing work the client has abandoned.
+- **Bound every queue:** cap depth at drain rate × client timeout. Entries past that point are dead on arrival.
+- **Shedding order:** shed selectively > brownout > bounded queue > fall over. Shed at the edge by priority, before expensive work starts.
+- **API writes:** insert the idempotency key row first under a unique constraint, and require `If-Match` on updates (`412` on mismatch, `428` when missing).
+
+Sources: [Queueing and Tail Latency](03-scaling/05-queueing-and-tail-latency.md), [Overload Control and Timeouts](03-scaling/06-overload-control-and-timeouts.md), [API Design Contracts](02-building-blocks/05-composition/02-api-design-contracts.md), [Load Balancers](02-building-blocks/01-networking/01-load-balancers.md).
+
+---
+
+## 7. ML Systems, Probabilistic Structures & New Hard Designs
+
+ML systems are judged on freshness, latency tails and training-serving consistency as much as on QPS. The numbers below come from the lessons; each derived value is worked out in the lesson it cites.
+
+| Quantity | Rule | Worked value |
+|---|---|---|
+| Serving mode | Batch, online, streaming or hybrid | Batch about 1 ms lookup; online 10 to 100 ms; streaming seconds; hybrid 20 to 80 ms |
+| Ad latency budget | Cheap pre-filter, then the full model on survivors | 100 ms end to end, judged at p99 |
+| Negative sampling correction | `p_true = p_s / (p_s + (1 - p_s) / w)`, `w` = keep rate for negatives | `w = 0.1`, `p_s = 0.2` → `0.0244` |
+| Calibration check | Predicted ÷ actual, per slice | Target about 1.0; a 2x gap misprices every auction |
+| Fraud threshold | `c_FP / (c_FP + c_FN)` from the cost matrix, not 0.5 | $5 friction vs $95 loss → `0.05` |
+| Cold item exploration | Quota of impressions to items under 1,000 views | 1 to 2% of impressions |
+| Cold user adaptation | Session features from the first interactions | First 5 interactions |
+| Reciprocal Rank Fusion | `score = Σ 1 / (k + rank)`, `k` = 60 | Rank 1 and rank 3 → `1/61 + 1/63` ≈ `0.0323` |
+| Feature store reads | Online key lookup vs offline scan | Online 1 to 5 ms; offline minutes; online hundreds of GB; offline petabytes |
+
+**Probabilistic structures** ([lesson](02-building-blocks/02-performance/05-probabilistic-data-structures.md)):
+
+| Structure | Question | Size or error | Worked value |
+|---|---|---|---|
+| Bloom | Membership | `m/n = -ln(p) / (ln 2)²` ≈ 9.6 bits per item at 1% | 1M items ≈ 1.2 MB; about 7 hash functions |
+| Cuckoo | Membership with delete | About 12 bits per item at 1% | Use when items leave the set |
+| Count-Min | Frequency | `w = ⌈e/ε⌉`, `d = ⌈ln(1/δ)⌉`; overestimate ≤ `εN` | `ε = 0.001`, `δ = 0.01` → 2,719 × 5 counters; error ≤ 10⁶ at `N = 10⁹` |
+| HyperLogLog | Distinct count | Standard error `1.04 / √m`; 12 KB in Redis | `m = 16,384` → about 0.81%; merges by register max |
+| t-digest | Quantiles | A few KB; most accurate in the tails | Read p99 and p99.9 from centroids |
+| MinHash | Jaccard similarity | `√(J(1 − J) / k)` | `J = 0.5`, `k = 100` → standard error 0.05 |
+
+**New HLD forks:**
+
+| Problem | Option A | Option B | Number to remember |
+|---|---|---|---|
+| [Proximity service](05-hld-problems/03-hard/proximity-service.md) | Geohash prefix (any KV or SQL store) | Quadtree in memory (adapts to density) | Split a node into four above about 100 businesses; replicate the small data set rather than shard it |
+| [Collaborative editor](05-hld-problems/03-hard/collaborative-editor.md) | OT behind a central server | CRDT with no coordinator | OT transforms against concurrent ops; CRDT keeps an id and a tombstone per character |
+| [Object storage](05-hld-problems/03-hard/object-storage.md) | 3x replication | Erasure coding | About 1.5x overhead; write data first, commit metadata second, then garbage-collect orphans |
+| [Top-K heavy hitters](05-hld-problems/02-medium/top-k-heavy-hitters.md) | Exact counter map | Space-Saving or Count-Min plus a candidate heap | Memory fixed regardless of key count; per-minute buckets for a trending window |
+
+**Rules that follow from the tables:**
+
+- **Freshness is a product decision:** pick the serving mode from the staleness the product can tolerate, not from the model's size.
+- **Thresholds come from costs:** a fraud or ad cut-off is the point where expected cost is minimized.
+- **Match sketch to question:** Count-Min for heavy hitters only, HyperLogLog for counts but not intersections, t-digest for tails, MinHash plus LSH for near-duplicates.
+
+Sources: [ML Systems](05-hld-problems/04-ml-systems/README.md), [ML System Design Framework](05-hld-problems/04-ml-systems/01-ml-system-design-framework.md), [Feature Store and Training Pipeline](05-hld-problems/04-ml-systems/08-feature-store-and-training-pipeline.md), [Search Ranking](05-hld-problems/04-ml-systems/06-search-ranking.md), [Ad Click Prediction](05-hld-problems/04-ml-systems/04-ad-click-prediction.md), [Fraud Detection](05-hld-problems/04-ml-systems/05-fraud-detection.md), [Proximity Service](05-hld-problems/03-hard/proximity-service.md), [Object Storage](05-hld-problems/03-hard/object-storage.md), [Top-K Heavy Hitters](05-hld-problems/02-medium/top-k-heavy-hitters.md).

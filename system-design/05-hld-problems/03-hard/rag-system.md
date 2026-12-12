@@ -26,11 +26,11 @@ flowchart LR
     W --> M["Metadata Store (PostgreSQL) + Blob Store (S3)"]
 ```
 
-This lesson treats RAG as a systems problem: pipelines, shards, QPS, and freshness. The RAG internals (chunking theory, reranker training, evaluation, ACL-aware retrieval) are covered in [ai-engineering RAG systems](../../../ai-engineering/07-rag-systems/README.md); the fully worked enterprise case is [Case: Enterprise ACL RAG Assistant](../../../ai-engineering/16-ai-system-design-cases/02-case-enterprise-acl-rag-assistant.md).
+This lesson treats RAG as a systems problem: pipelines, shards, QPS, and freshness. The RAG internals (chunking theory, reranker training, evaluation, ACL-aware retrieval) are covered in [ai-engineering RAG systems](../../../ai-engineering/05-rag-systems/README.md); the fully worked enterprise case is [Case: Enterprise ACL RAG Assistant](../../../ai-engineering/17-ai-system-design-cases/02-case-enterprise-acl-rag-assistant.md).
 
 ## 1. The Problem & Intuition
 
-An LLM alone answers from frozen training data. It knows nothing about your Q3 earnings report, cannot cite a source, and will confidently invent an answer when it does not know. RAG fixes this by retrieving relevant passages from a private corpus at query time and placing them in the prompt.
+This lesson reuses two earlier ideas: [sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md) (here by tenant) and the segment-and-merge write path of [Elasticsearch internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md). An LLM alone answers from frozen training data. It knows nothing about your Q3 earnings report, cannot cite a source, and will confidently invent an answer when it does not know. RAG fixes this by retrieving relevant passages from a private corpus at query time and placing them in the prompt.
 
 **Functional requirements.** Ingest documents (PDF, Word, HTML, code); retrieve the top-K relevant chunks for a natural-language question; generate an answer with citations; isolate tenants; support delete and update; combine dense (embedding) and sparse (BM25) retrieval; rerank.
 
@@ -67,7 +67,7 @@ Upload goes to blob storage and a Kafka topic keyed by `tenant_id`. Workers pars
 - Small-to-big (parent-document): retrieve on small precise units, hand the LLM the larger parent window. This decouples search granularity from reading granularity.
 - Metadata enrichment: prepend title and section heading so "it increased 40%" is self-describing.
 
-See [ingestion, parsing and chunking](../../../ai-engineering/07-rag-systems/02-ingestion-parsing-and-chunking.md) for depth.
+See [ingestion, parsing and chunking](../../../ai-engineering/05-rag-systems/02-ingestion-parsing-and-chunking.md) for depth.
 
 ### Index sharding and ANN
 
@@ -83,15 +83,19 @@ HNSW is a layered proximity graph: enter at the sparse top layer, greedily desce
 | Cross-encoder rerank | 20 -> 5 | about 5-50 ms (batched on GPU) | precision via joint query-chunk attention |
 | LLM generation | 5 chunks -> answer | hundreds of ms to seconds | grounded answer + citations |
 
-Reciprocal Rank Fusion scores each document as the sum of 1/(k + rank) across retrievers (k = 60). It is used instead of score blending because BM25 scores and cosine similarities live on different scales while ranks are comparable. Details: [hybrid search and reranking](../../../ai-engineering/07-rag-systems/03-hybrid-search-and-reranking.md).
+Reciprocal Rank Fusion scores each document as the sum of 1/(k + rank) across retrievers (k = 60). It is used instead of score blending because BM25 scores and cosine similarities live on different scales while ranks are comparable. Details: [hybrid search and reranking](../../../ai-engineering/05-rag-systems/03-hybrid-search-and-reranking.md).
 
 ### Freshness and updates
 
 Freshness within 30 s means the write path must be near-real-time: embed in small batches, write to a small mutable "delta" index that is searched alongside the large immutable main index, and periodically merge (the same segment idea as [Elasticsearch internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md)). On document edit, hash each chunk's content; re-embed only chunks whose hash changed and tombstone the removed ones. An embedding model upgrade is a full re-index: write to a new versioned index and swap an alias, never mix vectors from two models in one index.
 
+### Caching and overload
+
+Three caches pay for themselves. An embedding cache keyed by normalized query text skips the 5 ms embed call for repeated questions. A retrieval-result cache keyed by (tenant, query hash, index version) skips ANN, BM25 and rerank, and is invalidated for free by bumping the index version on any write. A semantic answer cache (nearest previous query above a similarity threshold) saves LLM cost but is the riskiest: it must be scoped per tenant and per ACL group, or it becomes a leak path. See [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md) and [Caching Strategies for LLMs](../../../ai-engineering/13-ai-architecture-and-llmops/02-caching-strategies-for-llms.md). When the reranker or LLM gateway saturates, degrade in order (skip rerank, shrink K, smaller model) before rejecting, following [Overload Control and Timeouts](../../03-scaling/06-overload-control-and-timeouts.md).
+
 ### Isolation and access control
 
-Tenant routing happens at the gateway from the authenticated identity, never from a request parameter. Within a tenant, document-level ACLs are enforced as a pre-filter on retrieval metadata, with details in [citations, grounding and ACL security](../../../ai-engineering/07-rag-systems/07-citations-grounding-and-acl-security.md) and the [enterprise ACL case](../../../ai-engineering/16-ai-system-design-cases/02-case-enterprise-acl-rag-assistant.md).
+Tenant routing happens at the gateway from the authenticated identity, never from a request parameter. Within a tenant, document-level ACLs are enforced as a pre-filter on retrieval metadata, with details in [citations, grounding and ACL security](../../../ai-engineering/05-rag-systems/07-citations-grounding-and-acl-security.md) and the [enterprise ACL case](../../../ai-engineering/17-ai-system-design-cases/02-case-enterprise-acl-rag-assistant.md).
 
 ## 3. Worked Numerical / Trace Example
 
@@ -217,7 +221,7 @@ def changed_chunks(old_hashes, new_chunks):
 | Hallucinated citations | Answer cites unsupported text | LLM not constrained to retrieved chunks | Citation-grounded prompting, verify quotes against chunks |
 | Ingestion starvation | Queries slow during bulk upload | Shared embedding capacity | Separate queue/priority and worker pool for bulk vs interactive |
 
-**What breaks first in practice.** Quality, not scale. Teams size the vector store carefully and then discover that bad parsing (tables flattened, scanned PDFs without OCR) and bad chunking cap answer quality long before QPS matters. The second thing is the freshness path: the 30 s SLA breaks when a bulk import floods the embedding workers, which is why interactive and bulk ingestion need separate queues. Evaluation (retrieval hit rate, faithfulness) must be wired in from day one; see [evaluating and debugging RAG](../../../ai-engineering/07-rag-systems/08-evaluating-and-debugging-rag.md).
+**What breaks first in practice.** Quality, not scale. Teams size the vector store carefully and then discover that bad parsing (tables flattened, scanned PDFs without OCR) and bad chunking cap answer quality long before QPS matters. The second thing is the freshness path: the 30 s SLA breaks when a bulk import floods the embedding workers, which is why interactive and bulk ingestion need separate queues. Evaluation (retrieval hit rate, faithfulness) must be wired in from day one; see [evaluating and debugging RAG](../../../ai-engineering/05-rag-systems/08-evaluating-and-debugging-rag.md).
 
 ## 6. Interview Angles
 
@@ -227,7 +231,7 @@ A single fixed-length vector averages the topics in its text, so a large documen
 **Trap:** Saying "bigger chunks give more context so they are always better."
 
 **[Medium] Why hybrid retrieval, and why RRF rather than adding the scores?**
-Dense and sparse retrievers fail on disjoint queries (paraphrase versus exact tokens like SKUs), so fusing covers both. BM25 scores and cosine similarities are on incomparable scales, so blending requires fragile normalization; RRF only uses ranks, needs no tuning, and is robust.
+Dense and sparse retrievers fail on disjoint queries (paraphrase versus exact tokens like SKUs), so fusing covers both. BM25 scores and cosine similarities are on incomparable scales, so blending requires fragile normalization; RRF only uses ranks, needs no tuning, and degrades gracefully.
 **Cross-questions to expect:** When would a weighted blend win? Where does the reranker fit and what does it cost?
 **Trap:** Describing the cross-encoder as a retrieval stage; it is too expensive to run on the corpus and only rescores about 20 survivors.
 
@@ -249,4 +253,4 @@ Hash each chunk; re-embed only changed chunks, write them to the delta index, to
 - Freshness comes from a delta index plus content-hash diffing; embedding upgrades are full re-index with alias swap.
 - Chunking and parsing quality, not QPS, usually cap answer quality.
 
-Related: [RAG systems module](../../../ai-engineering/07-rag-systems/README.md) · [RAG architecture and when to use it](../../../ai-engineering/07-rag-systems/01-rag-architecture-and-when-to-use-it.md) · [Enterprise ACL RAG case](../../../ai-engineering/16-ai-system-design-cases/02-case-enterprise-acl-rag-assistant.md) · [Elasticsearch internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md) · [Index structures](../../04-advanced-topics/03-internals/01-index-structures.md) · [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md) · [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md) · [Message brokers](../../02-building-blocks/04-coordination/01-message-brokers.md) · [LLM chat system](llm-chat-system.md) · [Typeahead search](../02-medium/typeahead-search.md) · [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)
+Related: [RAG systems module](../../../ai-engineering/05-rag-systems/README.md) · [RAG architecture and when to use it](../../../ai-engineering/05-rag-systems/01-rag-architecture-and-when-to-use-it.md) · [Enterprise ACL RAG case](../../../ai-engineering/17-ai-system-design-cases/02-case-enterprise-acl-rag-assistant.md) · [Elasticsearch internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md) · [Index structures](../../04-advanced-topics/03-internals/01-index-structures.md) · [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md) · [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md) · [Message brokers](../../02-building-blocks/04-coordination/01-message-brokers.md) · [LLM chat system](llm-chat-system.md) · [ML System Design Framework](../04-ml-systems/01-ml-system-design-framework.md) · [Overload control](../../03-scaling/06-overload-control-and-timeouts.md) · [Typeahead search](../02-medium/typeahead-search.md) · [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)

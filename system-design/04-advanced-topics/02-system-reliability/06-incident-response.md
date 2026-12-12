@@ -92,7 +92,7 @@ Classify each as **Prevent / Detect / Mitigate** (a postmortem with only Prevent
 - **MTTD** = 14:19 - 14:07 = 12 min, and it came from a customer, which is itself a finding.
 - User-impact duration = 14:36 - 14:07 = 29 min; time to mitigate after declaration = 14:36 - 14:24 = 12 min.
 - Error budget (99.9%, 43.2 min/month): 29 min x 3% error = 0.87 full-outage-equivalent minutes = 2.0% of the monthly budget.
-- A burn-rate alert (3% / 0.1% = 30x, above the 14.4x page threshold, see [Observability](01-observability.md)) would have paged about 5 minutes after 14:07, saving roughly 7 of the 12 detection minutes; automated rollback on canary error rate would have cut impact to a few minutes.
+- The error rate was 3% / 0.1% = 30x burn. A standard 14.4x / 1 h / 5 min page rule (see [Observability](01-observability.md)) needs the 1-hour window to average 1.44%, which takes 3% x t / 60 > 1.44%, so about 29 minutes: slower than the customer report. Budget alerts are tuned for budget-significant events; a fast pair (30x over 5 min and 1 min) would page in about 5 minutes at the cost of more noise. The real fix is automated rollback on canary error rate against a control, which would have cut impact to a few minutes ([Deployment Safety](04-deployment-safety.md)).
 
 **Availability from MTTR.** MTBF 720 h (one failure per 30 days): MTTR 1 h gives 720/721 = 99.861%; MTTR 10 min gives 720/720.167 = 99.977%. A 6x faster recovery buys nearly the same as a 6x rarer failure.
 
@@ -166,6 +166,17 @@ For on-call tooling, runbooks, and Kubernetes triage commands see [DevOps Observ
 | Prevent-only action items | Same incident class recurs | No detect/mitigate items | Classify and require all three types |
 | Unowned action items | Postmortems filed and forgotten | No owner, due date, review | Named owner, ticket, completion review |
 | Rollback unsafe | Cannot revert | Irreversible migration applied | Expand-contract; separate schema deploys |
+
+### Real incidents worth knowing
+
+| Incident | What happened | Lesson |
+|---|---|---|
+| Cloudflare, 2 Jul 2019 | A new WAF managed rule containing a regular expression with catastrophic backtracking was deployed to the whole fleet at once; CPU hit 100% on edge machines worldwide and traffic returned 502s for about 27 minutes (13:42 to 14:09 UTC) until a global WAF kill switch was used | A global push with no staged rollout, no CPU guard on the regex engine, and an initial suspicion of a DDoS attack that delayed use of the kill switch. Rules are code and need canaries |
+| AWS us-east-1, 7 Dec 2021 | Automated scaling of an internal service triggered unexpected behavior from clients on the internal network, congesting the link between the internal and main networks. Monitoring and operator tooling ran on the congested path, so engineers were partly blind, and API errors and console failures lasted for hours | Observability and incident tooling that share fate with the system under failure; control-plane dependence ([Blast Radius Isolation](05-blast-radius-isolation.md)) |
+| AWS S3, 28 Feb 2017 | An operator running a runbook command to take a few servers out of the billing subsystem entered a value that removed a much larger set, including index and placement subsystems, and restarts of those subsystems were slow because they had not been restarted at that scale for years | Tools must bound how much they can remove per invocation, and recovery paths must be rehearsed ([Chaos Engineering](02-chaos-engineering.md)). The fix was a tool change, not a reprimand |
+| Meta (Facebook), 4 Oct 2021 | A backbone maintenance command withdrew the BGP routes to Facebook's DNS servers, and an audit tool that should have blocked the command had a bug. Internal tools and badge access depended on the same network, so recovery needed people physically on site, roughly six hours | Out-of-band access that does not depend on the thing being repaired |
+
+Each one maps to the Five Whys structure above: the trigger was a single change, and the multi-hour duration came from detection, tooling, or recovery links that nobody had exercised.
 
 **What breaks first in practice:** communication, not debugging. Teams have strong engineers and weak process: unclear who decides, stakeholders pinging engineers directly, and undocumented changes. The second failure is the follow-through: postmortems get written and action items die.
 

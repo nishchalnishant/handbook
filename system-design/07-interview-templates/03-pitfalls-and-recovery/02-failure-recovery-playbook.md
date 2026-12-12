@@ -23,7 +23,7 @@ stateDiagram-v2
 
 "Everything fails, all the time" (Werner Vogels). The interviewer's favourite interruption is "what happens when this breaks?", and "it crashes" is a failing answer. The senior answer walks through detection, protection, and recovery, and says what happens to user data in the meantime.
 
-Five failure scenarios cover most questions: a slow dependency, a non-critical feature failing, a cache expiry stampede, a dead primary database, and a payment whose response was lost. Each has a standard mechanism.
+This file owns the "what happens when this breaks" answers; the communication failures that precede them are in [interview anti-patterns](01-interview-anti-patterns.md). Five failure scenarios cover most questions: a slow dependency, a non-critical feature failing, a cache expiry stampede, a dead primary database, and a payment whose response was lost. Each has a standard mechanism.
 
 ## 2. First-Principles Mechanics
 
@@ -65,10 +65,10 @@ A user clicks "Pay $50". The processor charges the card, but the success respons
 - No protection: 10,000 database reads for one row. If one read costs 2 ms of DB CPU, that is 20 s of work arriving in 0.1 s, a 200x overload.
 - With single-flight: 1 read (2 ms) + 9,999 waiters sleeping 50 ms then hitting the cache. DB load drops by a factor of 10,000.
 
-**Breaker timeline.** Email timeout = 60 s, 100 worker threads.
+**Breaker timeline.** Email call hangs; 100 worker threads; 10 email sends/s.
 
-- Without breaker: each thread blocks 60 s. After 100 emails attempted, all threads are stuck; the app serves nothing. At 10 emails/s, that is exhausted in 10 s.
-- With breaker (trip at 5 failures): the first 5 callers wait; calls 6 onward fail in microseconds; 95 threads stay free. After 30 s one probe is sent.
+- Without a breaker or timeout: each thread blocks 60 s. After 100 sends all threads are stuck and the app serves nothing, which takes 100 / 10 = 10 s.
+- A breaker only counts failures when calls finish, so it needs a short call timeout to work at all. With a 2 s timeout and a trip at 5 failures: calls made in the first 2 s (about 20) all hang, the first 5 time out at t=2 s and trip the breaker, and from then on sends fail in microseconds. Peak thread use is about 20 of 100, and about 80 stay free. After 30 s one probe is sent.
 
 **Failover.** t=0 primary dies; t=5 s health check declares failure; t=5 to ~30 s replica promoted and traffic repointed; writes resume by t=60 s worst case. Writes during the gap are buffered (for example in Kafka) and drained after promotion.
 
@@ -115,6 +115,8 @@ def get_with_single_flight(cache, db, key, ttl=300, lock_ttl=5):
         cache.delete(f"lock:{key}")
         return value
     time.sleep(0.05)
+    # fallback read can itself stampede if the refill is slow; production code retries
+    # the cache a few times or serves a stale copy instead of going straight to the DB
     return cache.get(key) or db.read(key)
 ```
 
@@ -127,12 +129,14 @@ Idempotency-Key: 7c0f2e0a-0d5b-4b7e-9d6a-1234abcd5678
 -> same key within 24 h returns the original response; no second charge.
 ```
 
+The breaker above lets every caller through once the reset window passes (a simplification); libraries such as Resilience4j admit a fixed number of probes in half-open. The single-flight lock is released with a plain `delete`, which can remove another holder's lock if the refill outlasted `lock_ttl`; real code stores a random token and deletes only if it matches.
+
 Interview phrase for DB failure:
 
 ```text
 "I'd use Active-Passive failover. If the primary goes down, we buffer write requests
 in a Kafka queue while a replica is promoted. Once it is online (typically 30-60
-seconds) we drain the queue into the new primary so no user data is lost."
+seconds) we drain the queue into the new primary. Writes the old primary acknowledged but had not yet replicated are the exposure, so I would use semi-synchronous replication for the payment path."
 ```
 
 ## 5. Failure Modes, Tradeoffs & Reality
@@ -142,6 +146,7 @@ seconds) we drain the queue into the new primary so no user data is lost."
 | Thread pool exhaustion | All requests hang, CPU idle | No timeout or breaker on slow dependency | Timeouts, circuit breaker, bulkheads |
 | Breaker flapping | Alternating open/closed | Probe too eager or threshold too low | Longer reset window, require several probe successes |
 | Cache stampede | DB CPU spikes on expiry | Synchronized TTL, no single-flight | Mutex or single-flight, TTL jitter, serve stale while revalidating |
+| Retry storm | Recovering service knocked down again | Every client retries immediately and in sync | Exponential backoff with jitter, retry budgets, see [overload control](../../03-scaling/06-overload-control-and-timeouts.md) |
 | Failover data loss | Recent writes missing after promotion | Async replication lag | Semi-sync replication, or buffer writes durably |
 | Split brain | Two primaries accept writes | No fencing during failover | Quorum-based election, fencing tokens; see [consensus](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md) |
 | Double charge | Duplicate debits | Retry without idempotency key | Key per intent, dedup table at the processor or your side |
@@ -170,4 +175,5 @@ Health-check detection (about 5 s), stop or buffer writes, promote the most caug
 - Answer every failure question as detect, contain, recover, and state data impact.
 - Breaker protects callers; degradation protects the business; single-flight protects the database; idempotency protects money.
 - "No data lost" is a claim about replication mode, not about failover.
+- Deeper treatment: [circuit breaker](../../02-building-blocks/02-performance/03-circuit-breaker.md), [caching layer](../../02-building-blocks/02-performance/01-caching-layer.md) (stampede), [replication](../../02-building-blocks/03-data-partitioning/02-replication.md) (failover), [overload control](../../03-scaling/06-overload-control-and-timeouts.md).
 - Related: [Interview Anti-Patterns](./01-interview-anti-patterns.md), [Saga](../../09-patterns/01-data-consistency/03-saga-pattern.md), [Outbox](../../09-patterns/01-data-consistency/01-outbox-pattern.md), [payment system HLD](../../05-hld-problems/03-hard/payment-system.md), [SDE-3 rapid-recall bank](../04-practice-and-prep/05-sde3-rapid-recall-bank.md).

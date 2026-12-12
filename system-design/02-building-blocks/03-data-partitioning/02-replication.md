@@ -33,6 +33,8 @@ Copies must be kept in sync, and that is where it gets hard. If the leader tells
 - **Multi-primary (multi-leader):** Several nodes accept writes and sync with each other, which helps geo-distributed writes and write availability. The problem is conflicts: the NY primary sets the cookie recipe to chocolate chips while Tokyo sets raisins at the same moment. You need conflict resolution (last-write-wins, CRDTs, application merge); see [consistency and conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md).
 - **Leaderless (Dynamo-style):** Any node accepts reads and writes; clients write to W replicas and read from R replicas, with read repair and hinted handoff fixing stragglers. Placement typically uses [consistent hashing](03-consistent-hashing.md).
 
+In a leaderless system a write is sent to all N replicas but needs only W acks, so if some of the N home nodes are unreachable a **sloppy quorum** lets the coordinator park the write on another node, with a hint to hand it back later (hinted handoff). That keeps writes available during a partition, but the guarantee `W + R > N` no longer holds, because the W acks may not be on the nodes a reader will ask. Concurrent writes are reconciled by last-write-wins timestamps (simple, silently drops one write, and depends on synchronized clocks) or by version vectors that keep both siblings for the application to merge; the mechanics are in [Lab 08: CRDTs and Vector Clocks](../../labs/08_crdt_and_vector_clocks.py). Consensus-based replicated logs (Raft, Paxos; see [consensus](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md)) are a fourth style: one leader at a time, commit when a majority has the entry, and automatic leader election, which is what etcd, Spanner and CockroachDB use per shard.
+
 ### Synchronous versus asynchronous
 
 | Mode | Behavior | Gain | Cost |
@@ -53,7 +55,7 @@ With N replicas, writing to W and reading from R guarantees the read set overlap
 | Monotonic reads | Time never goes backwards | Pin a user to one replica |
 | Consistent prefix | Effects never appear before causes | Order-preserving replication |
 
-The classic bug: a user posts a comment, the page reloads from a lagging replica, and the comment is missing.
+A fourth anomaly is lag on the *write path* of a failover: promoting a stale follower makes writes that clients saw acknowledged vanish, and if auto-increment IDs on the new primary lag the old one, IDs can be reused. The classic read bug: a user posts a comment, the page reloads from a lagging replica, and the comment is missing.
 
 ### Failover and split-brain
 
@@ -184,4 +186,4 @@ One slow or dead replica stalls every write, hurting availability and tail laten
 - `W + R > N` guarantees overlap; name read-your-writes, monotonic reads and consistent prefix and know how to deliver each.
 - Prevent split-brain with fencing and quorum promotion; monitor lag as a durability metric.
 
-Related lessons: [Sharding](01-sharding.md), [Consistent Hashing](03-consistent-hashing.md), [Consistency and Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md), [Change Data Capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md). Applied in: [Distributed Key-Value Store](../../05-hld-problems/01-easy/key-value-store.md), [Distributed Cache](../../05-hld-problems/03-hard/distributed-cache.md), [Distributed Message Queue](../../05-hld-problems/03-hard/distributed-message-queue.md).
+Related lessons: [Message Brokers](../04-coordination/01-message-brokers.md) (Kafka's ISR is leader-follower replication), [Database Scaling](../../03-scaling/03-database-scaling.md), [Sharding](01-sharding.md), [Consistent Hashing](03-consistent-hashing.md), [Consistency and Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md), [Change Data Capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md). Applied in: [Distributed Key-Value Store](../../05-hld-problems/01-easy/key-value-store.md), [Distributed Cache](../../05-hld-problems/03-hard/distributed-cache.md), [Distributed Message Queue](../../05-hld-problems/03-hard/distributed-message-queue.md).

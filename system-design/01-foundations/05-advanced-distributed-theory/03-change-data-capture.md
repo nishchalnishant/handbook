@@ -50,6 +50,8 @@ Set `wal_level = logical`. A **publication** names the tables to stream, and a *
   "source": { "lsn": ..., "ts_ms": ..., "db": "shop", "table": "orders" } }
 ```
 
+Two source-specific details bite in production. On MySQL, prefer **GTID** positions over file and offset so a connector can resume after a replica or primary failover; a file and position pair is meaningless on a different server. On PostgreSQL, a replication slot lives only on the primary (before version 17 it is not carried to a promoted standby), so after failover the slot is gone and the connector must re-snapshot or you must use a failover-aware slot setup. Also expect large transactions: logical decoding emits a transaction only when it commits, so a bulk update of ten million rows arrives as one huge burst, and `max.batch.size` plus consumer headroom must absorb it.
+
 ### Snapshot, then stream
 
 A new connector must produce the table's current state before it can stream deltas. It takes an initial **snapshot** (ops `r`), records the log position at the start, then switches to tailing from that position. The handoff must neither lose rows written during the snapshot nor duplicate them; Debezium handles this by anchoring the snapshot to a consistent log position, and for large tables offers **incremental snapshots** using watermark markers written into the log so chunks of rows can be read interleaved with live streaming, without locking the table or pausing the stream.
@@ -58,6 +60,7 @@ A new connector must produce the table's current state before it can stream delt
 
 - **At-least-once.** After a connector crash it resumes from the last committed offset and may re-emit events. Consumers must be idempotent: upsert by primary key, or skip events whose LSN/version is not newer than what was applied.
 - **Ordering is per key.** Debezium keys messages by the row's primary key, so all changes to one row land on one Kafka partition in commit order. Order across rows or tables is not guaranteed unless everything is funneled through one partition, which kills parallelism.
+- **Idle tables hold back the slot.** If the captured tables are quiet while other tables in the database write heavily, the connector's confirmed LSN does not advance and WAL piles up. Enable Debezium **heartbeat events** (`heartbeat.interval.ms`, with a heartbeat action query) so the offset moves forward.
 - **Deletes** produce a delete event followed by a `null`-value **tombstone** so Kafka log compaction can drop the key. Consumers must handle `null` payloads.
 - **Schema evolution.** Events carry the table's schema. Renaming a column breaks consumers that parse by name; enforce BACKWARD or FULL compatibility in a Schema Registry.
 

@@ -50,6 +50,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+The Strategy lesson separates what varies from what stays fixed; here the variable part is win detection, and the naive O(N^2) rescan after every move is what we replace.
+
 Asked at Amazon, Apple, and Airbnb. Design a two-player Tic-Tac-Toe engine on an `N x N` board where players alternate placing `X` and `O` marks, invalid moves are rejected without mutating state, and wins or draws are detected efficiently after every turn.
 
 **Clarifying Q&A and scope:**
@@ -281,6 +283,46 @@ if __name__ == "__main__":
     gk.make_move(px, 2, 2)
     gk.make_move(po, 0, 1)
     assert gk.make_move(px, 2, 3) == GameState.X_WINS
+```
+
+Minimax with alpha-beta pruning reuses `Board.place()` / `Board.undo()` and the O(1) `WinChecker`, so the search never copies the board:
+
+```python
+def minimax(board: Board, checker: WinChecker, to_move: Mark, me: Mark,
+            depth: int = 0, alpha: int = -100, beta: int = 100) -> tuple[int, Optional[tuple[int, int]]]:
+    """Return (score, best_move) from the point of view of `me`; faster wins score higher."""
+    other = Mark.O if to_move == Mark.X else Mark.X
+    best_move: Optional[tuple[int, int]] = None
+    maximizing = to_move == me
+    best = -100 if maximizing else 100
+    for r in range(board.size):
+        for c in range(board.size):
+            if not board.is_cell_empty(r, c):
+                continue
+            board.place(to_move, r, c)
+            if checker.is_winner(board, to_move, r, c):
+                score = 10 - depth if maximizing else depth - 10
+            elif board.is_full():
+                score = 0
+            else:
+                score, _ = minimax(board, checker, other, me, depth + 1, alpha, beta)
+            board.undo()
+            if (maximizing and score > best) or (not maximizing and score < best):
+                best, best_move = score, (r, c)
+            if maximizing:
+                alpha = max(alpha, best)
+            else:
+                beta = min(beta, best)
+            if alpha >= beta:
+                return best, best_move
+    return best, best_move
+
+
+# X holds (0,0),(0,1); O holds (1,0),(1,1); X to move must take (0,2) to win now.
+b = Board(3)
+for m, r, c in [(Mark.X, 0, 0), (Mark.O, 1, 0), (Mark.X, 0, 1), (Mark.O, 1, 1)]:
+    b.place(m, r, c)
+assert minimax(b, NxNLineWinChecker(), Mark.X, Mark.X) == (10, (0, 2))
 ```
 
 ## 5. Failure Modes, Tradeoffs & Production Reality

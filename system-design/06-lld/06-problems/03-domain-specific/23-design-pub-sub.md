@@ -27,14 +27,14 @@ classDiagram
         -groups: dict~str, ConsumerGroup~
         +dlq: DeadLetterQueue
         +publish(payload) Message
-        +reap_expired() None
+        +consume(group_id, subscriber_id) Message
     }
     class ConsumerGroup {
         +group_id: str
         -offset: int
         -members: list~str~
         -in_flight: dict~str, InFlightMessage~
-        +fetch(messages, dlq, now) Message
+        +fetch(messages, subscriber_id, dlq) Message
         +ack(msg_id) None
         +nack(msg_id) None
     }
@@ -61,7 +61,7 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon, Google, and Meta. Design an in-memory publish-subscribe messaging system supporting named topics, ordered message logs, consumer groups (every group gets every message; members inside a group load-balance work), at-least-once delivery with ack/nack and timeout redelivery, and a Dead Letter Queue (DLQ) for poison messages.
+This lesson builds on the [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), which pub-sub generalizes with durability and consumer groups, and on [Producer-Consumer](../../04-concurrency/producer-consumer.md). Asked at Amazon, Google, and Meta. Design an in-memory publish-subscribe messaging system supporting named topics, ordered message logs, consumer groups (every group gets every message; members inside a group load-balance work), at-least-once delivery with ack/nack and timeout redelivery, and a Dead Letter Queue (DLQ) for poison messages.
 
 **Clarifying Q&A and scope:**
 
@@ -104,7 +104,7 @@ Topic `"orders"` has two groups: `"billing"` (`B1`, `B2`, `max_retries=2`, `ack_
 | 3 | `0.2s` | `B2` (`billing`) | `consume("orders", "billing", "B2")` | `2` / `0` | Gets `m2`; `in_flight[m2] = (retries=0, exp=5.2s)` |
 | 4 | `0.3s` | `B1` (`billing`) | `ack(m1)` then `consume(...)` | `3` / `0` | `m1` removed from `in_flight`; `B1` gets `m3` |
 | 5 | `0.4s` | `A1` (`audit`) | `consume(...)` x 3 | `3` / `3` | `"audit"` independently receives all `[m1, m2, m3]` |
-| 6 | `5.3s` | `B2` crashes on `m2` | `consume` / `reap_expired` checks `m2` (`now > 5.2s`) | `3` / `3` | `retries: 0 -> 1`, `m2` redelivered; after 2 more failures (`retries == 2`), `m2` moves to **DLQ** |
+| 6 | `5.3s` | `B2` crashes on `m2` | `consume` -> `fetch` reclaims expired in-flight entries first (`now > 5.2s`) | `3` / `3` | `retries: 0 -> 1`, `m2` redelivered; after 2 more failures (`retries == 2`), `m2` moves to **DLQ** |
 
 ## 4. Minimal Code / Schema / Execution Pattern
 
@@ -240,7 +240,7 @@ class Topic:
         if group is None:
             raise KeyError(f"Unknown group {group_id}")
         with self._pub_lock:
-            snapshot = list(self._messages)
+            snapshot = self._messages  # append-only: indices below len() never change, so no O(n) copy
         return group.fetch(snapshot, subscriber_id, self.dlq)
 
     def ack(self, group_id: str, message_id: str) -> None:
@@ -349,6 +349,7 @@ if __name__ == "__main__":
 | Infinite poison-message loop | Same failing message blocks consumer pool forever | Unbounded redelivery without retry cap | Increment `retries` per delivery; quarantine in `DeadLetterQueue` at `max_retries` |
 | Slow consumer stalls broker memory | Unbounded topic log fills RAM/disk | Slow group's lagging offset retains entire history indefinitely | Enforce retention TTL / max bytes + monitor `lag = len(messages) - group.offset` |
 | Push-mode consumer overload | Downstream callback thread pool saturates on traffic burst | Broker pushes faster than consumer processes | Prefer pull (`consume`) for backpressure, or dispatch push via bounded per-group queues |
+| Stale ack after redelivery | Original slow consumer acks `m2` after `B1` received the redelivery; `B1`'s processing is untracked | `ack` keys only on `message_id`, not on the delivery owner | Ack with `(message_id, delivery_attempt)` or `subscriber_id` and ignore mismatches |
 | Out-of-order redelivery | Redelivered `m2` processed after `m3` | Concurrent group members continue advancing offset while `m2` is in-flight | Partition by entity key (`order_id % P`) with single active reader per partition |
 
 What breaks first in practice: **slow-consumer retention pressure and poison-pill retries**. One stalled consumer team lagging by millions of messages retains old log segments on the broker until disk fills, so production brokers enforce strict retention limits (`7d` or max GB per partition) and isolate slow push callbacks into bounded per-subscription worker pools.
@@ -376,4 +377,5 @@ First, **isolate slow consumers**: move away from holding the whole topic in mem
 - Guard `offset` advancement and `in_flight` tracking inside `ConsumerGroup._lock` for duplicate-free at-least-once delivery.
 - Pair ack-timeout redelivery with a capped `max_retries` threshold into a **`DeadLetterQueue`** so poison pills never stall consumers.
 - Patterns & SOLID: [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md), [Interface Segregation](../../02-solid-principles/04-interface-segregation.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md).
+- HLD counterpart: [HLD Distributed Message Queue](../../../05-hld-problems/03-hard/distributed-message-queue.md), which adds partitions, replication, and durable offsets.
 - Concurrency & practice: [Producer-Consumer](../../04-concurrency/producer-consumer.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Design Notification System](../02-frequent-problems/16-design-notification-system.md), [Design Comment System](../02-frequent-problems/10-design-comment-system.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

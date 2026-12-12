@@ -22,6 +22,8 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
+Interval scheduling per resource is the same core as parking and hotel booking; the car rental twist is that a reservation is a future date range, so the instantaneous `status` flag that works for a parking spot is the wrong model.
+
 **Prompt:** Design a multi-branch car rental system where customers search available vehicles by branch, category, and date range, create reservations without double-booking, pick up vehicles into an active rental agreement, and return them with automated base, late, and damage billing.
 
 ### Clarifying Questions & Scope
@@ -615,3 +617,4 @@ Enforce atomicity at the database layer using a PostgreSQL `EXCLUDE USING gist (
 - **Concurrency & extensibility:** Guard check-and-hold with per-vehicle locks (or Postgres `daterange` GiST exclusion constraints in distributed systems) and isolate pricing variations behind `PricingStrategy` decorators.
 - Patterns & concurrency: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
 - Companion lessons & problems: [Database Schema Design](../../05-architecture-and-data/03-database-schema-design.md), [Design Hotel Management](../02-frequent-problems/11-design-hotel-management.md), [Design a Parking Lot](../01-core-problems/01-design-parking-lot.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- HLD counterparts: [Hotel Booking](../../../05-hld-problems/03-hard/hotel-booking.md) and [Ticketmaster Seat Booking](../../../05-hld-problems/03-hard/ticketmaster-seat-booking.md) show the same no-double-booking invariant enforced at database level.

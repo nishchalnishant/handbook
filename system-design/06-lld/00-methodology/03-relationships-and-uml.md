@@ -33,7 +33,7 @@ Ask four questions in order for each plausible pair (A, B) and stop at the first
 
 | Question | Yes means | Notation | Example |
 |---|---|---|---|
-| Q1: Is B a specialized A for the life of the system, usable anywhere A is expected (Liskov)? | Inheritance or interface implementation | `A <|-- B` | Car IS-A Vehicle; CreditCardPayment IS-A PaymentMethod |
+| Q1: Is B a specialized A for the life of the system, usable anywhere A is expected (Liskov)? | Inheritance or interface implementation | `A <\|-- B` | Car IS-A Vehicle; CreditCardPayment IS-A PaymentMethod |
 | Q2: Does A own B, which has no meaning once A is gone? | Composition | `A *-- B` | ParkingFloor *-- ParkingSpot; Order *-- OrderLineItem |
 | Q3: Does A hold B, but B can be shared or outlive A? | Aggregation | `A o-- B` | Driver o-- Vehicle; Department o-- Employee |
 | Q4: Does A merely use B (parameter, return type) without owning it? | Association / dependency | line or dashed arrow | TripMatcher uses Location; PaymentService depends on PaymentGateway |
@@ -58,7 +58,7 @@ Applying the questions to the ride-sharing entities:
 | Driver - Location | Q4 | Association; location is a value replaced over time |
 | FareCalculator - Flat/Surge | Q1 | Interface implementation; names Strategy in Step 5 |
 
-Seven relationships from six pairs, one of them (Trip-TripStatus) deliberately not drawn.
+Six pairs examined, five drawn, and Trip-TripStatus deliberately left off because a typed field needs no arrow. The diagram at the top is this result. Step 4 now asks what each box can *do*, since arrows alone still leave every class passive.
 
 ## 4. Minimal Code / Config / Execution Pattern
 

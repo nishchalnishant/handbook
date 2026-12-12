@@ -22,7 +22,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-HTTP is a pull protocol: the client asks, the server answers, the connection closes. For WhatsApp, a friend's message would only appear if they refreshed. Real-time apps need the server to push data to the client the moment it exists. Three techniques do this, ordered from oldest and simplest to most powerful: long polling, Server-Sent Events (SSE) and WebSockets. Picking the wrong one is a classic interview red flag, and each has a different scaling cost, because holding a connection open per user turns a stateless fleet into a stateful one.
+A [load balancer](01-load-balancers.md) assumes requests are short and independent, so any backend can take the next one. HTTP is a pull protocol: the client asks, the server answers, the connection closes. For WhatsApp, a friend's message would only appear if they refreshed. Real-time apps need the server to push data to the client the moment it exists. Three techniques do this, ordered from oldest and simplest to most powerful: long polling, Server-Sent Events (SSE) and WebSockets. Picking the wrong one is a classic interview red flag, and each has a different scaling cost, because holding a connection open per user turns a stateless fleet into a stateful one.
 
 ## 2. First-Principles Mechanics
 
@@ -84,6 +84,12 @@ no (server push only) -> SSE
 ### Scaling fan-out
 
 One server cannot hold millions of connections (each costs a file descriptor, kernel buffers and app memory). Shard connections across gateways (for example 50K each) and connect the gateways with a pub/sub broker (Redis Pub/Sub, Kafka; see [Message Brokers](../04-coordination/01-message-brokers.md)). A message is published once, and every gateway pushes to its own subscribed local clients. A presence or routing table (user to gateway) enables targeted delivery instead of global broadcast. Discord and Slack scale this way. L4 balancing with sticky routing keeps a connection on one gateway for its lifetime (see [Load Balancers](01-load-balancers.md)).
+
+### Sticky sessions and routing a message to the right socket
+
+A WebSocket is sticky by nature: once the handshake lands on a gateway, the TCP connection stays there until it closes, so no cookie affinity is needed for the connection itself. Stickiness matters at two other points. First, the handshake and any pre-upgrade requests (a token exchange, a long-poll fallback using Socket.IO-style transports) must reach the same gateway, which needs cookie or IP-hash affinity at the L7 LB, or an L4 LB that hashes the connection. Second, application state kept in gateway memory (subscriptions, per-user cursors) dies with the connection, so keep it in Redis and treat the gateway as a disposable pipe that rebuilds state on reconnect. To deliver to one user, look up `user_id -> gateway_id` in a Redis hash written at connect (with a TTL refreshed by heartbeats so crashed gateways age out), then publish to that gateway's channel. To deliver to a group, publish once to a room topic that each gateway subscribes to only if it holds at least one member, which keeps a gateway from receiving traffic for rooms it has no sockets in.
+
+Fan-out has two shapes with different costs. **Fan-out on write** pushes a copy to each recipient's connection or inbox at send time: reads are trivial and latency is low, but a 1M-member room means 1M deliveries per message. **Fan-out on read** stores the message once and clients pull or are notified with a lightweight pointer: sends are cheap and large rooms survive, but each reader does work. Production chat systems mix them by room size, pushing for small groups and notifying plus pulling for huge ones.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -211,6 +217,7 @@ location /events {
 | Fan-out overload | Slow rooms, broker lag | Per-message push to millions | Shard by room, pub/sub tiering, batching or lazy pull |
 | Missed messages | Gaps after reconnect | No resume cursor | Per-stream sequence IDs, `Last-Event-ID`, catch-up fetch |
 | Slow consumer | Server memory growth | Unbounded send buffer | Backpressure, bounded queues, drop or disconnect |
+| Sticky state lost on failover | Subscriptions or cursors vanish when a gateway dies | State held in gateway memory | Keep state in Redis; rebuild on reconnect |
 | Auth on long-lived connection | Revoked token still works | Auth only at handshake | Periodic re-auth, short-lived tokens |
 
 **What breaks first in practice:** reconnect behavior and idle timeouts, not steady-state throughput. A rolling deploy or one gateway failure triggers a thundering herd of reconnects, and an intermediary silently kills idle sockets.
@@ -252,6 +259,6 @@ Each message costs a full request cycle with headers, reconnects add latency, an
 - Plan for reconnection: backoff with jitter, resume IDs, heartbeats and drained deploys.
 - Check every intermediary (LB, proxy, NAT) for idle timeouts and buffering.
 
-Related: [Load Balancers](01-load-balancers.md), [Reverse Proxy](02-reverse-proxy.md), [API Gateway](03-api-gateway.md), [Message Brokers](../04-coordination/01-message-brokers.md), [Rate Limiting](../02-performance/02-rate-limiting.md).
+Related: [Load Balancers](01-load-balancers.md), [Overload Control and Timeouts](../../03-scaling/06-overload-control-and-timeouts.md), [Queueing and Tail Latency](../../03-scaling/05-queueing-and-tail-latency.md), [Reverse Proxy](02-reverse-proxy.md), [API Gateway](03-api-gateway.md), [Message Brokers](../04-coordination/01-message-brokers.md), [Rate Limiting](../02-performance/02-rate-limiting.md).
 
 Applied in: [WhatsApp](../../05-hld-problems/02-medium/whatsapp.md), [Chat System](../../05-hld-problems/03-hard/chat-system.md), [LLM Chat System](../../05-hld-problems/03-hard/llm-chat-system.md), [Ride Sharing](../../05-hld-problems/03-hard/ride-sharing.md).

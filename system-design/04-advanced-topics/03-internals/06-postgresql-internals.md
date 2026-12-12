@@ -22,6 +22,8 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
+The [index structures](01-index-structures.md) lesson showed that a B-tree page is rewritten in place; PostgreSQL makes the opposite choice for rows, never overwriting them, and the rest of this lesson follows from that.
+
 Imagine a ticket counter row reading `1`. Alice is changing it to `0` while Bob reads it. With naive locking Bob waits until Alice finishes, and with thousands of users the queue becomes the bottleneck. Without any protection Bob could see a half-written value. PostgreSQL's rule is that **readers never block writers and writers never block readers**, achieved by **MVCC**: an `UPDATE` does not overwrite the row, it writes a new version beside the old one, and each transaction sees the versions that were valid for its snapshot.
 
 That solves contention but creates two new problems. Old versions accumulate and must be reclaimed (VACUUM), and a crash in the middle of changing a page must not lose committed work or corrupt data, which is the job of the **write-ahead log (WAL)**: record the change sequentially and durably first, apply it to the data files later.
@@ -55,6 +57,12 @@ Commit appends WAL records and `fsync`s them; data pages stay dirty in **shared 
 - **Logical decoding:** WAL becomes row-level change events, the basis of CDC tools such as Debezium ([Change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md)).
 - **Replication slots** make the primary retain WAL until a consumer confirms; a dead or slow consumer lets WAL fill the disk.
 - **PITR:** base backup plus archived WAL restores to any moment.
+
+### Process model, TOAST and WAL tuning
+
+Each connection is a separate OS process (a forked backend), costing several MB of memory plus catalog caches, so a few hundred direct connections is a practical ceiling and a pooler such as PgBouncer in transaction mode sits in front of anything with thousands of clients. Values over about 2 KB are compressed and moved out of line into a **TOAST** table, so a wide `jsonb` column does not bloat the heap page, but updating it rewrites the whole value. `shared_buffers` is usually set to about 25% of RAM because Postgres also depends on the OS page cache. Checkpoints fire every `checkpoint_timeout` (5 min default) or when WAL reaches `max_wal_size` (1 GB default, often raised to tens of GB on busy systems); after a checkpoint the first touch of each page writes a full 8 KB image into WAL (`full_page_writes`) to survive torn pages, which is why WAL volume spikes right after a checkpoint.
+
+Row-level locks are stored in the tuple (`xmax` plus lock bits), not in a lock table, so `SELECT ... FOR UPDATE` writes to the heap. `FOR UPDATE SKIP LOCKED` lets workers pull jobs from a table without blocking each other, which is the basis of Postgres-as-a-queue.
 
 ### Isolation levels
 

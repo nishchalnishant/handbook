@@ -22,7 +22,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-On a physical server in a closet, an IP like `10.0.0.5` lasted ten years and you could hardcode it. In the cloud, instances are ephemeral: autoscaling may create 50 Payment servers at 2 pm and destroy 40 at 3 pm, each with a new unpredictable IP. A hardcoded address is stale within hours, and a config file updated by hand cannot keep up. Service discovery automates tracking which instances are alive and where, so the Cart Service can find "a healthy Payment server" without anyone editing a file.
+A [load balancer](01-load-balancers.md) is only as good as its list of backends, and that list has to come from somewhere. On a physical server in a closet, an IP like `10.0.0.5` lasted ten years and you could hardcode it. In the cloud, instances are ephemeral: autoscaling may create 50 Payment servers at 2 pm and destroy 40 at 3 pm, each with a new unpredictable IP. A hardcoded address is stale within hours, and a config file updated by hand cannot keep up. Service discovery automates tracking which instances are alive and where, so the Cart Service can find "a healthy Payment server" without anyone editing a file.
 
 Solving lookup creates the next problem: the registry is now a critical distributed system, and its answers are always slightly stale. Most of the senior content is about living with that staleness.
 
@@ -61,6 +61,14 @@ For discovery, AP is often the right default. A list with one dead instance is s
 ### Tolerating staleness
 
 Staleness is designed in, not a bug. Clients should retry a different instance on connection failure (with a budget and backoff), use circuit breakers ([Circuit Breaker](../02-performance/03-circuit-breaker.md)), do client-side balancing among healthy-looking instances (round robin, least connections, power of two choices), and accept that deregistration lags (heartbeat timeout plus propagation).
+
+### DNS-based discovery and its traps
+
+Plain DNS is the cheapest registry and is what Kubernetes, Consul and cloud service names expose. Its traps are all about caching. Resolvers and client runtimes cache answers past the TTL (the JVM historically cached successful lookups forever under a security manager, and many HTTP clients resolve once per connection pool), so a failed-over IP keeps being used. A DNS answer with many A records is returned in shuffled order but clients often pick the first, which skews load. A Kubernetes `ClusterIP` Service hides pod churn behind one stable virtual IP, which is great for HTTP/1.1 but defeats gRPC: one long-lived HTTP/2 connection pins to one pod, so all calls hit it. The fix is a headless Service (`clusterIP: None`, DNS returns pod IPs) with client-side balancing, or an L7 proxy or mesh that balances per request.
+
+### Graceful deregistration
+
+A planned shutdown must reverse the startup order: stop being ready, wait for the registry and balancers to notice (a `preStop` sleep of a few seconds in Kubernetes, because endpoint removal propagates asynchronously to kube-proxy and ingress), drain in-flight requests, then exit on `SIGTERM`. Skipping the wait is the usual cause of the error blip on every rolling deploy.
 
 ### Liveness vs readiness
 
@@ -219,6 +227,6 @@ Readiness gates traffic (warming, overloaded) and liveness gates restarts (hung 
 - Staleness is expected, so retries and circuit breakers are part of discovery.
 - Separate liveness from readiness.
 
-Related: [Load Balancers](01-load-balancers.md), [API Gateway](03-api-gateway.md), [Circuit Breaker](../02-performance/03-circuit-breaker.md), [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md).
+Related: [Load Balancers](01-load-balancers.md), [Overload Control and Timeouts](../../03-scaling/06-overload-control-and-timeouts.md), [Distributed Locks](../04-coordination/02-distributed-locks.md), [API Gateway](03-api-gateway.md), [Circuit Breaker](../02-performance/03-circuit-breaker.md), [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md).
 
 Applied in: [E-Commerce Platform](../../05-hld-problems/02-medium/e-commerce-platform.md), [Ride Sharing](../../05-hld-problems/03-hard/ride-sharing.md), [Payment System](../../05-hld-problems/03-hard/payment-system.md).

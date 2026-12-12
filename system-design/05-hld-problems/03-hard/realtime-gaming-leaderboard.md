@@ -28,6 +28,14 @@ The single-sorted-set fundamentals (ZADD, ZREVRANK, windows, percentile) are in 
 
 ## 1. The Problem & Intuition
 
+| | [Leaderboard (easy)](../01-easy/leaderboard.md) | This lesson |
+|---|---|---|
+| Write rate | Thousands per second, one Redis primary | 100K/s, writes sharded across primaries |
+| Read pattern | Top-N and own rank | 1M rank reads/s, neighbors, friends scope |
+| Rank accuracy | Exact everywhere | Exact at the top, histogram elsewhere |
+| Ordering | Score only | Total order with deterministic tie-break |
+| Money | None | Tournament prizes from an immutable snapshot |
+
 Design a leaderboard for a competitive game with millions of concurrent players. Players earn points in matches; the system shows global, regional, friends-only, and per-tournament rankings, a player's exact rank, and the neighbors just above and below.
 
 **Requirements.** 2M concurrent players; 100K score updates/s; 1M rank queries/s; update under 10 ms, rank under 20 ms, top-100 under 50 ms; rank accurate within 1 s of a score change; 99.99% availability; deterministic tie-breaking (equal scores ranked by earlier achievement time).
@@ -70,6 +78,10 @@ Nobody can tell rank 1,204,331 from 1,204,350. Keep an exact ZSET for the top 10
 ### Ingestion and idempotency
 
 Game servers emit results to Kafka keyed by player_id. The aggregator applies them to Redis and PostgreSQL (source of truth for history and payouts). `ZINCRBY` double-counts on a retry; use a per-(match, player) dedupe key (`SET match:{id}:{pid} NX EX 86400`) or, when scores are monotone, `ZADD ... GT` which is naturally idempotent. Pipelining 1,000 commands per round trip collapses 100K individual commands into 100 round trips per second.
+
+### Time-windowed boards
+
+Daily, weekly and seasonal boards are separate keys (`lb:{game}:daily:2026-12-12`), written together in the same pipeline and expired by TTL, so no reset job has to walk 2M members. An all-time board is rebuilt from PostgreSQL rather than from the windowed keys, and a rolling "last 7 days" board is either a `ZUNIONSTORE` over seven daily keys refreshed every minute (cost grows with members, so only for the top zone) or a sum computed in the stream job.
 
 ### Tournaments
 
@@ -143,6 +155,14 @@ def exact_rank(redis_shards, lb, packed_score):
     higher = sum(r.zcount(f"lb:{lb}", f"({packed_score}", "+inf") for r in redis_shards)
     return higher + 1
 
+def histogram_rank(bucket_counts, bucket_width, score):
+    """Approximate rank: players in strictly higher buckets, plus a half-bucket interpolation."""
+    b = score // bucket_width
+    higher = sum(c for i, c in bucket_counts.items() if i > b)
+    within = bucket_counts.get(b, 0)
+    frac_above = 1.0 - ((score % bucket_width) / bucket_width)
+    return higher + int(within * frac_above) + 1
+
 def friends_board(r, lb, friend_ids):
     pipe = r.pipeline()
     for fid in friend_ids:
@@ -163,6 +183,7 @@ def friends_board(r, lb, friend_ids):
 | Redis node loss | Board empty or stale | Primary died, no persistence | Replica promotion, rebuild from Kafka replay and PostgreSQL |
 | Non-deterministic pages | Duplicate/missing rows between pages | Tie without total order | Packed score with inverse timestamp |
 | Prize dispute | Payout differs from displayed board | Prizes computed from expired cache | Snapshot to PostgreSQL at close; payouts read the snapshot only |
+| Cheater tops the board | Impossible score jump, wrong player at rank 1 | Client-reported scores trusted | Server-authoritative match results, per-match score caps, quarantine queue for outliers before they reach the ZSET |
 | Float precision loss | Different players share a packed score | Packed value beyond 2^53 | Bound raw score, or use secondary key / lexicographic ZSET |
 
 **What breaks first in practice.** The read path, not writes. A million rank queries per second is dominated by clients polling their own rank; cache it per player for 1 s and push top-20 updates over WebSocket instead of letting clients poll. Next is the tournament-start spike and the temptation to compute prizes from the hot store. Treat Redis as a disposable serving tier that can be rebuilt from the log.

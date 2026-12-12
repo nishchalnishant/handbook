@@ -199,6 +199,14 @@ class ProductBundle:
 | Overkill on flat lists | Extra interface boilerplate when nesting never happens | Applying Composite to a 1-level `Order -> OrderLine` list | Use a plain collection until recursive nesting is an actual requirement |
 | Visitor coupling omission | Adding a new tree operation forces editing every leaf & composite | Operations multiply faster than node types | Pair Composite with [Visitor](../03-behavioral/visitor-pattern.md) when node types are stable |
 
+### When not to use it
+
+Skip Composite when the structure is flat or when leaves and containers genuinely differ in behavior. An `Order` with `OrderLine` rows never nests, so a plain `List<OrderLine>` is simpler and keeps the type system honest. If clients mostly need to distinguish leaves from containers (a file picker that must open folders but preview files), the uniform interface hides exactly the distinction they care about, and a sealed hierarchy with pattern matching is clearer.
+
+### Where it shows up in real systems
+
+The HTML DOM (`Node` with `childNodes`), Swing `Container`, Terraform module trees, Kubernetes owner references (Deployment -> ReplicaSet -> Pod, where deleting the root cascades) and nested permission groups in IAM all rely on one uniform node contract with recursive aggregation. Versus [Decorator](decorator-pattern.md): Composite fans out to many children and aggregates, Decorator wraps exactly one target and enriches it.
+
 **What breaks first in practice:** **cyclic compositions** (a user moving folder A into its own subfolder B, triggering infinite recursion) and **O(N) un-cached traversals** on huge file trees. Always enforce cycle detection on `add()` and cache rollups with dirty-flag invalidation upward when subtrees grow deep.
 
 ## 6. Interview Angles
@@ -226,3 +234,4 @@ Keep `FileSystemNode` minimal and safe (`getSize()`, `accept(Visitor)`). Maintai
 - Siblings: [Decorator](decorator-pattern.md) (1-to-1 wrapper adding behavior), [Flyweight](flyweight-pattern.md) (sharing immutable leaves across many tree nodes).
 - Principles & method: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Liskov Substitution](../../02-solid-principles/03-liskov-substitution.md), [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Applied in: [Nested Comment System](../../06-problems/02-frequent-problems/10-design-comment-system.md), [Coupon System](../../06-problems/02-frequent-problems/17-design-coupon-system.md), [S3 Object Storage](../../06-problems/04-advanced-niche/26-design-s3-object-storage.md), [Version Control](../../06-problems/04-advanced-niche/29-design-version-control.md).
+- Condensed book notes: [Composite (Dive Into Design Patterns)](../../../08-reference/book-notes/dive-into-design-patterns/05-structural/03-composite.md); overview of the family in [structural overview](../../../08-reference/book-notes/dive-into-design-patterns/05-structural/00-structural-overview.md).

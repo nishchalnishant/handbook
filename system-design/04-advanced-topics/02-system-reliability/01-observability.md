@@ -46,13 +46,13 @@ Use percentiles, not the mean. If 99% of requests take 10 ms and 1% take 10 s, t
 | Histogram | Counts observations per bucket | `request_duration_seconds_bucket` |
 | Summary | Client-side pre-computed quantiles | `request_duration_p99` |
 
-Prefer histograms: bucket counts can be summed across instances and then turned into a quantile, whereas pre-computed summary quantiles cannot be aggregated (the average of p99s is not the p99).
+Prefer histograms: bucket counts can be summed across instances and then turned into a quantile with `histogram_quantile(0.99, sum by (le) (rate(..._bucket[5m])))`, whereas pre-computed summary quantiles cannot be aggregated (the average of p99s is not the p99). The price is resolution: the quantile is interpolated inside a bucket, so put bucket boundaries around your SLO threshold (a 300 ms SLO needs a bucket edge at 0.3). Attach **exemplars** (a sampled `trace_id` stored next to a bucket count) so a spike on a latency graph links to one representative trace, see [Distributed Tracing](03-telemetry-tracing.md).
 
-**Cardinality trap.** Each unique label combination is a separate time series held in memory by Prometheus. Putting `user_id` or `order_id` in labels creates millions of series and OOMs the server. Keep labels low-cardinality (service, method, status code, region) and send high-cardinality identifiers to logs and traces, which are built for them.
+**Cardinality trap.** Each unique label combination is a separate time series held in memory by Prometheus, and the series count is the *product* of label cardinalities. A histogram with 9 buckets plus `_sum` and `_count` is 11 series per label set, so 20 services x 10 methods x 8 status codes x 11 = 17,600 series is fine, but adding `user_id` with 1M values turns it into 17.6 billion. At roughly 3 KB of head memory per active series that is the difference between 53 MB and tens of terabytes. Hosted vendors bill by series, so the same mistake shows up as an invoice instead of an OOM. Putting `user_id` or `order_id` in labels creates millions of series and OOMs the server. Keep labels low-cardinality (service, method, status code, region) and send high-cardinality identifiers to logs and traces, which are built for them.
 
 ### Structured logs
 
-Logs are immutable event records. Free text like `Payment failed for user 42` forces regexes; JSON makes each field queryable and joinable. Always include `trace_id` (the key linking a log line to its trace), `service` and `version`, `level`, and a UTC ISO-8601 timestamp. Levels in production: ERROR (broken, needs attention), WARN (degraded, may become an error), INFO (significant business events such as order placed), DEBUG (off in production). The aggregation pipeline is typically `service -> shipper (Fluentd/Filebeat) -> Kafka -> Elasticsearch/Loki -> Kibana/Grafana`.
+Logs are immutable event records. Free text like `Payment failed for user 42` forces regexes; JSON makes each field queryable and joinable. Always include `trace_id` (the key linking a log line to its trace), `service` and `version`, `level`, and a UTC ISO-8601 timestamp. Levels in production: ERROR (broken, needs attention), WARN (degraded, may become an error), INFO (significant business events such as order placed), DEBUG (off in production). The aggregation pipeline is typically `service -> shipper (Fluentd/Filebeat) -> Kafka -> stream processing (Flink/Spark) -> Elasticsearch/Loki plus S3 -> Kibana/Grafana`; the ELK stack (Elasticsearch to store and search, Logstash to parse, Kibana to explore) is the most common bundle. Kafka in the middle buffers bursts so a log spike does not overwhelm storage or drop lines. The design decisions are collection (agent such as Fluentd or Filebeat versus direct SDK), retention tiers (hot about 7 days on SSD, warm about 30 days, cold in S3 for years), and sampling (keep all ERROR lines, sample high-volume INFO). Kinds of logs differ in retention needs: application, access, error, and audit logs (audit often has legal retention).
 
 ### SLI, SLO, SLA and the error budget
 
@@ -67,18 +67,19 @@ Good SLIs: availability (`successful / total`), latency (`under_threshold / tota
 
 ### Burn-rate alerting
 
-A static threshold either fires after the budget is gone or fires on noise. Burn rate is the speed of consumption relative to the allowed rate: burn rate = observed error rate / (1 - SLO). At 1x you exactly exhaust the budget at the end of the window. Page when a *long* window proves the burn is sustained **and** a *short* window proves it is still happening, which kills stale alerts.
+A static threshold either fires after the budget is gone or fires on noise. Burn rate is the speed of consumption relative to the allowed rate: burn rate = observed error rate / (1 - SLO). At 1x you exactly exhaust the budget at the end of the window. Page when a *long* window proves the burn is sustained **and** a *short* window (conventionally 1/12 of the long one) proves it is still happening, which stops the alert from firing for an hour after the problem is fixed. The thresholds below come from the Google SRE Workbook: pick the budget fraction you are willing to lose before a human is told (2% in an hour, 5% in six hours, 10% in three days) and the burn rate follows as fraction x window of the SLO period / window, e.g. 0.02 x 720 h / 1 h = 14.4.
 
 | Burn rate | Budget used | Time to exhaust 30-day budget | Action |
 |---|---|---|---|
-| 14.4x | 2% in 1 h | 30 d / 14.4 = ~50 h | Page now (1 h and 5 min windows) |
-| 6x | 5% in 6 h | 5 days | Page (6 h and 30 min windows) |
-| 5x | -- | 6 days | Ticket |
-| 1x | 100% in 30 d | 30 days | No alert |
+| 14.4x | 2% in 1 h (14.4 x 1 / 720) | 30 d / 14.4 = ~50 h | Page now (1 h long window, 5 min short window) |
+| 6x | 5% in 6 h (6 x 6 / 720) | 5 days | Page (6 h long, 30 min short) |
+| 1x | 10% in 3 d (1 x 72 / 720) | 30 days | Ticket (3 d long, 6 h short) |
+
+Google's **four golden signals** are the same idea in a single list: latency (track P50, P95, P99, and separate successful from failed requests), traffic (requests per second), errors (5xx rate), and saturation (how full CPU, memory, disk, or a queue is). RED covers the first three for a service; USE supplies saturation for resources. A traced request makes the "where" concrete, for example gateway 5 ms, auth 10 ms, payment 50 ms, DB 20 ms for 85 ms total, so the payment hop is the thing to look at.
 
 ### What makes a good alert
 
-Actionable (if nothing can be done at 3 AM, do not page), symptomatic (alert on users seeing errors, not on "CPU is high"), and quiet (alert fatigue means on-call ignores the pager and your observability is broken). Anti-patterns: utilization-threshold paging, alerting on every handled exception, and one threshold for both peak and trough traffic.
+Actionable (if nothing can be done at 3 AM, do not page), symptomatic (alert on users seeing errors, not on "CPU is high"), and quiet (alert fatigue means on-call ignores the pager and your observability is broken). Give every page a severity (critical pages, warning tickets, info dashboards only) and a linked runbook that says what to check and how to mitigate. Anti-patterns: utilization-threshold paging, alerting on every handled exception, and one threshold for both peak and trough traffic.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -95,7 +96,13 @@ Actionable (if nothing can be done at 3 AM, do not page), symptomatic (alert on 
 
 **SLI calculation.** Of 1,000,000 requests, 999,100 succeed: SLI = 999,100 / 1,000,000 = 99.91%, which meets the 99.9% SLO (error rate 0.09% against 0.1% allowed, a burn rate of 0.9x).
 
-**Burn-rate trace.** At 99.9%, allowed error rate is 0.1%. A bad deploy raises errors to 3% for 12 minutes. Burn rate = 3% / 0.1% = 30x, so the 14.4x page rule fires on the 5-minute window within minutes. The incident consumes 30 x 12 min / (30 d x 1440 min) = 360 / 43,200 = 0.83% of the monthly budget. (Equivalently, 12 min x 3% = 0.36 min of full-outage-equivalent, 0.83% of 43.2 min.) A 1.44% steady error rate is exactly the 14.4x threshold at 99.9%.
+**Burn-rate trace.** At 99.9%, allowed error rate is 0.1%. A bad deploy raises errors to 3% for 12 minutes. Burn rate = 3% / 0.1% = 30x. The incident consumes 12 min x 3% = 0.36 full-outage-equivalent minutes, 0.36 / 43.2 = 0.83% of the monthly budget. Now apply the two-window rule (14.4x means a 1.44% error rate):
+
+- The 5-minute window crosses 1.44% within about a minute, so the short condition is true.
+- The 1-hour window averages 3% x 12 / 60 = 0.6% at minute 12, which is below 1.44%, so the long condition is false and nothing pages. The long window crosses 1.44% only after 3% x t / 60 > 1.44%, i.e. t > 28.8 minutes of sustained burn.
+- The slower rule (6x = 0.6%, 6 h long window) would need 72 minutes.
+
+This is the intended behavior: a 12-minute blip costing 0.83% of the budget should not wake anyone, while the same 3% sustained for 29 minutes (about 2% of budget, the number the rule was derived from) pages. If a 3% regression must be caught in under 10 minutes, that is the job of canary analysis against a control ([Deployment Safety](04-deployment-safety.md)), not of the budget alert.
 
 ## 4. Minimal Code / Config / Execution Pattern
 
@@ -158,6 +165,14 @@ groups:
         for: 2m
         labels: {severity: page}
         annotations: {summary: "Burning 2% of the monthly budget per hour"}
+      - alert: SlowErrorBudgetBurn
+        expr: |
+          (sum(rate(http_requests_total{status=~"5.."}[6h])) / sum(rate(http_requests_total[6h])) > 6 * 0.001)
+          and
+          (sum(rate(http_requests_total{status=~"5.."}[30m])) / sum(rate(http_requests_total[30m])) > 6 * 0.001)
+        for: 5m
+        labels: {severity: page}
+        annotations: {summary: "Burning 5% of the monthly budget per 6 hours"}
 ```
 
 ## 5. Failure Modes, Tradeoffs & Reality
@@ -169,6 +184,7 @@ groups:
 | Alert fatigue | On-call ignores pages | Cause-based or static-threshold alerts | Symptom-based SLO burn-rate alerts; delete non-actionable alerts |
 | Uncorrelated logs | Cannot follow one request across services | No `trace_id` in log lines | Inject trace context into the logger |
 | Unaggregatable quantiles | Fleet p99 is wrong | Using client-side summaries | Use histograms and compute quantiles server-side |
+| Low-traffic false positives | One failed request pages (1 of 20 = 5% error) | Burn rate on tiny denominators | Minimum request count in the rule, or synthetic probes to raise volume |
 | Fiction SLO | Budget always blown or never used | Target set aspirationally | Set from measured p50-p75 behavior, review quarterly |
 | Monitor shares fate with system | Dashboards die during the outage | Observability stack on same infra | Isolate the monitoring plane; see [Blast Radius Isolation](05-blast-radius-isolation.md) |
 
@@ -182,7 +198,7 @@ An SLO is an internal engineering target for an SLI (99.9% availability). An SLA
 **Trap:** Treating them as synonyms, or setting the SLA tighter than the SLO.
 
 **[Medium] Walk me through debugging a sudden spike in 500 errors.**
-Start from RED metrics: which service has the elevated error rate and since when. Check what changed (deploy, config, flag). Open a trace of a failing request to find the hop returning the error, then pull structured logs for that `trace_id` for the message and stack trace. If a deploy correlates, roll back first and diagnose afterwards (see [Incident Response](06-incident-response.md)).
+Start from RED metrics: which service has the raised error rate and since when. Check what changed (deploy, config, flag). Open a trace of a failing request to find the hop returning the error, then pull structured logs for that `trace_id` for the message and stack trace. If a deploy correlates, roll back first and diagnose afterwards (see [Incident Response](06-incident-response.md)).
 **Cross-questions to expect:** What if there is no trace? What if the error rate is 1% but latency is fine? How would you have detected it sooner?
 **Trap:** Diving into logs before bounding the blast radius with metrics.
 

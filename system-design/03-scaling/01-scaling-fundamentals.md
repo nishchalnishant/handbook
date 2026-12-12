@@ -1,7 +1,7 @@
 ---
 module: "System Design / Scaling"
 topic: "Scaling Fundamentals"
-subtopic: "Vertical vs horizontal, statelessness, Amdahl, USL, Little's Law, autoscaling"
+subtopic: "Vertical vs horizontal, statelessness, Amdahl, USL, Little's Law, utilization headroom, autoscaling, cost"
 prerequisites: ["../02-building-blocks/05-composition/01-architecture-composition.md"]
 difficulty: "intermediate"
 tags: ["scaling", "stateless", "amdahl", "usl", "littles-law", "autoscaling"]
@@ -46,6 +46,8 @@ Where statelessness leaks:
 - **Universal Scalability Law:** adds a coherency cost: `X(N) = N / (1 + sigma(N-1) + kappa N(N-1))`, where `sigma` is contention and `kappa` is crosstalk. Throughput peaks at `N* = sqrt((1 - sigma)/kappa)` and then *falls*, because nodes spend more time coordinating than working. "Just add servers" can make things worse.
 - **Little's Law:** `L = lambda x W` (concurrency = arrival rate x latency). It sizes pools, and shows why a latency spike silently multiplies concurrency and exhausts thread and connection pools.
 
+USL is also the real reason sharding is the endgame: it turns one coordinating cluster into many non-coordinating ones, driving `kappa` toward zero, rather than merely "splitting data". The derivations, the utilization knee and tail-latency fan-out are in [Queueing and Tail Latency](05-queueing-and-tail-latency.md).
+
 ### Scale the constrained dimension
 
 | Bottleneck | Scale by |
@@ -61,7 +63,7 @@ Measure to find the binding constraint, then scale that one. Adding app servers 
 
 ### Autoscaling
 
-Reactive autoscaling (on CPU or latency) lags: instances take minutes to boot and warm caches, so a sharp spike hits an under-provisioned fleet. Mitigate with pre-baked images, headroom, and predictive or scheduled scaling for known peaks (business hours, flash sales). The stateless tier scales easily; the database rarely autoscales the same way, so shield it with caching and async writes. Kubernetes autoscaling mechanics live in [devops](../../devops/README.md).
+Reactive autoscaling lags, and CPU is the laziest signal: queue builds, latency rises, CPU climbs, the threshold trips, and only then do instances spend minutes booting. Latency scales roughly as `1/(1 - utilization)` (10x idle at 90%), so latency-sensitive tiers target 50-70% utilization and scale on leading indicators such as queue depth or in-flight concurrency. A sharp spike still hits an under-provisioned fleet. Mitigate with pre-baked images, headroom, and predictive or scheduled scaling for known peaks (business hours, flash sales). The stateless tier scales easily; the database rarely autoscales the same way, so shield it with caching and async writes. Spikes arrive in seconds while boots take minutes, so there is always a window where you can only serve less; see [Overload Control and Timeouts](06-overload-control-and-timeouts.md) for shedding, backpressure and deadlines. Cost is part of the design: cross-AZ transfer is billed (chatty services can cost more than compute), and provisioning for peak wastes the peak-to-median gap, hence autoscaling and spot capacity for batch. Kubernetes autoscaling mechanics live in [devops](../../devops/README.md).
 
 ## 3. Worked Numerical / Trace Example
 
@@ -128,7 +130,8 @@ instance_boot: pre-baked image, warm cache on start
 | Users logged out randomly | Session loss on instance change | Local session state | Externalize sessions |
 | Uneven load | Some servers hot | Sticky sessions or long-lived connections | Remove stickiness; connection routing |
 | Pool exhaustion | Timeouts across the fleet | Latency spike multiplied concurrency (Little) | Timeouts, bulkheads, shed load |
-| Autoscaler too slow | Errors during a spike | Boot and warm-up lag | Headroom, pre-warming, scheduled scaling |
+| Autoscaler too slow | Errors during a spike | Boot and warm-up lag; scaling on lagging CPU | Headroom, pre-warming, scheduled scaling, scale on queue depth |
+| Running hot | p99 spikes at 85-95% utilization | Queueing knee | Keep 50-70% on request paths |
 | Moved the queue | App scaled, DB saturated | Wrong bottleneck | Measure first; cache and offload the DB |
 
 **What breaks first in practice:** the stateful tier, specifically the primary database and connection pools, not the stateless app fleet. Latency spikes then amplify via Little's Law until pools collapse.
@@ -160,5 +163,7 @@ Little's Law: `10,000 x 0.05 = 500` concurrent, plus headroom. Also state what h
 - Stateless services are the precondition for horizontal scaling; state moves to Redis, DB or a partitioned store.
 - Amdahl and USL bound speedup; Little's Law sizes pools.
 - Scale the measured bottleneck, and remember the database usually is it.
+- Go deeper on the quantitative limits: [queueing and tail latency](05-queueing-and-tail-latency.md), then [overload control and timeouts](06-overload-control-and-timeouts.md).
 - Next: [database internals](02-database-internals.md), [database scaling](03-database-scaling.md), [global distribution](04-global-distribution.md).
+- Hands-on: [queueing and tail latency lab](../labs/04_queueing_tail_latency.py) and [capacity estimator lab](../labs/07_capacity_estimator.py).
 - Related building blocks: [load balancers](../02-building-blocks/01-networking/01-load-balancers.md), [architecture composition](../02-building-blocks/05-composition/01-architecture-composition.md), [sharding](../02-building-blocks/03-data-partitioning/01-sharding.md).

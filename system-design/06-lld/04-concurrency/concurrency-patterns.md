@@ -22,7 +22,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Concurrency bugs are invisible at low load and catastrophic at high load. Four concrete pains motivate every primitive in this lesson:
+The [concurrency overview](README.md) frames threads as a throughput tool; this lesson covers the primitives that keep shared state correct once more than one thread touches it. Concurrency bugs are invisible at low load and catastrophic at high load. Four concrete pains motivate every primitive in this lesson:
 
 1. **Lost updates.** Two threads run `count++`. Each reads 5, each writes 6. One increment vanishes. The cause is that `count++` is three steps (read, add, write), not one.
 2. **Stale visibility.** Thread A sets `running = false`; Thread B loops on `while (running)` forever. The JIT hoisted the read out of the loop, or B's core keeps a cached copy. Without a synchronization edge, nothing obliges B to ever see A's write.
@@ -46,7 +46,7 @@ The CPU reorders instructions, the compiler caches values in registers, and each
 | Thread join | All actions in a thread happen-before `join()` returns |
 | Transitivity | A hb B and B hb C implies A hb C |
 
-`volatile` guarantees visibility and no reordering around the access, but not atomicity: `count++` on a volatile is still a race.
+`volatile` guarantees visibility and no reordering around the access, but not atomicity: `count++` on a volatile is still a race. A `ReentrantReadWriteLock` read lock cannot be upgraded to a write lock: a thread holding the read lock that requests the write lock deadlocks itself, so release the read lock first and re-check after acquiring the write lock.
 
 ### CAS and ABA
 
@@ -75,7 +75,7 @@ Designed for recursive divide-and-conquer. Each worker owns a deque; the owner p
 | Bound threads, apply backpressure | `ThreadPoolExecutor` + bounded queue | Explicit rejection policy |
 | Single-field counter/flag | `AtomicInteger` / `AtomicBoolean` | CAS, no lock |
 | Multi-field invariant | `ReentrantLock` / `synchronized` | CAS cannot cover two fields |
-| Thread-safe map | `ConcurrentHashMap` | CAS on bucket heads, lock on bucket bins (Java 8+) |
+| Thread-safe map | `ConcurrentHashMap` | CAS to insert into an empty bin, `synchronized` on the bin's head node otherwise (Java 8+) |
 | Simple stop flag | `volatile` | Visibility only |
 | Decoupled producer-consumer | `LinkedBlockingQueue` | Blocking put/take; see [producer-consumer](producer-consumer.md) |
 
@@ -102,6 +102,17 @@ Assume a read takes 50 microseconds under the lock. With `synchronized`, reads s
 ### Pool sizing
 
 8 cores, each task computes 10 ms and waits 90 ms on I/O: threads = 8 x (1 + 90/10) = 80. A CPU-bound pool of 80 on 8 cores would only add context switches.
+
+### Deadlock from inconsistent lock order
+
+| Step | Thread 1 (transfer A to B) | Thread 2 (transfer B to A) |
+|---|---|---|
+| 1 | locks account A | |
+| 2 | | locks account B |
+| 3 | requests B, blocks (T2 holds it) | |
+| 4 | | requests A, blocks (T1 holds it) |
+
+Both threads hold one lock and wait for the other, so neither can ever proceed. Ordering the locks by a global key (for example, account id) makes step 2 impossible, because T2 would also lock A first.
 
 ### Double-checked locking without `volatile`
 
@@ -247,23 +258,11 @@ scheduler.scheduleAtFixedRate(this::task, 0, intervalSeconds, TimeUnit.SECONDS);
 
 // Custom pool with bounded queue and rejection policy (CallerRunsPolicy = backpressure)
 ThreadPoolExecutor custom = new ThreadPoolExecutor(
-        16,                                    // corePoolSize
-        16,                                    // maximumPoolSize
+        8,                                     // corePoolSize
+        16,                                    // maximumPoolSize (extra threads start only when the queue is full)
         60L, TimeUnit.SECONDS,                 // idle thread keep-alive
         new ArrayBlockingQueue<>(1000),        // bounded work queue
         new ThreadPoolExecutor.CallerRunsPolicy()  // backpressure: caller runs task if queue is full
-);
-```
-
-```java
-import java.util.concurrent.*;
-
-ThreadPoolExecutor executor = new ThreadPoolExecutor(
-        8,                                       // corePoolSize
-        16,                                       // maximumPoolSize
-        60L, TimeUnit.SECONDS,                    // keepAliveTime for idle threads above core
-        new ArrayBlockingQueue<>(100),            // bounded work queue
-        new ThreadPoolExecutor.CallerRunsPolicy() // rejection policy: caller runs the task itself
 );
 ```
 
@@ -425,13 +424,15 @@ def worker():
     while not stop.is_set():
         pass  # do work
 
-barrier = threading.Barrier(3)       # reusable, like CyclicBarrier
+barrier = threading.Barrier(3)       # reusable, like CyclicBarrier (call barrier.wait() in each worker)
 c = Counter()
 threads = [threading.Thread(target=lambda: [c.incr() for _ in range(1000)]) for _ in range(4)]
 for t in threads: t.start()
 for t in threads: t.join()
 assert c.value == 4000
 ```
+
+**GIL caveats.** In CPython, the Global Interpreter Lock lets only one thread execute bytecode at a time, so threads give no speedup on CPU-bound work (use `multiprocessing` or `concurrent.futures.ProcessPoolExecutor`) but do overlap I/O waits. The GIL does not make `self._n += 1` safe: it compiles to separate load, add and store bytecodes, and the interpreter may switch threads between them. Single bytecode operations such as `list.append` are atomic in practice, but compound check-then-act code still needs a lock. Python 3.13 ships an optional free-threaded build without the GIL, which makes explicit locking mandatory for any shared mutable state.
 
 ## 5. Failure Modes, Tradeoffs & Reality
 
@@ -481,4 +482,4 @@ Construction can be reordered after publication, so another thread sees a non-nu
 - CAS is for single-field updates; multi-field invariants need a lock.
 - Always bound pools, queues, and connection counts, and choose a deliberate rejection policy.
 
-Related: [thread-safe singleton](thread-safe-singleton.md), [producer-consumer](producer-consumer.md), [futures and async](futures-async-patterns.md), [concurrent LRU cache problem](../06-problems/04-advanced-niche/35-design-concurrent-lru-cache.md), [lock-free queue problem](../06-problems/04-advanced-niche/34-design-lock-free-queue.md), [high-contention counter problem](../06-problems/04-advanced-niche/36-design-high-contention-counter.md), [rate limiter problem](../06-problems/01-core-problems/02-design-rate-limiter.md), [LRU cache problem](../06-problems/02-frequent-problems/13-design-lru-cache.md), [parking lot problem](../06-problems/01-core-problems/01-design-parking-lot.md).
+Related: [Queueing & Tail Latency](../../03-scaling/05-queueing-and-tail-latency.md), [Overload Control & Timeouts](../../03-scaling/06-overload-control-and-timeouts.md), [thread-safe singleton](thread-safe-singleton.md), [producer-consumer](producer-consumer.md), [futures and async](futures-async-patterns.md), [concurrent LRU cache problem](../06-problems/04-advanced-niche/35-design-concurrent-lru-cache.md), [lock-free queue problem](../06-problems/04-advanced-niche/34-design-lock-free-queue.md), [high-contention counter problem](../06-problems/04-advanced-niche/36-design-high-contention-counter.md), [rate limiter problem](../06-problems/01-core-problems/02-design-rate-limiter.md), [LRU cache problem](../06-problems/02-frequent-problems/13-design-lru-cache.md), [parking lot problem](../06-problems/01-core-problems/01-design-parking-lot.md).

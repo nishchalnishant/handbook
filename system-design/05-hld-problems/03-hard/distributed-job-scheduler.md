@@ -23,7 +23,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Everyone has a cron box; the trouble starts when the box dies at 08:59 and the 09:00 billing run silently never happens, or when two boxes both fire it. A distributed scheduler runs millions of one-off and cron-style jobs (HTTP callbacks or queue publishes) within about 1 second of their scheduled time, supports pause/resume/cancel/retry/history, tolerates scheduler and worker crashes, and never runs the same scheduled slot twice. Scale: 10M active jobs, 100,000 executions/s at peak, 99.99% availability.
+A lock service (the prerequisite lesson) guarantees at most one holder at a time, and a scheduler is the first system where that guarantee is stretched across crashes, pauses and retries. Everyone has a cron box; the trouble starts when the box dies at 08:59 and the 09:00 billing run silently never happens, or when two boxes both fire it. A distributed scheduler runs millions of one-off and cron-style jobs (HTTP callbacks or queue publishes) within about 1 second of their scheduled time, supports pause/resume/cancel/retry/history, tolerates scheduler and worker crashes, and never runs the same scheduled slot twice. Scale: 10M active jobs, 100,000 executions/s at peak, 99.99% availability.
 
 Naive designs break in specific ways. One cron host is a single point of failure. Running cron on every host fires everything N times. A scheduler that polls `SELECT ... WHERE next_run_at <= now()` once a second against 10M rows spends its life scanning. And a scheduler that crashes between "published to Kafka" and "marked dispatched" will dispatch again on restart.
 
@@ -64,7 +64,7 @@ Per-second `WHERE next_run_at <= now()` against all active jobs is the wrong acc
 
 1. Range-partition `jobs` by `next_run_at`, with an index on `(next_run_at, status)` per partition, so only the current partition is scanned and retiring history is a partition drop.
 2. Once a minute the leader reads the next 60 seconds of due jobs (60x fewer queries) and hands them to a time-bucketed structure (Kafka partition = `scheduled_second % 60`, or a Redis sorted set `ZADD jobs:pending <run_at> <job_id>` polled with `ZRANGEBYSCORE`) that fires each at its second. The database no longer carries timing precision.
-3. HA: three scheduler instances; only the leader (a Postgres advisory lock `pg_try_advisory_lock`, or ZooKeeper/etcd ephemeral node, see [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md) and [ZooKeeper Internals](../../04-advanced-topics/03-internals/10-zookeeper-internals.md)) dispatches; followers take over within about 5 s. Poll-based scheduling trades up to 1 s of jitter for far less coordination than a timer per job. To go beyond one leader, shard jobs by `hash(job_id) % K` with one leader per shard.
+3. HA: three scheduler instances; only the leader (a Postgres advisory lock `pg_try_advisory_lock`, or ZooKeeper/etcd ephemeral node, see [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md) and [ZooKeeper Internals](../../04-advanced-topics/03-internals/10-zookeeper-internals.md)) dispatches; followers take over within about 5 s. A paused leader (long GC, VM freeze) can wake up believing it still holds the lock, so every leader write carries a **fencing token** (the lock's monotonically increasing epoch, or the advisory-lock session's generation stored in a `scheduler_epoch` row), and the claim UPDATE rejects tokens older than the current epoch. Poll-based scheduling trades up to 1 s of jitter for far less coordination than a timer per job. To go beyond one leader, shard jobs by `hash(job_id) % K` with one leader per shard.
 
 After dispatch, the scheduler advances `next_run_at` to the next cron fire time, computed from the expression and the job's time zone (state the DST policy for skipped or repeated local times explicitly).
 
@@ -145,6 +145,19 @@ def next_retry_at(attempt: int, base: float = 2.0, cap: float = 300.0) -> dateti
     return datetime.now(timezone.utc) + timedelta(seconds=delay)
 
 
+def claim_batch_sql() -> str:
+    # Many pollers can claim disjoint batches without blocking each other.
+    return (
+        "UPDATE jobs SET status='executing', execution_id=gen_random_uuid(), "
+        "locked_until=now()+interval '5 minutes' "
+        "WHERE (job_id, next_run_at) IN ("
+        "  SELECT job_id, next_run_at FROM jobs "
+        "  WHERE status='active' AND next_run_at<=now() "
+        "  ORDER BY next_run_at LIMIT 1000 FOR UPDATE SKIP LOCKED) "
+        "RETURNING job_id, execution_id"
+    )
+
+
 def claim_sql() -> str:
     return (
         "UPDATE jobs SET status='executing', execution_id=gen_random_uuid(), "
@@ -193,6 +206,11 @@ Partition by `next_run_at`, read a 60 s look-ahead window, push to a time-bucket
 **Cross-questions to expect:** How do you guarantee the 1 s accuracy during the spike? How do you handle a misfire (scheduler was down)? Fire-once-late versus skip versus fire-all?
 **Trap:** Scaling by adding more pollers; they contend on the same rows.
 
+**[Hard] The leader pauses for 40 s of GC and a new leader is elected. What stops the old one from double-dispatching?**
+The lock alone cannot, since the old leader does not know it lost it. Two backstops: a fencing token checked at the database (writes from an older epoch are rejected), and the atomic conditional claim, where the `status='active'` predicate fails for any job the new leader already claimed. Anything that slips through still carries the stable `execution_id`, so workers and targets dedupe it.
+**Cross-questions to expect:** How long should the leader TTL be relative to worst-case GC? Why not rely on clocks? Does Redis Redlock fix this?
+**Trap:** Believing a TTL lock is safe without a fencing token (see Kleppmann's critique of Redlock).
+
 **[Hard] Where is the weakest link in the end-to-end guarantee?**
 The side effect at the callback target: scheduler and queue can dedupe on `execution_id`, but only the target can make its own effect idempotent. If it cannot, use an outbox-style transactional record on the target or accept at-most-once for that job type. See [Outbox Pattern](../../09-patterns/01-data-consistency/01-outbox-pattern.md).
 **Cross-questions to expect:** How do you make a payment webhook idempotent? How long do you retain execution ids?
@@ -205,4 +223,4 @@ The side effect at the callback target: scheduler and queue can dedupe on `execu
 - Change the access pattern (windowed look-ahead, partitioned table), not just the query.
 - Retries are re-inserted jobs; jitter and a DLQ keep them safe and observable.
 
-Related: [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md) · [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md) · [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md) · [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md) · [ZooKeeper Internals](../../04-advanced-topics/03-internals/10-zookeeper-internals.md) · [Distributed Message Queue](distributed-message-queue.md) · [Unique ID Generator](../01-easy/unique-id-generator.md) · [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)
+Related: [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md) · [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md) · [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md) · [Raft leader election lab](../../labs/06_raft_leader_election.py) · [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md) · [Overload Control](../../03-scaling/06-overload-control-and-timeouts.md) · [ZooKeeper Internals](../../04-advanced-topics/03-internals/10-zookeeper-internals.md) · [Distributed Message Queue](distributed-message-queue.md) · [Unique ID Generator](../01-easy/unique-id-generator.md) · [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)

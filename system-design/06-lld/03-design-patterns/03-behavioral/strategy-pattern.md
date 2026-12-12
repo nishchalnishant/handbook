@@ -236,6 +236,10 @@ Other typical strategy families: route planning (`FastestRoute`, `ShortestRoute`
 
 What breaks first in practice is selection, not the pattern itself. Teams extract the strategies cleanly, then re-grow the `if/else` in the one place that decides which strategy to build. The fix is a map from key to strategy, so the branching becomes data.
 
+### When not to use it
+
+Do not add a strategy interface for a rule with one implementation and no foreseeable second one; the interface is speculative generality, and it is cheap to extract later. In languages with first-class functions a one-method strategy is just a lambda (`Comparator`, `Function`), so do not write a class hierarchy for it. Avoid it when the variants must change as a consequence of the object's own history, which is [State](state-pattern.md), and when the variants share most of their steps and differ in two hooks, where [Template Method](template-method-pattern.md) is shorter. A long `if/else` over a closed set of values that never grows is also fine as is.
+
 ## 6. Interview Angles
 
 **[Easy] How is Strategy different from a simple if/else?**
@@ -262,3 +266,4 @@ Model `PricingStrategy` as the base algorithm chosen from a registry by tier. Pr
 - Related families: [creational](../01-creational/README.md), [structural](../02-structural/README.md); principles: [SOLID](../../02-solid-principles/README.md).
 - Method: [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Used in: [Parking Lot](../../06-problems/01-core-problems/01-design-parking-lot.md), [Rate Limiter](../../06-problems/01-core-problems/02-design-rate-limiter.md), [Splitwise](../../06-problems/01-core-problems/05-design-splitwise.md), [BookMyShow](../../06-problems/02-frequent-problems/06-design-bookmyshow.md), [Chess](../../06-problems/02-frequent-problems/07-design-chess.md), [Elevator System](../../06-problems/02-frequent-problems/09-design-elevator-system.md).
+- Condensed book notes: [Dive into Design Patterns, Strategy](../../../08-reference/book-notes/dive-into-design-patterns/06-behavioral/08-strategy.md).

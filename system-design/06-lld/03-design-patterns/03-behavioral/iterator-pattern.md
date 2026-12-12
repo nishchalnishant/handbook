@@ -204,6 +204,10 @@ print(list(BSTIterator(tree)))   # [1, 2, 3]
 
 What breaks first in practice: mutating a collection while iterating over it. Interview answers should name fail-fast behaviour and the single safe removal path, and note that a custom iterator for a tree needs explicit state (a stack) because it cannot rely on recursion across `next()` calls.
 
+### When not to use it
+
+Do not write a custom iterator for an in-memory list or array that callers only loop over once; the language's `Iterable` and enhanced `for` already are the pattern. Do not use it either when the client needs random access or the collection size (an `ArrayList` index loop is clearer), or when the real need is an operation applied to every node of a heterogeneous structure, which is a [Visitor](visitor-pattern.md) over a [Composite](../02-structural/composite-pattern.md). An iterator pays off when traversal order is non-trivial (tree in-order, graph BFS, paged API results) or when the elements are produced lazily and you cannot afford to materialise them.
+
 ## 6. Interview Angles
 
 **[Easy] What problem does the Iterator pattern solve, and how does Java support it?**
@@ -231,3 +235,4 @@ Keep an explicit stack: push the leftmost chain on construction; `next()` pops a
 - Creational neighbour: [Factory](../01-creational/factory-pattern.md) (`createIterator()` is a factory method).
 - Principles: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open-Closed](../../02-solid-principles/02-open-closed.md); recognition: [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Applied in: [Design Search Engine](../../06-problems/04-advanced-niche/27-design-search-engine.md), [Design Text Editor](../../06-problems/04-advanced-niche/31-design-text-editor.md).
+- Condensed book notes: [Dive into Design Patterns, Iterator](../../../08-reference/book-notes/dive-into-design-patterns/06-behavioral/03-iterator.md).

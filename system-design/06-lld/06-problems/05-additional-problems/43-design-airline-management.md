@@ -22,6 +22,8 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
+A seat hold is a lease: it protects inventory during slow checkout and must expire on its own, which is the same State-plus-timeout idea as the BookMyShow seat lock but with multi-leg itineraries that can fail halfway.
+
 **Prompt:** Design the core booking engine of an airline management system: search flights by route and date, view the seat map by class (`ECONOMY`, `BUSINESS`), temporarily hold a specific seat (e.g., `14C`) while the passenger pays, confirm the booking once payment succeeds, expire abandoned holds automatically after a TTL (default 10 minutes), and cancel confirmed bookings with refunds.
 
 ### Clarifying Questions & Scope
@@ -515,3 +517,4 @@ For connecting flights (`Itinerary`), acquire holds across all legs in a globall
 - **Multi-leg & scaling:** Sort connecting legs by `flightId` with rollback on partial failure, and enforce authoritative DB/PSS atomic checks against stale partner caches.
 - Patterns & concurrency: [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
 - Companion lessons & problems: [Design BookMyShow](../02-frequent-problems/06-design-bookmyshow.md), [Design Elevator System](../02-frequent-problems/09-design-elevator-system.md), [Database Schema Design](../../05-architecture-and-data/03-database-schema-design.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- HLD counterpart: [Ticketmaster Seat Booking](../../../05-hld-problems/03-hard/ticketmaster-seat-booking.md) covers hold TTLs with Redis and a database commit under flash-sale load.

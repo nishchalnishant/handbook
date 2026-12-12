@@ -30,7 +30,7 @@ sequenceDiagram
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon, Booking.com, Expedia and Airbnb. Users search for availability, view listings and reserve a room or seat; two users must never get the same unit for the same dates.
+A reservation is a claim on a scarce resource, so it needs the mutual exclusion covered in [distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), with one twist: the claim must outlive a slow human payment step without holding a lock. Asked at Amazon, Booking.com, Expedia and Airbnb. Users search for availability, view listings and reserve a room or seat; two users must never get the same unit for the same dates.
 
 **Functional requirements:** search availability by dates and criteria; reserve; cancel (releasing inventory); view booking; staff manage inventory.
 
@@ -62,6 +62,10 @@ Users get time to pay, and no database lock is held during payment.
 | Redis atomic DECR pre-filter + optimistic DB write | Lua check-and-decrement sheds sold-out traffic before Postgres | About 10x less DB contention in flash sales | Redis count can drift; DB remains the authority |
 
 Recommendation: optimistic locking for normal traffic; Redis pre-filter plus optimistic locking for flash sales. Last lines of defense are DB constraints: `CHECK (available_count >= 0)` and a unique constraint on `(inventory_id, stay_date, booking_id)`.
+
+### Multi-night stays
+
+A stay of three nights touches three `inventory` rows (one per `stay_date`), and all three decrements must succeed or none. Run them in one transaction, updating rows in ascending date order so two overlapping bookings acquire row locks in the same order and cannot deadlock. If any CAS affects 0 rows, roll back the whole transaction and report the date that sold out.
 
 ### Search versus source of truth
 
@@ -135,7 +139,7 @@ end
 return 0
 ```
 
-The `UNIQUE` idempotency key means a client retrying `/confirm` after a timeout hits the same row instead of charging twice.
+Locks and holds only work if every writer follows the same protocol, which is why the `CHECK` constraint stays even though application code also checks. The `UNIQUE` idempotency key means a client retrying `/confirm` after a timeout hits the same row instead of charging twice.
 
 ## 5. Failure Modes, Tradeoffs & Reality
 
@@ -147,6 +151,7 @@ The `UNIQUE` idempotency key means a client retrying `/confirm` after a timeout 
 | Phantom unavailable | Rooms stay held after abandonment | Hold never released | TTL expiry plus sweeper job incrementing count |
 | Stale search | Shows available, booking fails | ES index lag from CDC | ES for filtering only; confirm via SQL |
 | Cancelled but not refunded | Booking cancelled, money not returned | External refund failed | Queue refund with retries and idempotency; reconcile |
+| Deadlock on multi-night stay | Occasional 40P01 errors | Rows locked in inconsistent date order | Update in ascending `stay_date` order, retry on deadlock |
 | Redis/DB drift | Redis says sold out, DB has stock | Crash between DECR and DB write | Treat DB as authority, periodic reconcile |
 
 **What breaks first in practice:** the hot inventory row. Average load (12 bookings/s) is trivial; one popular item under 10,000 attempts/s is what takes down a lock-based design, followed by hold-expiry bugs that leak inventory.
@@ -175,4 +180,4 @@ Put a virtual queue or Redis Lua DECR in front to admit only 1,000 requests and 
 - Elasticsearch is for filtering, Postgres is the source of truth for availability.
 - Cancellation is a local transaction plus an idempotent compensating refund.
 
-Related: [Distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [Two-phase commit](../../09-patterns/01-data-consistency/02-two-phase-commit.md), [Saga pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md), [PostgreSQL internals](../../04-advanced-topics/03-internals/06-postgresql-internals.md), [Hotel booking (hard)](../03-hard/hotel-booking.md), [Payment system (hard)](../03-hard/payment-system.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).
+Related: [Distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [Retry and idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [Overload control](../../03-scaling/06-overload-control-and-timeouts.md), [Two-phase commit](../../09-patterns/01-data-consistency/02-two-phase-commit.md), [Saga pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md), [PostgreSQL internals](../../04-advanced-topics/03-internals/06-postgresql-internals.md), [Hotel booking (hard)](../03-hard/hotel-booking.md), [Payment system (hard)](../03-hard/payment-system.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

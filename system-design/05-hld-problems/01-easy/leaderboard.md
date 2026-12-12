@@ -25,7 +25,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon, Riot Games, Robinhood and Stripe. Players have scores that change continuously; the system shows the global top-N, each player's own rank, and the players around them.
+A leaderboard is a read-heavy cache problem (see [caching layer](../../02-building-blocks/02-performance/01-caching-layer.md)) where the cached object must also answer order queries, which is why a plain key-value cache is not enough. Asked at Amazon, Riot Games, Robinhood and Stripe. Players have scores that change continuously; the system shows the global top-N, each player's own rank, and the players around them.
 
 **Functional requirements:** update a score (absolute set or incremental delta); top 100 globally; a player's rank and score; 5 players above and below a given player; percentile (for example top 5%).
 
@@ -53,7 +53,7 @@ A sorted set is a **skip list** (ordered by score, O(log N + K) range reads) plu
 | `ZSCORE key member` | Player's score | O(1) |
 | `ZCARD key` | Total players | O(1) |
 
-Redis is the source of truth for live ranking; PostgreSQL gets every score event asynchronously via Kafka for history, season resets and dispute resolution, off the hot path.
+Redis persistence matters here: with AOF `everysec` a crash loses up to about one second of writes, and with RDB snapshots alone it can lose minutes, so Kafka replay from the last checkpoint is the recovery path either way. Redis is the source of truth for live ranking; PostgreSQL gets every score event asynchronously via Kafka for history, season resets and dispute resolution, off the hot path.
 
 ### Tie-breaking
 
@@ -126,12 +126,16 @@ def get_rank(redis, season_id, player_id):
 
 def get_percentile(redis, season_id, player_id):
     rank = redis.zrevrank(key(season_id), player_id)
+    if rank is None:
+        return None
     total = redis.zcard(key(season_id))
     return round(100 * (1 - rank / total), 1)
 
 
 def get_nearby(redis, season_id, player_id, span=5):
     rank = redis.zrevrank(key(season_id), player_id)
+    if rank is None:
+        return []
     start = max(0, rank - span)
     return redis.zrevrange(key(season_id), start, rank + span, withscores=True)
 
@@ -154,7 +158,7 @@ Rate-limit updates to about 1/s per `player_id` with a token bucket (see [rate l
 | Redis primary loss | Leaderboard empty or stale | In-memory only | Replicas plus AOF/RDB; rebuild from PostgreSQL/Kafka replay |
 | Top-100 stampede | Redis CPU spikes each second | Cache expiry with many readers | Single-flight refresh, jittered TTL |
 | Arbitrary tie order | Disputes over equal scores | Lexicographic member order | Fractional-timestamp tiebreak |
-| Out-of-order events | Rank flickers, older score overwrites newer | Late match results applied last | Version/sequence per player, `ZADD GT` or conditional update |
+| Out-of-order events | Rank flickers, older score overwrites newer | Late match results applied last | Version/sequence per player, `ZADD GT` (valid only when the board keeps each player's best score) or a Lua conditional update |
 | Hot key / single instance limit | Latency rises as boards grow | One huge sorted set on one node | Shard by game_id; for 1B players, bucket by score range |
 | Score spam | One player floods updates | No throttle | Per-player token bucket |
 | Memory growth | Eviction or OOM | Old boards never expire | `EXPIREAT`, archive to S3 |
@@ -185,4 +189,4 @@ One sorted set at 1B x 50 B is about 50 GB; shard by score range (top buckets sm
 - Cache the shared top-100 for a second; serve per-user rank and nearby live.
 - Redis is the live ranking store; PostgreSQL via Kafka is durable history for replay.
 
-Related: [Redis internals](../../04-advanced-topics/03-internals/04-redis-internals.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Consistent hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Real-time gaming leaderboard (hard)](../03-hard/realtime-gaming-leaderboard.md), [Autocomplete](autocomplete.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).
+Related: [Redis internals](../../04-advanced-topics/03-internals/04-redis-internals.md), [Overload control](../../03-scaling/06-overload-control-and-timeouts.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Consistent hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Real-time gaming leaderboard (hard)](../03-hard/realtime-gaming-leaderboard.md), [Autocomplete](autocomplete.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

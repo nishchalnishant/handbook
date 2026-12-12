@@ -1,145 +1,55 @@
 ---
 module: "System Design / Reference"
-topic: "Chapter 3 — Relations Between Objects"
-tags: ["system-design", "08-reference"]
+topic: "Dive Into Design Patterns: Relations Between Objects"
+subtopic: "Dependency, association, aggregation, composition, UML arrows"
+difficulty: "beginner"
+tags: ["system-design", "08-reference", "oop", "uml", "book-notes"]
 status: "unread"
 ---
 
-# Chapter 3 — Relations Between Objects
+# Relations Between Objects
 
-In addition to **inheritance** and **implementation** already seen, there are other types of
-relations between objects.
+**The point.** Class diagrams in LLD interviews are mostly arrows, and each arrow claims a specific degree of coupling. The book orders the relations from weakest to strongest. If you can state what changes when A depends on B, you can read any diagram and pick the loosest relation that still works.
 
----
+## From weakest to strongest
 
-## 3.1 Dependency
+| Relation | Plain meaning | UML | Fails when |
+|---|---|---|---|
+| Dependency | A uses B's name somewhere (parameter, local, `new`) | dashed arrow | B's signature changes |
+| Association | A holds a lasting link to B (usually a field) | solid arrow | B changes, and A always has it at hand |
+| Aggregation | A is a container of Bs; Bs outlive A and can be shared | empty diamond at A | rarely; parts are independent |
+| Composition | A owns Bs; Bs die with A | filled diamond at A | A is destroyed, so are Bs |
+| Implementation | A fulfils interface B | dashed, hollow triangle | B's contract changes |
+| Inheritance | A extends B, interface and code | solid, hollow triangle | any change in B's internals |
 
-> *UML Dependency: Professor depends on the course materials.*
-> Notation: dashed arrow with an open arrowhead.
+Inheritance is the strongest dependency there is, which is why "prefer composition" exists.
 
-**Dependency** is the most basic and the **weakest** type of relation between classes.
-There is a dependency between two classes if some changes to the definition of one class
-might result in modifications to another class.
+## Telling them apart with code
 
-**When it occurs:** typically when you use **concrete class names** in your code —
-specifying types in method signatures, instantiating objects via constructor calls, etc.
+```python
+class Course:
+    def knowledge(self) -> str: ...
 
-**How to weaken it:** make your code depend on **interfaces or abstract classes** instead of
-concrete classes.
+class Student:
+    def remember(self, k: str) -> None: ...
 
-> Usually a UML diagram doesn't show every dependency — there are far too many of them in
-> any real code. Instead of polluting the diagram, be very selective and show only those
-> important to whatever you are communicating.
+class Professor:
+    def __init__(self, student: Student):
+        self.student = student          # association: permanent link
 
----
-
-## 3.2 Association
-
-> *UML Association: Professor communicates with students.*
-> Notation: a simple solid arrow drawn from an object and pointing to the object it uses.
-> Bi-directional association is completely normal — then the arrow has a point at each end.
-
-**Association** is a relationship in which one object **uses or interacts with** another.
-
-Association can be seen as a **specialized kind of dependency**, where an object *always*
-has access to the objects with which it interacts, whereas simple dependency doesn't
-establish a permanent link between objects.
-
-In general, you use an association to represent something like a **field in a class**.
-The link is always there — you can always ask an order for its customer. But it doesn't
-*have* to be a field: if you are modeling your classes from an interface perspective, it can
-just indicate the presence of a method that will return the order's customer.
-
-### Combined example — association vs. dependency
-
-```
-1  class Professor is
-2    field Student student
-3    // ...
-4    method teach(Course c) is
-5      // ...
-6      this.student.remember(c.getKnowledge())
+    def teach(self, c: Course) -> None:  # dependency on Course: only in this call
+        self.student.remember(c.knowledge())
 ```
 
-- **`Course` is a dependency.** The `teach` method takes an argument of the `Course` class,
-  used in the body. If someone changes `Course.getKnowledge()` (alters its name, adds
-  required parameters, etc.) our code will break.
-- **`Student` is a dependency *and* an association.** If the `remember` method changes,
-  `Professor`'s code will break (dependency). But since the `student` field is always
-  accessible to any method of `Professor`, the link is permanent — so it's also an association.
+`Course` is a dependency only. `Student` is both a dependency (calls `remember`) and an association (kept in a field). Weaken a dependency by naming an interface instead of a concrete class.
 
----
+## Aggregation vs composition
 
-## 3.3 Aggregation
+One test: if the container is deleted, do the parts still make sense? A `Department` holding `Professor`s is aggregation (professors move to another department). A `University` and its `Department`s is composition. Many engineers say "composition" for both, including in "composition over inheritance"; interviewers care about the lifecycle distinction only when you draw the diamond.
 
-> *UML Aggregation: Department contains professors.*
-> Notation: a line with an **empty diamond** at the container end and an arrow at the end
-> pointing toward the component.
+UML shows relations between classes, not objects, and you should omit dependencies that add noise. Draw the ones the reader needs.
 
-**Aggregation** is a specialized type of association that represents **"one-to-many"**,
-**"many-to-many"** or **"whole-part"** relations between multiple objects.
+## Where this shows up in the handbook
 
-Usually, under aggregation, an object "has" a set of other objects and serves as a
-**container or collection**. Crucially:
-
-- The component **can exist without** the container.
-- The component **can be linked to several containers** at the same time.
-
-> While we talk about relations between *objects*, keep in mind that UML represents relations
-> between *classes*. A university object might consist of multiple departments even though you
-> see just one "block" per entity in the diagram. UML can represent quantities on both sides
-> of relationships, but it's okay to omit them if the quantities are clear from context.
-
----
-
-## 3.4 Composition
-
-> *UML Composition: University consists of departments.*
-> Notation: drawn the same as aggregation, but with a **filled diamond** at the arrow's base.
-
-**Composition** is a specific kind of aggregation, where one object is **composed of** one or
-more instances of the other. The distinction: **the component can only exist as a part of the
-container**.
-
-> **Terminology note:** many people use the term "composition" when they really mean both
-> aggregation and composition. The most notorious example is the famous principle
-> *"choose composition over inheritance."* It's not because people are ignorant about the
-> difference, but rather because the word "composition" (e.g. "object composition") sounds
-> more natural in English.
-
----
-
-## 3.5 The Big Picture — from weakest to strongest
-
-| Relation | Meaning |
-|---|---|
-| **Dependency** | Class A can be affected by changes in class B. |
-| **Association** | Object A **knows about** object B. Class A depends on B. |
-| **Aggregation** | Object A knows about object B, **and consists of** B. Class A depends on B. |
-| **Composition** | Object A knows about object B, consists of B, **and manages B's life cycle**. Class A depends on B. |
-| **Implementation** | Class A **defines methods declared in interface B**. Objects A can be treated as B. Class A depends on B. |
-| **Inheritance** | Class A **inherits interface and implementation** of class B but can extend it. Objects A can be treated as B. Class A depends on B. |
-
-```
-weakest ──────────────────────────────────────────────────────► strongest
-
-Dependency → Association → Aggregation → Composition → Implementation → Inheritance
-   ┄┄►          ───►          ◇───►         ◆───►          ┄┄▷            ───▷
-```
-
-This ordering answers the classic questions:
-- *"What's the difference between aggregation and composition?"* → life-cycle management.
-- *"Is inheritance a type of dependency?"* → yes, the strongest one.
-
----
-
-## UML Notation Cheat Sheet
-
-| Relation | Line style | Head / base marker |
-|---|---|---|
-| Dependency | dashed | open arrowhead |
-| Association | solid | open arrowhead (one or both ends) |
-| Aggregation | solid | **empty** diamond at container, arrow at component |
-| Composition | solid | **filled** diamond at container, arrow at component |
-| Implementation | dashed | hollow triangle at interface |
-| Inheritance | solid | hollow triangle at superclass |
+- [Relationships and UML](../../../../06-lld/00-methodology/03-relationships-and-uml.md), [UML diagrams](../../../../06-lld/01-oop-fundamentals/uml-diagrams.md), [UML terms](../../../../06-lld/01-oop-fundamentals/UML-terms.md)
+- Previous: [Pillars of OOP](02-pillars-of-oop.md). Next: [What is a design pattern](../02-patterns-intro/01-what-is-a-design-pattern.md)

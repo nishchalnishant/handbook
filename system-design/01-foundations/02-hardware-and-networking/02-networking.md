@@ -65,9 +65,10 @@ This is why **connection pooling and keep-alive** exist: pay the handshake once 
 
 | Version | Transport | Key idea | Remaining problem |
 |---|---|---|---|
-| HTTP/1.1 | TCP | One request at a time per connection; browsers open about 6 connections per host | Application-level HOL blocking: a slow response blocks the ones behind it |
-| HTTP/2 | One TCP connection | Multiplexed streams, header compression | TCP-level HOL: one lost packet stalls all streams |
-| HTTP/3 | QUIC over UDP | Independent streams, 0/1-RTT handshake | Less mature middlebox/UDP support, more CPU |
+| HTTP/1.0 | TCP | One request per TCP connection | Handshake cost on every request |
+| HTTP/1.1 | TCP | Keep-alive; pipelining (responses must still return in order); browsers open about 6 connections per host | Application-level HOL blocking: a slow response blocks the ones behind it |
+| HTTP/2 | One TCP connection | Binary framing, multiplexed streams, HPACK header compression (server push exists but is rarely used) | TCP-level HOL: one lost packet stalls all streams |
+| HTTP/3 | QUIC over UDP | Independent streams, 0/1-RTT handshake, built-in TLS 1.3, connection migration across networks | Less mature middlebox/UDP support, more CPU |
 
 ### API styles
 
@@ -83,9 +84,42 @@ Plain request/response cannot push. The options, in increasing capability: **sho
 
 ### DNS
 
-Computers route by IP (`93.184.216.34`); people use names. DNS resolves names to addresses through a hierarchy (resolver, root, TLD, authoritative) with caching at every level. Each record carries a **TTL**; resolvers may keep the answer that long. That is why DNS changes "take a while": a 24-hour TTL means some resolvers keep the old IP for up to 24 hours. Before migrating a service, lower the TTL (for example to 60 s) a few days ahead.
+Computers route by IP (`93.184.216.34`); people use names. DNS resolves names to addresses through a hierarchy with caching at every level. A lookup for `google.com` checks the browser cache, then the OS cache and hosts file, then the recursive resolver (usually the ISP's). Only on a miss does the resolver ask a root server (which answers "try the `.com` TLD servers"), then the TLD server (which answers "try Google's authoritative server"), and finally the authoritative server returns the IP. Every hop caches the answer. A cold lookup costs roughly 100-200 ms, so DNS is part of time-to-first-byte (the `time_namelookup` field in the `curl` command below). Because the hierarchy is distributed, there is no single point of failure.
 
-DNS also acts as infrastructure: weighted or round-robin records for global load balancing (GSLB); latency or geo routing (Route 53) to the nearest healthy region; **anycast** (same IP announced from many places via BGP, how CDNs and 8.8.8.8 work). But because of TTL caching (and resolvers that ignore low TTLs), DNS is a slow failover mechanism. For fast failover use a load balancer with a stable virtual IP. See also [CDN](../../02-building-blocks/01-networking/05-cdn.md) and [Service discovery](../../02-building-blocks/01-networking/04-service-discovery.md).
+| Record | Purpose | Example |
+|---|---|---|
+| A / AAAA | Name to IPv4 / IPv6 address | `google.com -> 142.250.80.46` |
+| CNAME | Alias to another name (not allowed at the zone apex) | `www.google.com -> google.com` |
+| MX | Mail server for the domain | `google.com -> smtp.google.com` |
+| NS | Authoritative name server for the zone | `google.com -> ns1.google.com` |
+| TXT | Free text: SPF, DKIM, domain-ownership checks | verification tokens |
+| SRV | Host and port of a service (used for service discovery) | `_sip._tcp.example.com` |
+
+Each record carries a **TTL** (typically 300 s to 86,400 s); resolvers may keep the answer that long. Low TTL means faster propagation but more queries; high TTL means fewer queries but slower change. That is why DNS changes "take a while": a 24-hour TTL means some resolvers keep the old IP for up to 24 hours. Before migrating a service, lower the TTL (for example to 60 s) a few days ahead.
+
+DNS also acts as infrastructure: weighted or round-robin records for global load balancing (GSLB; simple and needs no extra hardware, but it has no health checking and TTL caching skews the distribution); GeoDNS or latency routing (Route 53, Cloudflare) that returns a different IP per client location to reach the nearest healthy region; health-checked records that drop unhealthy servers automatically; **anycast** (same IP announced from many places via BGP, how CDNs and 8.8.8.8 work). But because of TTL caching (and resolvers that ignore low TTLs), DNS is a slow failover mechanism. For fast failover use a load balancer with a stable virtual IP. See also [CDN](../../02-building-blocks/01-networking/05-cdn.md) and [Service discovery](../../02-building-blocks/01-networking/04-service-discovery.md).
+
+### CDN basics
+
+A CDN is a distributed set of edge servers (points of presence) that cache content near users. A request goes to the nearest edge; on a hit the edge answers immediately, and on a miss it fetches from the origin, stores the response, and returns it. Static assets (images, CSS, JS, fonts, video segments) are the natural fit, while API responses with short TTLs and personalized content via edge compute are possible. Beyond latency, edges absorb DDoS spikes, terminate TLS close to the user (the 40 ms handshake case in Section 3A), resize and compress images, and balance across origins. CloudFront, Cloud CDN, Azure CDN, Cloudflare, Akamai, and Fastly are the common options.
+
+### How a request crosses the internet
+
+Typing a URL triggers, in order: DNS resolution, a TCP handshake, a TLS handshake, the HTTP request, server processing, the response, and rendering. Underneath, your ISP hands traffic to other networks at Internet Exchange Points (IXPs), BGP decides routes between autonomous systems, and submarine cables carry about 99% of international traffic. This is why cross-continent RTT has a physical floor.
+
+### SSH in one paragraph
+
+SSH opens TCP on port 22, uses a Diffie-Hellman key exchange to agree on a shared secret, has the client verify the server's host key (the first-connect fingerprint prompt), authenticates the user, and then encrypts the whole session with the shared key. Key-based login is stronger than passwords: `ssh-keygen` creates a pair, the public key goes into the server's `~/.ssh/authorized_keys`, and the client proves possession of the private key through challenge-response without ever sending it.
+
+### Status codes worth knowing
+
+| Code | Meaning | Typical use |
+|---|---|---|
+| 200 / 201 / 204 | OK / Created / No Content | Successful GET / POST / DELETE |
+| 301 / 304 | Moved Permanently / Not Modified | Permanent redirect / use cached copy (conditional GET) |
+| 400 / 401 / 403 / 404 | Bad request / unauthenticated / forbidden / missing | Client errors |
+| 429 | Too Many Requests | Rate limited; send `Retry-After` |
+| 500 / 502 / 503 | Server error / bad upstream / overloaded | Alert on 5xx rate; 502 usually means the proxy's upstream died |
 
 ## 3. Worked Numerical / Trace Example
 
@@ -101,7 +135,9 @@ Client to server RTT = 150 ms (cross-continent). Time to first response byte = h
 | QUIC 0-RTT resumption | 0 | 1 | 150 ms |
 | Reused keep-alive connection | 0 | 1 | 150 ms |
 
-A per-request fresh TLS 1.2 connection is four times slower than a pooled one. Terminating TLS at an edge PoP 10 ms away changes the first three rows to `4 x 10 ms = 40 ms` on the client leg, with the edge keeping a warm connection to the origin.
+A per-request fresh TLS 1.2 connection is four times slower than a pooled one. Terminating TLS at an edge PoP 10 ms away cuts the client leg to `4 x 10 ms = 40 ms` for TLS 1.2, `3 x 10 ms = 30 ms` for TLS 1.3 and `2 x 10 ms = 20 ms` for QUIC, with the edge keeping a warm connection to the origin.
+
+**Bandwidth-delay product.** Round trips are not the only ceiling. A TCP connection can have at most one window of unacknowledged data in flight, so throughput is bounded by `window / RTT`. A 1 Gbps link with 100 ms RTT holds `10^9 / 8 x 0.1 = 12.5 MB` in flight, far above a default 64 KB window (about 5 Mbps). That is why cross-region bulk transfers need window scaling, larger buffers, or many parallel streams, and why moving data closer to the reader beats tuning a long-haul connection.
 
 ### B. Slow start on a 1 MB response
 

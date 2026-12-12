@@ -70,7 +70,7 @@ If A's poison pill kills nodes 1 and 3, B is untouched and C loses node 1 but ke
 | 16 | 2 | 120 | 0.83% |
 | 100 | 5 | 75,287,520 | about 0.0000013% |
 
-It only works if the **client retries on a different node in its shard**: shuffle sharding provides partial redundancy, and without retry-with-failover losing one node is still an outage for that customer. They are one design, not two. Assign shards deterministically by hashing the customer ID so assignment is stable across restarts with no coordination service.
+It only works if the **client retries on a different node in its shard**: shuffle sharding provides partial redundancy, and without retry-with-failover losing one node is still an outage for that customer. They are one design, not two. Route 53 is the public example: 2,048 virtual name servers with each hosted zone assigned 4, so C(2048, 4) is about 730 billion distinct sets, and an attack on one zone's name servers leaves almost every other zone with at least one healthy server that resolvers retry. Assign shards deterministically by hashing the customer ID so assignment is stable across restarts with no coordination service.
 
 ### Bulkheads
 
@@ -108,7 +108,7 @@ A data plane dependent on a live control plane does not have a control-plane out
 **Poison-pill under three designs.** 100 nodes, each customer assigned 5 nodes, a bad customer's request kills every node it touches, and its client retries across its 5 nodes.
 - *One shared pool:* all 100 nodes die; 100% of customers affected.
 - *Plain sharding, 20 shards of 5:* one shard dies; 1/20 = 5% of customers affected (everyone in the shard).
-- *Shuffle sharding, C(100,5) = 75,287,520 combinations:* only the bad customer's 5 nodes die. Another customer is fully lost only if their set equals those 5: probability 1 / 75,287,520. A customer sharing 1 node (expected overlap = 5 x 5 / 100 = 0.25 nodes) still has 4 healthy nodes to retry on. Blast radius is the bad customer plus a sliver.
+- *Shuffle sharding, C(100,5) = 75,287,520 combinations:* only the bad customer's 5 nodes die. Another customer is fully lost only if their set equals those 5: probability 1 / 75,287,520. Partial overlap is common, though: P(at least one shared node) = 1 - C(95,5) / C(100,5) = 23%, which is exactly why the client-side failover matters more than the combinatorics. A customer sharing 1 node (expected overlap = 5 x 5 / 100 = 0.25 nodes) still has 4 healthy nodes to retry on. Blast radius is the bad customer plus a sliver.
 
 **Bulkhead arithmetic.** 200 threads total split 100 / 50 / 20 (170 reserved, 30 shared slack). Recommendations at 10 s latency saturates its 20 threads in about 20 / (arrival rate) seconds; at 200 req/s of recommendation calls it fills in 0.1 s, then fast-rejects, while the 100 checkout threads are untouched. Under the shared-pool design, the same 200 req/s x 10 s means 2,000 in-flight requests wanting threads, exhausting 200 in 1 s.
 
@@ -193,9 +193,12 @@ flowchart TD
 | Shared thread pool | Non-critical slowdown kills checkout | No bulkhead | Per-workload pools, fast rejection, timeouts |
 | Cell fragmentation | One cell full, another idle | Uneven tenant growth | Rebalancing tooling, cell-move procedure |
 | Control-plane veto | Data plane fails when control plane fails | Live call per request | Static stability: cache last-known-good |
+| Retry amplification | Healthy cells overload when one cell fails | Clients retry at every layer or fail over to surviving cells en masse | Retry budgets, jittered backoff, [load shedding](../../03-scaling/06-overload-control-and-timeouts.md) |
 | Hidden shared dependency | "Isolated" cells fail together | Shared DB, DNS, auth, or monitoring | Map dependencies; chaos-test cell isolation |
 
 **What breaks first in practice:** the shared things nobody thought were shared: the router, the config system, the deploy pipeline, DNS, or the auth service. Cells give you isolation only to the extent that nothing global sits in the request path. Verify with [chaos experiments](02-chaos-engineering.md) rather than diagrams.
+
+The 7 Dec 2021 AWS us-east-1 event is the standard reminder of hidden shared dependencies: congestion on the link between the internal network (where core services such as monitoring and parts of the control plane ran) and the main network hampered operator tooling, so detection and mitigation were slower than the fault warranted. The 2017 S3 outage showed the other side: a single operator command removed more capacity than intended across subsystems that served the whole region, and AWS responded by making the tool remove capacity more slowly and with a minimum-capacity floor. Neither failure was a lack of redundancy; both were an unbounded blast radius in a shared layer.
 
 Real-world references: AWS builds most services on cells and AZ isolation, and shuffle sharding originated in Route 53 and API Gateway work; Slack moved to per-AZ cells after AZ networking failures caused full outages; Netflix popularized bulkheads and circuit breakers with Hystrix, now Resilience4j; DoorDash and Salesforce publish on cellular architecture for tenant isolation.
 
