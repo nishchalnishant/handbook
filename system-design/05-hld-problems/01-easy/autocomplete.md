@@ -27,7 +27,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-A user types "sys" into a search box and expects "system design", "system error", "syscall" to appear before their next keystroke. Asked at Amazon, Google, LinkedIn and Twitter; difficulty easy, but the interviewer is testing whether you can turn a ranking problem into an O(prefix length) read.
+The [caching layer](../../02-building-blocks/02-performance/01-caching-layer.md) idea (answer repeated reads from memory) is the starting point here, but a cache of whole answers is not enough: the key space is every prefix anyone might type, so the real question is what to precompute. A user types "sys" into a search box and expects "system design", "system error", "syscall" to appear before their next keystroke. Asked at Amazon, Google, LinkedIn and Twitter; difficulty easy, but the interviewer is testing whether you can turn a ranking problem into an O(prefix length) read.
 
 **Functional requirements**
 
@@ -44,6 +44,8 @@ A user types "sys" into a search box and expects "system design", "system error"
 - Storage: the top 1M suggested queries at about 100 bytes each is 100 MB of raw text.
 
 **Why the naive design breaks.** The obvious approach is `SELECT query FROM queries WHERE query LIKE 'sys%' ORDER BY freq DESC LIMIT 10`. A prefix scan plus a sort over every match runs on every keystroke, and short prefixes like "s" match millions of rows. Even with a B-tree on `query`, ranking by frequency forces you to touch the entire matching range. A plain trie fixes the prefix lookup, but finding the top 10 under node "s" still means walking its whole subtree. The design hinges on removing that subtree walk from the read path.
+
+**Scope decisions to state aloud.** Suggestions come from past query logs (not document titles), so this is a ranking problem over a small, slowly changing corpus. Matching is prefix-only; typo tolerance and infix matching are follow-ups (see the Hard question below). Results are filtered through a blocklist before they are ever shown.
 
 ## 2. First-Principles Mechanics
 
@@ -162,7 +164,7 @@ def merge_hot(trie_results, hot_results, limit=10):
     return out[:limit]
 ```
 
-Insertion is O(L * K log K) per query, paid at build time; `suggest` is O(L).
+Insertion is O(L * K log K) per query, paid at build time; `suggest` is O(L). In production the builder does not insert one query at a time: it sorts the aggregated counts once, inserts in descending score order, and each node simply stops accepting entries after K, which removes the heap work.
 
 ## 5. Failure Modes, Tradeoffs & Reality
 
@@ -171,8 +173,9 @@ Insertion is O(L * K log K) per query, paid at build time; `suggest` is O(L).
 | Stale suggestions | Breaking news absent for 15+ min | Trie only rebuilt on batch schedule | Redis hot tier fed by Flink, merged at read |
 | Trie too big for RAM | OOM on load, slow swaps | Long-tail queries kept forever | Prune to top-N, compress chains, then shard by prefix hash |
 | Shard hot-spot | One server saturated | Sharding by first letter | Hash-based or finer-grained prefix shards |
-| Cache stampede on trend | Origin spike when CDN TTL expires | Many clients miss on the same popular prefix | Request coalescing, jittered TTL |
+| Cache stampede on trend | Origin spike when CDN TTL expires | Many clients miss on the same popular prefix | Request coalescing, jittered TTL (see [lab 03](../../labs/03_cache_policies_and_stampede.py)) |
 | Offensive or spam suggestions | Bad autocomplete shown | Ranked purely on frequency | Blocklist filter at build and at read |
+| Prefix-poisoning spam | A spam phrase ranks for common prefixes | Bots issue one query millions of times | Count unique users per query (not raw hits), cap per-user contribution, review queue for fast risers |
 | Bad hot swap | Latency spikes at snapshot load | Loading while serving | Load into a new object, atomic pointer swap |
 
 **What breaks first in practice:** freshness and abuse, not QPS. A 1 GB read-only replica serving a CDN-fronted 60 s cache is nearly free to scale; the pain is a stale trie during a news event and a coordinated query-spam campaign gaming the frequency counts.
@@ -201,4 +204,4 @@ Keep personalization to an in-memory re-rank of the 10 cached candidates using a
 - Freshness needs two paths (batch trie plus streaming hot tier) merged at read time.
 - CDN, Redis and client debounce absorb most traffic before the trie is touched.
 
-Related: [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Bloom filter](../../02-building-blocks/02-performance/04-bloom-filter.md), [Index structures](../../04-advanced-topics/03-internals/01-index-structures.md), [Elasticsearch internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md), [Leaderboard](leaderboard.md), [Typeahead Search (medium)](../02-medium/typeahead-search.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).
+Related: [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Bloom filter](../../02-building-blocks/02-performance/04-bloom-filter.md), [Overload control](../../03-scaling/06-overload-control-and-timeouts.md), [Index structures](../../04-advanced-topics/03-internals/01-index-structures.md), [Elasticsearch internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md), [Leaderboard](leaderboard.md), [Typeahead Search (medium)](../02-medium/typeahead-search.md). Frameworks: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs cheat sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

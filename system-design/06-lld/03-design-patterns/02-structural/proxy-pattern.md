@@ -242,6 +242,14 @@ class SecureLazyReportProxy:
 | Unbounded caching proxy leak | JVM/process heap grows until OOM | `HashMap` cache in `CachingProxy` has no TTL or max size | Use bounded LRU/TTL cache (`Caffeine` / `functools.lru_cache`) |
 | Concrete class coupling | Caller injects `RealDocumentService` directly | Programming to concrete class instead of `Subject` interface | Program strictly to interface so proxy swaps transparently |
 
+### When not to use it
+
+Do not add a proxy when the target is cheap, local and unrestricted: the indirection costs a call, hides stack frames and can surprise callers (Spring self-invocation is the standard example). If the only goal is to add behavior around every call, say so and use [Decorator](decorator-pattern.md); if the interface must change, you want [Adapter](adapter-pattern.md). A proxy that quietly changes semantics (swallowing exceptions, retrying non-idempotent calls) violates substitutability and makes bugs hard to find.
+
+### Where it shows up in real systems
+
+At infrastructure scale a sidecar such as Envoy is a remote and protection proxy: it terminates mTLS, enforces authorization, retries and rate limits on behalf of a service that believes it is calling its peer directly. gRPC stubs are remote proxies, ORM lazy collections are virtual proxies, and `@Transactional` and `@Cacheable` work through generated proxies. The distinguishing question for Proxy versus Decorator is who controls the target's lifecycle and access, not whether the code looks similar.
+
 **What breaks first in practice:** **Spring AOP self-invocation bypass** and **Hibernate `LazyInitializationException`**—not proxy method overhead. Because Java/Spring proxies sit *outside* the target object, an internal `this.method()` call bypasses the proxy completely; and a virtual lazy-loading proxy fails loudly if accessed after its backing DB connection closes.
 
 ## 6. Interview Angles
@@ -249,7 +257,7 @@ class SecureLazyReportProxy:
 **[Easy] What is the Proxy pattern, and name three common types.**
 Proxy provides a surrogate implementing the same interface as a real object to control access to it. Three core types: **Virtual Proxy** (defers expensive creation until first use, like Hibernate lazy loading), **Protection Proxy** (enforces RBAC permissions before forwarding), and **Caching Proxy** (serves repeated calls from a cache without hitting the real service).
 **Cross-questions to expect:** Why must Proxy and RealSubject share an interface? Give a real-world analogy (celebrity manager, API gateway).
-**Trap:** Letting the client depend on `RealImage` directly so a `ProxyImage` cannot be swapped in seamlessly.
+**Trap:** Letting the client depend on `RealImage` directly so a `ProxyImage` cannot be swapped in.
 
 **[Medium] Proxy vs Decorator vs Adapter?**
 All wrap another object: **Adapter** *changes* the interface to fix incompatibility. **Decorator** keeps the *same* interface to *add* stackable behaviors from outside and always forwards down the chain. **Proxy** keeps the *same* interface to *control access* (it may instantiate `RealSubject` lazily, return a cached response, or throw `SecurityException` without ever calling `RealSubject`).
@@ -269,3 +277,4 @@ Wrap the remote client (`RemoteProxy` stub) inside a `CachingProxy` implementing
 - Siblings: [Decorator](decorator-pattern.md) (adds stackable behavior), [Adapter](adapter-pattern.md) (translates incompatible interface), [Facade](facade-pattern.md) (simplifies multi-class subsystem).
 - Principles & method: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Applied in: [Design HTTP Tunneling Service](../../06-problems/04-advanced-niche/30-design-tunneling-service.md).
+- Condensed book notes: [Proxy (Dive Into Design Patterns)](../../../08-reference/book-notes/dive-into-design-patterns/05-structural/07-proxy.md); overview of the family in [structural overview](../../../08-reference/book-notes/dive-into-design-patterns/05-structural/00-structural-overview.md).

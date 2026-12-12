@@ -23,7 +23,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Asked at Meta, Telegram, Slack, and Discord. A real-time messaging platform must deliver 1-on-1 and group chats in under 100 ms with ordered delivery, sent/delivered/read receipts, offline buffering, and strict end-to-end encryption (E2EE) so the server itself never sees plaintext.
+Asked at Meta, Telegram, Slack, and Discord. The WebSocket lesson explains why a persistent connection beats polling; here the consequence is that connections are stateful and pinned to a server, which drives the whole design. A real-time messaging platform must deliver 1-on-1 and group chats in under 100 ms with ordered delivery, sent/delivered/read receipts, offline buffering, and strict end-to-end encryption (E2EE) so the server itself never sees plaintext.
 
 **Clarifying scope and functional requirements:** 1-on-1 messaging, group messaging up to 256 members (or 1,024 with capped fan-out), Sent (`✓`) -> Delivered (`✓✓`) -> Read (`blue ✓✓`) receipts, media sharing up to 100 MB, persistent searchable chat history on device, and online/last-seen presence.
 
@@ -137,6 +137,9 @@ CREATE TABLE conversation_watermarks (
 ```
 
 ```python
+import json
+
+
 def persist_and_route(redis_client, cassandra, id_gen, push_svc, msg: dict) -> int:
     dedup_key = f"dedup:{msg['client_msg_id']}"
     existing_id = redis_client.get(dedup_key)
@@ -160,7 +163,7 @@ def persist_and_route(redis_client, cassandra, id_gen, push_svc, msg: dict) -> i
 
     # 2. Best-effort real-time push via Redis pub/sub; fallback to push notification
     inbox_channel = f"user:{msg['recipient_id']}:inbox"
-    receivers = redis_client.publish(inbox_channel, {"message_id": message_id, **msg})
+    receivers = redis_client.publish(inbox_channel, json.dumps({"message_id": message_id, **msg}))
     if receivers == 0:
         push_svc.notify_new_message(msg["recipient_id"], msg["conversation_id"], message_id)
     return message_id
@@ -176,6 +179,7 @@ def persist_and_route(redis_client, cassandra, id_gen, push_svc, msg: dict) -> i
 | Presence broadcast storm | Presence updates dwarf actual message traffic | Pushing online/offline changes to all 500 contacts | Lazy presence fetch on chat open + debounce + 30 s heartbeat TTL |
 | Hot group partition | One active 1,000-user group lags a Cassandra node | All rows share one `conversation_id` partition key | Bucket partition key `(conversation_id, time_bucket)` or cap group size |
 | Multi-device fan-out bloat | Group message multiplies into thousands of blobs | Per-device E2EE ciphertexts x 256 members x 4 devices | Cap linked devices (e.g., 4) and use Sender Keys for group E2EE |
+| Group message ordering across shards | Two members see different interleavings | Different servers stamp Snowflake IDs with slightly skewed clocks | Order by the single partition's `message_id` as stored; clients re-sort on arrival, and causal gaps are tolerated |
 | Key substitution MITM | Compromised server swaps B's public key | Clients blindly trust key server responses | Expose out-of-band Security Code fingerprints + key transparency logs |
 
 **What breaks first in practice:** thundering-herd WebSocket reconnect storms (when a regional gateway restarts and millions of phones immediately re-authenticate and query Cassandra history) and presence fan-out amplification—not raw Cassandra text ingestion.
@@ -204,4 +208,4 @@ Signal Protocol uses X3DH to derive a shared secret from public pre-keys and Dou
 - End-to-end encryption inverts the architecture: search moves to the device, media goes to S3 as encrypted blobs, and multi-device sync multiplies client-side encryption.
 - Model presence with TTL heartbeats and pull-on-open rather than eager broadcast to every contact.
 
-Related: [WebSockets & SSE](../../02-building-blocks/01-networking/06-websockets-sse.md), [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), [Cassandra Internals](../../04-advanced-topics/03-internals/05-cassandra-internals.md), [Chat System](../03-hard/chat-system.md), [Notification Service](notification-service.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).
+Related: [WebSockets & SSE](../../02-building-blocks/01-networking/06-websockets-sse.md), [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), [Cassandra Internals](../../04-advanced-topics/03-internals/05-cassandra-internals.md), [Chat System](../03-hard/chat-system.md), [Notification Service](notification-service.md), [ID generation lab](../../labs/09_id_generation.py), [Overload Control](../../03-scaling/06-overload-control-and-timeouts.md) (admission control for reconnect storms). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

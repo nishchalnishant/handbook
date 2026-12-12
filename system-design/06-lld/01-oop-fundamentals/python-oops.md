@@ -23,7 +23,7 @@ This lesson covers the Python-specific OOP mechanics behind [four-pillars.md](fo
 
 ## 1. The Problem & Intuition
 
-Translating Java OOP line-for-line into Python produces clunky, error-prone code—and misses traps unique to Python's runtime model. Five concrete mistakes account for most Python LLD bugs:
+Translating Java OOP line-for-line into Python produces clunky, error-prone code and misses traps unique to Python's runtime model. Five concrete mistakes account for most Python LLD bugs:
 
 1. **Mutable default arguments.** Writing `def __init__(self, items=[]):` evaluates `[]` once at function definition time, so every instance silently shares the same list.
 2. **Boilerplate getters and setters.** Writing `get_balance()` and `set_balance()` everywhere fights Python's attribute model, whereas `@property` lets you start with plain attributes and add validation later without breaking callers.
@@ -73,7 +73,7 @@ Defining `__slots__ = ("x", "y")` replaces `__dict__` with fixed pointer slots o
 
 When a class inherits from multiple parents (`class D(B, C)`), Python computes a deterministic linear search order called the **C3 linearization** (`D.__mro__`). C3 guarantees two invariants: (1) every child precedes all of its parents, and (2) left-to-right base order (`B` before `C`) is preserved.
 
-Crucially, `super()` does **not** mean "call my parent class"—it means "call the next class after me in `type(self).__mro__`." Cooperative multiple inheritance works only if every class in the hierarchy calls `super().__init__(**kwargs)` and forwards unused keyword arguments.
+Note that `super()` does **not** mean "call my parent class"; it means "call the next class after me in `type(self).__mro__`." Cooperative multiple inheritance works only if every class in the hierarchy calls `super().__init__(**kwargs)` and forwards unused keyword arguments. This is also why mixins are risky in LLD; the default of composition in [principles.md](principles.md) sidesteps the problem.
 
 ### Equality, hashing, and context managers
 
@@ -111,11 +111,11 @@ With `items: list[str] = field(default_factory=list)`, step 3 allocates a brand-
 
 ### Trace 3: Memory & hash check on `__slots__` and `__eq__`
 
-On 64-bit CPython 3.9, a bare instance carrying a `__dict__` pays roughly ~48–56 bytes for the object header plus ~104 bytes for its empty/small `__dict__` (~152+ bytes per object). Replacing `__dict__` with `__slots__ = ("x", "y")` stores 2 pointers directly in the object struct (~48–56 bytes total), saving ~100 bytes per instance across 1,000,000 objects (~100 MB saved). Meanwhile, defining `__eq__` alone sets `Point.__hash__ = None`, so `len({Point(1, 2)})` immediately raises `TypeError`; using `@dataclass(frozen=True)` preserves both value equality and hashing so `{Point(1, 2), Point(1, 2)}` collapses to length `1`.
+On 64-bit CPython (3.9 numbers; exact sizes vary by version), a plain instance is about 48 bytes and its small `__dict__` about 104 bytes, so roughly 150 bytes per object. Replacing `__dict__` with `__slots__ = ("x", "y")` stores 2 pointers directly in the object struct (about 56 bytes total), saving roughly 100 bytes per instance, or about 100 MB across 1,000,000 objects. Measure with `sys.getsizeof` before relying on the figure. Meanwhile, defining `__eq__` alone sets `Point.__hash__ = None`, so `len({Point(1, 2)})` immediately raises `TypeError`; using `@dataclass(frozen=True)` preserves both value equality and hashing so `{Point(1, 2), Point(1, 2)}` collapses to length `1`.
 
 ## 4. Minimal Code / Config / Execution Pattern
 
-The snippet below targets **Python 3.9+** (`from __future__ import annotations`) and demonstrates immutable value objects (`@dataclass(frozen=True)`), `@property` validation, `abc.ABC` vs `typing.Protocol`, cooperative C3 MRO with `super()`, and a context manager:
+The snippet below targets **Python 3.9+** (3.9 is past end of life, so prefer 3.10+ for new code) (`from __future__ import annotations`) and demonstrates immutable value objects (`@dataclass(frozen=True)`), `@property` validation, `abc.ABC` vs `typing.Protocol`, cooperative C3 MRO with `super()`, and a context manager:
 
 ```python
 from __future__ import annotations
@@ -247,15 +247,16 @@ if __name__ == "__main__":
     assert guard.locked is False
 ```
 
-## 5. Failure Modes, Tradeoffs & Production Reality
+## 5. Failure Modes, Tradeoffs & Reality
 
-| Failure Mode | Symptom | Root Cause | Production Fix |
+| Failure Mode | Symptom | Root Cause | Fix |
 |---|---|---|---|
 | Mutable default argument | Instances share list/dict state across calls | Default evaluated once at `def` time | Use `None` sentinel or `field(default_factory=list)` |
 | `__eq__` without `__hash__` | `TypeError: unhashable type` in `set`/`dict` | Python sets `__hash__ = None` when `__eq__` is defined | Use `@dataclass(frozen=True)` or define `__hash__` on immutable fields |
 | Mutating object while in `set` | Key appears "lost" during lookup | Mutating hashed field moves it out of its bucket | Freeze keys (`frozen=True`) before inserting into sets/dicts |
 | Breaking `super()` chain | Diamond grandparent `__init__` runs twice or never | Calling `Parent.__init__(self)` directly or skipping `super()` | Use `super().__init__(**kwargs)` in every mixin |
 | Inconsistent MRO | `TypeError: Cannot create a consistent MRO` | Conflicting base order across subclasses (`(A, B)` vs `(B, A)`) | Keep inheritance shallow; prefer composition over mixins |
+| `@dataclass` with `eq=True`, not frozen | `TypeError: unhashable type` on a dataclass instance | `eq=True` without `frozen=True` sets `__hash__ = None` | `frozen=True`, or `unsafe_hash=True` only if you guarantee immutability |
 | `@dataclass(slots=True)` on 3.9 | `TypeError` at import time | `slots=True` on `@dataclass` added in Python 3.10 | Declare `__slots__` manually on 3.9 or target 3.10+ |
 | Over-trusting `@runtime_checkable` | `isinstance(x, Proto)` returns `True` on wrong types | Runtime check inspects method names only, not parameter/return types | Run `mypy` / `pyright` in CI for signature enforcement |
 
@@ -269,14 +270,14 @@ Default values in Python function signatures are evaluated once when the class o
 **Trap:** Writing `def __init__(self, items=[]):` manually without `@dataclass`, which Python silently accepts and corrupts across instances.
 
 **[Medium] When would you choose `typing.Protocol` over `abc.ABC` in a Python LLD interview?**
-Choose `typing.Protocol` when modeling a capability (`PaymentGateway`, `CacheBackend`, `Notifier`) that third-party or unrelated classes should satisfy without inheriting from a shared base class—this avoids tight coupling and preserves Pythonic duck typing with static type checking. Choose `abc.ABC` when subclasses genuinely share concrete template methods or state and you want instantiation to fail immediately (`TypeError`) if a required method is omitted.
+Choose `typing.Protocol` when modeling a capability (`PaymentGateway`, `CacheBackend`, `Notifier`) that third-party or unrelated classes should satisfy without inheriting from a shared base class. This avoids tight coupling and preserves Pythonic duck typing with static type checking. Choose `abc.ABC` when subclasses genuinely share concrete template methods or state and you want instantiation to fail immediately (`TypeError`) if a required method is omitted.
 **Cross-questions:** What does `@runtime_checkable` actually check at runtime? How does `ABCMeta` enforce `@abstractmethod`?
 **Trap:** Claiming `isinstance(obj, MyProtocol)` validates argument and return types at runtime; it only checks attribute/method presence.
 
 **[Hard] Walk through how `super()` resolves a diamond hierarchy `D(B, C)` where both `B` and `C` inherit from `A`.**
 Python computes a C3 linearization `D -> B -> C -> A -> object` at class creation. `super()` inside `B` does not jump straight to `A`; it delegates to the next class in `D.__mro__`, which is `C`, and `C`'s `super()` delegates to `A`, ensuring `A.__init__` runs once. For cooperative multiple inheritance to accept differing constructor arguments cleanly, each class must accept `**kwargs` and forward unconsumed arguments via `super().__init__(**kwargs)`.
 **Cross-questions:** What happens if `C` forgets to call `super().__init__`? Why can `class E(A, B)` raise `TypeError` when `B(A)`?
-**Trap:** Saying "`super()` calls the immediate parent class"—in multiple inheritance, `super()` calls the next class in the *instance's* MRO, which can be a sibling branch.
+**Trap:** Saying "`super()` calls the immediate parent class". In multiple inheritance, `super()` calls the next class in the *instance's* MRO, which can be a sibling branch.
 
 ## 7. Takeaways & Connections
 

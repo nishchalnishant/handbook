@@ -34,6 +34,8 @@ flowchart TB
 
 ## 1. The Problem & Intuition
 
+The [strangler fig](01-strangler-fig.md) shows how to move a system toward independent services; this lesson catalogues the ways that move, or any greenfield design, goes wrong.
+
 Most production outages and failed rewrites trace back to a short list of recurring design mistakes. They are tempting because each looks reasonable locally: sharing a table saves an API, a synchronous call is the simplest code, a retry loop is "obviously" safe, an auto-scaling Kubernetes cluster feels future-proof. The damage appears only at scale, under failure, or after three years of growth. Senior engineers are distinguished less by the patterns they know than by the traps they recognize before drawing the first box. In an interview, naming the anti-pattern in a proposed design and explaining its failure mode is a strong signal.
 
 ## 2. First-Principles Mechanics
@@ -193,4 +195,5 @@ Queued clients and in-flight retries arrive simultaneously, a thundering herd, e
 - Database per service; communicate by API or events; non-critical work goes async.
 - Jitter, backoff, single-flight and load shedding defuse the herd; idempotency makes retries safe.
 - Split god services along domain lines using the [strangler fig](01-strangler-fig.md) rather than rewriting.
+- Hands-on: the [cache stampede lab](../../labs/03_cache_policies_and_stampede.py) reproduces the thundering herd and single-flight fix, and the [queueing lab](../../labs/04_queueing_tail_latency.py) shows why synchronous chains amplify tail latency. Background: [overload control and timeouts](../../03-scaling/06-overload-control-and-timeouts.md).
 - Related: [Bulkhead](../02-architecture-and-scaling/02-bulkhead-pattern.md), [Retry and idempotency](../02-architecture-and-scaling/03-retry-and-idempotency.md), [Saga](../01-data-consistency/03-saga-pattern.md), [Outbox](../01-data-consistency/01-outbox-pattern.md), [Circuit breaker](../../02-building-blocks/02-performance/03-circuit-breaker.md), [Interview anti-patterns](../../07-interview-templates/03-pitfalls-and-recovery/01-interview-anti-patterns.md).

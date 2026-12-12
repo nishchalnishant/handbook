@@ -21,7 +21,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-In Java, **there is no GIL**: threads run genuinely in parallel across CPU cores, so a bare `counter += delta` on a shared `long` (or even `volatile long`) is an unguarded read-modify-write data race that silently drops updates. Fixing correctness with a `synchronized` lock serializes every core behind one monitor. Switching to lock-free `AtomicLong` removes blocking locks, yet under 100+ concurrent writers it still hits a hardware wall: 99 threads fail their CAS on the same `64-byte` CPU cache line, triggering MESI cache-coherence invalidation ping-pong and spinning CPU cycles.
+A lock-free queue (see [Design a Lock-Free Queue](34-design-lock-free-queue.md)) removes blocking from a data structure, but a counter exposes the opposite problem: even without locks, every writer still targets the same memory word. In Java, **there is no GIL**: threads run genuinely in parallel across CPU cores, so a bare `counter += delta` on a shared `long` (or even `volatile long`) is an unguarded read-modify-write data race that silently drops updates. Fixing correctness with a `synchronized` lock serializes every core behind one monitor. Switching to lock-free `AtomicLong` removes blocking locks, yet under 100+ concurrent writers it still hits a hardware wall: 99 threads fail their CAS on the same `64-byte` CPU cache line, triggering MESI cache-coherence invalidation ping-pong and spinning CPU cycles.
 
 The insight behind Java's `java.util.concurrent.atomic.LongAdder` is **write-read asymmetry**: metrics counters write millions of times per second and read infrequently. Instead of forcing every writer through one variable, try a fast-path CAS on a shared `base`; as soon as contention causes a CAS failure, shard increments across an array of per-thread **striped cells**, and sum `base + sum(cells)` only when `get()` is called.
 
@@ -42,6 +42,28 @@ Four progressive designs trace the exact contention bottleneck and its fix:
 | `CASCounter` (`AtomicLong`) | Single-word hardware CAS loop | Fails & spins under high contention | $O(1)$ exact | Degrades above ~8-16 writer cores |
 | `StripedCounter` | $N$ cells + $N$ `ReentrantLock`s | Parallel across $N$ stripes | $O(N)$ approx (`getExact` locks all $N$) | Scales with $N$ stripes |
 | `LongAdderCounter` | Fast-path CAS `base` + lazy padded `Cell[]` | Low-contention $O(1)$ fast path; zero locks | $O(N)$ approx (`base + sum(cells)`) | **Near-linear with CPU cores** |
+
+### Class Design
+
+```mermaid
+classDiagram
+    class Counter {
+        <<interface>>
+        +increment(long delta)
+        +decrement(long delta)
+        +get() long
+    }
+    Counter <|.. NaiveCounter
+    Counter <|.. CASCounter
+    Counter <|.. StripedCounter
+    Counter <|.. LongAdderCounter
+    StripedCounter o-- "N" ReentrantLock
+    LongAdderCounter *-- AtomicLong : base
+    LongAdderCounter *-- AtomicLongArray : padded cells
+    RateLimiter --> StripedCounter : uses
+```
+
+There is no real pattern zoo here. The design choice is Strategy-like (one counter contract, four interchangeable concurrency strategies), plus lazy initialization of the cell array, which is why the interface stays tiny: the interesting part is the memory layout, not the object graph. The snippets below do not declare a shared `Counter` interface to stay short, but all four expose the same `increment`/`get` shape.
 
 ### Cache-Line Contention & False Sharing
 
@@ -267,6 +289,8 @@ public class Main {
 | **`AtomicLong` CAS spin collapse** | CPU 100%, latency climbs steeply past 16 writers | All cores hammer one variable, failing CAS repeatedly | Use `LongAdder` (cell striping on CAS failure) |
 | **Non-atomic `get() + reset()` window** | Metrics miss increments between read and reset | Two separate calls (`get()` then `reset()`) drop concurrent updates | Use `LongAdder.sumThenReset()` (atomically resets each cell as it sums) |
 | **Hot stripe from sequential `threadId`** | Several worker threads hash into same cell | Poor thread-ID modulo collision (e.g. pool IDs spaced by stripe count) | Mix bits (`Long.hashCode` / Marsaglia xorshift) or rehash on CAS contention |
+| **Check-then-act in `RateLimiter.allow()`** | Limit exceeded by up to (threads - 1) per window | `get() >= max` then `increment(1)` are two steps, so N threads can all pass the check | Accept the small overshoot for throttling, or use `AtomicLong.incrementAndGet()` when the limit must be exact (see [rate limiter](../01-core-problems/02-design-rate-limiter.md)) |
+| **Unsynchronized `StripedCounter.get()`** | Reader sees stale cell values | `cells` is a plain `long[]` read without a lock, so the JMM gives no visibility guarantee | Use `getExact()`, or hold cells in `AtomicLongArray` / `volatile` reads as `LongAdder` does |
 | **Approximate `getExact()` deadlock** | Threads hang on snapshot | Two callers lock stripes in opposite orders | Always acquire locks in strict ascending index order |
 
 **What breaks first in practice:** **false sharing** in hand-rolled `long[]` / `AtomicLongArray` counters (making a "striped" counter run at single-core speed due to L1 cache-line ping-pong) and **non-atomic read-and-reset** losing metrics spikes during 1-minute flush intervals.
@@ -294,5 +318,6 @@ Java runs threads simultaneously across CPU cores with no GIL; `counter += delta
 - `AtomicLong` spins on one cache line under high contention; **`LongAdder`** (`base` CAS + padded `Cell` striping) scales linearly with cores while trading instant read exactness for lock-free write throughput.
 - Always pad striped cells to separate **64-byte cache lines** (avoiding false sharing) and use `sumThenReset()` when flushing metrics.
 - SOLID & Concurrency: [Interface Segregation](../../02-solid-principles/04-interface-segregation.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Futures & Async Patterns](../../04-concurrency/futures-async-patterns.md).
+- HLD counterparts: the same trade-off at fleet scale appears in [Rate Limiter](../../../05-hld-problems/01-easy/rate-limiter.md) and [Leaderboard](../../../05-hld-problems/01-easy/leaderboard.md). Count-Min Sketch and HyperLogLog are covered in [the probabilistic structures lab](../../../labs/05_probabilistic_structures.py).
 - Practice next: [Design a Lock-Free Queue](34-design-lock-free-queue.md), [Design Rate Limiter](../01-core-problems/02-design-rate-limiter.md).
 - Frameworks: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md), [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md), [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md).

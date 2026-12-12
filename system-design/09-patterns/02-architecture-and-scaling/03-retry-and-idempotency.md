@@ -25,6 +25,8 @@ sequenceDiagram
 
 ## 1. The Problem & Intuition
 
+The [bulkhead](02-bulkhead-pattern.md) caps how many callers a slow dependency can hold; this lesson is about what those callers do next, because a naive retry loop turns a contained slowdown back into an outage.
+
 Your service calls the Payment Service and the connection times out after 30 seconds. Did the customer get charged? You cannot tell. Either the request never arrived (you must retry or the order is lost), or it arrived, the card was charged, and the response was lost (a retry charges twice). The two cases look identical from the caller. This ambiguity is a fundamental property of distributed systems, so the only correct design is one where **it does not matter**: make the operation idempotent so you can retry without knowing.
 
 Retrying is itself dangerous. A downstream that timed out is probably struggling, and immediate retries triple its load. Retries fix transient failures, not broken systems. And if 10,000 clients fail together, they retry together, a synchronized battering ram that kills the service again the moment it recovers. So the topic is really one coupled problem: retry safely (backoff, jitter, budgets, one layer) and make duplicates harmless (idempotency). Any retry you add is a duplicate-execution bug unless the receiver is idempotent.
@@ -48,6 +50,7 @@ Wait longer after each failure so the dependency can recover: `wait = base x 2^a
 
 - **Full jitter** (recommended): `wait = uniform(0, min(cap, base x 2^attempt))`. Best spreading.
 - **Equal jitter:** `temp/2 + uniform(0, temp/2)`. Guarantees a minimum wait, spreads less.
+- **Decorrelated jitter:** `sleep = min(cap, uniform(base, previous_sleep x 3))`; each client's schedule depends on its own history, which spreads load about as well as full jitter with fewer total calls.
 - **No jitter:** synchronized storms; never in production.
 
 "Exponential backoff" is the mid-level answer; "exponential backoff with jitter, otherwise every client retries in lockstep" is the senior one.
@@ -90,6 +93,20 @@ Base 1 s, factor 2, cap 30 s, 4 attempts after the first failure:
 | 4 | 8 s | 8 s | 0 to 8 s | 4 s |
 
 Total expected wait with full jitter: 0.5 + 1 + 2 + 4 = 7.5 s versus 15 s without jitter (the cost of jitter is lower average delay, since it only reduces waits).
+
+### 3.1b One call with a failure injected, in milliseconds
+
+Base 100 ms, cap 2,000 ms, full jitter. The service is down for the first 1,000 ms of the client's life, and the client draws the random waits below.
+
+| Attempt | Time sent | Result | Ceiling = min(2000, 100 x 2^n) | Random draw | Next send |
+|---|---|---|---|---|---|
+| 0 | 0 ms | connection refused | 100 ms | 62 ms | 62 ms |
+| 1 | 62 ms | connection refused | 200 ms | 171 ms | 233 ms |
+| 2 | 233 ms | connection refused | 400 ms | 355 ms | 588 ms |
+| 3 | 588 ms | connection refused | 800 ms | 790 ms | 1,378 ms |
+| 4 | 1,378 ms | 200 OK (service is back) | | | done |
+
+Four retries, 1,378 ms end to end. Without jitter the schedule would be fixed at 100, 200, 400, 800 ms, so every client that failed at t = 0 would land at exactly 100, 300, 700 and 1,500 ms. Attempt 3 at 588 ms still hit the outage (it lasts 1,000 ms), and the next draw landed after recovery. Had the outage outlasted the 4-retry limit, the client would surface the error rather than keep hammering.
 
 ### 3.2 Thundering herd with 10,000 clients
 
@@ -152,6 +169,48 @@ def charge(key, request, store, do_the_actual_charge):
     except Exception:
         store.delete(key)                        # allow a genuine retry
         raise
+```
+
+Runnable version of the same logic against SQLite, where the primary key is the atomic insert and the key row commits in the same transaction as the effect (the stuck IN_PROGRESS window disappears because a crash rolls both back):
+
+```python
+import hashlib
+import sqlite3
+
+db = sqlite3.connect(":memory:", isolation_level=None)
+db.execute("CREATE TABLE idem (k TEXT PRIMARY KEY, req_hash TEXT, response TEXT)")
+db.execute("CREATE TABLE charges (id INTEGER PRIMARY KEY, amount INTEGER)")
+
+
+def charge(key, amount):
+    h = hashlib.sha256(str(amount).encode()).hexdigest()
+    db.execute("BEGIN IMMEDIATE")                     # serializes concurrent writers
+    try:
+        row = db.execute("SELECT req_hash, response FROM idem WHERE k=?", (key,)).fetchone()
+        if row:
+            db.execute("ROLLBACK")
+            if row[0] != h:
+                raise ValueError("422: key reused with a different body")
+            return row[1]                              # replay stored response
+        cur = db.execute("INSERT INTO charges(amount) VALUES (?)", (amount,))
+        response = f"charged:{cur.lastrowid}"
+        db.execute("INSERT INTO idem VALUES (?,?,?)", (key, h, response))
+        db.execute("COMMIT")                           # effect and key commit together
+        return response
+    except sqlite3.Error:
+        db.execute("ROLLBACK")
+        raise
+
+
+first = charge("k-1", 5000)
+assert charge("k-1", 5000) == first                    # retry: same response, no second charge
+assert db.execute("SELECT count(*) FROM charges").fetchone()[0] == 1
+try:
+    charge("k-1", 7000)
+except ValueError:
+    pass
+else:
+    raise AssertionError("expected 422")
 ```
 
 Key table with unique constraint and request:
@@ -217,4 +276,6 @@ Exactly-once delivery over a lossy network is impossible; systems give at-least-
 - Prefer naturally idempotent designs (absolute updates, conditional updates, deterministic IDs).
 - Exactly-once effects = at-least-once delivery + idempotent consumers.
 - Related: [Bulkhead](02-bulkhead-pattern.md), [Circuit breaker](../../02-building-blocks/02-performance/03-circuit-breaker.md), [Rate limiting](../../02-building-blocks/02-performance/02-rate-limiting.md), [Saga](../01-data-consistency/03-saga-pattern.md), [Outbox](../01-data-consistency/01-outbox-pattern.md), [Anti-patterns](../03-migration-and-pitfalls/02-anti-patterns.md), [API design template](../../07-interview-templates/01-frameworks/03-api-design-template.md), [Failure recovery playbook](../../07-interview-templates/03-pitfalls-and-recovery/02-failure-recovery-playbook.md).
+- Outbox-specific consumer dedup (the `processed_events` table) lives in the [outbox lesson](../01-data-consistency/01-outbox-pattern.md); this lesson owns the request-level idempotency key.
+- Queueing and overload context: [queueing and tail latency](../../03-scaling/05-queueing-and-tail-latency.md), [overload control and timeouts](../../03-scaling/06-overload-control-and-timeouts.md).
 - Applied in: [Payment System](../../05-hld-problems/03-hard/payment-system.md), [Distributed Job Scheduler](../../05-hld-problems/03-hard/distributed-job-scheduler.md), [Notification Service](../../05-hld-problems/02-medium/notification-service.md), [Distributed Message Queue](../../05-hld-problems/03-hard/distributed-message-queue.md).

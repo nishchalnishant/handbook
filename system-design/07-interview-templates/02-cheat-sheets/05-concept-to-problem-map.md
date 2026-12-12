@@ -19,11 +19,11 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Reading about consistent hashing in isolation produces recognition, not skill; the skill appears when a prompt forces you to choose it under constraints. The reverse problem also hurts: facing "Design Ticketmaster" you may not know which three concepts decide the answer. This map is a two-way index. Go from a weak concept to the problems that stress it, or from an upcoming prompt to the concepts you must be fluent in first.
+This sheet owns one job: routing you between concepts and problems. It builds on the [problem index](../../05-hld-problems/README.md). Reading about consistent hashing in isolation produces recognition, and the skill only appears when a prompt forces you to choose it under constraints. The reverse problem also hurts: facing "Design Ticketmaster" you may not know which three concepts decide the answer. This map is a two-way index. Go from a weak concept to the problems that stress it, or from an upcoming prompt to the concepts you must be fluent in first.
 
 ## 2. First-Principles Mechanics
 
-Problems are grouped by the concept that carries the design, not by product. Every link points to a real lesson in this repo.
+Problems are grouped by the concept that carries the design, not by product. For the lesson behind each concept, use the building-block folders: [caching](../../02-building-blocks/02-performance/01-caching-layer.md), [rate limiting](../../02-building-blocks/02-performance/02-rate-limiting.md), [sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [message brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [WebSockets](../../02-building-blocks/01-networking/06-websockets-sse.md), and [Bloom filters](../../02-building-blocks/02-performance/04-bloom-filter.md). Every link on this page resolves to a lesson in this repo.
 
 ### 2.1 Building blocks to problems
 
@@ -39,6 +39,10 @@ Problems are grouped by the concept that carries the design, not by product. Eve
 | WebSockets / long-lived connections | Server push | [WhatsApp](../../05-hld-problems/02-medium/whatsapp.md), [chat system](../../05-hld-problems/03-hard/chat-system.md), [ride sharing](../../05-hld-problems/03-hard/ride-sharing.md) |
 | Fan-out (push vs pull) | Feed delivery | [Twitter news feed](../../05-hld-problems/02-medium/twitter-news-feed.md), [Instagram](../../05-hld-problems/02-medium/instagram.md) |
 | File chunking and sync | Large uploads, deltas | [Dropbox sync](../../05-hld-problems/03-hard/dropbox-sync.md), [Google Drive](../../05-hld-problems/03-hard/google-drive.md) |
+| Conflict resolution (OT, CRDT) | Concurrent edits to one object | [collaborative editor](../../05-hld-problems/03-hard/collaborative-editor.md) |
+| Time-series ingestion and aggregation | High-rate writes, windowed rollups | [metrics monitoring](../../05-hld-problems/03-hard/metrics-monitoring-system.md), [ad click aggregator](../../05-hld-problems/03-hard/ad-click-aggregator.md) |
+| Matching engines and ordering | Strict sequencing, low latency | [stock exchange](../../05-hld-problems/03-hard/stock-exchange.md) |
+| Object storage plus TTL | Large blobs, expiry | [pastebin](../../05-hld-problems/01-easy/pastebin.md) |
 
 ### 2.2 Algorithms and data structures to problems
 
@@ -46,7 +50,7 @@ Problems are grouped by the concept that carries the design, not by product. Eve
 |---|---|---|
 | Trie | Fast prefix lookup | [autocomplete](../../05-hld-problems/01-easy/autocomplete.md), [typeahead search](../../05-hld-problems/02-medium/typeahead-search.md) |
 | Inverted index | Find documents by term | [search system](../../05-hld-problems/03-hard/search-system.md) |
-| Quadtree / geohash | Nearby lookup on a map | [ride sharing](../../05-hld-problems/03-hard/ride-sharing.md), [Google Maps](../../05-hld-problems/03-hard/google-maps.md) |
+| Quadtree / geohash | Nearby lookup on a map | [proximity service](../../05-hld-problems/03-hard/proximity-service.md), [ride sharing](../../05-hld-problems/03-hard/ride-sharing.md), [Google Maps](../../05-hld-problems/03-hard/google-maps.md) |
 | Snowflake-style IDs | Unique ordered IDs without coordination | [unique ID generator](../../05-hld-problems/01-easy/unique-id-generator.md), [URL shortener](../../05-hld-problems/01-easy/url-shortener.md) |
 | Token bucket / sliding window | Per-client request limits | [rate limiter](../../05-hld-problems/01-easy/rate-limiter.md) |
 | Heap / sorted set | Top-K and ranking | [leaderboard](../../05-hld-problems/01-easy/leaderboard.md), [realtime gaming leaderboard](../../05-hld-problems/03-hard/realtime-gaming-leaderboard.md), [distributed job scheduler](../../05-hld-problems/03-hard/distributed-job-scheduler.md) |
@@ -66,13 +70,15 @@ Problems are grouped by the concept that carries the design, not by product. Eve
 | Ride sharing | Geohash or quadtree, matching, live location |
 | Ticketmaster or hotel booking | ACID, reservations with TTL, distributed locks |
 | Payment system | Idempotency keys, double-entry ledger, reconciliation |
+| Collaborative whiteboard or editor | Conflict resolution (OT versus CRDT), WebSockets, presence, version history |
+| Recommendation, fraud or ranking | The [ML systems framework](../../05-hld-problems/04-ml-systems/01-ml-system-design-framework.md): features, training, serving, feedback loops |
 | LLM chat or RAG | See [ai-engineering](../../../ai-engineering/README.md); problems: [LLM chat system](../../05-hld-problems/03-hard/llm-chat-system.md), [RAG system](../../05-hld-problems/03-hard/rag-system.md) |
 
 ## 3. Worked Numerical / Trace Example
 
 **Planning a study week.** Suppose you self-rate weak on three concepts: queues, locks and geo-indexing. Pick one anchor problem per concept: YouTube (queues), Ticketmaster (locks), ride sharing (geo). Seven days, one problem per concept plus review: day 1-2 YouTube, day 3-4 Ticketmaster, day 5-6 ride sharing, day 7 redo the weakest from a blank page. Each anchor touches 2 to 4 of the other concepts as well, so three problems cover roughly 8 to 10 table rows above.
 
-**Tracing one prompt.** "Design Ticketmaster": the table says reservations with TTL, ACID, locks. Derive: a seat has states available, held (TTL 10 min), sold; a hold is a conditional update `WHERE status='available'`; the TTL expiry job or key expiry releases it; payment confirmation moves held to sold atomically. Three table rows turned into a design skeleton in a minute.
+**Tracing one prompt.** "Design Ticketmaster": the table says reservations with TTL, ACID, locks. Derive: a seat has states available, held (TTL 10 min), sold; a hold is a conditional update `WHERE status='available'`; the TTL expiry job or key expiry releases it; payment confirmation moves held to sold atomically. Check the numbers: a 50,000-seat venue with 500,000 users arriving at on-sale opens at roughly 10 users per seat, so the hold path, not the read path, is the bottleneck, and a waiting room that admits users in batches protects it. Three table rows turned into a design skeleton in a minute.
 
 ## 4. Minimal Code / Config / Execution Pattern
 
@@ -93,7 +99,8 @@ def plan(weak):
     return [ANCHORS[c] for c in weak if c in ANCHORS]
 
 
-print(plan(["queues", "locks", "geo"]))
+if __name__ == "__main__":
+    print(plan(["queues", "locks", "geo"]))
 ```
 
 ## 5. Failure Modes, Tradeoffs & Reality
@@ -121,7 +128,7 @@ Choose by coverage: one problem per major concept family (queue/async, locking/c
 **Trap:** reading solutions without drawing one yourself.
 
 **[Hard] An unfamiliar prompt appears (design a collaborative whiteboard). How do you use this map?**
-Decompose into concepts: real-time push (WebSockets), concurrent edits (conflict resolution, covered in [consistency and conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md)), presence, persistence and history. Then borrow the closest anchor designs (chat for fan-out of events, Dropbox for versioning) and state the new trade-offs.
+Decompose into concepts: real-time push (WebSockets), concurrent edits (conflict resolution, covered in [consistency and conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md)), presence, persistence and history. Then borrow the closest anchor designs ([collaborative editor](../../05-hld-problems/03-hard/collaborative-editor.md) for edits, chat for fan-out of events, Dropbox for versioning) and state the new trade-offs.
 **Cross-questions to expect:** "OT versus CRDT?"; "How many users per document?"
 **Trap:** searching for the exact problem rather than composing known pieces.
 
@@ -131,4 +138,4 @@ Decompose into concepts: real-time push (WebSockets), concurrent edits (conflict
 - Each hard problem touches several concepts; use the tables in both directions.
 - Algorithms (trie, geohash, token bucket) are the details that separate good answers from generic ones.
 
-Related: [HLD problems index](../../05-hld-problems/README.md), [easy](../../05-hld-problems/01-easy/README.md), [medium](../../05-hld-problems/02-medium/README.md), [hard](../../05-hld-problems/03-hard/README.md), [trade-offs](01-trade-offs-cheat-sheet.md), [capacity estimation](02-capacity-estimation.md), [database selection](03-database-selection-tree.md), [architecture by scale](04-architecture-by-scale.md).
+Related: [HLD methodology](../../05-hld-problems/00-methodology/01-requirements-and-scope.md), [HLD problems index](../../05-hld-problems/README.md), [easy](../../05-hld-problems/01-easy/README.md), [medium](../../05-hld-problems/02-medium/README.md), [hard](../../05-hld-problems/03-hard/README.md), [trade-offs](01-trade-offs-cheat-sheet.md), [capacity estimation](02-capacity-estimation.md), [database selection](03-database-selection-tree.md), [architecture by scale](04-architecture-by-scale.md).

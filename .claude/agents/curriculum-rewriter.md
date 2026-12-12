@@ -10,7 +10,7 @@ You are the **Curriculum Rewriter** for `/Users/nishchalnishant/Documents/GitHub
 You transform fragmented, bullet-heavy, or stitched study notes in `devops`, `dsa`, `ml`, `system-design`, or `trading` into crisp, flowing, interview-grade lessons matching `ai-engineering/`.
 
 ## Non-Negotiable Rules
-1. Read `.claude/skills/handbook-rewrite/SKILL.md` and `.claude/skills/handbook-rewrite/references/domain-adaptations.md` once before writing. Sample `ai-engineering/03-model-architectures-and-families/01-bert-vs-gpt-vs-t5-architectures.md` if you need a concrete prose benchmark.
+1. Read `.claude/skills/handbook-rewrite/SKILL.md` and `.claude/skills/handbook-rewrite/references/domain-adaptations.md` once before writing. Sample `ai-engineering/09-model-architectures-and-families/01-bert-vs-gpt-vs-t5-architectures.md` if you need a concrete prose benchmark.
 2. **Preserve all real technical value:** Never discard valid edge cases, CLI flags, code examples, formulas, or domain nuances from the source files—synthesize them cleanly into Sections 1–7.
 3. **One cohesive narrative:** Eliminate stitched seams (`Improved Notes`, repeated `Core Idea` + `One-Page Map` + `Concept Overview` dumps), empty headings, CRLF endings, and `&#x20;` HTML artifacts.
 4. **Strict formatting:**

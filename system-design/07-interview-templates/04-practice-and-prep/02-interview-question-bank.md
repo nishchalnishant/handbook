@@ -92,13 +92,13 @@ What breaks first in practice: the "flip condition" beat. Candidates state what 
 ### Database questions
 
 **[Easy] Q1: Why not use standard SQL for everything?**
-"SQL is great, but with 10 million users writing every second a single SQL database will fall over. At that scale a NoSQL store like Cassandra, built to spread data across hundreds of machines, fits better." (Strengthen with a threshold: single-primary write throughput in the tens of thousands per second.)
+"SQL is the default for anything with transactions. It stops being enough when write volume passes what one primary sustains, roughly 5,000 to 10,000 simple writes/s, and you do not need cross-row joins. At 1M writes/s I would use an LSM-based store like Cassandra, which spreads data across hundreds of machines, and keep the money path in SQL." (Store-by-store reasoning: [database selection](../02-cheat-sheets/03-database-selection-tree.md).)
 
 **[Medium] Q2: The read replica is 5 seconds behind the primary. What happens?**
 "Users may see stale data: like a post, refresh, and the like is gone for 5 seconds. Fine for a social network; unacceptable for a bank balance, where we could not read from replicas this way."
 
 **[Medium] Q3: How do you handle a hot key such as a celebrity tweet?**
-"Millions reading one tweet would crush the shard holding it. Put it in a Redis cache so the database never sees that traffic."
+"Millions reading one tweet would crush the shard holding it. Put it in a Redis cache so the database never sees that traffic. If the key is hot enough to saturate one Redis node (around 100,000 ops/s), keep a short-TTL copy in each app server's local memory or replicate the key under several suffixed names and pick one at random."
 
 **Cross-questions to expect:** What about writes to a hot key? How do you do read-your-own-writes under lag?
 **Trap:** Saying "add replicas" for a hot key; one key still maps to one shard.
@@ -109,7 +109,7 @@ What breaks first in practice: the "flip condition" beat. Candidates state what 
 "It depends. For a social feed where every user sees different content, 60% is pretty good. For a top-10 game leaderboard it should be 99%, and 60% means the cache is broken." (Arithmetic in section 3.)
 
 **[Easy] Q5: What happens when the cache is full?**
-"An eviction policy, typically LRU: delete the item not accessed for the longest time."
+"An eviction policy, typically LRU: delete the item not accessed for the longest time. Redis defaults to `noeviction` and returns write errors when full, so you set `maxmemory-policy allkeys-lru` (or `allkeys-lfu` for stable popularity) deliberately."
 
 **[Medium] Q6: What is a cache stampede (thundering herd)?**
 "A popular key expires and 10,000 users hit the database at the same millisecond. Make 9,999 wait while one fetches and refills." See [failure recovery](../03-pitfalls-and-recovery/02-failure-recovery-playbook.md).
@@ -160,5 +160,6 @@ What breaks first in practice: the "flip condition" beat. Candidates state what 
 
 - Exactly 14 questions in five groups; answer in four beats: claim, mechanism, number, flip condition.
 - Every answer should be quantified where possible; slogans are the SDE-2 tell.
-- Interview phrase for durability: put the payment event in a queue first for at-least-once delivery and retry until the database is back.
+- Interview phrase for durability: put the payment event in a queue first for at-least-once delivery and retry until the database is back, with an idempotency key so the retry cannot double-charge.
+- Deeper: [caching layer](../../02-building-blocks/02-performance/01-caching-layer.md), [message brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [replication](../../02-building-blocks/03-data-partitioning/02-replication.md), [consistency and conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), [failure recovery playbook](../03-pitfalls-and-recovery/02-failure-recovery-playbook.md).
 - Next: [SDE-3 Rapid-Recall Bank](./05-sde3-rapid-recall-bank.md), [Mock Interview Problems](./03-mock-interview-problems.md), [trade-offs cheat sheet](../02-cheat-sheets/01-trade-offs-cheat-sheet.md), [numbers to know](../../08-reference/numbers-to-know.md).

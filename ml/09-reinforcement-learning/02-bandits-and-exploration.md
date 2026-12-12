@@ -1,250 +1,236 @@
 ---
-module: Reinforcement Learning
-topic: Bandits and Exploration
-subtopic: ""
-status: unread
-tags: [rl, bandits, exploration, thompson-sampling, ucb, ab-testing]
-prerequisites: [probability, bayes-theorem, confidence-intervals]
+module: "09 — Reinforcement Learning"
+topic: "Bandits & Exploration"
+subtopic: "Regret Bounds, Epsilon-Greedy, UCB1, Beta-Bernoulli Thompson Sampling & LinUCB Contextual Bandits"
+prerequisites: ["01-rl-foundations.md", "../01-math-foundations/02-probability-and-distributions.md"]
 difficulty: "intermediate"
+tags: ["rl", "bandits", "ucb1", "thompson-sampling", "linucb", "contextual-bandits", "regret", "ab-testing"]
+status: "unread"
 ---
 
-# Bandits and the Exploration–Exploitation Trade-off
+# Bandits & Exploration
+
+```mermaid
+flowchart LR
+    CTX["Observe Context x_t (or None for MAB)"] --> ALG["Bandit Policy: UCB1 / Thompson / LinUCB"]
+    ALG -->|"Pick Arm a_t (Mean + Uncertainty)"| ACT["Serve Creative / Rec / Variant"]
+    ACT -->|"Observe Reward r_t"| UPD["Update Counts / Posterior / (A_a, b_a)"]
+    UPD --> ALG
+```
 
 ## 1. The Problem & Intuition
 
----
+Suppose you need to pick among $K$ ad creatives, ranking models, or onboarding layouts. Each option yields a noisy reward when served, yet unlike chess or robotics, picking an ad for one request does not change the next user's state. This is the **Multi-Armed Bandit (MAB)** problem—and when user/request features $x_t$ inform which arm works best, a **Contextual Bandit**.
 
-### The Problem It Solves
+Why does this matter so much before jumping to DQN or PPO? Because a huge fraction of industry "RL problems" (recommendations, notifications, dynamic pricing, creative selection) have negligible state transitions. Treating them as full MDPs wastes orders of magnitude more data, risks Bellman divergence, and introduces delayed-credit variance you do not have.
 
-You have $k$ options — ad creatives, ranking models, onboarding flows — and each returns a noisy reward when chosen. You want to maximize total reward while *discovering* which option is best. Every trial spent learning about a bad option is reward forfeited; every trial spent exploiting your current best risks locking in a mistake made on thin evidence.
-
-This is the **exploration–exploitation trade-off**, and the bandit setting isolates it cleanly by stripping away everything else: there are no states, and actions don't influence what happens next. Just repeated choices under uncertainty.
-
-**Why this file sits before the RL algorithms:** most problems presented as reinforcement learning are actually bandit problems. Bandits need orders of magnitude less data, carry far less deployment risk, and are dramatically easier to reason about. Recognizing when you have a bandit instead of a full MDP is one of the highest-value judgments in applied RL — and a frequent interview probe.
-
----
-
-### Intuition
-
-A row of slot machines with unknown payout rates. Pull arms, observe payouts, maximize total winnings over 1,000 pulls.
-
-Pull only the arm that's done best so far and you may be exploiting a machine that got lucky in its first three pulls. Spread pulls evenly and you waste most of your budget on machines you've already established are poor. Neither extreme works, and the good algorithms all resolve the tension the same way: **explore in proportion to how uncertain you are, not at a fixed rate.**
+A naive A/B test solves uncertainty by splitting traffic uniformly ($50/50$) for weeks until statistical power hits $80\%$, knowingly wasting half its impressions on the losing arm. A naive greedy policy flips the opposite mistake: pull each arm twice, lock onto whichever got lucky early, and starve the true winner forever. Every principled bandit resolves this exploration–exploitation tension with the same core principle: **explore in proportion to uncertainty, not uniformly at random.**
 
 ---
 
 ## 2. First-Principles Mechanics
 
+### Cumulative Regret: Linear vs. Logarithmic Bounds
 
-### Regret: the right objective
+Let $\mu_a = \mathbb{E}[r \mid a]$ and $\mu^* = \max_a \mu_a$. **Cumulative regret** after $T$ rounds measures total expected reward forfeited relative to an oracle that always pulled the optimal arm $a^*$:
 
-We measure a bandit algorithm by **cumulative regret** — total reward lost relative to always having played the best arm:
+$$\text{Regret}(T) = T \mu^* - \sum_{t=1}^{T} \mathbb{E}[r_t] = \sum_{a:\, \Delta_a > 0} \Delta_a \, \mathbb{E}[N_a(T)], \qquad \Delta_a = \mu^* - \mu_a$$
 
-$$\text{Regret}(T) = T \cdot \mu^* - \sum_{t=1}^{T} \mathbb{E}[r_t]$$
+- **Linear regret $\Theta(T)$:** The algorithm pulls suboptimal arms at a constant fraction of traffic forever (pure uniform exploration, or fixed $\varepsilon$-greedy, or greedy premature lock-in). Unacceptable.
+- **Logarithmic regret $O(\log T)$:** The Lai–Robbins lower bound proves any consistent stochastic bandit algorithm must incur at least $\Omega\left(\sum_{\Delta_a > 0} \frac{\ln T}{\text{KL}(\mu_a \| \mu^*)}\right)$ regret. Achieving $O(\log T)$ means the fraction of exploratory mistakes shrinks toward zero as $\frac{\ln T}{T}$.
 
-where $\mu^*$ is the mean of the best arm. The key question is how regret grows with $T$:
+### Four Core Algorithms
 
-- **Linear regret** $O(T)$ — the algorithm never stops making a constant rate of mistakes. Failure.
-- **Logarithmic regret** $O(\log T)$ — the theoretical optimum for stochastic bandits (Lai–Robbins lower bound). Achieved by UCB and Thompson Sampling.
+1. **$\varepsilon$-Greedy (Fixed vs. Decaying):**
+   With probability $\varepsilon$, pick a uniform random arm; otherwise pick $\arg\max_a \hat{\mu}_a$. Fixed $\varepsilon$ explores forever, suffering **linear regret** $\ge \frac{\varepsilon}{K} \sum_a \Delta_a \cdot T$ and wasting clicks equally on arms proven terrible and arms barely tested. Decaying $\varepsilon_t \propto \min(1, c K / (d^2 t))$ recovers $O(\log T)$ regret at the cost of knowing the gap scale $d$.
 
-The reason $\varepsilon$-greedy is theoretically unsatisfying falls out immediately: with $\varepsilon$ fixed, it explores forever at a constant rate, so it accrues linear regret no matter how certain it becomes.
+2. **UCB1 (Upper Confidence Bound — Optimism in the Face of Uncertainty):**
+   Derived from Hoeffding's inequality for bounded rewards $r \in [0, 1]$, UCB1 picks the arm maximizing empirical mean plus a deterministic confidence radius:
+   $$\text{UCB}_a(t) = \hat{\mu}_a + c \sqrt{\frac{2 \ln t}{n_a}}$$
+   Notice how exploration is **directed and deterministic**: arms with few pulls $n_a$ carry a wide bonus $\propto 1/\sqrt{n_a}$, guaranteeing every arm is revisited as $\ln t$ grows slowly while keeping suboptimal pulls $N_a(T) \le O\left(\frac{\ln T}{\Delta_a^2}\right)$ for $O(\log T)$ total regret.
 
-### The four algorithms worth knowing
+3. **Thompson Sampling (Beta-Bernoulli Bayesian Posterior):**
+   Maintain a conjugate posterior over each arm's true success rate $\theta_a \sim \text{Beta}(\alpha_a, \beta_a)$ (starting from $\text{Beta}(1, 1) = \text{Uniform}(0, 1)$). At each round $t$:
+   - Sample $\tilde{\theta}_a \sim \text{Beta}(\alpha_a, \beta_a)$ independently for every arm $a$.
+   - Play $a_t = \arg\max_a \tilde{\theta}_a$ (**probability matching**: play each arm with its posterior probability of being optimal).
+   - Observe binary reward $r_t \in \{0, 1\}$ and update $(\alpha_{a_t}, \beta_{a_t}) \leftarrow (\alpha_{a_t} + r_t,\; \beta_{a_t} + 1 - r_t)$.
+   Because uncertain arms have wide Beta distributions whose upper tail occasionally beats the current leader, exploration happens automatically—and naturally diversifies across batched requests.
 
-**1. ε-greedy** — with probability $\varepsilon$, pick uniformly at random; otherwise pick the current best.
+4. **LinUCB (Contextual Bandits for Personalization):**
+   When user/item context $x_t \in \mathbb{R}^d$ governs reward ($\mathbb{E}[r_t \mid x_t, a] = x_t^T \theta_a^*$), maintain ridge-regression sufficient statistics per arm $a$:
+   $$A_a = I_d + \sum_{s: a_s = a} x_s x_s^T, \qquad b_a = \sum_{s: a_s = a} r_s x_s, \qquad \hat{\theta}_a = A_a^{-1} b_a$$
+   At round $t$, score each arm by its predicted reward plus its **ellipsoidal confidence width** along feature vector $x_t$:
+   $$p_{t, a} = x_t^T \hat{\theta}_a + \alpha \sqrt{x_t^T A_a^{-1} x_t}$$
+   Choosing the argmax explores directions in feature space where $A_a$ has low historical curvature (high uncertainty $x_t^T A_a^{-1} x_t$). For disjoint arm features of size $d$, LinUCB achieves $\tilde{O}(d \sqrt{T})$ regret—independent of the number of arms $K$ when parameters are shared!
 
-
-The runnable pattern is in section 4.
-
-
-Trivial to implement and reason about. Its flaw is that exploration is *undirected* — it is equally likely to try an arm it has already proven terrible as one it knows nothing about. Decaying $\varepsilon_t \propto 1/t$ recovers logarithmic regret.
-
-**2. Upper Confidence Bound (UCB)** — optimism in the face of uncertainty. Score each arm by its mean plus an uncertainty bonus, then act greedily on that score:
-
-$$\text{UCB}_i(t) = \hat{\mu}_i + c\sqrt{\frac{2\ln t}{n_i}}$$
-
-```python
-def ucb1(counts, values, t, c=1.0):
-    if 0 in counts:
-        return int(np.argmin(counts))           # each arm once first
-    bonus = c * np.sqrt(2 * np.log(t) / counts)
-    return int(np.argmax(values + bonus))
-```
-
-The bonus shrinks as $n_i$ grows and grows slowly with $t$, so under-sampled arms get revisited. Exploration is now *directed*: it targets uncertainty rather than randomness. Deterministic given the counts, which makes it reproducible and easy to debug.
-
-**3. Thompson Sampling** — maintain a posterior over each arm's reward, sample from each posterior, play the argmax of the samples.
-
-```python
-def thompson_bernoulli(successes, failures):
-    samples = np.random.beta(successes + 1, failures + 1)
-    return int(np.argmax(samples))
-```
-
-Elegant because the exploration is *automatic*: a wide posterior produces variable samples that sometimes win, so uncertain arms get tried; as evidence accumulates the posterior narrows and the arm stops being sampled to the top by accident. In practice it usually outperforms UCB, handles delayed feedback gracefully, and extends naturally to batched updates.
-
-**4. Contextual bandits** — the version you'll actually deploy. Reward depends on a context $x_t$ (user features, device, time), so you learn $\mathbb{E}[r \mid x, a]$ rather than a single mean per arm. LinUCB assumes a linear model per arm and carries confidence ellipsoids; neural contextual bandits replace the linear model.
-
-This is the bridge to personalization: not "which creative is best?" but "which creative is best *for this user*?"
-
-### Choosing among them
-
-| | ε-greedy | UCB | Thompson | Contextual |
+| Algorithm | Regret Bound | Exploration Mechanism | Batched / Delayed Feedback | Production Fit |
 | :--- | :--- | :--- | :--- | :--- |
-| Regret | Linear (fixed ε) | $O(\log T)$ | $O(\log T)$ | Depends on model |
-| Exploration | Undirected | Directed, deterministic | Directed, stochastic | Directed |
-| Delayed feedback | Fine | Degrades | Handles well | Handles well |
-| Needs | Nothing | Count per arm | Posterior per arm | Feature model |
-| Use when | Baseline, debugging | Reproducibility matters | Default choice | Users differ |
+| **Fixed $\varepsilon$-Greedy** | $O(T)$ linear | Undirected uniform noise | Fine (if $\varepsilon$ stays $>0$) | Sanity-check baseline only |
+| **UCB1** | $O(\log T)$ | Directed, deterministic bonus | Poor in batches (identical picks) | Reproducible deterministic routing |
+| **Thompson Sampling** | $O(\log T)$ | Directed, stochastic posterior draw | **Strong** (naturally diversifies) | Default choice for MABs |
+| **LinUCB** | $\tilde{O}(d\sqrt{T})$ | Feature-space confidence ellipsoid | Moderate (batch matrix updates) | Real-time personalization & recsys |
 
 ---
 
 ## 3. Worked Numerical / Trace Example
 
-### Worked Example
+### Part A — UCB1 vs. Greedy at $t = 100$
 
-Three ad creatives, Bernoulli rewards. After 100 impressions:
+Suppose three ad creatives have binary click rewards after $t = 100$ total impressions:
 
-| Arm | Impressions | Clicks | $\hat{\mu}$ |
-| :--- | ---: | ---: | ---: |
-| A | 70 | 7 | 0.100 |
-| B | 20 | 3 | 0.150 |
-| C | 10 | 1 | 0.100 |
+| Creative | Impressions $n_a$ | Clicks $S_a$ | Failures $F_a$ | Empirical Mean $\hat{\mu}_a$ |
+| :--- | ---: | ---: | ---: | ---: |
+| **A** | $70$ | $7$ | $63$ | $0.100$ |
+| **B** | $20$ | $3$ | $17$ | $0.150$ |
+| **C** | $10$ | $1$ | $9$ | $0.100$ |
 
-**Greedy** picks B — highest observed mean. But B's estimate rests on 20 impressions, and C's on only 10.
+- **Greedy policy** selects **B** ($\hat{\mu}_B = 0.150$).
+- **UCB1 ($c = 1.0$)** computes $\sqrt{2 \ln(100) / n_a}$ where $2 \ln(100) \approx 9.2103$:
+  - $\text{UCB}_A = 0.100 + \sqrt{9.2103 / 70} = 0.100 + 0.363 = \mathbf{0.463}$
+  - $\text{UCB}_B = 0.150 + \sqrt{9.2103 / 20} = 0.150 + 0.679 = \mathbf{0.829}$
+  - $\text{UCB}_C = 0.100 + \sqrt{9.2103 / 10} = 0.100 + 0.960 = \mathbf{1.060}$
+  **UCB1 selects C** despite its lower empirical CTR, because $n_C = 10$ leaves $0.960$ uncertainty—far larger than the $0.050$ gap between B and C.
 
-**UCB at $t = 100$, $c = 1$:**
+### Part B — Thompson Sampling Beta-Bernoulli Update Trace
 
-$$\text{UCB}_A = 0.100 + \sqrt{\tfrac{2\ln 100}{70}} = 0.100 + 0.363 = 0.463$$
-$$\text{UCB}_B = 0.150 + \sqrt{\tfrac{2\ln 100}{20}} = 0.150 + 0.679 = 0.829$$
-$$\text{UCB}_C = 0.100 + \sqrt{\tfrac{2\ln 100}{10}} = 0.100 + 0.960 = 1.060$$
+Starting from uniform prior $\text{Beta}(1, 1)$, after $10$ impressions and $1$ click on creative **C**:
+- Posterior is $\text{Beta}(1 + 1,\; 1 + 9) = \text{Beta}(2, 10)$.
+- Posterior mean: $\frac{2}{2 + 10} = \mathbf{0.1667}$ (smoothed upward by Laplace prior).
+- Posterior standard deviation: $\sqrt{\frac{2 \times 10}{12^2 \times 13}} = \mathbf{0.1034}$.
+Compare that to **A**'s posterior $\text{Beta}(8, 64)$ (mean $0.1111$, std $\mathbf{0.0368}$). Because C's std is nearly $3\times$ wider, samples $\tilde{\theta}_C \sim \text{Beta}(2, 10)$ regularly exceed $0.25$ and win draws against A and B until more impressions shrink C's variance. If the next impression on C produces a **click** ($r = 1$), C updates in $O(1)$ to $\text{Beta}(3, 10)$ (mean $0.2308$).
 
-**UCB picks C** — the worst-tied observed mean, because 10 impressions is nearly no evidence. The bonus (0.960) dominates the mean difference (0.050). That inversion is the whole idea: with this little data, "C looks equal to A" is not a claim worth acting on.
+### Part C — LinUCB Contextual Score Trace
 
-**Thompson Sampling** reaches the same conclusion by a different route. C's posterior is $\text{Beta}(2, 10)$ — mean 0.167, but wide, with meaningful mass above 0.3. Draw from all three posteriors and C's sample wins often enough to keep getting impressions until its posterior tightens.
-
-**The lesson:** observed means alone are not a decision rule. How much evidence sits behind each estimate is half the information, and both principled algorithms act on it.
+Suppose a user arrives with feature vector $x = [1.0, 0.5]^T$, and for arm $a$ we currently have $A_a = \text{diag}(2.0, 4.0)$, $b_a = [1.0, 0.8]^T$, and exploration weight $\alpha = 1.0$:
+- Weight estimate: $\hat{\theta}_a = A_a^{-1} b_a = [1.0/2.0,\; 0.8/4.0]^T = [0.5,\; 0.2]^T$.
+- Predicted reward: $x^T \hat{\theta}_a = 1.0(0.5) + 0.5(0.2) = \mathbf{0.600}$.
+- Uncertainty bonus: $\alpha \sqrt{x^T A_a^{-1} x} = 1.0 \sqrt{\frac{1.0^2}{2.0} + \frac{0.5^2}{4.0}} = \sqrt{0.5 + 0.0625} = \sqrt{0.5625} = \mathbf{0.750}$.
+- Final LinUCB score: $0.600 + 0.750 = \mathbf{1.350}$.
 
 ---
 
-## 4. Minimal Code / Config / Execution Pattern
+## 4. Minimal Production / Reference Pattern
 
 ```python
-def epsilon_greedy(counts, values, eps=0.1):
-    if np.random.random() < eps:
-        return np.random.randint(len(values))   # explore
-    return int(np.argmax(values))               # exploit
+from __future__ import annotations
+
+import math
+import random
+
+
+class BetaThompsonBandit:
+    """Discounted Beta-Bernoulli Thompson Sampling supporting non-stationary arms."""
+
+    def __init__(self, n_arms: int, discount: float = 1.0, seed: int = 42) -> None:
+        self.n_arms = n_arms
+        self.discount = discount  # < 1.0 (e.g. 0.995) adapts to ad fatigue / drift
+        self.alpha = [1.0] * n_arms
+        self.beta = [1.0] * n_arms
+        self.rng = random.Random(seed)
+
+    def select_arm(self) -> int:
+        draws = [self.rng.betavariate(self.alpha[i], self.beta[i]) for i in range(self.n_arms)]
+        return max(range(self.n_arms), key=lambda i: draws[i])
+
+    def update(self, arm: int, reward: int) -> None:
+        if self.discount < 1.0:
+            for i in range(self.n_arms):
+                # Decay toward prior (1.0, 1.0) so stale impressions fade
+                self.alpha[i] = 1.0 + self.discount * (self.alpha[i] - 1.0)
+                self.beta[i] = 1.0 + self.discount * (self.beta[i] - 1.0)
+        self.alpha[arm] += float(reward)
+        self.beta[arm] += float(1 - reward)
+
+
+def ucb1_select(counts: list[int], mean_rewards: list[float], total_steps: int, c: float = 1.0) -> int:
+    """Deterministic UCB1 arm selection."""
+    for i, n in enumerate(counts):
+        if n == 0:
+            return i
+    t = max(1, total_steps)
+    scores = [
+        mean_rewards[i] + c * math.sqrt(2.0 * math.log(t) / counts[i])
+        for i in range(len(counts))
+    ]
+    return max(range(len(counts)), key=lambda i: scores[i])
+
+
+if __name__ == "__main__":
+    ts = BetaThompsonBandit(n_arms=3, discount=0.995, seed=7)
+    true_probs = [0.08, 0.18, 0.11]
+    rng = random.Random(7)
+    chosen_counts = [0, 0, 0]
+    for _ in range(500):
+        arm = ts.select_arm()
+        chosen_counts[arm] += 1
+        r = 1 if rng.random() < true_probs[arm] else 0
+        ts.update(arm, r)
+    assert chosen_counts[1] > chosen_counts[0] and chosen_counts[1] > chosen_counts[2]
+    assert ucb1_select([70, 20, 10], [0.10, 0.15, 0.10], 100) == 2
 ```
-
-## 5. Failure Modes, Edge Cases & Reality
-
-### When It Breaks
-
-| Failure | Mechanism | Mitigation |
-| :--- | :--- | :--- |
-| **Non-stationary rewards** | Arm quality drifts; stale data dominates the estimate | Sliding window, or discount old observations |
-| **Delayed feedback** | Reward arrives hours later; algorithm updates on incomplete data | Thompson handles this better; explicitly model pending trials |
-| **Batched decisions** | Must commit to 10k impressions before any update | Thompson degrades gracefully; UCB's determinism makes a whole batch identical |
-| **Correlated arms** | Two near-identical creatives split evidence | Contextual/parametric model that shares information across arms |
-| **Reward is not the goal** | Optimizing CTR degrades long-term retention | Choose a reward aligned to the real objective; monitor guardrails |
-
-**Non-stationarity is the most common production failure.** Standard bandits assume fixed reward distributions. Real arms decay — a creative that performed well in week one suffers ad fatigue by week three. Without discounting, an arm's early success is never forgotten and it is exploited long past its actual decline.
 
 ---
 
-### Production Notes
+## 5. Failure Modes, Tradeoffs & Reality
 
-- **Bandits vs. A/B tests.** An A/B test fixes allocation, runs to a predetermined sample size, and delivers a clean statistical inference. A bandit reallocates traffic continuously and maximizes reward *during* the experiment. Use an A/B test when you need a defensible causal estimate for a one-time decision; use a bandit when you need ongoing allocation and the cost of showing a bad variant is real.
-- **Bandits complicate inference.** Because allocation depends on observed rewards, the collected data is not i.i.d. Naive confidence intervals on bandit data are wrong. If you need valid post-hoc inference, use always-valid inference or reserve a small fixed-allocation holdout.
-- **Always keep a holdout.** A small slice on fixed random allocation gives you unbiased evaluation and protects against a mis-specified reward silently steering the system.
-- **Warm-start from history.** Initializing posteriors from historical performance avoids re-learning what you already know — a substantial practical win.
-- **Watch the reward horizon.** Immediate-signal rewards (clicks) are easy to optimize and frequently misaligned with the metric you care about (retention, revenue). This is the same reward-specification problem that dominates full RL, in a smaller package.
+| Failure Mode | Symptom | Root Cause | Fix |
+| :--- | :--- | :--- | :--- |
+| **Non-Stationarity / Ad Fatigue** | Winning creative CTR slides steadily for weeks; traffic stays locked on it | Accumulated $n_a$ shrinks bonus/posterior variance to $\sim 0$ | Exponential discounting ($\gamma_{\text{disc}} < 1$), sliding windows, or age context |
+| **Batched Routing Collapse (UCB)** | Model updates hourly; every single user in the hour gets the same arm | UCB is deterministic between updates | Switch to Thompson Sampling (stochastic draws diversify batches naturally) |
+| **Biased Post-Hoc Inference** | Standard A/B p-values look significant on false winners | Adaptive allocation breaks i.i.d. sampling (survivorship bias) | Reserve a small $2\text{–}5\%$ uniform random holdout + IPS / always-valid CIs |
+| **Delayed Feedback Skew** | Arms with slow conversion look weak initially and get starved | Updates record impressions (`0`) hours before conversions (`1`) arrive | Update only after attribution window closes, or model delay weights |
+| **Proxy Reward Misalignment** | Click-through rate rises while 7-day retention or revenue drops | Bandit optimizes immediate noisy click signal | Optimize composite reward with guardrail holdouts |
+
+**What breaks first in practice:** Two operational details burn real recommender/ad bandit launches before math does: **non-stationarity** and **inference bias**. Real arms decay (ad fatigue, news cycle decay, seasonal inventory shifts), so an undiscounted bandit locks onto last week's winner using $10^6$ stale impressions. Second, once product teams turn on a bandit, stakeholders inevitably ask *"what was the exact lift?"*—and naive confidence intervals computed on adaptive bandit logs are biased downward because arms that happen to run hot early get *more* samples, while unlucky arms stop getting samples to regress to the mean. Always log the serving propensity $p(a_t \mid x_t)$ alongside a small uniform exploration slice so **Inverse Propensity Scoring (IPS)** and unbiased offline replay work cleanly.
 
 ---
 
 ## 6. Interview Angles
 
-
-### Q: What's the exploration–exploitation trade-off? [Easy]
-
-Exploitation takes the action that currently looks best; exploration takes an action to reduce uncertainty about it. Pure exploitation risks locking onto an option that only looked good by chance; pure exploration wastes trials on options already known to be poor. Good algorithms explore in proportion to uncertainty rather than at a fixed rate.
+### Q1 [Easy]: Why does fixed $\varepsilon$-greedy suffer linear regret, and how do UCB1 and Thompson Sampling achieve $O(\log T)$?
+With a fixed $\varepsilon$, the algorithm picks a random arm on $\varepsilon T$ rounds forever—even after accumulating millions of samples proving those arms are suboptimal—causing regret to grow linearly as $\Omega(\varepsilon T)$. Both **UCB1** and **Thompson Sampling** explore *proportionally to uncertainty*: as an arm's sample count $n_a$ grows, its confidence width $\sqrt{2\ln t / n_a}$ (UCB1) or Beta posterior standard deviation (Thompson) shrinks at rate $O(1/\sqrt{n_a})$. Suboptimal arms are sampled only $O(\ln T / \Delta_a^2)$ times over horizon $T$, achieving the Lai–Robbins $O(\log T)$ lower bound.
 
 **Cross-questions to expect:**
-- *"Simplest algorithm that handles it?"* → ε-greedy. Explore with probability ε, otherwise exploit.
-- *"What's wrong with it?"* → Exploration is undirected — it's as likely to re-try a known-bad arm as an unknown one. And with fixed ε it explores forever, giving linear regret.
-- *"How would you fix that with one change?"* → Decay ε over time, e.g. $\varepsilon_t = 1/t$. Recovers logarithmic regret while staying trivial to implement.
+- *"What is the simplest fix to give $\varepsilon$-greedy $O(\log T)$ regret?"* — Decay $\varepsilon_t \propto 1/t$, though it still explores poorly compared to UCB/Thompson because its random draws remain undirected among non-greedy arms.
+- *"Why does UCB1 need $\ln t$ in the numerator instead of a constant?"* — Without $\ln t$, if the true best arm happened to get an unlucky string of zeros early on, a shrinking constant numerator could stop revisiting it forever.
 
----
+**Trap:** Calling UCB1 "randomized exploration." UCB1 is 100% deterministic given historical counts; exploration comes from optimism, not random sampling.
 
-### Q: Why does UCB add a term based on the visit count? [Medium]
+### Q2 [Medium]: When would you deploy a Bandit vs. a classic A/B test—and can you combine them?
+Choose an **A/B test** when you need an unbiased, high-power causal estimate for a permanent product/architectural decision (e.g., launching a new checkout flow) where stakeholders require valid $p$-values and fixed-sample inference. Choose a **Bandit** when the decision is ongoing among many transient options (ad creatives, headlines, ranking models) and sending $50\%$ of traffic to losers for weeks is unacceptably expensive.
 
-It's optimism in the face of uncertainty. The bonus $\sqrt{2\ln t / n_i}$ is a confidence-interval width — it's large when an arm has few pulls and shrinks as evidence accumulates. Acting greedily on mean-plus-bonus means an arm gets tried either because it looks good *or* because you don't know enough about it yet. Under-explored arms are automatically revisited, and the exploration is directed rather than random.
-
-**Cross-questions to expect:**
-- *"Why $\ln t$ in the numerator rather than a constant?"* → It grows slowly, so exploration never fully stops — protection against having been unlucky early with the true best arm. Slow enough to keep total regret logarithmic.
-- *"What does the constant $c$ control?"* → Exploration aggressiveness. Too high wastes trials on known-bad arms; too low collapses toward greedy and risks premature convergence.
-- *"When would you pick Thompson over UCB?"* → Delayed or batched feedback. UCB is deterministic, so a whole batch under identical counts selects the same arm; Thompson's sampling naturally diversifies. Thompson also tends to win empirically.
-
-**Trap:** Describing UCB as "adding randomness." It's fully deterministic given the counts — the exploration comes from optimism, not noise. That distinction is exactly what separates it from ε-greedy.
-
----
-
-### Q: When would you use a bandit instead of an A/B test? [Medium]
-
-When you want to *minimize regret during* the experiment rather than obtain a clean causal estimate at the end. An A/B test knowingly sends 50% of traffic to the worse variant for its full duration — that's the price of a clean inference. A bandit shifts traffic toward better variants as evidence accumulates.
-
-Use an A/B test when you need a defensible estimate for a one-time launch decision, or when a stakeholder needs a p-value. Use a bandit for ongoing allocation among many options where the cost of serving a bad one is real — ad creatives, ranking candidates, content slots.
+You can—and in production **should**—combine them: allocate $90\text{–}95\%$ of traffic via Thompson Sampling (or LinUCB) to minimize regret, while keeping a $5\text{–}10\%$ **uniform random holdout** (and logging exact serving propensities) to compute unbiased lifts, detect non-stationary drift, and evaluate new counterfactual policies offline.
 
 **Cross-questions to expect:**
-- *"What do you give up with a bandit?"* → Valid classical inference. Allocation depends on observed rewards, so the data isn't i.i.d. and standard confidence intervals are invalid. You need always-valid inference or a fixed holdout.
-- *"What if the arms change quality over time?"* → Standard bandits assume stationarity. Add a sliding window or discount old observations, otherwise early winners are exploited long after they've decayed.
-- *"Could you use both?"* → Yes, and this is the strong answer: a bandit for allocation with a small fixed-allocation holdout for unbiased measurement.
+- *"Why are standard A/B t-tests invalid on pure bandit data?"* — Because future sample sizes depend on past observed outcomes, inflating false-positive rates and biasing empirical means of under-sampled arms downward.
+- *"When does a contextual bandit stop being sufficient and require full RL?"* — As soon as today's action causally changes tomorrow's state—for example, sending a push notification today causes a user to mute notifications tomorrow, or recommending a prerequisite lesson changes future mastery.
 
----
+**Trap:** Recommending a bandit for a 2-variant UI change that requires rigorous statistical sign-off, or forgetting to reserve a logged random holdout when running a production bandit.
 
-### Q: How do contextual bandits differ, and where's the catch? [Medium]
+### Q3 [Hard]: Your production Thompson Sampling ad-creative bandit converged on Creative A in 48 hours, yet overall campaign conversion rate steadily dropped over the next 3 weeks. Diagnose and fix it.
+This is **non-stationarity (ad fatigue) coupled with collapsed exploration**. Creative A genuinely outperformed early on, accumulating huge counts $(\alpha_A, \beta_A)$ that shrank its Beta posterior variance near zero. As users saw Creative A repeatedly, its true conversion rate decayed—yet its huge historical sample weight prevented recent failures from pulling its posterior down, and narrow variance prevented other creatives from winning posterior draws.
 
-A contextual bandit conditions on features: instead of one mean per arm, you learn $\mathbb{E}[r \mid x, a]$. The best arm can differ per user, which turns the problem from "which creative is best?" into personalization.
-
-The catch is that you've reintroduced a model, and now all the usual modeling failures apply *inside* the exploration loop. A mis-specified model produces confidence estimates that are wrong in ways that misdirect exploration — and because the model steers data collection, the error is self-reinforcing.
-
-**Cross-questions to expect:**
-- *"Is this just RL now?"* → No — still one step. Actions don't affect the next context. That's the boundary: no state transitions means no credit assignment problem, which is why contextual bandits are far more tractable than full RL.
-- *"When does it become full RL?"* → When the action changes the next state. Recommending an item that changes what a user is later interested in makes it sequential.
-- *"How do you evaluate one offline?"* → Off-policy evaluation with importance weighting on logged data, or replay on logged random-allocation traffic. This is a strong argument for always logging a random-allocation slice.
-
----
-
-### Q: Your bandit converged to one arm in two days, then CTR declined over the next month. What happened? [Hard]
-
-The likely cause is **non-stationarity plus premature convergence**. The bandit locked in on an arm that was genuinely best at the time. Ad fatigue then degraded it, but because the algorithm had stopped exploring alternatives, it had no evidence that anything else had become better — and the arm's large accumulated sample made its estimate slow to move.
-
-A second contributing mechanism: with no discounting, thousands of early successful impressions dominate the running mean, so recent poor performance barely shifts the estimate.
-
-**How I'd diagnose it:**
-1. Plot per-arm CTR over time, not the pooled average — is the winning arm declining, or is the population shifting?
-2. Check the holdout slice. If randomly-allocated traffic shows other arms now outperforming, it's the bandit failing to adapt, not a market-wide decline.
-3. Check impression counts per arm. If losers stopped receiving traffic entirely, exploration collapsed.
+**Diagnostic steps:**
+1. Check **per-arm CTR/CVR over time** inside the fixed uniform holdout slice (separating true creative fatigue from market-wide traffic shifts).
+2. Inspect **traffic share / arm entropy** over time to confirm exploration collapsed onto A.
 
 **Fixes:**
-- Sliding-window or exponentially-discounted estimates so old data decays
-- A floor on exploration probability so no arm is permanently starved
-- Periodic posterior resets, or explicit change-point detection
-- Adding creative-age as a context feature, which lets the model represent fatigue directly
+- Apply **Discounted Thompson Sampling** (decaying $\alpha, \beta$ toward prior each step or day) or a **sliding window** of recent $W$ days so stale impressions expire.
+- Add a **minimum exploration floor** (e.g., $2\text{–}5\%$ uniform or forced-exploration slice) and log propensities for offline replay.
+- Upgrade to a **contextual bandit (LinUCB / neural bandit)** that includes `creative_age` and `user_exposure_count` as explicit features so the model predicts fatigue directly.
 
 **Cross-questions to expect:**
-- *"How would you set the discount rate?"* → From the timescale of genuine change. Measure how fast CTR decays for a fixed creative in historical data and match the effective window to it.
-- *"Would Thompson Sampling have avoided this?"* → Not by itself — it has the same stationarity assumption. Discounted Thompson Sampling would, since posteriors widen again as old evidence decays.
-- *"How would you catch it sooner?"* → Alert on the gap between the bandit's expected reward and the holdout's realized reward. Divergence means the model's beliefs have gone stale.
+- *"Would switching from Thompson Sampling to UCB1 have prevented this?"* — No. Standard UCB1 also assumes stationary reward distributions and gets even harder to unstick once $n_A \gg n_B$ unless discounted.
+- *"How do you pick the discount factor $\gamma_{\text{disc}}$?"* — Match the effective half-life $\frac{\ln 2}{1 - \gamma_{\text{disc}}}$ to the historical decay timescale of creative performance (e.g., 3–7 days for display ads).
 
-**Trap:** Blaming the algorithm choice. The failure is the stationarity assumption, and every standard bandit shares it — swapping UCB for Thompson changes nothing.
+**Trap:** Blaming the bandit algorithm choice (UCB vs. Thompson) instead of the broken **stationarity assumption**.
 
 ---
 
 ## 7. Takeaways & Connections
 
-### Connections
-
-- **Foundations:** [01-rl-foundations.md](01-rl-foundations.md) — MDPs, and why bandits are the stateless special case
-- **When it becomes sequential:** [03-value-based-methods.md](03-value-based-methods.md)
-- **A/B testing:** [../04-evaluation/06-ab-testing-experimentation.md](../04-evaluation/06-ab-testing-experimentation.md)
-- **Statistical background:** [../07-interview-prep/ml/24-statistics-probability-rapid-fire.md](../01-math-foundations/_rapid-fire.md)
+- **Bandits** strip away state transitions to solve exploration–exploitation cleanly; always verify whether a problem is a contextual bandit before deploying full RL.
+- Fixed $\varepsilon$-greedy incurs **linear regret** $O(T)$; **UCB1** (deterministic optimism) and **Thompson Sampling** (Bayesian probability matching) achieve the optimal **$O(\log T)$** bound.
+- **LinUCB** extends exploration to feature space ($x_t^T A_a^{-1} x_t$) for personalization, while **discounting + random holdouts** protect production bandits against ad fatigue and biased post-hoc evaluation.
+- **Next:** [03 — Value-Based Methods](03-value-based-methods.md) (adding state transitions and TD bootstrapping when actions change future states).
+- **Evaluation & Experimentation:** [A/B Testing & Experimentation](../04-evaluation/06-ab-testing-experimentation.md) · [Causal Inference & IPS](../04-evaluation/07-causal-inference.md) · [Math Rapid-Fire](../01-math-foundations/_rapid-fire.md).

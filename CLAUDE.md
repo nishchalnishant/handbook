@@ -8,14 +8,14 @@ This repository is a personal multi-domain engineering and interview-preparation
 
 ## 1. Repository Map
 
-| Section | Status & Target Role | Notes |
+| Section | Status | Notes |
 |---|---|---|
-| `ai-engineering/` | **Gold Standard Reference** (complete) | 18 modules (`00`–`17`) + `6` runnable labs + study aids; read as style exemplar only |
-| `devops/` | Restructuring & rewrite target | Consolidate stitched `Improved Notes` seams, ASCII walls, and unify tool lessons + `interview.md` |
-| `dsa/` | Restructuring & rewrite target | Merge duplicated `Core Idea` / `One-Page Map` / `Concept Overview` blocks; preserve `java/` & `solutions/` code |
-| `ml/` | Restructuring & rewrite target | Sharpen classical ML, math, stats, evaluation, and production ML; cross-link modern LLM topics to `../ai-engineering/` |
-| `system-design/` | Restructuring & rewrite target | Fix callout-before-frontmatter bugs, unify `01..09` + HLD/LLD templates, cross-link LLM cases cleanly |
-| `trading/` | Restructuring & rewrite target | Purge `&#x20;` HTML entities, empty headings, and dead GitHub links; consolidate duplicate `Summary`/`summary.md` trees |
+| `ai-engineering/` | **Gold Standard Reference** (complete) | 19 modules (`00`–`18`) + `7` runnable labs + study aids; read as style exemplar only |
+| `devops/` | **Complete** (`01_`–`19_` tools + `Interview_Prep/`, `KCNA/`, `Learning_Path/`) | Per-tool lessons + `interview.md`; passes strict audit |
+| `dsa/` | **Complete** (`00`–`06` + `amazon-sde2-revision/`, `dp-patterns/`, `labs/`) | Preserve `java/` & `solutions/` code; passes strict audit |
+| `ml/` | **Complete** (`00`–`15` + `practical/`) | Classical ML, math, stats, evaluation, DL/RL, MLOps, ML system design & runnable projects; cross-links LLM depth to `../ai-engineering/` |
+| `system-design/` | **Complete** (`01`–`09` + `labs/`) | HLD/LLD problems, templates, patterns; LLM cases cross-link to `../ai-engineering/`; passes strict audit |
+| `trading/` | **Complete** (`00`–`14`) | Old `docs/`, `general-trading/`, `options-trading/` etc. trees merged and removed; passes strict audit |
 
 ---
 

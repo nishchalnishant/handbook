@@ -59,6 +59,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+The Strategy lesson swaps algorithms behind one interface; a rate limiter is the cleanest place to practice it, since token bucket, sliding window, and fixed window differ only in how they decide `allow`.
+
 Asked at Amazon, Google, and Meta. Design an in-process rate limiter library with `allow(user_id) -> bool` that throttles per-user requests according to configurable limits (e.g., 100 requests/minute), supports pluggable throttling algorithms (Token Bucket default, Sliding Window Log, Fixed Window), and stays thread-safe under high concurrency.
 
 **Clarifying Q&A and scope:**
@@ -325,4 +327,4 @@ Move shared state to Redis using an atomic `EVALSHA` Lua script (`HMGET` + refil
 - **Strategy + Composite** decouples throttling math (`TokenBucket`, `SlidingWindowLog`, `FixedWindow`) from multi-dimension composition (IP + user + API key).
 - Use **`time.monotonic()`** in single-node implementations and **atomic Lua scripts** when moving state to Redis.
 
-Related: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Design Notification System](../02-frequent-problems/16-design-notification-system.md), [Design High-Contention Counter](../04-advanced-niche/36-design-high-contention-counter.md), [HLD Rate Limiter](../../../05-hld-problems/01-easy/rate-limiter.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+Related: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Design Notification System](../02-frequent-problems/16-design-notification-system.md), [Design High-Contention Counter](../04-advanced-niche/36-design-high-contention-counter.md), [Runnable lab: rate limiters](../../../labs/02_rate_limiters.py), [HLD Rate Limiter](../../../05-hld-problems/01-easy/rate-limiter.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

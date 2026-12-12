@@ -80,6 +80,8 @@ Extract Orders. Monolith peaks at 2,000 orders/s; Orders DB currently holds 500 
 
 **Backfill:** copying 500 M rows at 20,000 rows/s takes 500,000,000 / 20,000 = 25,000 s, about 6.9 hours, throttled further to protect the production database (at 5,000 rows/s: 100,000 s, about 27.8 hours). Verification: compare per-day row counts and checksums between old and new; mismatches trigger re-copy of that day.
 
+**Failure injected during replication (step 2).** The outbox relay that copies new orders to the Orders DB stalls for 10 minutes at 2,000 orders/s. That leaves 2,000 x 600 = 1.2 M orders missing from the new store. The monolith is still the writer of record, so customers see nothing wrong, but the reconciliation job reports per-day count drift and the read cutover is blocked. When the relay restarts it drains the backlog at its maximum rate; if that is 5,000 events/s against a steady inflow of 2,000, the net drain is 3,000/s and the 1.2 M backlog clears in 400 s (about 6.7 minutes). The cutover gate is "zero drift for 48 hours", so the stall costs two days of schedule, not data.
+
 **Rollback at step 4 (read cutover):** the divergence monitor shows 3 orders in 1 M with stale status. Flip the read flag back; because the monolith is still the writer of record, nothing is lost. Fix the replication lag bug and retry.
 
 ## 4. Minimal Code / Config / Execution Pattern
@@ -160,4 +162,5 @@ Extraction along unclear seams yields chatty services and a distributed monolith
 - The database split is the real work: own the data, dual-write via [outbox](../01-data-consistency/01-outbox-pattern.md) or [CDC](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md), backfill, reconcile, cut reads then writes.
 - Split transactions become [sagas](../01-data-consistency/03-saga-pattern.md); make steps idempotent ([retry and idempotency](../02-architecture-and-scaling/03-retry-and-idempotency.md)).
 - Avoid the traps catalogued in [anti-patterns](02-anti-patterns.md), especially the distributed monolith and shared database.
+- Related: [API gateway](../../02-building-blocks/01-networking/03-api-gateway.md) as the facade, [Payment System](../../05-hld-problems/03-hard/payment-system.md) and [E-Commerce Platform](../../05-hld-problems/02-medium/e-commerce-platform.md) for the target architectures these migrations end in.
 - Related: [CQRS + event sourcing](../02-architecture-and-scaling/01-cqrs-event-sourcing.md), [Architecture by scale](../../07-interview-templates/02-cheat-sheets/04-architecture-by-scale.md).

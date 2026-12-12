@@ -1,7 +1,7 @@
 ---
 module: "System Design / Low-Level Design"
 topic: "Design an LRU Cache"
-subtopic: "O(1) HashMap + Doubly Linked List with sentinel nodes, TTL expiry, and concurrency harness"
+subtopic: "O(1) HashMap + Doubly Linked List with sentinel nodes, TTL expiry, and concurrency stress test"
 prerequisites: ["../../04-concurrency/concurrency-patterns.md", "../../03-design-patterns/03-behavioral/strategy-pattern.md"]
 difficulty: "medium"
 tags: ["06-lld", "lld", "lru-cache", "doubly-linked-list", "hashmap", "concurrency"]
@@ -21,6 +21,8 @@ flowchart LR
 ```
 
 ## 1. The Problem & Intuition
+
+LLD caches rest on the same idea as the [caching layer lesson](../../../02-building-blocks/02-performance/01-caching-layer.md): keep the hot subset in fast memory and decide cheaply what to throw out. This lesson is the data-structure core of that decision, an eviction policy that costs O(1) per operation. ([Concurrency patterns](../../04-concurrency/concurrency-patterns.md) cover the locking half.)
 
 **Prompt:** Design an in-memory Least Recently Used (LRU) cache supporting $O(1)$ `get(key)` and `put(key, value)` operations with a fixed capacity. Both `get` on an existing key and `put` refresh that key as most recently used (MRU); inserting a new key when full evicts the least recently used (LRU) entry first.
 
@@ -206,7 +208,7 @@ class ShardedLRUCache:
         self._shard(key).put(key, value)
 
 
-# --- Concurrency & Correctness Verification Harness ---
+# --- Concurrency & Correctness Stress Test ---
 def verify_lru() -> None:
     # 1. Sequential worked trace
     c = LRUCache(2)
@@ -286,7 +288,7 @@ if __name__ == "__main__":
 
 **[Easy] Why combine a HashMap with a Doubly Linked List instead of a Singly Linked List or `OrderedDict` alone?**
 `HashMap` gives $O(1)$ key $\rightarrow$ `Node` lookup, while a doubly linked list gives $O(1)$ removal and front-insertion given a node reference because `node.prev` is directly reachable (a singly linked list needs $O(n)$ traversal to find `prev`). Sentinel `head`/`tail` nodes remove boundary `None` checks. (Python's `collections.OrderedDict` and Java's `LinkedHashMap(cap, 0.75f, true)` implement this exact HashMap + DLL internally, though interviews expect you to wire the pointers yourself.)
-**Cross-questions to expect:** Why must `Node` store `key`? What happens when `capacity == 1`?
+**Cross-questions to expect:** Why must `Node` store `key`? What happens when `capacity == 1`? How would you change it to LFU while keeping O(1)? (Map of frequency to doubly linked list, plus a `min_freq` pointer.)
 **Trap:** Checking `len(cache) == capacity` and evicting *before* checking if `key` is already in `cache` during `put(key, new_val)`.
 
 **[Medium] How do you make an LRU cache thread-safe without killing read throughput?**
@@ -305,4 +307,5 @@ Partition keys across the 10 nodes using consistent hashing so each node runs an
 - **Concurrency truth:** `get()` mutates DLL links—never put it under a shared read lock; use sharding or batched promotion buffers for high QPS.
 - **Production extensions:** Use monotonic clocks for TTL (`time.monotonic()`), pair lazy expiry with tail sweeping, and use consistent hashing + single-flight coalescing in distributed caches.
 - Patterns & concurrency: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md).
+- Cache theory at system scale (write-through vs write-back, stampede, invalidation): see [Caching Layer](../../../02-building-blocks/02-performance/01-caching-layer.md), the HLD counterpart [Distributed Cache](../../../05-hld-problems/03-hard/distributed-cache.md), and the runnable [cache policies and stampede lab](../../../labs/03_cache_policies_and_stampede.py).
 - Next & related problems: [Design a Concurrent LRU Cache](../04-advanced-niche/35-design-concurrent-lru-cache.md), [Design S3 Object Storage](../04-advanced-niche/26-design-s3-object-storage.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

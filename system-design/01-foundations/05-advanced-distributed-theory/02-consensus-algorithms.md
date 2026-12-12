@@ -56,6 +56,8 @@ Raft (Ongaro and Ousterhout, 2014) was designed for understandability. It makes 
 
 **Log replication.** The leader appends the command to its log as `(index, term, command)`, then sends `AppendEntries(term, prev_log_index, prev_log_term, entries, leader_commit)` to followers. A follower appends only if its log contains an entry at `prev_log_index` with `prev_log_term`; otherwise it rejects and the leader walks `nextIndex[follower]` backwards until it finds a match, then overwrites the follower's divergent suffix (**log repair**). Once the entry is stored on a majority, the leader commits it, applies it to its state machine, and answers the client. The next heartbeat carries `leader_commit`, so followers commit too. Very far-behind followers are caught up with an `InstallSnapshot` RPC instead of replaying the whole log.
 
+**Persisted state and liveness hardening.** A Raft node must write `currentTerm`, `votedFor` and the log to stable storage before replying to any RPC; forgetting `votedFor` across a restart would let it vote twice in one term and elect two leaders. Two production refinements guard liveness. **Pre-vote** makes a candidate ask peers whether they would vote before it increments its term, so a node isolated by a flaky link cannot return with an inflated term and force a healthy leader to step down. **CheckQuorum** makes a leader step down if it has not heard from a majority within an election timeout, so a partitioned leader stops serving reads.
+
 ### Raft safety rules
 
 - **Log Matching Property**: if two logs have an entry with the same index and term, all preceding entries are identical. It is enforced by the `prev_log_index/term` check.
@@ -231,5 +233,6 @@ For new systems choose Raft: leader election, log repair, snapshots and membersh
 - Raft: randomized election timeouts, up-to-date-log voting, term fencing, current-term-only direct commits. Paxos: prepare/accept with adoption of the highest accepted value; Multi-Paxos and ZAB add a stable leader.
 - Linearizable reads need ReadIndex or a lease; membership changes need joint consensus; Byzantine faults need BFT.
 - Consensus is for metadata and per-shard ordering; scale data by running many groups. Idempotency is still the application's job.
+- Runnable companion: the [Raft leader election lab](../../labs/06_raft_leader_election.py).
 
 Related lessons: [Consistency models and conflicts](01-consistency-and-conflicts.md), [Change data capture](03-change-data-capture.md), [Distributed locks and fencing](../../02-building-blocks/04-coordination/02-distributed-locks.md), [Distributed job scheduler](../../05-hld-problems/03-hard/distributed-job-scheduler.md), [Distributed message queue (Kafka)](../../05-hld-problems/03-hard/distributed-message-queue.md), [Stock exchange](../../05-hld-problems/03-hard/stock-exchange.md), [Unique ID generator](../../05-hld-problems/01-easy/unique-id-generator.md).

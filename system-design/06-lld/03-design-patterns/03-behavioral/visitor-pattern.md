@@ -57,6 +57,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+The [Open/Closed Principle](../../02-solid-principles/02-open-closed.md) is easy to satisfy along one axis and hard along two. Visitor picks the axis: operations stay open, element types stay closed.
+
 You have a product hierarchy (`PhysicalProduct`, `DigitalProduct`, `GiftCard`) in an e-commerce cart, or AST node classes in a compiler. You need to run several unrelated operations across all items: generate invoices, compute shipping cost, calculate regional tax, and export JSON. Two naive options both hurt:
 
 ```java
@@ -95,7 +97,7 @@ Four participants carry the pattern:
 
 ### Why double dispatch is required
 
-Java, C++, and Python use **single dispatch**: a virtual call selects an implementation using only the *receiver's* runtime type; overloaded method arguments are bound at *compile time* using static types! If you write `visitor.visit(item)` where `item` has static type `Item`, Java fails to pick `visit(PhysicalProduct)` vs `visit(DigitalProduct)` dynamically. Visitor executes **double dispatch** in two hops:
+Java, C++, and Python use **single dispatch**: a virtual call selects an implementation using only the *receiver's* runtime type; overloaded method arguments are bound at *compile time* using static types. If you write `visitor.visit(item)` where `item` has static type `Item`, Java fails to pick `visit(PhysicalProduct)` vs `visit(DigitalProduct)` dynamically. Visitor executes **double dispatch** in two hops:
 
 1. **First dispatch (runtime type of Element):** `item.accept(visitor)` dynamically invokes `PhysicalProduct.accept(visitor)`.
 2. **Second dispatch (runtime type of Visitor + static type of `this`):** Inside `PhysicalProduct.accept`, `this` is statically known to be `PhysicalProduct`, so `visitor.visitPhysicalProduct(this)` (or overloaded `visitor.visit(this)`) dynamically invokes `InvoiceVisitor.visitPhysicalProduct(this)`.
@@ -119,7 +121,12 @@ Standard JDK examples: `java.nio.file.FileVisitor` (`Files.walkFileTree`) and an
 | **Visitor** | Heterogeneous hierarchy of stable element types | Add new cross-type operations cleanly via double dispatch |
 | **[Iterator](iterator-pattern.md)** | Any collection (usually homogeneous) | Traverse elements uniformly without exposing backing storage |
 | **[Strategy](strategy-pattern.md)** | Single operation / context | Swap one interchangeable algorithm |
+| **[Composite](../02-structural/composite-pattern.md)** | Tree of parts and wholes | Supplies the structure that a visitor walks; the two are routinely paired |
 | **[Interpreter](interpreter-pattern.md)** | Grammar AST | Often pairs with Visitor so AST nodes stay small while `EvalVisitor`, `PrintVisitor`, and `TypeCheckVisitor` add passes |
+
+### When not to use it
+
+Avoid Visitor when the element set changes more often than the operation set, because every new element type forces an edit to the `Visitor` interface and every concrete visitor. Avoid it when there are only one or two operations (a plain method on the element is simpler), when elements are few and a Java 21 `sealed` interface with a pattern-matching `switch` gives the same exhaustiveness check without the `accept` boilerplate, and when visitors would need private state that elements refuse to expose. The pattern also buys little in a language with multimethods or pattern matching built in.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -359,4 +366,5 @@ Classic GoF Visitor breaks if third-party plugins add new node types, because `A
 - Pair with [Composite](../02-structural/composite-pattern.md) and [Interpreter](interpreter-pattern.md) for multi-pass AST processing (`eval`, `print`, `typeCheck`).
 - Sibling behavioral patterns: [Iterator](iterator-pattern.md), [Interpreter](interpreter-pattern.md), [Strategy](strategy-pattern.md), [Command](command-pattern.md), [State](state-pattern.md), [Observer](observer-pattern.md), [Mediator](mediator-pattern.md), [Chain of Responsibility](chain-of-responsibility.md), [Memento](memento-pattern.md), [Template Method](template-method-pattern.md).
 - Principles: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Book notes: [Visitor (Dive Into Design Patterns)](../../../08-reference/book-notes/dive-into-design-patterns/06-behavioral/10-visitor.md) and the [behavioral overview](../../../08-reference/book-notes/dive-into-design-patterns/06-behavioral/00-behavioral-overview.md).
 - Applied in: [Design a Search Engine](../../06-problems/04-advanced-niche/27-design-search-engine.md).

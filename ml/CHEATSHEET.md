@@ -1,184 +1,138 @@
 ---
 module: "ML Overview"
 topic: "Cheatsheet"
-subtopic: "Lesson index with the question each file is built to answer"
+subtopic: "Core Formulas, Numerical Defaults, Complexity Sizing & Decision Matrices"
+prerequisites: []
 difficulty: "intermediate"
-tags: [cheatsheet, ml]
+tags: ["cheatsheet", "formulas", "defaults", "ml", "interview-prep"]
 status: "unread"
 ---
 
-# ML Cheatsheet
+# ML Engineering Cheatsheet: Formulas, Defaults & Decision Matrices
 
-102 lessons. Open the file for the numeric trace and the failure table. LLM systems are not in this list; they live in [ai-engineering](../ai-engineering/README.md).
+High-density 1-page reference across classical ML, deep learning, evaluation, experimentation, and production systems. For LLM/RAG/vLLM specifics, see [`../ai-engineering/CHEATSHEET.md`](../ai-engineering/CHEATSHEET.md).
 
-## 01-math-foundations
+---
 
-| Lesson | Easy question |
-|---|---|
-| [Math and Theory Foundations](01-math-foundations/01-math-and-theory-foundations.md) | What problem does Math and Theory Foundations exist to solve? |
-| [Maths for ML Interviews](01-math-foundations/02-maths.md) | Maths for ML Interviews |
-| [Math Derivations for ML Interviews](01-math-foundations/03-math-derivations.md) | Math Derivations for ML Interviews |
-| [Probability and Statistics](01-math-foundations/04-probability-and-statistics.md) | Probability and Statistics |
-| [Canonical Statistics Interview Questions](01-math-foundations/05-canonical-stats-questions.md) | Canonical Statistics Interview Questions |
-| [Optimization for ML Interviews](01-math-foundations/06-optimization.md) | Optimization for ML Interviews |
-| [Optimization Theory — Deep Dive for ML Interviews](01-math-foundations/07-optimization-theory.md) | Optimization Theory — Deep Dive for ML Interviews |
-| [Statistical Learning Theory — Deep Dive for ML Interviews](01-math-foundations/08-learning-theory.md) | Statistical Learning Theory — Deep Dive for ML Interviews |
-| [Statistics and Probability — Interview Reference](01-math-foundations/_rapid-fire.md) | Statistics and Probability — Interview Reference |
+## 1. Core Math, Estimation, Calibration & Experimentation Formulas
 
-## 02-data
+- **OLS & Ridge MAP Closed Form:**
+  $$\hat{w}_{\text{OLS}} = (X^T X)^{-1} X^T y, \qquad \hat{w}_{\text{Ridge}} = (X^T X + \lambda I)^{-1} X^T y$$
+  *(Ridge corresponds to a zero-mean Gaussian weight prior $w \sim \mathcal{N}(0, \tau^2 I)$ with $\lambda = \sigma^2 / \tau^2$; Lasso corresponds to a Laplace prior.)*
+- **Logistic Regression, Log-Odds & Stable Softmax:**
+  $$\sigma(z) = \frac{1}{1 + e^{-z}}, \qquad \mathcal{L}_{\text{BCE}} = -\frac{1}{N}\sum_{i=1}^N \big[y_i \log p_i + (1-y_i)\log(1-p_i)\big], \qquad \text{softmax}(z)_k = \frac{e^{z_k - m}}{\sum_j e^{z_j - m}},\; m = \max_j z_j$$
+- **Bias–Variance Decomposition (Squared Error):**
+  $$\mathbb{E}\big[(y - \hat{f}(x))^2\big] = \big(\text{Bias}[\hat{f}(x)]\big)^2 + \text{Var}[\hat{f}(x)] + \sigma_\epsilon^2$$
+- **Information Theory (Entropy, Cross-Entropy, KL):**
+  $$H(P, Q) = H(P) + D_{\text{KL}}(P \parallel Q) = -\sum_x P(x)\log Q(x), \qquad D_{\text{KL}}(P \parallel Q) = \sum_x P(x)\log\frac{P(x)}{Q(x)} \ge 0$$
+- **GBDT Second-Order Leaf Split Gain (XGBoost / LightGBM):**
+  $$\text{Gain} = \frac{1}{2}\left[\frac{G_L^2}{H_L + \lambda} + \frac{G_R^2}{H_R + \lambda} - \frac{(G_L + G_R)^2}{H_L + H_R + \lambda}\right] - \gamma, \qquad w_j^* = -\frac{G_j}{H_j + \lambda}$$
+- **Calibration & Split Conformal Prediction:**
+  - *Temperature Scaling:* $\hat{p} = \text{softmax}(z / T)$ ($T > 0$ preserves argmax accuracy while lowering ECE/NLL).
+  - *Split Conformal Quantile:* $\hat{q} = \text{Quantile}\!\left(\{s_i\}_{i=1}^n,\; \frac{\lceil (n+1)(1-\alpha) \rceil}{n}\right) \implies \mathbb{P}(Y_{\text{test}} \in C(X_{\text{test}})) \ge 1 - \alpha$.
+- **A/B Experimentation (MDE, CUPED, PSI):**
+  - *Two-Sample Size (approx.):* $n \approx \frac{2(z_{1-\alpha/2} + z_{1-\beta})^2 \sigma^2}{\Delta^2}$ (for $\alpha=0.05$, power $0.80$: $2(1.96 + 0.84)^2 \approx 15.7 \cdot \sigma^2 / \Delta^2$ per arm).
+  - *CUPED Variance Reduction:* $Y_i^{\text{cuped}} = Y_i - \theta(X_i - \bar{X})$, $\theta = \frac{\text{Cov}(Y,X)}{\text{Var}(X)}$, shrinking variance by $(1 - \rho^2)$.
+  - *Population Stability Index:* $\text{PSI} = \sum_{b=1}^B (A_b - E_b)\ln(A_b / E_b)$ (reference bins locked at baseline + Laplace smoothing).
 
-| Lesson | Easy question |
-|---|---|
-| [Python and Data Tooling](02-data/01-python-and-data-tooling.md) | Python and Data Tooling |
-| [Data Processing and EDA](02-data/02-data-processing-and-eda.md) | Data Processing and EDA |
-| [SQL for Interviews: A Working Tutorial](02-data/03-sql-for-interviews.md) | SQL for Interviews: A Working Tutorial |
-| [Data Preprocessing and Feature Engineering](02-data/04-feature-engineering.md) | Data Preprocessing and Feature Engineering |
-| [Feature Selection](02-data/05-feature-selection.md) | What problem does Feature Selection exist to solve? |
-| [Imbalanced Data](02-data/06-imbalanced-data.md) | What problem does Imbalanced Data exist to solve? |
-| [Data Engineering for ML](02-data/07-data-engineering.md) | Why can a correct model still be wrong in production? |
+*References:* [Core ML Derivations](01-math-foundations/06-core-ml-derivations.md) · [Ensemble Methods](03-classical-ml/04-ensemble-methods.md) · [Calibration & Conformal](04-evaluation/04-calibration-and-uncertainty.md) · [A/B Testing & CUPED](04-evaluation/06-ab-testing-experimentation.md)
 
-## 03-classical-ml
+---
 
-| Lesson | Easy question |
-|---|---|
-| [Supervised Learning](03-classical-ml/01-supervised-learning.md) | Supervised Learning |
-| [Unsupervised Learning](03-classical-ml/02-unsupervised-learning.md) | Unsupervised Learning |
-| [ML Algorithms](03-classical-ml/03-algorithms.md) | ML Algorithms |
-| [Ensemble Methods](03-classical-ml/04-ensemble-methods.md) | Ensemble Methods |
-| [Dimensionality Reduction](03-classical-ml/05-dimensionality-reduction.md) | Dimensionality Reduction |
-| [Time Series Analysis](03-classical-ml/06-time-series-analysis.md) | Time Series Analysis |
-| [When Classical ML Wins](03-classical-ml/07-when-classical-ml-wins.md) | What problem does When Classical ML Wins exist to solve? |
-| [Hyperparameter Optimization](03-classical-ml/08-hyperparameter-optimization.md) | What problem does Hyperparameter Optimization exist to solve? |
-| [Fundamentals of Machine Learning](03-classical-ml/09-ml-fundamentals.md) | Fundamentals of Machine Learning |
-| [Anomaly Detection](03-classical-ml/10-anomaly-detection.md) | Anomaly Detection |
+## 2. Deep Learning, Attention, Generative & RL Invariants
 
-## 04-evaluation
+- **Weight Initialization Variance Preservation:**
+  - *Xavier / Glorot (tanh/linear):* $\text{Var}(W) = \frac{2}{n_{\text{in}} + n_{\text{out}}}$.
+  - *Kaiming / He (ReLU/SiLU):* $\text{Var}(W) = \frac{2}{n_{\text{in}}}$ (factor of $2$ compensates for zeroing half the pre-activations).
+  - *Residual Output Projection Scaling:* scale residual branch final weights by $1/\sqrt{2 N_{\text{layers}}}$.
+- **Normalization Comparison:**
+  - *BatchNorm:* normalizes across $(N, H, W)$ per channel $C$; uses running EMA mean/var in `eval()` (breaks at tiny batch sizes or train/serve batch drift).
+  - *LayerNorm / RMSNorm:* normalizes across feature dim $D$ per token/sample (batch-size independent); RMSNorm drops mean subtraction ($\tilde{x} = \frac{x}{\sqrt{\text{mean}(x^2) + \epsilon}} \odot \gamma$).
+- **AdamW & Mixed Precision (AMP):**
+  $$m_t = \beta_1 m_{t-1} + (1-\beta_1)g_t,\quad v_t = \beta_2 v_{t-1} + (1-\beta_2)g_t^2,\quad \theta_t = \theta_{t-1} - \eta\!\left(\frac{\hat{m}_t}{\sqrt{\hat{v}_t}+\epsilon} + \lambda\theta_{t-1}\right)$$
+  - *AMP Rule:* Prefer `torch.bfloat16` on Ampere+ GPUs (same exponent range as FP32, no `GradScaler` needed); use `GradScaler` strictly with `float16` to prevent gradient underflow.
+- **Scaled Dot-Product Attention & KV-Cache Footprint:**
+  $$\text{Attention}(Q,K,V) = \text{softmax}\!\left(\frac{QK^T}{\sqrt{d_k}}\right)V, \qquad \text{KV Bytes/Req} = 2 \cdot L \cdot n_{\text{kv}} \cdot d_{\text{head}} \cdot b_{\text{kv}} \cdot S$$
+- **VAE ELBO & Flow Matching:**
+  - *VAE ELBO:* $\mathcal{L}_{\text{ELBO}} = \mathbb{E}_{q_\phi(z|x)}[\log p_\theta(x|z)] - D_{\text{KL}}\big(q_\phi(z|x) \parallel p(z)\big)$.
+  - *Rectified Flow Matching:* $x_t = (1-t)x_0 + t x_1$, regress velocity $v_\theta(x_t, t)$ onto $(x_1 - x_0)$ via MSE.
+- **Bellman Optimality & PPO / GRPO:**
+  - *Bellman Optimality:* $Q^*(s,a) = \mathbb{E}\big[R_{t+1} + \gamma \max_{a'} Q^*(S_{t+1}, a') \mid S_t=s, A_t=a\big]$.
+  - *PPO Clipped Surrogate:* $L^{\text{CLIP}}(\theta) = \mathbb{E}_t\big[\min(r_t(\theta)\hat{A}_t,\; \text{clip}(r_t(\theta), 1-\epsilon, 1+\epsilon)\hat{A}_t)\big]$ (GRPO replaces the learned critic baseline with group-normalized rewards across $G$ rollouts).
 
-| Lesson | Easy question |
-|---|---|
-| [ML Evaluation Metrics](04-evaluation/01-ml-evaluation-metrics.md) | ML Evaluation Metrics |
-| [Model Evaluation](04-evaluation/02-model-evaluation.md) | Model Evaluation |
-| [Cross-Validation Strategies](04-evaluation/03-cross-validation.md) | What problem does Cross-Validation Strategies exist to solve? |
-| [Calibration and Uncertainty Quantification](04-evaluation/04-calibration-and-uncertainty.md) | Calibration and Uncertainty Quantification |
-| [Model Interpretation: SHAP, LIME, and Feature Importance](04-evaluation/05-model-interpretation.md) | Model Interpretation: SHAP, LIME, and Feature Importance |
-| [A/B Testing & Experimentation Infrastructure for ML Systems](04-evaluation/06-ab-testing-experimentation.md) | A/B Testing & Experimentation Infrastructure for ML Systems |
-| [Causal Inference When You Can't Randomize](04-evaluation/07-causal-inference.md) | Causal Inference When You Can't Randomize |
+*References:* [Weight Init](05-deep-learning-core/03-weight-initialization.md) · [Optimisers & AMP](05-deep-learning-core/06-optimisers.md) · [Normalization](05-deep-learning-core/07-normalization.md) · [Attention Bridge](06-architectures/03-attention-and-transformers-bridge.md) · [VAEs](08-generative/01-autoencoders-and-vaes.md) · [Diffusion & Flow](08-generative/03-diffusion-and-flow-matching.md) · [Policy Gradients](09-reinforcement-learning/04-policy-gradient-methods.md)
 
-## 05-deep-learning-core
+---
 
-| Lesson | Easy question |
-|---|---|
-| [Backpropagation](05-deep-learning-core/01-backpropagation.md) | Backpropagation |
-| [Activation Functions](05-deep-learning-core/02-activation-functions.md) | Activation Functions |
-| [Weight Initialization](05-deep-learning-core/03-weight-initialization.md) | Weight Initialization |
-| [Hidden Layers](05-deep-learning-core/04-hidden-layers.md) | Hidden Layers |
-| [Loss Functions](05-deep-learning-core/05-loss-functions.md) | Loss Functions |
-| [Optimisers](05-deep-learning-core/06-optimisers.md) | Optimisers |
-| [Normalization](05-deep-learning-core/07-normalization.md) | Normalization |
-| [Regularization](05-deep-learning-core/08-regularization.md) | Regularization |
-| [PyTorch Fundamentals](05-deep-learning-core/09-pytorch-fundamentals.md) | PyTorch Fundamentals |
-| [Transfer Learning & Domain Adaptation](05-deep-learning-core/10-transfer-learning.md) | Transfer Learning & Domain Adaptation |
-| [Deep Learning](05-deep-learning-core/11-deep-learning-fundamentals.md) | Deep Learning |
+## 3. Complexity & Memory Sizing Reference
 
-## 06-architectures
+### Algorithm Time & Inference Complexity ($N$ rows, $d$ features, $k$ clusters/neighbors, $T$ trees/tokens)
 
-| Lesson | Easy question |
-|---|---|
-| [RNN, LSTM, and GRU](06-architectures/01-rnn-lstm-gru.md) | RNN, LSTM, and GRU |
-| [Attention](06-architectures/02-attention.md) | Attention |
-| [Transformers](06-architectures/03-transformers.md) | Transformers |
-| [Deep Learning Architectures — First-Principles Interview Guide](06-architectures/04-dl-architectures.md) | Deep Learning Architectures — First-Principles Interview Guide |
-| [Graph Neural Networks](06-architectures/05-gnn.md) | Graph Neural Networks |
+| Algorithm | Training Time | Inference Time | Key Scaling Bottleneck |
+|---|---|---|---|
+| **OLS / Ridge** | $O(N d^2 + d^3)$ exact / $O(E N d)$ GD | $O(d)$ | $d \gg 10^4$ breaks $(X^TX)^{-1}$; use CG/SGD |
+| **k-NN (Brute / HNSW)** | $O(1)$ / $O(N \log N \cdot M)$ | $O(N d)$ / $O(d \log N)$ | Curse of dimensionality above $d \sim 50\text{–}100$ without ANN |
+| **Kernel SVM (RBF)** | $O(N^2 d)$ to $O(N^3 d)$ | $O(N_{\text{sv}} d)$ | Unusable above $N \sim 10^5$; switch to linear/GBDT |
+| **Decision Tree / GBDT** | $O(T \cdot \text{depth} \cdot N d)$ (hist: $O(T \cdot \text{bins} \cdot N d)$) | $O(T \cdot \text{depth})$ | Binning & feature count; sub-millisecond CPU inference |
+| **K-Means (Lloyd's)** | $O(I \cdot N k d)$ | $O(k d)$ | Sensitive to scale & non-spherical clusters |
+| **PCA (Truncated SVD)** | $O(\min(N d^2, N^2 d))$ or $O(N d k)$ | $O(d k)$ | Linear subspace only; sensitive to outliers |
+| **Self-Attention** | $O(T^2 d + T d^2)$ per layer | $O(T d)$ per decode step (KV-cached) | Quadratic prefill FLOPs; HBM-bandwidth-bound decode |
 
-## 07-domains
+### Training Memory & Distributed Parallelism Sizing
 
-| Lesson | Easy question |
-|---|---|
-| [NLP Fundamentals](07-domains/01-nlp-fundamentals.md) | What problem does NLP Fundamentals exist to solve? |
-| [NLP and Transformers — First-Principles Interview Guide](07-domains/03-nlp-transformers.md) | NLP and Transformers — First-Principles Interview Guide |
-| [Computer Vision](07-domains/04-computer-vision.md) | Computer Vision |
-| [Computer Vision](07-domains/05-computer-vision-interview.md) | Computer Vision |
-| [Time Series Machine Learning](07-domains/06-time-series.md) | Time Series Machine Learning |
+- **Mixed-Precision AdamW Memory (per parameter $\Psi$):** Weights FP16/BF16 ($2\Psi$) + Gradients FP16/BF16 ($2\Psi$) + Optimizer Master Weights FP32 ($4\Psi$) + Adam $m, v$ FP32 ($8\Psi$) $= \mathbf{16\Psi}$ bytes (e.g., a 7B model needs $\approx 112\text{ GB}$ just for states before activations).
+- **Distributed Sharding:**
+  - *DDP:* Replicates all $16\Psi$ on every GPU; AllReduces gradients ($2\Psi$).
+  - *ZeRO-1 / ZeRO-2 / ZeRO-3 (FSDP):* Shards optimizer states ($4\Psi + 8\Psi / N_{\text{gpu}}$), then gradients, then weights across $N_{\text{gpu}}$ at the cost of extra AllGather/ReduceScatter traffic.
+- **INT8 Quantization:** Symmetric ($z=0$, centered weights) avoids zero-point cross-terms in GEMMs; Affine/Asymmetric ($s, z$) tightly bounds skewed post-ReLU activations.
 
-## 08-generative
+*References:* [Quantization & Pruning](10-systems-and-scale/02-quantization-and-pruning.md) · [Distributed Training](10-systems-and-scale/04-distributed-training-and-reliability.md) · [ML System Design Math](13-system-design/01-ml-system-design-framework.md)
 
-| Lesson | Easy question |
-|---|---|
-| [Autoencoders](08-generative/01-autoencoders.md) | Autoencoders |
-| [Generative Adversarial Networks](08-generative/02-gans.md) | Generative Adversarial Networks |
-| [Diffusion Models](08-generative/03-diffusion.md) | Diffusion Models |
-| [Normalizing Flows and Autoregressive Models](08-generative/04-flows-and-autoregressive.md) | Normalizing Flows and Autoregressive Models |
-| [Frontier Generative Models](08-generative/05-frontier-generative-models.md) | Frontier Generative Models |
+---
 
-## 09-reinforcement-learning
+## 4. Numerical Defaults & Operational Guardrails
 
-| Lesson | Easy question |
-|---|---|
-| [RL Foundations — MDPs, Returns, and the Bellman Equations](09-reinforcement-learning/01-rl-foundations.md) | RL Foundations — MDPs, Returns, and the Bellman Equations |
-| [Bandits and the Exploration–Exploitation Trade-off](09-reinforcement-learning/02-bandits-and-exploration.md) | Bandits and the Exploration–Exploitation Trade-off |
-| [Value-Based Methods — TD Learning, Q-Learning, and DQN](09-reinforcement-learning/03-value-based-methods.md) | Value-Based Methods — TD Learning, Q-Learning, and DQN |
-| [Policy Gradient Methods — REINFORCE, Actor-Critic, and PPO](09-reinforcement-learning/04-policy-gradient-methods.md) | Policy Gradient Methods — REINFORCE, Actor-Critic, and PPO |
-| [Advanced and Deep RL — Offline, Model-Based, Planning, and Imitation](09-reinforcement-learning/05-advanced-and-deep-rl.md) | Advanced and Deep RL — Offline, Model-Based, Planning, and Imitation |
+| Domain | Parameter / Metric | Production Default / Threshold |
+|---|---|---|
+| **DL Optimization** | AdamW LR / Weight Decay | `3e-4` (small/medium nets), `1e-5`–`5e-5` (pretrained fine-tune); `wd=0.01`–`0.1`; grad clip `1.0` |
+| **LR Schedule** | Warmup + Cosine Decay | Linear warmup over `5%`–`10%` of steps, cosine decay to `0.1 * lr_max` |
+| **GBDT (XGB/LGBM)** | Depth, LR, Subsample | `max_depth=4`–`8` (`num_leaves=31`–`63`), `lr=0.03`–`0.1`, `subsample=0.8`, `colsample=0.8`, early stop `50` rounds |
+| **Regularization** | Dropout | `0.1`–`0.3` in Transformer/MLP hidden layers; `0.0` with heavy BatchNorm or tiny capacity |
+| **Calibration** | ECE (15-bin) | Target `< 0.02` before feeding probabilities into expected-value bidding or triage thresholds |
+| **Drift (PSI)** | Covariate / Score Shift | `< 0.10` (stable) · `0.10`–`0.25` (investigate) · `>= 0.25` (major drift / retrain trigger) |
+| **A/B Testing** | SRM Gate & FDR | Chi-square SRM gate at $p < 10^{-4}$; Benjamini-Hochberg FDR at $q = 0.05$ for multi-metric suites |
 
-## 12-systems-and-scale
+---
 
-| Lesson | Easy question |
-|---|---|
-| [Model Compression](12-systems-and-scale/01-model-compression.md) | What problem does Model Compression exist to solve? |
-| [Quantization and Pruning](12-systems-and-scale/02-quantization-pruning.md) | Quantization and Pruning |
-| [LLM Serving — Production Inference Systems](12-systems-and-scale/03-llm-serving.md) | LLM Serving — Production Inference Systems |
-| [LLM Inference Operations](12-systems-and-scale/04-llm-inference-ops.md) | LLM Inference Operations |
-| [Cost Optimization in ML Systems](12-systems-and-scale/05-cost-optimization.md) | Cost Optimization in ML Systems |
-| [Distributed Training and Serving Reliability](12-systems-and-scale/06-distributed-training-and-serving-reliability.md) | Distributed Training and Serving Reliability |
+## 5. Loss, Metric, CV & Regularization Decision Matrices
 
-## 13-production-ml
+### Loss & Evaluation Metric Selection
 
-| Lesson | Easy question |
-|---|---|
-| [MLOps — Machine Learning Operations](13-production-ml/01-mlops.md) | MLOps — Machine Learning Operations |
-| [Deployment Patterns](13-production-ml/02-deployment-patterns.md) | Deployment Patterns |
-| [Model Governance](13-production-ml/03-model-governance.md) | Model Governance |
-| [Real-Time ML Systems](13-production-ml/04-real-time-ml-systems.md) | Real-Time ML Systems |
-| [Streaming ML Pipeline Architecture](13-production-ml/05-streaming-ml-pipeline.md) | Streaming ML Pipeline Architecture |
-| [Data Engineering for ML](13-production-ml/06-data-engineering-for-ml.md) | Data Engineering for ML |
-| [Feature Store Architecture](13-production-ml/07-feature-store-architecture.md) | Feature Store Architecture |
-| [Embedding Pipeline at Scale](13-production-ml/08-embedding-pipeline-design.md) | Embedding Pipeline at Scale |
-| [Model Registry & Versioning](13-production-ml/09-model-registry-versioning.md) | Model Registry & Versioning |
-| [ML System Design and MLOps](13-production-ml/11-system-design-and-mlops.md) | ML System Design and MLOps |
+| Task & Data Regime | Primary Training Loss | Primary Offline Metric | Avoid / Trap |
+|---|---|---|---|
+| **Balanced Classification** | Binary / Categorical Cross-Entropy | ROC-AUC + Log-Loss | Raw accuracy without base-rate context |
+| **Severe Imbalance (1:100+)** | Weighted BCE / Focal Loss ($\gamma=2$) | **PR-AUC** + Cost-Weighted $F_\beta$ | ROC-AUC (inflated by massive TN count) |
+| **Regression (Gaussian / Outlier)** | MSE / **Huber ($\delta$) or MAE** | RMSE (Gaussian) / **MAE & P95 Err** (heavy tail) | $R^2$ alone across differing target variances |
+| **Asymmetric Business Error** | Pinball / Quantile Loss ($\tau$) | Quantile Pinball + Expected Dollar Cost | Symmetric MSE when under-prediction costs $5\times$ more |
+| **Search & Ranking** | Pairwise (BPR/RankNet) / Listwise (LambdaMART) | **nDCG@k** & MRR | Pointwise MSE ignoring relative candidate order |
 
-## 14-responsible-ai
+### Cross-Validation & Splitting Strategy
 
-| Lesson | Easy question |
-|---|---|
-| [Privacy and Fairness in Machine Learning](14-responsible-ai/01-privacy-and-fairness.md) | Privacy and Fairness in Machine Learning |
-| [Adversarial Robustness](14-responsible-ai/02-adversarial-robustness.md) | Adversarial Robustness |
-| [LLM Safety and Governance](14-responsible-ai/03-llm-safety-and-governance.md) | LLM Safety and Governance |
+| Data Structure | Required Split | Why Standard K-Fold Fails |
+|---|---|---|
+| **IID Tabular** | `StratifiedKFold` | Preserves class ratios per fold |
+| **Multiple Rows per User/Session/Patient** | `StratifiedGroupKFold` | Prevents entity leakage across train and validation folds |
+| **Temporal / Forecasting / Fraud** | Walk-Forward `TimeSeriesSplit` + **Purge/Embargo** | Prevents future leakage and overlapping rolling-window label leakage |
+| **Small $N$ + Heavy HPO** | **Nested CV** (outer eval, inner HPO) | Prevents optimistic hyperparameter selection bias |
 
-## 15-system-design
+*References:* [Metrics](04-evaluation/01-classification-regression-ranking-metrics.md) · [Cross-Validation](04-evaluation/03-cross-validation.md) · [Imbalanced Data](02-data/06-imbalanced-data.md)
 
-| Lesson | Easy question |
-|---|---|
-| [Machine Learning Design Interview](15-system-design/01-design-interview-framework.md) | Machine Learning Design Interview |
-| [ML System Design — Interview Playbook](15-system-design/02-ml-system-design.md) | ML System Design — Interview Playbook |
-| [Machine Learning Engineering](15-system-design/03-machine-learning-engineering.md) | Machine Learning Engineering |
-| [Machine Learning Design Patterns](15-system-design/04-design-patterns.md) | Machine Learning Design Patterns |
-| [Building Machine Learning Powered Applications](15-system-design/05-building-ml-powered-applications.md) | Building Machine Learning Powered Applications |
-| [Ad Click-Through Rate (CTR) Prediction System Design](15-system-design/cases/01-ad-ctr-prediction.md) | Ad Click-Through Rate (CTR) Prediction System Design |
-| [Customer Lifetime Value (LTV) Prediction System Design](15-system-design/cases/02-customer-ltv-prediction.md) | Customer Lifetime Value (LTV) Prediction System Design |
-| [Ride-Hailing ETA Prediction & Dynamic Surge Pricing](15-system-design/cases/03-eta-and-surge-pricing.md) | Ride-Hailing ETA Prediction & Dynamic Surge Pricing |
-| [Real-Time Bidding (RTB) / Programmatic Advertising ML System](15-system-design/cases/04-real-time-bidding.md) | Real-Time Bidding (RTB) / Programmatic Advertising ML System |
-| [Fraud Detection System Design](15-system-design/cases/05-fraud-detection.md) | Fraud Detection System Design |
-| [Clinical ML System Design](15-system-design/cases/06-clinical-ml-system.md) | Clinical ML System Design |
-| [Content Moderation System Design](15-system-design/cases/07-content-moderation.md) | Content Moderation System Design |
-| [News Feed Ranking System Design](15-system-design/cases/08-news-feed-ranking.md) | News Feed Ranking System Design |
-| [Search Ranking System Design](15-system-design/cases/09-search-ranking.md) | Search Ranking System Design |
-| [Personalization System Design](15-system-design/cases/10-personalization.md) | Personalization System Design |
-| [End-to-End Recommendation System Design](15-system-design/cases/11-recommendation-system.md) | End-to-End Recommendation System Design |
-| [Video Recommendation System Design](15-system-design/cases/12-video-recommendation.md) | Video Recommendation System Design |
-| [LLM-Powered Product Assistant — System Design](15-system-design/cases/13-llm-product-assistant.md) | LLM-Powered Product Assistant — System Design |
+---
 
-## COVERAGE_AUDIT.md
+## 6. Production Checklists & Red-Flag Traps
 
-| Lesson | Easy question |
-|---|---|
-| [Coverage Audit — 2026 Trend Taxonomy](COVERAGE_AUDIT.md) | Coverage Audit — 2026 Trend Taxonomy |
+- **Pipeline Isolation Invariant:** Fit every scaler, imputer, PCA, SMOTE, and out-of-fold target encoder **strictly inside** each training fold via `ColumnTransformer` / `Pipeline` ([EDA & Preprocessing](02-data/02-eda-cleaning-and-preprocessing.md), [Feature Engineering & Leakage](02-data/03-feature-engineering-and-leakage.md)).
+- **Point-in-Time Parity:** Training joins must use `ASOF` (`feature_ts <= label_ts`) and match online feature store windowing/null semantics ([Data Engineering](02-data/07-data-engineering.md), [Feature Store Architecture](11-production-ml/06-feature-store-architecture.md)).
+- **Canary & Rollout Safety:** Shadow deploy $\rightarrow$ 1%–5% canary with debounced SLO rollbacks $\rightarrow$ A/B test gated by SRM check before full promotion ([Deployment Patterns](11-production-ml/02-deployment-patterns.md)).
+- **Silent `200 OK` Failure Triage:** When business KPIs drop with healthy HTTP latency, inspect **schema/null spikes $\rightarrow$ train-serve skew $\rightarrow$ reference-locked PSI $\rightarrow$ delayed-label concept drift** ([Production Diagnosis Playbook](11-production-ml/09-production-diagnosis-playbook.md)).
+- **Live Coding Skeletons:** Review [`practical/sklearn_cheatsheet.md`](practical/sklearn_cheatsheet.md) and [`practical/pytorch_cheatsheet.md`](practical/pytorch_cheatsheet.md) before timed coding rounds.

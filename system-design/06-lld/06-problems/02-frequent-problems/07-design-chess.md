@@ -52,6 +52,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+Open/Closed and Liskov say each piece type should own its movement rules behind one interface, and chess is the problem that stress-tests that advice, because the rule "never leave your own king attacked" couples every piece to every other.
+
 **Prompt:** Design a two-player backend Chess engine supporting all six piece types, legal move validation (rejecting moves that expose one's own king), check, checkmate, and stalemate.
 
 **Clarifying dialogue:**
@@ -103,7 +105,7 @@ Trace: White Rook at `(7, 0)`, White King at `(7, 4)`, White Queen at `(6, 4)`, 
 | 3 | Simulate on `board.clone()` | Move Queen to `(1,4)`, run `test.is_in_check(WHITE)` | `False` (safe) |
 | 4 | Apply on real `board` | Queen moves `(6,4)->(1,4)` | `board` updated |
 | 5 | `is_in_check(BLACK)` | Queen at `(1,4)` threatens `(0,4)` via `get_attack_squares` | `True` (Check!) |
-| 6 | `is_checkmate(BLACK)` | Black King tries `(0,3)`: Queen doesn't attack `(0,3)`, Rook at `(7,0)` covers col 0 only | Escape exists -> `False` |
+| 6 | `_has_legal_moves(BLACK)` | Queen at `(1,4)` attacks `(0,3)` and `(0,5)` diagonally, but nothing defends the Queen, so King captures `(0,4)->(1,4)`; clone shows no check | Escape exists -> game continues |
 | 7 | Turn switch | `state = IN_PROGRESS`, `current_color = BLACK` | Next turn |
 
 Note cloning efficiency: a sparse `dict[Position, Piece]` holds at most **32 items**, so `board.clone()` copies `<= 32` lightweight objects (`O(32) = O(1)`), beating copying an 8x8 empty-null matrix.
@@ -386,4 +388,5 @@ At 1M concurrent games, cloning 32 Python/Java objects per candidate move (~35 m
 - Differentiate checkmate (`in_check` + 0 moves) from stalemate (`not in_check` + 0 moves).
 - Related patterns: [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Memento Pattern](../../03-design-patterns/03-behavioral/memento-pattern.md).
 - SOLID & method: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Liskov Substitution](../../02-solid-principles/03-liskov-substitution.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Not handled: pawn promotion (a pawn reaching the last row stays a pawn), castling, en passant; each is a localized extension in `Pawn`, `King`, and `Game.last_move`.
 - Practice next: [Design Tic-Tac-Toe](../01-core-problems/03-design-tic-tac-toe.md), [Design Tetris](../04-advanced-niche/28-design-tetris.md).

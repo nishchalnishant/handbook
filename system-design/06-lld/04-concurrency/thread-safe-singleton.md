@@ -24,7 +24,7 @@ This lesson covers how concurrent initialization breaks naive singletons, why Do
 
 ## 1. The Problem & Intuition
 
-Suppose a lazy `DatabasePool.getInstance()` checks `if (instance == null) instance = new DatabasePool();`. Two threads calling it at startup both read `null` and each allocates a full connection pool—wasting sockets and splitting shared state. Putting `synchronized` on `getInstance()` fixes the race, yet forces every single future call in the application to acquire and release a mutex forever.
+[Concurrency Patterns](concurrency-patterns.md) introduced happens-before and the `volatile` rule; this lesson applies them to the one place where a missing edge bites hardest, lazy initialization. Suppose a lazy `DatabasePool.getInstance()` checks `if (instance == null) instance = new DatabasePool();`. Two threads calling it at startup both read `null` and each allocates a full connection pool—wasting sockets and splitting shared state. Putting `synchronized` on `getInstance()` fixes the race, yet forces every single future call in the application to acquire and release a mutex forever.
 
 Worse still is a silent bug in naive Double-Checked Locking without `volatile`: Thread A allocates memory and publishes the reference to `instance` **before** the constructor finishes initializing fields, so Thread B takes the fast path and crashes with a `NullPointerException` on a half-constructed object.
 
@@ -76,6 +76,8 @@ GoF Singleton (`Config.getInstance()`) is widely considered an anti-pattern in t
 | 2 | | Outer check `instance == null` is `false`! Skips lock |
 | 3 | | Calls `instance.borrow()` $\rightarrow$ **`NullPointerException`** (`pool` is `null`) |
 | 4 | Finishes constructor (`pool = Queue`) | Already crashed |
+
+The JIT compiler can produce this order on any CPU, and weakly ordered hardware such as ARM can also reorder the stores on its own, so the bug may never show on an x86 development laptop and then appear on an ARM production fleet. `volatile` inserts the barriers that forbid it. A class whose fields are all `final` is protected by the JMM's final-field guarantee even without `volatile`, but relying on that is fragile.
 
 ### Trace 3: Lock contention at 1,000,000 calls/s (8 cores)
 
@@ -186,7 +188,7 @@ class ThreadSafeSingleton:
 
     @classmethod
     def get_instance(cls) -> ThreadSafeSingleton:
-        if cls._instance is None:  # Fast path (note: in real Python, Lock is cheap too)
+        if cls._instance is None:  # fast path; a plain attribute read is safe, but the lock is still needed to avoid double construction
             with cls._lock:
                 if cls._instance is None:
                     cls._instance = cls()
@@ -240,7 +242,7 @@ Bill Pugh's holder achieves lazy initialization with zero `volatile` or `synchro
 **Trap:** Claiming DCL is "the best singleton in Java" when `enum` and Bill Pugh Holder are simpler and less error-prone.
 
 **[Hard] Why is Singleton often considered an anti-pattern in production LLD, and how do you handle it in Python vs Java?**
-Static `getInstance()` creates hidden global dependencies, violates [Dependency Inversion](../02-solid-principles/05-dependency-inversion.md), and makes unit tests share mutable state across runs. In production, configure the object as a singleton-scoped dependency inside a DI container (Spring `@Service`, FastAPI `Depends` / `lru_cache`) and pass it into constructors—giving one shared instance in production while letting tests inject fresh fakes. In Python specifically, prefer a module-level instance or `functools.lru_cache` factory over custom `__new__` metaclass gymnastics, and remember singletons are per-process, not cluster-wide.
+Static `getInstance()` creates hidden global dependencies, violates [Dependency Inversion](../02-solid-principles/05-dependency-inversion.md), and makes unit tests share mutable state across runs. In production, configure the object as a singleton-scoped dependency inside a DI container (Spring `@Service`, FastAPI `Depends` / `lru_cache`) and pass it into constructors—giving one shared instance in production while letting tests inject fresh fakes. In Python specifically, prefer a module-level instance or a `functools.lru_cache` factory over custom `__new__` or metaclass tricks, and remember singletons are per-process, not cluster-wide. One caveat: `lru_cache` protects its own cache, but two threads that miss at the same moment can both run the function, so a factory with side effects still needs a lock.
 **Cross-questions:** Does Python's GIL make lazy `if cls._instance is None` thread-safe without a lock? (No—checking, instantiating, and assigning span multiple bytecodes and release the GIL, plus free-threaded Python removes the GIL.)
 **Trap:** Confusing a "single instance in memory" (DI singleton scope) with the GoF global static `getInstance()` accessor.
 

@@ -56,7 +56,27 @@ def pick_server(key, servers):
 | Weighted servers | More vnodes | Scale score by weight |
 | Best for | Hundreds or thousands of nodes | 10-50 nodes, client-side routing |
 
+### Jump consistent hash and bounded loads
+
+Jump consistent hash (Lamping and Veach, Google, 2014) maps a 64-bit key to a bucket number in `0..N-1` with no memory at all, about 5 lines of code and O(log N) time, and moves exactly `1/(N+1)` of keys when N grows by one. The catch is that buckets must be numbered `0..N-1` and you can only add or remove the last one, so it suits sharded storage with stable, numbered shards (and fails for caches where an arbitrary node may die). It also has no weights.
+
+```python
+def jump_hash(key: int, num_buckets: int) -> int:
+    b, j = -1, 0
+    while j < num_buckets:
+        b = j
+        key = (key * 2862933555777941757 + 1) & 0xFFFFFFFFFFFFFFFF
+        j = int((b + 1) * (1 << 31) / ((key >> 33) + 1))
+    return b
+```
+
+A different problem is load, not movement. Even a perfect hash puts a Poisson-like spread of keys on nodes, so the busiest node may carry 1.3x to 2x the average, and one popular key makes it worse. **Consistent hashing with bounded loads** (Mirrokni, Thorup and Zadimoghaddam, Google, 2016; used in Vimeo's video serving and in HAProxy's `hash-balance-factor`) caps each node at `ceil(c x average)` for a chosen `c` such as 1.25. A key whose owner is full is passed clockwise to the next node with spare capacity, so no node exceeds 125% of the mean, at the price of a few more keys moving when nodes change. Maglev hashing (Google's load balancer) takes a third route, filling a fixed lookup table so that every backend gets nearly equal table slots and lookups are O(1); it trades a bit of movement for even spread.
+
 Rendezvous is used for client-side cache sharding where every client must agree on placement without coordination (for example Apache Ignite). A related alternative is a fixed number of partitions (for example 256 or 1024) mapped to nodes by a table, as in Cassandra/Redis Cluster-style designs: adding a node reassigns whole partitions. Redis Cluster uses 16,384 hash slots for this reason.
+
+### Where it shows up
+
+DynamoDB and Cassandra place data on a ring of storage nodes; Memcached clients hash keys to cache servers client-side; Redis Cluster uses the fixed-slot variant (16,384 slots); Akamai-style CDNs map content to edge servers; Discord-style routers pin users or guilds to specific servers. The ring and the movement measurements in this lesson are reproducible with [Lab 01: Consistent Hashing](../../labs/01_consistent_hashing.py). Use it whenever you discuss sharding, distributed caching, load balancing or CDN routing.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -176,4 +196,4 @@ They shift to the next nodes clockwise; with vnodes, spread across many survivor
 - Rendezvous hashing is the simple, stateless alternative for small to medium client-side routing; fixed partition tables are the third option.
 - Hard parts are membership consistency and moving data, not computing the hash.
 
-Related lessons: [Sharding](01-sharding.md), [Replication](02-replication.md), [Caching Layer](../02-performance/01-caching-layer.md), [Rate Limiting](../02-performance/02-rate-limiting.md). Applied in: [Distributed Key-Value Store](../../05-hld-problems/01-easy/key-value-store.md), [URL Shortener](../../05-hld-problems/01-easy/url-shortener.md), [Web Crawler](../../05-hld-problems/01-easy/web-crawler.md), [CDN](../../05-hld-problems/03-hard/cdn-design.md), [Distributed Cache](../../05-hld-problems/03-hard/distributed-cache.md), [Distributed Message Queue](../../05-hld-problems/03-hard/distributed-message-queue.md).
+Related lessons: [Sharding](01-sharding.md), [Probabilistic Data Structures](../02-performance/05-probabilistic-data-structures.md), [Message Brokers](../04-coordination/01-message-brokers.md), [Replication](02-replication.md), [Caching Layer](../02-performance/01-caching-layer.md), [Rate Limiting](../02-performance/02-rate-limiting.md). Applied in: [Distributed Key-Value Store](../../05-hld-problems/01-easy/key-value-store.md), [URL Shortener](../../05-hld-problems/01-easy/url-shortener.md), [Web Crawler](../../05-hld-problems/01-easy/web-crawler.md), [CDN](../../05-hld-problems/03-hard/cdn-design.md), [Distributed Cache](../../05-hld-problems/03-hard/distributed-cache.md), [Distributed Message Queue](../../05-hld-problems/03-hard/distributed-message-queue.md).

@@ -1,7 +1,7 @@
 ---
 module: "System Design / Low-Level Design"
 topic: "Design a Vending Machine"
-subtopic: "Polymorphic State pattern, non-mutating greedy CoinChanger, PaymentMethod Strategy, integer-cent accounting, and RLock transaction serialization"
+subtopic: "Polymorphic State pattern, non-mutating bounded-DP CoinChanger, PaymentMethod Strategy, integer-cent accounting, and RLock transaction serialization"
 prerequisites: ["../../03-design-patterns/03-behavioral/state-pattern.md", "../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../04-concurrency/concurrency-patterns.md"]
 difficulty: "intermediate"
 tags: ["06-lld", "lld", "vending-machine", "state-pattern", "strategy", "concurrency", "coin-changer"]
@@ -67,6 +67,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+The State pattern lesson models an object whose legal operations change with its mode, and a vending machine is the textbook case, with the extra twist that money and stock must never be left half-mutated.
+
 Asked at Amazon, Google, and Microsoft. Design a vending machine controller that accepts item selection and payments, validates stock and exact-change availability, dispenses products with change, handles cancellations, and serializes concurrent physical interactions safely.
 
 **Clarifying Q&A and scope:**
@@ -90,7 +92,7 @@ Asked at Amazon, Google, and Microsoft. Design a vending machine controller that
 | `PaymentState` | Concrete State | Accumulates coins, triggers purchase on sufficient funds, refunds exact coins on `cancel()` |
 | `DispensingState` | Concrete State | Decrements stock, commits coins to drawer, returns change, resets to `IdleState` |
 | `Inventory` & `Item` | Store & Value | Maps `code -> Item(code, name, price_cents)` and stock counts |
-| `CoinChanger` | Domain Service | Simulates greedy change (`can_make_change`) without mutating state before committing `make_change` |
+| `CoinChanger` | Domain Service | Plans exact change with a bounded memoized search (`can_make_change`) without mutating state before committing `make_change` |
 | `PaymentMethod` | Strategy Interface | Abstracts cash/coin pooling vs card gateway authorization (`CoinPayment`, `CardPayment`) |
 
 ### GoF patterns applied and rejected
@@ -198,33 +200,50 @@ class CoinChanger:
                 raise ValueError(f"Unsupported coin or negative count: {denom}")
             self.available[denom] += cnt
 
+    def _plan(self, pool: dict[int, int], amount: int) -> Optional[dict[int, int]]:
+        """Bounded coin change: exact coins from pool summing to amount, or None."""
+        denoms = self.DENOMS
+        memo: dict[tuple[int, int], Optional[dict[int, int]]] = {}
+
+        def go(i: int, rem: int) -> Optional[dict[int, int]]:
+            if rem == 0:
+                return {}
+            if i == len(denoms):
+                return None
+            key = (i, rem)
+            if key in memo:
+                return memo[key]
+            d = denoms[i]
+            res: Optional[dict[int, int]] = None
+            for take in range(min(rem // d, pool.get(d, 0)), -1, -1):
+                sub = go(i + 1, rem - take * d)
+                if sub is not None:
+                    res = dict(sub)
+                    if take:
+                        res[d] = take
+                    break
+            memo[key] = res
+            return res
+
+        return go(0, amount)
+
     def can_make_change(
         self, amount_cents: int, pending_coins: Optional[dict[int, int]] = None
     ) -> bool:
         pool = dict(self.available)
-        if pending_coins:
-            for d, c in pending_coins.items():
-                pool[d] = pool.get(d, 0) + c
-        remaining = amount_cents
-        for d in self.DENOMS:
-            take = min(remaining // d, pool.get(d, 0))
-            remaining -= take * d
-        return remaining == 0
+        for d, c in (pending_coins or {}).items():
+            pool[d] = pool.get(d, 0) + c
+        return self._plan(pool, amount_cents) is not None
 
     def make_change(self, amount_cents: int) -> dict[int, int]:
         if amount_cents == 0:
             return {}
-        if not self.can_make_change(amount_cents):
+        plan = self._plan(self.available, amount_cents)
+        if plan is None:
             raise InsufficientChangeError(f"Cannot make change for {amount_cents} cents")
-        change: dict[int, int] = {}
-        remaining = amount_cents
-        for d in self.DENOMS:
-            take = min(remaining // d, self.available[d])
-            if take > 0:
-                change[d] = take
-                self.available[d] -= take
-                remaining -= take * d
-        return change
+        for d, n in plan.items():
+            self.available[d] -= n
+        return plan
 
 
 class PaymentMethod(ABC):
@@ -441,7 +460,7 @@ if __name__ == "__main__":
 |---|---|---|---|
 | Drawer corrupted on failed change | Customer loses coins or drawer counts drift negative | Added inserted coins or deducted change before verifying exact change | Simulate `can_make_change()` on a temporary copy before mutating drawer |
 | Floating-point penny bug | `$1.50 - $1.40 != $0.10` fails change check | Representing prices and coins as `float` dollars | Store all prices, coins, and revenue strictly as integer cents |
-| Greedy coin trap (non-canonical) | Fails to find change even when coins exist (e.g. `25c + 25c` vs `30c + 20c`) | Pure greedy fails for non-standard denominations | Safe for US/EU canonical coinages; use bounded coin-change DP if custom tokens exist |
+| Greedy change fails on a limited drawer | Machine refuses a sale although exact change exists (30c due, drawer holds one quarter and three dimes: greedy takes the quarter, strands 5c, but 10+10+10 works) | Greedy assumes unlimited coins of each denomination | Bounded memoized search over (denomination index, remainder), at most 6 x amount states, as in `CoinChanger._plan` |
 | Interleaved concurrent sessions | Thread B buys an item using Thread A's coins | Locking individual methods without session serialization or cancel cleanup | `RLock` around operations + session isolation + `cancel()` cleanup |
 | Restock mid-purchase race | Restocker updates inventory/drawer during active dispense | Admin endpoints bypass machine state/lock | Gate `AdminPanel` behind `_lock` and `isinstance(state, IdleState)` |
 
@@ -456,7 +475,7 @@ With 4 states and 5 operations, `if/elif` spreads 20 branches across every metho
 
 **[Medium] How do you handle insufficient change safely, and how do you plug in credit/NFC payments?**
 Keep `inserted_coins` separate from the permanent `CoinChanger` drawer until dispense commits; simulate `can_make_change(change, pending=inserted_coins)` on a copy, and if it fails, refund `inserted_coins` verbatim and reset to `IdleState`. Wrap payment authorization behind a `PaymentMethod` Strategy (`CoinPayment` vs `CardPayment`) so state transitions stay identical regardless of tender type.
-**Cross-questions to expect:** When does greedy coin-change fail? How do you prevent admin restocks from racing with an active buyer?
+**Cross-questions to expect:** When does greedy coin-change fail? (When coin supply is bounded: one quarter and three dimes cannot greedily make 30c, but 10+10+10 can.) How do you prevent admin restocks from racing with an active buyer? Now add a `MaintenanceState`: which operations does it reject, and does any existing state class change?
 **Trap:** Merging inserted coins into `CoinChanger` before checking change, then failing to return the exact coins if the drawer cannot break a dollar.
 
 **[Hard] Manage a fleet of 10,000 intermittently connected machines whose revenue ledgers must reconcile to the penny.**

@@ -1,188 +1,249 @@
 ---
-module: Reinforcement Learning
-topic: Advanced and Deep RL
-subtopic: ""
-status: unread
-tags: [rl, offline-rl, model-based, muzero, alphazero, mcts, imitation-learning, cql, iql, decision-transformer]
-prerequisites: [rl-foundations, value-based-methods, policy-gradient-methods]
-difficulty: "intermediate"
+module: "09 — Reinforcement Learning"
+topic: "Advanced & Deep RL"
+subtopic: "Offline RL (CQL & IQL), Model-Based RL (Dyna & MuZero), Imitation Learning (BC, DAgger & IRL) & Multi-Agent Credit Assignment"
+prerequisites: ["01-rl-foundations.md", "03-value-based-methods.md", "04-policy-gradient-methods.md"]
+difficulty: "advanced"
+tags: ["rl", "offline-rl", "cql", "iql", "model-based", "muzero", "mcts", "dagger", "inverse-rl", "marl"]
+status: "unread"
 ---
 
-# Advanced and Deep RL — Offline, Model-Based, Planning, and Imitation
+# Advanced & Deep RL — Offline, Model-Based, Imitation & Multi-Agent RL
+
+```mermaid
+flowchart TD
+    REQ["Beyond Online Model-Free RL"] --> Q1{"Can Agent Explore Live?"}
+    Q1 -->|"No (Fixed Logs Only)"| OFF["Offline RL: CQL / IQL (Penalize OOD Actions)"]
+    Q1 -->|"Yes, But Steps Expensive"| MB["Model-Based RL: Dyna / Dreamer / MuZero"]
+    Q1 -->|"No Reward Function"| IMIT["Imitation: BC -> DAgger / Inverse RL (GAIL)"]
+    REQ -->|"Multiple Adapting Agents"| MARL["Multi-Agent RL: CTDE + VDN / QMIX / COMA"]
+```
 
 ## 1. The Problem & Intuition
 
-> **Related:** [Policy Gradient Methods](04-policy-gradient-methods.md) and [Value-Based Methods](03-value-based-methods.md) cover the *online, model-free* core (PPO, SAC, DQN). This file covers the four directions interviews probe *beyond* that core: learning from a fixed dataset (offline RL), learning a model of the world (model-based RL), planning with search (MCTS / AlphaZero / MuZero), and skipping reward entirely (imitation learning).
+Online model-free algorithms (DQN, PPO, SAC) rely on four convenient assumptions: you can freely probe the live environment, environment steps are cheap, a scalar reward function is easy to write, and you are the only learning agent in the world. Real engineering domains—clinical dosing, autonomous driving, industrial control, multi-agent bidding, and robotics—violate at least one of those assumptions:
 
----
+1. **You cannot explore online:** Letting a random policy experiment on patients or live trading capital is forbidden; you only have static logs from a legacy system (**Offline RL**).
+2. **Interaction is prohibitively expensive:** Real robot wear or slow physics sims cap rollouts; you must learn a mental simulator to rehearse transitions cheaply (**Model-Based RL** & **MCTS Planning**).
+3. **No hand-written reward exists:** Writing a reward for natural human driving fails edge cases, yet you have expert human demonstrations (**Imitation Learning** & **Inverse RL**).
+4. **Other agents adapt simultaneously:** Traffic routing, auctions, and team games render individual transitions non-stationary and obscure who earned a shared win (**Multi-Agent RL**).
 
-### The Problem It Solves
-
-The model-free online loop — collect fresh trajectories, update, repeat — has three expensive assumptions, and each advanced family drops one.
-
-**You can interact freely.** Online RL needs millions of fresh environment steps. In healthcare, autonomous driving, or recommendation, exploration is dangerous or forbidden — you have *logged data* and cannot collect more on-policy. **Offline RL** learns a policy from a fixed dataset with no new interaction.
-
-**Interaction is cheap.** Even when allowed, environment steps can dominate cost (a physics sim, a real robot). If you instead *learn a model* $\hat P(s'\mid s,a)$, you can generate unlimited synthetic experience and plan inside it. **Model-based RL** trades sample efficiency for the burden of learning an accurate model.
-
-**A reactive policy is enough.** A feedforward policy picks the locally-good action. But in games with deep tactics (Go, chess), you want to *look ahead* — simulate consequences before committing. **Planning / MCTS** spends compute at decision time to act far better than the raw policy alone.
-
-**You even have a reward function.** Sometimes you don't — but you have expert demonstrations. **Imitation learning** recovers a policy (or a reward) from demonstrations without a hand-specified reward at all.
-
----
-
-### Intuition
-
-- **Offline RL** is *learning to cook from a stack of other people's recipe outcomes without ever entering the kitchen.* The danger is you'll invent a dish no one tried and be wildly overconfident it's delicious — the whole field is about staying humble on actions absent from the data.
-- **Model-based RL** is *building a mental simulator so you can rehearse in your head.* Cheap if your simulator is accurate; catastrophic if you trust a flawed one and rehearse fantasies.
-- **MCTS** is *thinking ahead a few moves, spending more thought on the promising lines.* The policy is intuition; search is deliberation. AlphaZero is intuition and deliberation improving each other.
-- **Imitation learning** is *learning to drive by watching an expert* — trivial until you drift somewhere the expert never went and have no idea how to recover.
+Each family modifies the standard RL loop specifically to break one of those four bottlenecks—and introduces its own characteristic failure mode in return.
 
 ---
 
 ## 2. First-Principles Mechanics
 
+### Offline RL: Distributional Shift, CQL & IQL
 
-### Offline RL — and the one problem that defines it
+Given a fixed dataset $\mathcal{D} = \{(s, a, r, s')\}$ collected by behavior policy $\pi_\beta$, running standard Q-learning or SAC fails catastrophically via **out-of-distribution (OOD) extrapolation error**. Because $\max_{a'} Q_\theta(s', a')$ queries actions $a' \notin \mathcal{D}$ where $Q_\theta$ receives zero training supervision, random positive function-approximation errors win the $\max$, inflating targets via bootstrapping with no environment interaction to refute the delusion.
 
-Train on a fixed dataset $\mathcal D = \{(s,a,r,s')\}$ collected by some **behavior policy** $\pi_\beta$. Naively running Q-learning fails, and the reason is the single most important idea in offline RL:
+Every practical offline RL algorithm enforces pessimism or stays strictly inside the logged action support:
+- **CQL (Conservative Q-Learning):** Adds a regularizer to the Bellman loss that pushes *down* expected $Q$-values across all actions (via log-sum-exp) while pushing *up* $Q$-values strictly on actions observed in $\mathcal{D}$:
+  $$\mathcal{L}_{\text{CQL}}(\theta) = \alpha\, \mathbb{E}_{s \sim \mathcal{D}}\!\left[\log \sum_a \exp Q_\theta(s, a) - \mathbb{E}_{a \sim \pi_\beta(\cdot \mid s)}\big[Q_\theta(s, a)\big]\right] + \frac{1}{2}\text{BellmanError}(\theta)$$
+  This provably lower-bounds the true policy value on unseen actions so the greedy policy never chases phantom OOD spikes.
+- **IQL (Implicit Q-Learning):** Avoids querying unseen OOD actions *altogether*. IQL fits $V_\psi(s)$ toward an upper **expectile** $\tau \in (0.5, 1)$ of $Q_\theta(s, a)$ evaluated *only* on logged $(s, a) \in \mathcal{D}$:
+  $$\mathcal{L}_V(\psi) = \mathbb{E}_{(s, a) \sim \mathcal{D}}\!\left[L_2^\tau\big(Q_{\theta^-}(s, a) - V_\psi(s)\big)\right], \qquad L_2^\tau(u) = |\tau - \mathbb{1}(u < 0)|\, u^2$$
+  When $\tau \to 1$, expectile regression smoothly estimates the maximum *over in-support actions* without ever evaluating $Q(s', a'_{\text{OOD}})$, then extracts $\pi_\phi$ via Advantage-Weighted Regression ($\exp(\beta (Q - V))$).
+- **Decision Transformer:** Reframes offline RL as return-conditioned sequence modeling `(R_t, s_t, a_t)` trained via cross-entropy/MSE, bypassing Bellman bootstrapping entirely (at the cost of weaker trajectory stitching).
 
-**Distributional shift / extrapolation error.** The Bellman target $r + \gamma \max_{a'} Q(s',a')$ takes a max over actions. For actions *absent from the data*, $Q$ is unconstrained garbage — and the max *systematically selects the most overestimated* of those garbage values. The policy then loves out-of-distribution actions precisely because the critic is delusional about them, and there's no environment feedback to correct it. Error compounds. This is why online tricks don't transfer.
+### Model-Based RL & Planning (Dyna, MCTS & MuZero)
 
-The fix is always the same shape: **stay close to the data / be pessimistic about unseen actions.**
+Model-based RL learns a dynamics model $\hat{P}(s' \mid s, a)$ and reward model $\hat{r}(s, a)$:
+- **Dyna:** Interleaves real environment updates with $k$ short synthetic transitions sampled from the learned model, multiplying data efficiency from scarce real steps.
+- **MCTS & AlphaZero:** Combines a policy prior $P(a \mid s)$ and value leaf critic $V(s)$ with Monte Carlo Tree Search over four phases (**Selection** via PUCT, **Expansion**, **Evaluation**, **Backup**):
+  $$\text{PUCT}(s, a) = Q(s, a) + c_{\text{puct}}\, P(a \mid s) \frac{\sqrt{\sum_b N(s, b)}}{1 + N(s, a)}$$
+  Search acts as a policy-improvement operator producing stronger visit-count targets $\pi_{\text{MCTS}}(a \mid s) \propto N(s, a)^{1/\tau}$ for the network to imitate.
+- **MuZero:** Drops the requirement of knowing simulator rules. Rather than reconstructing high-dimensional pixels (which wastes capacity on irrelevant backgrounds), MuZero learns a **value-equivalent latent dynamics model** $s_{k+1}, r_k = g_\theta(s_k, a_k)$ trained purely to match future rewards, values, and MCTS policies—achieving AlphaZero-grade planning in unknown environments.
 
-- **CQL (Conservative Q-Learning)** adds a regularizer that *pushes down* Q-values on out-of-distribution actions and pushes *up* on in-data actions — learning a conservative lower bound so the max can't chase phantoms.
-- **IQL (Implicit Q-Learning)** never queries $Q$ at unseen actions *at all*. It uses expectile regression to approximate the max over *in-support* actions only, then extracts the policy by advantage-weighted regression. No OOD action ever enters a target.
-- **Decision Transformer** sidesteps RL entirely: treat the trajectory as a sequence `(return-to-go, state, action, …)` and train a Transformer to predict the next action *conditioned on a desired return*. At test time you condition on a high return-to-go. It's sequence modeling, not value iteration — no bootstrapping, hence no extrapolation blowup.
+### Imitation Learning & Inverse RL (BC, DAgger & GAIL)
 
-### Model-based RL
+- **Behavioral Cloning (BC):** Supervised learning $\max_\theta \mathbb{E}_{(s, a) \sim \mathcal{D}_{\text{expert}}}[\log \pi_\theta(a \mid s)]$. Simple, yet suffers **covariate shift**: a tiny per-step error $\epsilon$ knocks the agent into unvisited off-trajectory states where errors compound, yielding **$O(\epsilon T^2)$** regret over horizon $T$.
+- **DAgger (Dataset Aggregation):** Fixes BC by running the learned policy $\pi_i$, querying the expert to label the *agent's own visited states*, aggregating into $\mathcal{D}$, and retraining—cutting compounding regret from $O(\epsilon T^2)$ to linear **$O(\epsilon T)$**.
+- **Inverse RL (IRL) & GAIL:** Infers the underlying reward function $R^*$ making expert trajectories optimal (which transfers across changed dynamics better than cloned actions). **GAIL** bypasses explicit reward recovery by training a discriminator to distinguish agent vs. expert `(s, a)` occupancy and rewarding the policy (via PPO) for matching the expert's state-action distribution.
 
-Learn dynamics $\hat P(s'\mid s,a)$ and reward $\hat r$, then use them.
+### Multi-Agent RL (MARL) & Credit Assignment
 
-- **Dyna** interleaves real and imagined experience: update from real steps *and* from steps sampled out of the learned model. Cheap way to squeeze more updates from few real interactions.
-- **World models / Dreamer** learn dynamics in a compact *latent* space and train the policy purely on latent rollouts ("dreams"), only touching the real environment to collect data. State-of-the-art sample efficiency.
-- **MuZero** learns a model in a *value-equivalent* latent space — it never reconstructs the actual next state, only quantities needed for planning (policy, value, reward). It learns to predict *what matters for decisions*, not the pixels.
+When $N$ agents act simultaneously, each agent sees a **non-stationary environment** because teammates and opponents update concurrently. Two mechanisms anchor cooperative MARL:
+- **CTDE (Centralized Training with Decentralized Execution):** During training, critics observe the global state $s_{\text{global}}$ and all joint actions $\mathbf{a} = (a^1, \dots, a^N)$; at deployment, each agent acts solely on local observation $o^i$.
+- **Multi-Agent Credit Assignment:** When a team receives one shared reward $r_{\text{team}}$, how does agent $i$ know whether it helped or coasted ("lazy agent" problem)? **VDN** ($Q_{\text{tot}} = \sum_i Q_i$) and **QMIX** ($Q_{\text{tot}} = f_{\text{mono}}(Q_1, \dots, Q_N; s)$ with non-negative mixing weights enforcing Individual-Global-Max consistency) decompose joint value cleanly, while **COMA** computes a counterfactual advantage subtracting agent $i$'s marginalized expectation $A^i(s, \mathbf{a}) = Q(s, \mathbf{a}) - \sum_{a'^i} \pi^i(a'^i \mid o^i) Q(s, (\mathbf{a}^{-i}, a'^i))$.
 
-The universal risk: **model exploitation / compounding error.** The policy finds and exploits the model's inaccuracies (a bug that "gives" reward), and one-step errors compound over a rollout. Mitigations: short rollouts, model ensembles for uncertainty, penalizing reward in high-uncertainty regions.
-
-### Planning: MCTS → AlphaGo → AlphaZero → MuZero
-
-**MCTS** builds a search tree over four repeated phases:
-1. **Selection** — descend the tree by **UCT/PUCT**, balancing exploitation ($Q$) against exploration ($\propto P(a)\sqrt{N_{\text{parent}}}/(1+N)$).
-2. **Expansion** — add a leaf node.
-3. **Evaluation** — estimate the leaf's value (rollout, or a value network).
-4. **Backup** — propagate the value up the visited path, updating $Q$ and visit counts $N$.
-
-Act by the *most-visited* child, then reuse the subtree.
-
-The lineage:
-- **AlphaGo** — supervised policy from human games + RL fine-tuning + a value net, all guiding MCTS. Beat Lee Sedol.
-- **AlphaZero** — drops human data. Self-play only, one network outputs $(P, V)$. MCTS is a *policy-improvement operator*: search produces a better policy than the raw net, the net is trained toward the search result, and the loop bootstraps. General enough for Go, chess, shogi.
-- **MuZero** — AlphaZero *without being given the rules*. It learns the model (see above), so it plans in games/environments where the transition dynamics are unknown. Same self-play + MCTS improvement loop, applied to a learned model.
-
-### Imitation learning
-
-- **Behavior cloning (BC)** — supervised learning: map expert states → expert actions. Simple, no environment needed. Its fatal flaw is **compounding error / covariate shift**: a small mistake takes you to a state the expert never visited, where your errors are larger, so you drift further — errors grow *quadratically* in the horizon, not linearly.
-- **DAgger (Dataset Aggregation)** — fixes BC by iterating: run your policy, have the *expert label the states you actually visited*, aggregate, retrain. Now training data covers your own error states. Requires an interactive expert.
-- **Inverse RL (IRL)** — don't clone actions; **infer the reward function** the expert seems to optimize, then do RL on it. Generalizes better (a reward transfers across dynamics) but is expensive and underdetermined. **GAIL** is the practical modern form: a GAN-style setup where a discriminator learns to tell agent from expert trajectories and the policy is trained to fool it — imitation without ever explicitly recovering the reward.
+| Paradigm | Core Bottleneck Solved | Primary Mathematical Mechanism | Dominant Failure Mode |
+| :--- | :--- | :--- | :--- |
+| **Offline RL (CQL / IQL)** | Live exploration unsafe/forbidden | OOD value penalty or in-support expectiles | Extrapolation fantasy beyond logged support |
+| **Model-Based / MuZero** | Real environment steps costly | Latent value-equivalent dynamics + PUCT search | Compounding rollout error / model exploitation |
+| **Imitation (BC / DAgger)** | Reward impossible to specify | Expert state aggregation (DAgger) or IRL/GAIL | $O(\epsilon T^2)$ covariate shift on off-expert states |
+| **MARL (QMIX / COMA)** | Shared team reward & non-stationarity | CTDE + monotonic mixing / counterfactual baseline | Lazy agent credit collapse & joint-action blowup |
 
 ---
 
 ## 3. Worked Numerical / Trace Example
 
-### Worked Example
+### Part A — Offline RL OOD Extrapolation vs. CQL Penalty
 
-**Setting:** you have 6 months of logged data from a *rule-based* treatment-recommendation system in a hospital. You may not experiment on patients. Learn a better policy.
+Suppose at clinical state $s$, logged treatment $a_{\text{in}}$ appeared $500$ times with $Q(s, a_{\text{in}}) = 3.0$, while untested experimental drug $a_{\text{ood}}$ never appeared in $\mathcal{D}$ and randomly initialized to $Q(s, a_{\text{ood}}) = 4.5$:
+- **Naive Q-learning:** $\arg\max_a Q(s, a)$ picks $a_{\text{ood}}$ ($4.5 > 3.0$) and propagates $4.5$ into upstream Bellman targets with zero data evidence!
+- **CQL ($\alpha = 1.0$):** Computes $\log(e^{3.0} + e^{4.5}) - 3.0 = \log(20.09 + 90.02) - 3.0 = 4.70 - 3.0 = +1.70$, whose gradient pushes $Q(s, a_{\text{ood}})$ *down* proportional to its softmax weight $\frac{90.02}{110.11} = \mathbf{0.818}$ while pulling $Q(s, a_{\text{in}})$ *up*—forcing $Q(s, a_{\text{ood}}) < Q(s, a_{\text{in}})$ unless data supports it.
 
-This is offline RL, and the trap is immediate. Run vanilla Q-learning and the critic will discover that some rarely-tried treatment has a spuriously high $Q$ (few or zero examples → unconstrained estimate → the max selects it). The learned policy confidently recommends it. There is no way to catch the error from data alone — the whole point is you can't try it.
+### Part B — MCTS PUCT Selection Trace
 
-Use **CQL or IQL**: the policy is regularized to stay within the support of what clinicians actually did, improving *within* the logged action distribution rather than inventing untested treatments. Evaluate with **off-policy evaluation** (weighted importance sampling / doubly-robust estimators) — never with the online return you can't measure. Report the estimate *with* its confidence interval, because OPE variance explodes when the learned policy diverges from $\pi_\beta$. The honest deliverable is "a policy that is provably close to behavior but reweights toward better-outcome actions, with this much estimated lift and this much uncertainty" — not "the optimal policy."
+At a search node with parent visit count $\sum_b N(s, b) = 100$ and exploration constant $c_{\text{puct}} = 1.5$:
+- **Move A** (well-explored): $Q = 0.55$, prior $P = 0.40$, visits $N = 30$:
+  $$\text{PUCT}_A = 0.55 + 1.5(0.40)\frac{\sqrt{100}}{1 + 30} = 0.55 + \frac{6.0}{31} = 0.55 + 0.1935 = \mathbf{0.7435}$$
+- **Move B** (lightly explored): $Q = 0.45$, prior $P = 0.35$, visits $N = 5$:
+  $$\text{PUCT}_B = 0.45 + 1.5(0.35)\frac{\sqrt{100}}{1 + 5} = 0.45 + \frac{5.25}{6} = 0.45 + 0.875 = \mathbf{1.3250}$$
+
+PUCT selects **Move B** despite its lower $Q$, because high policy prior $P=0.35$ coupled with low visits $N=5$ yields a dominant exploration bonus ($0.875$).
+
+### Part C — Behavioral Cloning Compounding Error
+
+Suppose a BC self-driving policy achieves **95% single-step accuracy** ($\epsilon = 0.05$ mistake probability per decision) over a short $T = 20$-step lane maneuver:
+- Probability of zero mistakes across all 20 steps: $(1 - 0.05)^{20} = 0.95^{20} \approx 0.3585$.
+- Probability of drifting off the expert manifold at least once: $1 - 0.3585 = \mathbf{64.15\%}$! Once off-distribution, error rate spikes well above $5\%$, producing $O(\epsilon T^2)$ trajectory failure unless **DAgger** adds recovery labels.
 
 ---
 
-## 4. Minimal Code / Config / Execution Pattern
+## 4. Minimal Production / Reference Pattern
 
 ```python
+from __future__ import annotations
+
 import math
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
 
-def log_loss(y: int, p: float) -> float:
-    p = min(max(p, 1e-8), 1 - 1e-8)
-    return -(y * math.log(p) + (1 - y) * math.log(1 - p))
 
-print(round(log_loss(1, 0.8), 4))
+def cql_loss(
+    q_net: nn.Module,
+    target_q_net: nn.Module,
+    states: torch.Tensor,
+    actions: torch.Tensor,
+    rewards: torch.Tensor,
+    next_states: torch.Tensor,
+    dones: torch.Tensor,
+    gamma: float = 0.99,
+    cql_alpha: float = 1.0,
+) -> torch.Tensor:
+    """Discrete Conservative Q-Learning (CQL) loss penalizing OOD action values."""
+    all_q = q_net(states)  # [B, A]
+    q_in_data = all_q.gather(1, actions.unsqueeze(1)).squeeze(1)
+
+    with torch.no_grad():
+        q_next_max = target_q_net(next_states).max(dim=1).values
+        td_target = rewards + gamma * q_next_max * (1.0 - dones)
+
+    bellman_loss = 0.5 * F.mse_loss(q_in_data, td_target)
+    # Push down log-sum-exp across all actions; push up logged actions
+    cql_penalty = (torch.logsumexp(all_q, dim=1) - q_in_data).mean()
+    return bellman_loss + cql_alpha * cql_penalty
+
+
+def iql_expectile_value_loss(q_vals: torch.Tensor, v_pred: torch.Tensor, tau: float = 0.7) -> torch.Tensor:
+    """Implicit Q-Learning asymmetric L2 loss avoiding any OOD action query."""
+    diff = q_vals.detach() - v_pred
+    weight = torch.where(diff < 0, 1.0 - tau, tau)
+    return (weight * diff.pow(2)).mean()
+
+
+def mcts_puct_select(
+    q_values: list[float],
+    priors: list[float],
+    visits: list[int],
+    c_puct: float = 1.5,
+) -> int:
+    """Select child action maximizing AlphaZero/MuZero PUCT score."""
+    total_visits = max(1, sum(visits))
+    sqrt_n = math.sqrt(total_visits)
+    scores = [
+        q_values[i] + c_puct * priors[i] * sqrt_n / (1 + visits[i])
+        for i in range(len(q_values))
+    ]
+    return max(range(len(scores)), key=lambda i: scores[i])
+
+
+if __name__ == "__main__":
+    q = nn.Linear(6, 4)
+    qt = nn.Linear(6, 4)
+    loss = cql_loss(q, qt, torch.randn(8, 6), torch.randint(0, 4, (8,)), torch.ones(8), torch.randn(8, 6), torch.zeros(8))
+    loss.backward()
+    v_loss = iql_expectile_value_loss(torch.tensor([1.0, 3.0]), torch.tensor([2.0, 2.0]), tau=0.7)
+    assert loss.item() >= 0.0 and v_loss.item() >= 0.0
+    assert mcts_puct_select([0.55, 0.45], [0.40, 0.35], [30, 5], c_puct=1.5) == 1
 ```
-
-## 5. Failure Modes, Edge Cases & Reality
-
-### When It Breaks
-
-- **Offline RL, policy far from behavior.** The further the learned policy strays from $\pi_\beta$, the less trustworthy both the policy *and its evaluation*. If your data is narrow (one mediocre behavior policy), offline RL cannot conjure a great policy — no algorithm escapes the support of the data.
-- **Model-based, long horizons.** Compounding model error makes long rollouts fiction. Beyond a short horizon the imagined trajectory is uncorrelated with reality.
-- **MCTS, huge branching / continuous actions.** Tree search assumes a manageable, discrete action set and a cheap simulator. Continuous control needs progressive widening or a different approach; an expensive simulator makes the thousands of rollouts per move infeasible.
-- **Behavior cloning, distribution shift.** No recovery behavior in the data → the classic drift-off-the-road failure. If you can't get an interactive expert (no DAgger), BC is fragile exactly where it matters.
-- **Reward-free methods inherit demonstration bias.** Imitation is capped by the expert; it cannot exceed demonstrated behavior, and it faithfully copies the expert's mistakes and biases.
 
 ---
 
-### Production Notes
+## 5. Failure Modes, Tradeoffs & Reality
 
-- **When offline RL is worth it:** you have a large, *diverse* logged dataset and online exploration is costly or unsafe. If your logs come from one narrow policy, temper expectations. IQL is the common default (stable, simple, no OOD queries); CQL when you want an explicit conservative value.
-- **Off-policy evaluation is not optional.** You cannot A/B a policy you're afraid to deploy. Budget as much rigor for the *evaluator* as the *learner*; a confident policy with a useless OPE estimate is undeployable.
-- **Model-based earns its keep when environment steps dominate cost** (real robots, expensive sims). Dreamer-style latent world models are the current sample-efficiency frontier.
-- **AlphaZero-style search is for domains with a known (or learnable) simulator and discrete actions** — board games, some scheduling/combinatorial problems, theorem proving. Not a drop-in for continuous robotics.
-- **Most real "imitation" is behavior cloning**, because it's just supervised learning and needs no environment. Reach for DAgger/GAIL only when covariate shift actually bites. LLM **SFT is behavior cloning** on demonstrations; RLHF is what's layered on top to go beyond imitation.
+| Failure Mode | Symptom | Root Cause | Fix |
+| :--- | :--- | :--- | :--- |
+| **Offline OOD Delusion** | Learned policy picks rare/never-seen actions in eval | Naive $\max_{a'} Q$ exploits unconstrained OOD estimates | Use **IQL** or **CQL**, plus Weighted/Doubly-Robust OPE before deploy |
+| **Narrow Behavior Dataset** | Offline RL barely improves over legacy heuristic | Logged $\pi_\beta$ was deterministic; zero counterfactual diversity | Cannot invent missing support; collect small exploratory slice first |
+| **World-Model Exploitation** | Policy earns massive imaginary reward yet fails in real env | Agent finds physics bugs inside learned $\hat{P}(s' \mid s, a)$ | Short $H=1\text{–}5$ Dyna rollouts + ensemble disagreement penalty |
+| **BC Covariate Shift** | 99% offline action accuracy crashes within seconds live | Errors push agent off expert manifold where no recovery labels exist | **DAgger** interactive labeling, or off-center synthetic augmentation |
+| **MARL Lazy Agent Collapse** | One agent learns while teammates output junk under shared reward | Shared team reward fails per-agent credit assignment | **QMIX** monotonic mixing or **COMA** counterfactual baseline |
+
+**What breaks first in practice:** In offline RL, teams invest 95% of their effort tuning CQL/IQL losses and 5% on **Off-Policy Evaluation (OPE)**—and then cannot safely prove to stakeholders that the learned policy beats production before shipping! Always budget serious engineering rigor for Doubly-Robust / Importance-Weighted OPE *with confidence intervals* (and reject policies whose effective sample size collapses due to extreme $\pi_{\text{new}} / \pi_\beta$ ratios). Meanwhile, in imitation learning, remember that LLM **Supervised Fine-Tuning (SFT)** is literally Behavioral Cloning on human/teacher demonstrations—which is why SFT hits a ceiling and requires on-policy RL (PPO/GRPO) afterward to learn recovery and exceed demonstrations.
 
 ---
 
 ## 6. Interview Angles
 
-
-### Q: Why can't you just run DQN or SAC on a fixed offline dataset? [Medium]
-
-Because the Bellman target's $\max_{a'} Q(s',a')$ queries actions absent from the data, where $Q$ is an unconstrained overestimate, and the max *selects* the worst overestimate. The policy then prefers out-of-distribution actions and there's no environment feedback to correct the delusion — error compounds through bootstrapping. Online, exploration would eventually visit those actions and fix the estimate; offline, it never can.
+### Q1 [Easy]: When would you choose Model-Based RL over Model-Free RL, and what is its main failure mode?
+Choose **Model-Based RL** (e.g., Dyna, Dreamer, MuZero) whenever real environment interactions are expensive, slow, or risky (real robotics, manufacturing control, paid simulators), because learning $\hat{P}(s' \mid s, a)$ and $\hat{r}(s, a)$ lets the agent generate synthetic rollouts cheaply and achieve $10\text{–}100\times$ higher sample efficiency. Its main failure mode is **model exploitation / compounding rollout error**: one-step prediction errors accumulate exponentially over long rollouts, and the policy actively exploits inaccuracies in $\hat{P}$ to collect phantom imaginary reward that fails in reality.
 
 **Cross-questions to expect:**
-- *"How do CQL and IQL each address it?"* → CQL adds a regularizer that lower-bounds Q on OOD actions (pushes them down, in-data up). IQL never evaluates $Q$ at OOD actions at all — expectile regression approximates the max over in-support actions only.
-- *"Where does Decision Transformer sit?"* → It avoids the problem structurally: no bootstrapping, no max — it's return-conditioned sequence modeling, so extrapolation error can't compound.
-- *"What if I just add a behavior-cloning constraint to SAC?"* → That's essentially TD3+BC, a legitimate and strong baseline — the same "stay near the data" idea, implemented as a policy constraint rather than a value penalty.
+- *"How does Dyna combine model-free and model-based updates cleanly?"* — Dyna executes real transitions to update both the $Q$-function and the learned world model, then runs $k$ short simulated planning steps from previously visited states to accelerate value propagation.
+- *"How do you mitigate model exploitation over long horizons?"* — Keep synthetic rollouts short ($1\text{–}5$ steps from real buffer states), train an ensemble of dynamics models, and penalize rewards when ensemble predictions disagree.
 
----
+**Trap:** Assuming Model-Based RL is always better because it uses fewer samples. When simulation is cheap (Atari, video games, RLHF verifiers), model-free PPO/DQN often achieves higher asymptotic return because it avoids world-model approximation bias.
 
-### Q: What does MCTS add on top of a trained policy network, and why does AlphaZero improve at all? [Medium]
+### Q2 [Medium]: Why does standard DQN or SAC fail on a static offline dataset, and how do CQL and IQL fix it differently?
+Because the Bellman target $\max_{a'} Q(s', a')$ evaluates candidate actions absent from the static dataset $\mathcal{D}$. With no live environment to visit those OOD actions and correct wrong predictions, positive estimation errors get selected by $\max$ and compound through bootstrapping.
 
-The policy net is fast intuition — one forward pass, one action. MCTS is deliberation: it simulates ahead, spending more visits on promising lines, and returns a visit-count distribution that is a *better* policy than the raw net. AlphaZero's loop is a policy-improvement operator: search improves on the net, the net trains toward the search result, and the improved net makes the next search better still. Self-play supplies the data; there's no human ceiling.
-
-**Cross-questions to expect:**
-- *"Why the most-visited move, not the highest-value?"* → Visit count is a robust, low-variance signal — PUCT concentrates visits on genuinely good moves, whereas a single high $Q$ can be a noisy leaf estimate.
-- *"What's PUCT balancing?"* → Exploitation (mean action value $Q$) against exploration (the prior $P(a)$ times $\sqrt{N_{\text{parent}}}/(1+N)$), so unexplored high-prior moves still get tried.
-- *"How is MuZero different?"* → It isn't given the rules — it learns a value-equivalent latent model and plans inside it, so it works where the transition dynamics are unknown.
-
-**Trap:** Saying "MCTS just makes the policy more accurate." It doesn't refine the *network*; it produces a *better policy at decision time* by spending compute, which then becomes a training target. The distinction is the whole self-improvement mechanism.
-
----
-
-### Q: Behavior cloning gets 99% action-matching accuracy in training but the agent crashes in deployment. Why, and what fixes it? [Hard]
-
-**Covariate shift / compounding error.** BC is supervised learning under the expert's state distribution, but at deployment the agent induces its *own* distribution. A single small error moves it to a state the expert never visited, where predictions are worse, causing a larger error — errors grow quadratically in the horizon, not linearly. High per-step accuracy on the expert's states says nothing about the states the agent actually reaches. There's no recovery behavior in the data because the expert never made those mistakes.
-
-**How I'd fix it:**
-1. **DAgger** — run the current policy, have the expert label the states *it actually visited*, aggregate into the dataset, retrain. This puts recovery behavior into training. Needs an interactive/queryable expert.
-2. If no interactive expert, **GAIL / inverse RL** — match the expert's *state-visitation distribution* via a discriminator (or infer a reward and do RL), which generalizes to unvisited states far better than pointwise action matching.
-3. **Data augmentation on-distribution** — the classic ALVINN/NVIDIA self-driving trick: synthesize off-center camera views with corrective steering labels so the policy has seen recovery.
+- **CQL** keeps the $\max$ / actor target yet adds an explicit conservative regularizer pushing *down* $Q$-values across unseen actions and pushing *up* logged actions, creating a pessimistic lower bound.
+- **IQL** eliminates OOD queries structurally: it uses asymmetric expectile regression ($\tau > 0.5$) between $V(s)$ and $Q(s, a)$ strictly on logged $(s, a) \in \mathcal{D}$ to approximate the in-support maximum, never passing an unseen action into $Q$ during Bellman backups.
 
 **Cross-questions to expect:**
-- *"Why quadratic error growth specifically?"* → Per-step error probability $\epsilon$ over horizon $T$; once off-distribution the error persists and cascades, giving regret $O(\epsilon T^2)$ for BC vs. $O(\epsilon T)$ for DAgger. It's the standard Ross & Bagnell result.
-- *"Isn't 99% accuracy already very high?"* → Independence is the fallacy — errors aren't independent across steps; one drift changes the entire downstream distribution. Accuracy on the wrong distribution is the wrong metric.
-- *"How does this connect to LLMs?"* → SFT is behavior cloning on demonstrations and has the same ceiling; it can't recover from its own errors mid-generation, which is part of why RLHF (learning from the model's *own* on-policy outputs) is layered on top.
+- *"Can offline RL outperform the behavior policy that generated $\mathcal{D}$?"* — Yes, via **trajectory stitching**: combining good segments from suboptimal trajectories (e.g., $\pi_\beta$ took good steps in region A on Monday and region B on Tuesday), *provided* those actions lie inside $\mathcal{D}$'s support.
+- *"How do you evaluate an offline policy safely before production?"* — Weighted Importance Sampling or Doubly-Robust Off-Policy Evaluation using logged propensities $\pi_\beta(a \mid s)$ alongside confidence intervals.
 
-**Trap:** Reaching for "collect more expert data" or "bigger model." More i.i.d. expert data doesn't cover the agent's *own* error states — that's a distribution problem, not a quantity problem. The fix must change *which* states are labeled.
+**Trap:** Claiming CQL/IQL can discover optimal actions completely absent from the dataset. No offline algorithm can verify actions with zero support safely.
+
+### Q3 [Medium]: Compare AlphaZero and MuZero. Why does MCTS choose the most-visited child rather than the child with the highest leaf $Q$-value?
+**AlphaZero** requires the exact game simulator/rules to step forward inside MCTS; **MuZero** learns a **value-equivalent latent dynamics model** predicting future rewards, values, and policies directly in latent space without reconstructing observations or knowing environment rules—enabling search-based planning in unknown MDPs (like Atari or real-world scheduling).
+
+MCTS acts using **most-visited child** $N(s, a)$ rather than highest raw $Q(s, a)$ because visit counts integrate uncertainty and robustness over the full search budget: PUCT concentrates visits only on moves that survive repeated adversarial counter-play, whereas a lightly visited branch can hold a noisy optimistic $Q$-estimate from a single lucky leaf evaluation.
+
+**Cross-questions to expect:**
+- *"Why does MuZero avoid reconstructing full pixels like Dreamer?"* — Reconstructing irrelevant visual textures (clouds, background grass) wastes model capacity; predicting strictly reward, value, and policy focuses representation exclusively on planning-relevant dynamics.
+- *"When does MCTS break down?"* — Huge continuous action spaces (without progressive widening) or slow real-world simulators where thousands of rollouts per decision violate latency budgets.
+
+**Trap:** Saying "MCTS just queries the policy network better." MCTS is a **policy-improvement operator** that discovers stronger actions through lookahead search, creating better training targets for the next generation of the network.
+
+### Q4 [Hard]: Your Behavioral Cloning robotics policy hits 99% action accuracy on held-out expert demos, yet crashes repeatedly during real-time rollouts. Explain the math behind the failure and how you fix it—including how this connects to LLM post-training.
+This is **covariate shift / compounding error** (Ross & Bagnell). BC trains under the expert's state visitation distribution $d^{\pi^*}(s)$, assuming i.i.d. errors. At test time, the policy induces its own state distribution $d^{\pi_\theta}(s)$: a single $1\%$ mistake nudges the robot slightly off-center into a state the expert never visited, where the policy has no training coverage and makes larger errors—producing **$O(\epsilon T^2)$ quadratic regret** over horizon $T$ instead of $O(\epsilon T)$.
+
+**Fixes:**
+1. **DAgger:** Run $\pi_\theta$ on-policy, ask the expert to label corrective actions on the states $\pi_\theta$ *actually reached*, aggregate, and retrain ($O(\epsilon T)$).
+2. **Off-distribution data augmentation:** Perturb camera views/states synthetically with explicit corrective steering labels (the classic ALVINN / self-driving recipe).
+3. **Inverse RL / GAIL:** Match the expert's multi-step trajectory occupancy distribution via an adversarial discriminator rather than pointwise action imitation.
+
+**Connection to LLMs:** **SFT** is Behavioral Cloning over next-token demonstrations—exposure bias causes models to drift once they emit a slightly off-distribution token mid-reasoning. That is precisely why modern post-training layers **on-policy RL (PPO / GRPO)** on top of SFT so the model learns from its *own* generated rollouts and learns to self-correct.
+
+**Cross-questions to expect:**
+- *"Would collecting $10\times$ more i.i.d. expert demonstrations fix the crash?"* — Usually no: a flawless expert still never visits recovery states, leaving the off-distribution holes untouched.
+- *"In Multi-Agent RL, how do you solve credit assignment when agents share a team win?"* — Use CTDE with monotonic value factorization (**QMIX**) or counterfactual advantage baselines (**COMA**) holding teammates' actions fixed.
+
+**Trap:** Diagnosing 99% accuracy + live crash as "underfitting" or "overfitting." It is a distribution mismatch between expert states and agent-induced states.
 
 ---
 
 ## 7. Takeaways & Connections
 
-### Connections
-
-- **Foundations:** [01-rl-foundations.md](01-rl-foundations.md) — MDPs, Bellman, the model $P(s'\mid s,a)$ that model-based RL learns
-- **Value methods:** [03-value-based-methods.md](03-value-based-methods.md) — the Q-learning / bootstrapping machinery offline RL has to tame
-- **Policy gradients:** [04-policy-gradient-methods.md](04-policy-gradient-methods.md) — online model-free core (PPO/SAC) and RLHF; SFT-as-BC vs. RLHF-beyond-imitation
-- **Exploration:** [02-bandits-and-exploration.md](02-bandits-and-exploration.md) — UCB is the bandit ancestor of MCTS's UCT
+- **Offline RL** (**CQL**, **IQL**) constrains value estimation to logged action support to prevent OOD Bellman overestimation—and pairs inseparably with Doubly-Robust Off-Policy Evaluation.
+- **Model-Based RL** (**Dyna**, **Dreamer**, **MuZero**) trades real interaction steps for learned simulators and **MCTS PUCT** lookahead planning.
+- **Imitation Learning** fights $O(\epsilon T^2)$ covariate shift via **DAgger** on-policy expert corrections and **GAIL/IRL**, while **MARL** resolves non-stationarity and team credit via **CTDE** (**QMIX**, **COMA**).
+- **LLM SFT & Reasoning Bridge:** [SFT & Instruction Tuning](../../ai-engineering/10-pretraining-alignment-and-reasoning/03-sft-and-instruction-tuning.md) · [Reasoning Models & Test-Time Compute](../../ai-engineering/10-pretraining-alignment-and-reasoning/05-reasoning-models-and-test-time-compute.md).
+- **Adjacent Modules:** [01 — RL Foundations](01-rl-foundations.md) · [03 — Value-Based Methods](03-value-based-methods.md) · [04 — Policy Gradient Methods](04-policy-gradient-methods.md) · [Causal Inference & OPE](../04-evaluation/07-causal-inference.md).

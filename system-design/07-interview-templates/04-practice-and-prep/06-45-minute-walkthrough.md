@@ -17,7 +17,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-The most common senior-level failure is not a wrong answer; it is spending 20 minutes on requirements and 3 on the deep dive. Interviewers fail candidates on pacing and depth allocation far more often than on missing knowledge, because the senior signal lives in the deep dive and you never reach it. Depth allocation is a skill; rehearse the clock.
+The [HLD template](../01-frameworks/01-hld-template.md) says what to cover; this lesson is about when. The most common senior-level failure is not a wrong answer; it is spending 20 minutes on requirements and 3 on the deep dive. Interviewers fail candidates on pacing and depth allocation far more often than on missing knowledge, because the senior signal lives in the deep dive and you never reach it. Depth allocation is a skill; rehearse the clock.
 
 ## 2. First-Principles Mechanics
 
@@ -45,7 +45,7 @@ Numbers must drive a decision.
 - Storage: item size x volume x time x replication; land on per year.
 - A bottleneck number if relevant (video egress).
 - Every number ends in "therefore": "230 writes/s average but 1,150/s peak, therefore one primary is fine and I don't need sharding yet"; "36 PB/year, therefore cold data tiers to object storage."
-- Pacing trap: six numbers. Two or three that each unlock a choice.
+- Pacing trap: six numbers. Two or three that each settle a choice.
 - Transition: "So the design handles ~1k writes/s peak and tiers storage. Here's the architecture."
 
 ### 10-20: High-level design
@@ -84,24 +84,26 @@ This is the line between mid-level and senior: breadth ("I'd also add monitoring
 
 ## 3. Worked Numerical / Trace Example
 
-Minute-by-minute for "Design a photo-sharing app" (see [instagram](../../05-hld-problems/02-medium/instagram.md) for the full design).
+Minute-by-minute for "Design a photo-sharing app" (the full design is in [instagram](../../05-hld-problems/02-medium/instagram.md); the feed mechanism is in [twitter-news-feed](../../05-hld-problems/02-medium/twitter-news-feed.md)). Each row says what you say and what appears on the board.
 
-| Minute | Action | Output |
+| Minute | You say | On the board |
 |---|---|---|
-| 0:00-0:30 | Restate prompt | "Upload photo, follow, view feed." Park DMs, stories, ads |
-| 0:30-4:00 | Ask 3 questions | 100M DAU, read-heavy, feed under 200 ms, eventual consistency OK |
-| 4:00-5:00 | Transition | "That's my scope; let me size it." |
-| 5:00-8:30 | Writes | 100M DAU x 0.2 photos/day = 20M/day / 86,400 = **231/s**; x5 peak = **1,157/s** |
-| 8:30-9:15 | Reads | 50:1: 231 x 50 = **11.6k/s** average, about **58k/s** peak |
-| 9:15-10:00 | Storage | 20M x 1.5 MB = **30 TB/day**; x3 replicas plus thumbnails about 100 TB/day; x365 = **36.5 PB/year**, so tier cold photos to object storage |
-| 10:00-18:00 | HLD | Client, CDN, LB, upload service, object storage, metadata DB, feed service, cache; walk one upload and one feed read |
-| 18:00-20:00 | Choose deep dive | "Feed fan-out is the hard part; let me go deep there." |
-| 20:00-33:00 | Deep dive | Push for normal users, pull for celebrities, cache-aside with jitter, failure when fan-out queue lags, rejected pure push |
-| 33:00-35:00 | Self-check | Does upload to feed work end to end? Fix gaps |
-| 35:00-43:00 | Bottlenecks | SPOF: feed cache cluster; at 10x, shard metadata by user ID; flip to strong reads if consistency required |
-| 43:00-45:00 | Wrap | "With more time: monitoring/SLOs, regional DR, the scope I cut" |
+| 0:00-0:30 | "So: upload a photo, follow people, see a feed. I'll park DMs, stories and ads." | Three bullets under FUNCTIONAL, one line CUT |
+| 0:30-4:00 | Three questions: scale? ("100M DAU"), read or write heavy? ("read-heavy"), freshness? ("feed under 200 ms, a few seconds stale is fine") | NF line: 100M DAU, feed < 200 ms, eventual OK |
+| 4:00-5:00 | "That's my scope; let me size it." | Horizontal rule |
+| 5:00-8:30 | "100M DAU x 0.2 photos a day is 20M a day. Divide by 86,400: about 231 writes a second, 1,157 at a 5x peak. Therefore one primary handles metadata writes; sharding is not needed yet." | `20M/day -> 231/s -> 1.2k/s peak` |
+| 8:30-9:15 | "At 50 reads per write that is 11.6k reads a second average and about 58k at peak. Therefore reads need a cache." | `reads 11.6k avg, 58k peak` |
+| 9:15-10:00 | "20M x 1.5 MB is 30 TB a day raw. With thumbnails and 3 replicas call it 100 TB a day, 36.5 PB a year. Therefore photos go to object storage and cold ones tier down." | `30 TB/day -> ~100 TB/day -> 36.5 PB/yr` |
+| 10:00-18:00 | "Upload: client asks the upload service for a presigned URL and sends bytes straight to object storage, so app servers never carry 1.5 MB bodies. Read: client, CDN for images, feed service, feed cache, metadata DB." | Boxes: Client, CDN, LB, Upload svc, Object store, Metadata DB, Feed svc, Redis; two coloured arrows, one per path |
+| 18:00-20:00 | "The hard part is the feed: some accounts have 100M followers. I'll go deep there unless you prefer something else." | Circle the Feed svc box |
+| 20:00-26:00 | Mechanism: "Push for normal accounts: a fan-out worker does ZADD of the post ID into each follower's Redis sorted set. At 1,157 posts/s peak and 200 followers on average that is 231k feed writes a second, which a sharded Redis handles." | `ZADD feed:{u} ts post_id`; arithmetic: 1,157 x 200 = 231,400 |
+| 26:00-30:00 | Rejected alternative and failure: "Pure push breaks for a 100M-follower account: one post is 100M writes. So celebrities are pulled at read time and merged. If the fan-out queue lags, feeds go stale but stay available; I alert on queue age." | Second path from celebrity posts into the read merge; `queue age` alert |
+| 30:00-33:00 | Quantified trade-off: "Hybrid adds a merge on the read path: one extra query for the celebrities a user follows. I accept that for bounded write amplification." | Note beside merge box |
+| 33:00-35:00 | Self-check: "Upload, then object store, then metadata row, then fan-out, then feed read. A photo whose metadata write failed would be orphaned in storage, so I'd GC unreferenced objects." | Trace the arrows with a finger, add GC job box |
+| 35:00-43:00 | "SPOF: the feed cache cluster. It has replicas, and on a total loss we rebuild feeds from the metadata DB, slowly. At 10x I shard metadata by user ID. If the product needed read-your-writes I'd route a user's own reads to the primary." | Mark SPOF, `10x: shard by user_id` |
+| 43:00-45:00 | "With more time: SLOs and monitoring, regional DR, and the stories feature I cut." | Three-item list |
 
-Arithmetic check: 20M/86,400 = 231.5; 231.5 x 5 = 1,157; 231.5 x 50 = 11,574; 1,157 x 50 = 57,870; 100 TB x 365 = 36,500 TB = 36.5 PB.
+Arithmetic check: 20M / 86,400 = 231.5; 231.5 x 5 = 1,157; 231.5 x 50 = 11,574; 1,157 x 50 = 57,870; 100 TB x 365 = 36,500 TB = 36.5 PB; 1,157 x 200 = 231,400.
 
 ## 4. Minimal Code / Config / Execution Pattern
 
@@ -116,6 +118,23 @@ Reusable timing template (copy to the top of your whiteboard):
                   "Interesting part is ____; going deep."
 20-35  DEEP DIVE  mechanism / failure mode / quantified trade-off / rejected alt
 35-45  WRAP       SPOF ____  10x bottleneck ____  flip condition ____  more time: ____
+```
+
+A self-timing script for practice: log the minute at which you finish each phase and compare against the budget.
+
+```python
+BUDGET = {"scope": 5, "estimate": 10, "hld": 20, "deep_dive": 35, "wrap": 45}
+
+def pacing_report(actual: dict) -> list[str]:
+    """actual: phase -> minute at which you moved on. Returns overruns."""
+    return [
+        f"{phase}: {actual[phase] - limit:+d} min vs budget"
+        for phase, limit in BUDGET.items()
+        if phase in actual and actual[phase] > limit
+    ]
+
+print(pacing_report({"scope": 9, "estimate": 14, "hld": 24, "deep_dive": 36, "wrap": 45}))
+# ['scope: +4 min vs budget', 'estimate: +4 min vs budget', 'hld: +4 min vs budget', 'deep_dive: +1 min vs budget']
 ```
 
 ## 5. Failure Modes, Tradeoffs & Reality

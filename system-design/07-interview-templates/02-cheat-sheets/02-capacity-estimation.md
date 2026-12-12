@@ -123,6 +123,8 @@ if __name__ == "__main__":
 
 For Problem A this prints peak write QPS 3,472, peak read QPS 347,222 (using exact 86,400), storage 273.75 TB, 1.39 Gbps, 1,000 GB cache and 36 servers, matching the hand calculation to within rounding.
 
+The runnable version with a dataclass of assumptions, headroom and per-resource output is [lab 07, the capacity estimator](../../labs/07_capacity_estimator.py). Use it to check your whiteboard numbers after the session, not during it.
+
 ## 5. Failure Modes, Tradeoffs & Reality
 
 | Failure Mode | Symptom | Root Cause | Fix |

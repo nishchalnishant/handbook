@@ -25,7 +25,7 @@ status: "unread"
 > **Do these first:** [Single Number](#single-number--t1) · [Number of 1 Bits](#number-of-1-bits--t1) · [Counting Bits](#counting-bits--t1) · [Missing Number](#missing-number--t1) · [Power of Two / Power of Four](#power-of-two--power-of-four--t1) · [Subsets via Bitmask Enumeration](#subsets-via-bitmask-enumeration--t1) · [Maximum XOR of Two Numbers in an Array](#maximum-xor-of-two-numbers-in-an-array--t1)
 > **Template:** `n & (n-1)` clears the lowest set bit · `n & -n` isolates it · `x ^ x = 0`, `x ^ 0 = x` · subset `i` of `n` items = bits of `mask` in `range(1 << n)`.
 > **Gotchas:** Python ints are unbounded — mask with `0xFFFFFFFF` whenever the problem is 32-bit (Reverse Bits, Sum of Two Integers) · `>>` on a negative int never reaches 0 (loops forever) · `n > 0` guard on power-of-two checks · precedence: `+`/`-` bind tighter than `<<`/`&` (`1 << n - 1` is `1 << (n-1)`), so parenthesize mixed expressions.
-> **Lecture refs:** [XOR cancellation](../../03-algorithms/13-bit-manipulation.md#trick-1-xor-cancellation--find-the-single-number) · [Kernighan popcount](../../03-algorithms/13-bit-manipulation.md#trick-3-count-set-bits-hamming-weight--popcount) · [Two's complement / lowest set bit](../../03-algorithms/13-bit-manipulation.md#trick-5-twos-complement--lowest-set-bit) · [Subsets via bitmask](../../03-algorithms/13-bit-manipulation.md#trick-8-subsets-via-bitmask)
+> **Lecture refs:** [XOR cancellation](../../03-algorithms/13-bit-manipulation.md#the-8-essential-bit-tricks) · [Kernighan popcount](../../03-algorithms/13-bit-manipulation.md#the-8-essential-bit-tricks) · [Two's complement / lowest set bit](../../03-algorithms/13-bit-manipulation.md#the-8-essential-bit-tricks) · [Subsets via bitmask](../../03-algorithms/13-bit-manipulation.md#the-8-essential-bit-tricks)
 
 ---
 
@@ -43,7 +43,7 @@ Example: `[4,1,2,1,2]` → `4`.
 **Approach**
 
 **Key insight:** `a ^ a = 0`, `a ^ 0 = a`, XOR is commutative/associative, so pairs cancel regardless of order.
-XOR-fold the whole array; the survivor is the answer. See [lecture deep dive](../../03-algorithms/13-bit-manipulation.md#single-number--t1).
+XOR-fold the whole array; the survivor is the answer. See [lecture deep dive](../../03-algorithms/13-bit-manipulation.md#quick-problem-trigger-table).
 
 <details>
 <summary>Python Solution</summary>
@@ -194,7 +194,7 @@ Example: `11` (`1011`) → `3`.
 
 **Approach**
 
-**Key insight (Kernighan):** `n &= n - 1` clears the lowest set bit, so the loop runs exactly `popcount(n)` times, not 32. See [lecture](../../03-algorithms/13-bit-manipulation.md#number-of-1-bits-hamming-weight--t1).
+**Key insight (Kernighan):** `n &= n - 1` clears the lowest set bit, so the loop runs exactly `popcount(n)` times, not 32. See [lecture](../../03-algorithms/13-bit-manipulation.md#quick-problem-trigger-table).
 
 <details>
 <summary>Python Solution</summary>
@@ -263,7 +263,7 @@ Return whether `n` is `2^k` (Power of Two) or `4^k` (Power of Four), for integer
 
 **Approach**
 
-**Key insight:** a power of two has exactly one set bit → `n > 0 and n & (n-1) == 0`. Power of four additionally has that bit at an even index → AND with `0x55555555` (`0101...01`) is non-zero. See [lecture](../../03-algorithms/13-bit-manipulation.md#trick-2-power-of-two-check).
+**Key insight:** a power of two has exactly one set bit → `n > 0 and n & (n-1) == 0`. Power of four additionally has that bit at an even index → AND with `0x55555555` (`0101...01`) is non-zero. See [lecture](../../03-algorithms/13-bit-manipulation.md#the-8-essential-bit-tricks).
 Alternatives for four: `n % 3 == 1` (since `4^k ≡ 1 mod 3`, while `2·4^k ≡ 2`).
 
 <details>
@@ -297,7 +297,7 @@ Example: `43261596` (`00000010100101000001111010011100`) → `964176192`.
 
 **Approach**
 
-**Key insight:** pop the LSB of `n`, push it onto the LSB of `r` after shifting `r` left; do exactly 32 iterations (not `while n`) so leading zeros of `n` become trailing zeros of the result. See [lecture](../../03-algorithms/13-bit-manipulation.md#reverse-bits--t2).
+**Key insight:** pop the LSB of `n`, push it onto the LSB of `r` after shifting `r` left; do exactly 32 iterations (not `while n`) so leading zeros of `n` become trailing zeros of the result. See [lecture](../../03-algorithms/13-bit-manipulation.md#quick-problem-trigger-table).
 
 <details>
 <summary>Python Solution</summary>
@@ -338,7 +338,7 @@ Example: `a=-2, b=3` → `1`.
 **Approach**
 
 **Key insight:** `a ^ b` is the sum ignoring carries; `(a & b) << 1` is the carries. Repeat until carry is 0.
-**Python trap:** ints have infinite sign extension, so a negative carry would shift forever. Mask both values to 32 bits each iteration, and at the end reinterpret: if result `> 0x7FFFFFFF` it is a negative 32-bit number → `~(a ^ MASK)` (flip upper bits back to ones). See [lecture](../../03-algorithms/13-bit-manipulation.md#sum-of-two-integers--t2).
+**Python trap:** ints have infinite sign extension, so a negative carry would shift forever. Mask both values to 32 bits each iteration, and at the end reinterpret: if result `> 0x7FFFFFFF` it is a negative 32-bit number → `~(a ^ MASK)` (flip upper bits back to ones). See [lecture](../../03-algorithms/13-bit-manipulation.md#quick-problem-trigger-table).
 
 <details>
 <summary>Python Solution</summary>
@@ -372,7 +372,7 @@ Example: `[5, 7]` → `4`.
 **Approach**
 
 **Key insight:** as the range sweeps from `left` to `right`, every bit below the highest differing bit takes both 0 and 1 and so ANDs to 0. The result is the **common binary prefix** of `left` and `right`, padded with zeros.
-Shift both right until equal, counting shifts; shift the prefix back. See [lecture](../../03-algorithms/13-bit-manipulation.md#bitwise-and-of-numbers-range--t2).
+Shift both right until equal, counting shifts; shift the prefix back. See [lecture](../../03-algorithms/13-bit-manipulation.md#quick-problem-trigger-table).
 
 <details>
 <summary>Python Solution</summary>
@@ -409,7 +409,7 @@ Example: `[1,2,3]` → 8 subsets including `[]` and `[1,2,3]`.
 
 **Approach**
 
-**Key insight:** each mask in `range(1 << n)` is one subset; bit `i` set ⇔ `nums[i]` included. Gives a bijection with no recursion. See [lecture](../../03-algorithms/13-bit-manipulation.md#trick-8-subsets-via-bitmask).
+**Key insight:** each mask in `range(1 << n)` is one subset; bit `i` set ⇔ `nums[i]` included. Gives a bijection with no recursion. See [lecture](../../03-algorithms/13-bit-manipulation.md#the-8-essential-bit-tricks).
 Sub-mask enumeration of a mask `m` (all subsets of its set bits): `s = m; while s: ...; s = (s-1) & m` — sums to `3^n` over all masks, the basis of bitmask DP.
 
 <details>

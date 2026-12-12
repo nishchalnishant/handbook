@@ -22,7 +22,7 @@ flowchart LR
 
 Two failure modes sink scale answers. The first is over-engineering: opening with fifty microservices and Kafka for an internal tool. The second is hand-waving: saying "it's scalable" without naming what saturates. The antidote is one question asked at every tier: **what breaks first at this scale?** Each architectural component in this handbook exists because some resource ran out. If you can name the resource, you can justify the component, and if you cannot, you probably should not add it.
 
-User counts are a proxy; the real drivers are QPS, data size and team size (see [capacity estimation](02-capacity-estimation.md) and the scale bands in [numbers to know](../../08-reference/numbers-to-know.md)).
+This sheet owns the "what breaks first" ladder; [the trade-offs sheet](01-trade-offs-cheat-sheet.md) owns the pairwise choices and [database selection](03-database-selection-tree.md) owns the store choice. User counts are a proxy; the real drivers are QPS, data size and team size (see [capacity estimation](02-capacity-estimation.md) and the scale bands in [numbers to know](../../08-reference/numbers-to-know.md)).
 
 ## 2. First-Principles Mechanics
 
@@ -40,7 +40,7 @@ Splitting the database host removes resource contention and lets the app tier sc
 
 ## 3. Worked Numerical / Trace Example
 
-**Write ceiling.** A product reaches 10,000 likes per second at peak. A well-tuned single SQL primary handles on the order of 5,000-10,000 simple writes per second, so it is at or over the limit. Shard 4 ways: 10,000 ÷ 4 = 2,500 writes/s per shard, a 4x margin against a 10K ceiling. For growth to 40,000/s, plan 8 shards (5,000 each). Alternatively buffer likes in a queue and apply them in batches of 100: a shard doing 50 batched inserts/s rather than 5,000 single inserts is far below its limit, at the price of a few seconds of lag in counts.
+**Write ceiling.** A product reaches 10,000 likes per second at peak. A well-tuned single SQL primary handles on the order of 5,000-10,000 simple writes per second, so it is at or over the limit. Shard 4 ways: 10,000 ÷ 4 = 2,500 writes/s per shard, a 4x margin against a 10K ceiling. For growth to 40,000/s, plan 8 shards (5,000 each). Alternatively buffer likes in a queue and apply them in batches of 100: the primary sees 10,000 / 100 = 100 batched writes/s instead of 10,000 single inserts, far below its limit, at the price of a few seconds of lag in counts. Batching and sharding compose: 4 shards plus batches of 100 is 25 batched writes/s per shard.
 
 **Read ceiling.** 10 app servers generate 20,000 DB reads/s, of which 80% hit the same 5% of rows. With a cache at 90% hit rate the database sees 2,000 reads/s, a 10x reduction; average latency drops from about 10 ms to about 0.9 x 0.5 + 0.1 x 10.5 = 1.5 ms.
 
@@ -126,4 +126,4 @@ When cross-ocean latency violates the SLO, or regional failure tolerance is requ
 - Stateless app tier is the precondition for horizontal scaling.
 - Start with a monolith and a managed database unless numbers say otherwise.
 
-Related: [capacity estimation](02-capacity-estimation.md), [trade-offs cheat sheet](01-trade-offs-cheat-sheet.md), [database selection](03-database-selection-tree.md), [scaling fundamentals](../../03-scaling/01-scaling-fundamentals.md), [database scaling](../../03-scaling/03-database-scaling.md), [architecture composition](../../02-building-blocks/05-composition/01-architecture-composition.md), [strangler fig](../../09-patterns/03-migration-and-pitfalls/01-strangler-fig.md). Practice: [Twitter news feed](../../05-hld-problems/02-medium/twitter-news-feed.md), [WhatsApp](../../05-hld-problems/02-medium/whatsapp.md).
+Related: [queueing and tail latency](../../03-scaling/05-queueing-and-tail-latency.md), [overload control](../../03-scaling/06-overload-control-and-timeouts.md), [capacity estimation](02-capacity-estimation.md), [trade-offs cheat sheet](01-trade-offs-cheat-sheet.md), [database selection](03-database-selection-tree.md), [scaling fundamentals](../../03-scaling/01-scaling-fundamentals.md), [database scaling](../../03-scaling/03-database-scaling.md), [architecture composition](../../02-building-blocks/05-composition/01-architecture-composition.md), [strangler fig](../../09-patterns/03-migration-and-pitfalls/01-strangler-fig.md). Practice: [Twitter news feed](../../05-hld-problems/02-medium/twitter-news-feed.md), [WhatsApp](../../05-hld-problems/02-medium/whatsapp.md).

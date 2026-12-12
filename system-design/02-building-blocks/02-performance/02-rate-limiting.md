@@ -22,7 +22,7 @@ flowchart LR
 
 A login endpoint is fine at 50 requests per second and falls over at 100,000. The excess may come from a credential-stuffing bot, a scraper, or a customer's buggy retry loop; the effect is identical: CPU hits 100%, queues grow, and well-behaved users stall behind abusive ones. Rate limiting is the bouncer at the door: each caller gets a budget, and requests beyond it are rejected cheaply with `HTTP 429 Too Many Requests` before they reach expensive code.
 
-It serves three goals at once: protecting backends from overload, enforcing fairness among tenants, and capping cost (paid downstream APIs, LLM tokens). Where it sits matters. Enforce at the outermost layer, the [API gateway](../01-networking/03-api-gateway.md) or reverse proxy, so abusive traffic is dropped before it consumes application threads or internal bandwidth. Rate limiting protects a service from the outside; a [circuit breaker](03-circuit-breaker.md) protects callers from a failing dependency.
+It serves three goals at once: protecting backends from overload, enforcing fairness among tenants, and capping cost (paid downstream APIs, LLM tokens). Where it sits matters. Enforce at the outermost layer, the [API gateway](../01-networking/03-api-gateway.md) or reverse proxy, so abusive traffic is dropped before it consumes application threads or internal bandwidth. Rate limiting protects a service from the outside; a [circuit breaker](03-circuit-breaker.md) protects callers from a failing dependency. In overload terms it is admission control, the first rung of the shed, degrade, queue, collapse ladder in [Overload Control and Timeouts](../../03-scaling/06-overload-control-and-timeouts.md): it caps demand per caller before shared capacity (sized with Little's Law) is exhausted.
 
 ## 2. First-Principles Mechanics
 
@@ -63,7 +63,11 @@ Borrowed from telecom scheduling. Store one value per key, the theoretical arriv
 
 ### Atomicity is the interview trap
 
-In a distributed setup, many gateway instances share one counter store. A naive `GET`, compute, `SET` lets two instances read the same count and both allow a request. The check-and-update must be atomic: a Redis Lua script (Redis runs scripts atomically), `INCR` with `EXPIRE`, or an algorithm like GCRA. Choose the key by what you protect: user ID, API key, IP, or route, and expose limits to clients with `429`, `Retry-After`, and `X-RateLimit-*` headers.
+With N gateways each holding an in-process counter, a user gets up to N times the limit by spreading requests across them, so the authoritative counter must be shared. That adds a round trip per request (about 0.3 ms in the same datacenter) and a new failure mode. In a distributed setup, many gateway instances share one counter store. A naive `GET`, compute, `SET` lets two instances read the same count and both allow a request. The check-and-update must be atomic: a Redis Lua script (Redis runs scripts atomically), `INCR` with `EXPIRE`, or an algorithm like GCRA. Choose the key by what you protect: user ID, API key, IP, or route. Real APIs usually stack several limits (per second to stop bursts, per minute and per day for quota, plus a per-IP limit before authentication), and a request must pass all of them.
+
+### What the client sees
+
+A rejected request returns `429 Too Many Requests` with a `Retry-After` header (seconds or an HTTP date). Successful responses should also carry the budget so well-behaved clients can pace themselves: `X-RateLimit-Limit` (the window size), `X-RateLimit-Remaining` and `X-RateLimit-Reset` (seconds or epoch time until the budget refills). These `X-` names are a long-standing convention (GitHub, Twitter); the IETF draft standardizes them as `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`. Without `Retry-After`, clients guess, and the guess is usually "immediately".
 
 ## 3. Worked Numerical / Trace Example
 
@@ -84,6 +88,25 @@ The idle period never lets the bucket exceed capacity 5, so the worst burst is 5
 ### Fixed window versus sliding window counter
 
 Limit 100 per 60 s. In the previous window a client sent 84; in the current window 36 so far, and we are 15 s into the window (45 s of the previous window still overlap). Estimate: `84 x (45/60) + 36 = 63 + 36 = 99`, under 100, so the request is allowed; the next one reaches 100 and is denied. A fixed window would see only 36 and let the client slip an extra burst across the boundary.
+
+### Sliding window log in Redis
+
+When a limit is low-volume and must be exact (for example 5 password attempts per 15 minutes), a sorted set per key is the standard implementation. The Lua script trims old entries, counts, and conditionally adds, all atomically:
+
+```lua
+-- KEYS[1] = log key; ARGV[1] = window ms, ARGV[2] = limit, ARGV[3] = unique request id
+local t   = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, now - tonumber(ARGV[1]))
+if redis.call('ZCARD', KEYS[1]) < tonumber(ARGV[2]) then
+  redis.call('ZADD', KEYS[1], now, ARGV[3])
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+  return 1
+end
+return 0
+```
+
+Denied requests are not recorded, so an attacker hammering the endpoint cannot extend their own lockout.
 
 ### Memory comparison
 
@@ -141,6 +164,10 @@ def allow(user_id: str, capacity: int = 5, rate: float = 1.0) -> bool:
 
 The `EXPIRE` of twice the full-refill time lets idle buckets vanish: after that long the bucket would be full anyway, so forgetting it changes nothing.
 
+In a Redis Cluster the script touches one key, so it runs on the single shard that owns the key's hash slot; never write a script that spans keys on different slots. Cost-weighted limits (an LLM call that consumes 1,500 tokens, a bulk export that costs 50 units) fall out of the same script by passing `cost` greater than 1. To cut Redis round trips at 1M requests per second, a gateway can lease a batch of tokens (say 100) from Redis and spend them locally, accepting that the limit may be exceeded by up to one batch per gateway.
+
+Runnable implementations of all five algorithms, with a burst-versus-boundary comparison, are in [Lab 02: Rate Limiters](../../labs/02_rate_limiters.py).
+
 ## 5. Failure Modes, Tradeoffs & Reality
 
 | Failure Mode | Symptom | Root Cause | Fix |
@@ -152,6 +179,8 @@ The `EXPIRE` of twice the full-refill time lets idle buckets vanish: after that 
 | Clock skew | Inconsistent allow/deny across nodes | Using each client's wall clock | Use store time (`TIME`) or monotonic server clock |
 | Retry storms after 429 | Load rises after limiting begins | Clients retry immediately | `Retry-After`, exponential backoff with jitter ([retry lesson](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md)) |
 | Shared IP unfairness | Legitimate users behind one NAT blocked | Keying on IP only | Key on authenticated identity, then IP as fallback |
+
+When the limiter store is down there are three policies: fail open (protects revenue, permits abuse), fail closed (protects the system, blocks paying customers), or fall back to per-instance local counting (allows up to N times the limit but avoids a total outage). Most APIs fail open with alerting; payment and auth endpoints fail closed. Rejections should be fast `429` or `503` responses carrying `Retry-After`, the contract clients use to back off.
 
 What breaks first in practice: the limiter's own dependency. A Redis round trip on every request adds latency and a new single point of failure, so teams end up with local in-memory limiters for the first line of defense, a distributed limiter for global accuracy, and an explicit fail-open policy for non-critical routes (fail-closed for login and payments).
 
@@ -190,6 +219,7 @@ Because the counter resets at the boundary: a full quota can be spent just befor
 - Token bucket is the default: bursts allowed, average rate enforced, two numbers of state.
 - Fixed windows are cheap but spiky; the sliding window counter is the practical accurate hybrid; GCRA is the single-timestamp, atomic-by-design option.
 - The check-and-update must be atomic; Redis Lua is the standard answer.
+- Fixed-window `INCR` is one command; sliding log is exact but costs memory per request; GCRA and token bucket need one small hash or one number per key.
 - Put limiters at the edge, key on identity, return 429 with `Retry-After`, and choose fail-open or fail-closed deliberately.
 
-Related lessons: [API Gateway](../01-networking/03-api-gateway.md), [Circuit Breaker](03-circuit-breaker.md), [Caching Layer](01-caching-layer.md), [Retries, Backoff, and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [Bulkhead Pattern](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md). Applied in: [Design a Rate Limiter](../../05-hld-problems/01-easy/rate-limiter.md), [Web Crawler](../../05-hld-problems/01-easy/web-crawler.md), [Notification Service](../../05-hld-problems/02-medium/notification-service.md), [LLM Chat System](../../05-hld-problems/03-hard/llm-chat-system.md).
+Related lessons: [Bloom Filter](04-bloom-filter.md) (another cheap pre-check in front of expensive work), [Consistent Hashing](../03-data-partitioning/03-consistent-hashing.md) (spreading limiter keys over Redis shards), [Overload Control and Timeouts](../../03-scaling/06-overload-control-and-timeouts.md), [API Gateway](../01-networking/03-api-gateway.md), [Circuit Breaker](03-circuit-breaker.md), [Caching Layer](01-caching-layer.md), [Retries, Backoff, and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [Bulkhead Pattern](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md). Applied in: [Design a Rate Limiter](../../05-hld-problems/01-easy/rate-limiter.md), [Web Crawler](../../05-hld-problems/01-easy/web-crawler.md), [Notification Service](../../05-hld-problems/02-medium/notification-service.md), [LLM Chat System](../../05-hld-problems/03-hard/llm-chat-system.md).

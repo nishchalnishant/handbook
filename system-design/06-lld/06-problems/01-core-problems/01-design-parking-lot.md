@@ -62,6 +62,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+The Singleton and Strategy lessons give you the skeleton (one lot, swappable pricing); the interview difficulty here is concurrency, because two entry lanes can otherwise hand the same spot to two cars.
+
 Asked at Amazon, Microsoft, and Uber. Design a multi-floor parking lot system that allocates compatible spots to incoming vehicles (motorcycle, car, truck), issues entry tickets, computes fees upon exit, and remains safe under concurrent entry and exit lanes.
 
 **Clarifying Q&A and scope:**

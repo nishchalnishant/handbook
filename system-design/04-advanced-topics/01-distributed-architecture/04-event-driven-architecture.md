@@ -43,7 +43,7 @@ A purchase touches Payment, Inventory, Shipping, Email, and Analytics. Either se
 | Weakness | Flow is implicit; debugging means hunting logs across services | Coordinator can bottleneck or become a SPOF |
 | Fits | Simple 2-3 step flows | Complex, auditable processes |
 
-When a multi-step flow needs rollback, use a saga (local transactions plus compensations): [Saga Pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md). Sagas give eventual consistency and atomicity-via-compensation, never isolation, so intermediate states such as "pending" are visible.
+When a multi-step flow needs rollback, use a saga (local transactions plus compensations): [Saga Pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md). Sagas give eventual consistency and atomicity-via-compensation, never isolation, so intermediate states such as "pending" are visible. With choreography, add a timeout-based watchdog (or an explicit `SagaTimedOut` event) because no component owns the question "is this order stuck?"; with orchestration the state machine owns it, and engines such as Temporal persist each step so a crashed worker resumes mid-workflow.
 
 ### The dual-write problem
 
@@ -52,6 +52,10 @@ When a multi-step flow needs rollback, use a saga (local transactions plus compe
 ### Delivery guarantees and idempotency
 
 Brokers deliver at-least-once (exactly-once delivery is impossible, per the Two Generals result in [Why Distribution Is Hard](01-distributed-systems.md)), so consumers will see duplicates from retries, rebalances, and redelivery after a crash before an offset commit. Therefore every consumer must be idempotent: dedupe on an event or idempotency key, or make the effect naturally idempotent (upsert, conditional write). See [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).
+
+### What Kafka's exactly-once actually covers
+
+Kafka offers three layers. The **idempotent producer** (`enable.idempotence=true`, default since Kafka 3.0) attaches a producer ID and per-partition sequence number so broker-side retries do not write duplicates. **Transactions** (`transactional.id`) let a consumer-process-produce loop write output records and commit its input offsets atomically, and downstream consumers using `isolation.level=read_committed` see only committed output. Together this gives exactly-once for read-process-write *inside Kafka*. The moment the handler calls an email API or writes to a non-Kafka database, you are back to at-least-once plus an idempotent effect, which is why the dedupe table below is still needed.
 
 ### Ordering
 
@@ -203,4 +207,4 @@ Assume at-least-once delivery and make the consumer idempotent: record the event
 - Assume duplicates; idempotent consumers are the price of async.
 - Ordering is per partition; choose the key deliberately.
 - Event sourcing buys auditability and replay at the cost of schema evolution, snapshots, and deletion strategies.
-- Related: [Microservices](03-microservices.md), [Stream Processing](05-stream-processing.md), [Distributed Toolkit](02-distributed-concepts.md), [Saga Pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md), [Outbox Pattern](../../09-patterns/01-data-consistency/01-outbox-pattern.md), [Change Data Capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md), [Design a Notification Service](../../05-hld-problems/02-medium/notification-service.md).
+- Related: [Why Distribution Is Hard](01-distributed-systems.md), [CQRS and Event Sourcing](../../09-patterns/02-architecture-and-scaling/01-cqrs-event-sourcing.md), [Microservices](03-microservices.md), [Stream Processing](05-stream-processing.md), [Distributed Toolkit](02-distributed-concepts.md), [Saga Pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md), [Outbox Pattern](../../09-patterns/01-data-consistency/01-outbox-pattern.md), [Change Data Capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md), [Design a Notification Service](../../05-hld-problems/02-medium/notification-service.md).

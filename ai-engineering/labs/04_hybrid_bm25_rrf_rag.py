@@ -7,9 +7,9 @@
 BM25 nails exact terms (error codes, SKUs); dense nails fuzzy/paraphrase overlap.
 RRF fuses by *rank*, so you never have to calibrate BM25 scores against cosines.
 
-Pairs with: ../07-rag-systems/02-ingestion-parsing-and-chunking.md,
-            ../07-rag-systems/03-hybrid-search-and-reranking.md,
-            ../07-rag-systems/07-citations-grounding-and-acl-security.md
+Pairs with: ../05-rag-systems/02-ingestion-parsing-and-chunking.md,
+            ../05-rag-systems/03-hybrid-search-and-reranking.md,
+            ../05-rag-systems/07-citations-grounding-and-acl-security.md
 """
 from __future__ import annotations
 

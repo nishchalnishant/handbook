@@ -21,9 +21,9 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-If you put an application server directly on the public internet, every client holds a connection to it. Slow clients on bad mobile networks pin worker threads, an attacker learns its real IP, every instance has to carry its own TLS certificate and CPU cost, and the same `logo.png` is read from disk ten thousand times. A reverse proxy is a front desk that sits between clients and servers. Clients talk only to the proxy, and the proxy talks to backends over a private network. It can absorb slow clients, hide topology, decrypt TLS once, cache and compress, and reuse a small pool of warm connections to backends.
+A [load balancer](01-load-balancers.md) decides which backend gets a request, but it says nothing about what should happen to the request on the way. If you put an application server directly on the public internet, every client holds a connection to it. Slow clients on bad mobile networks pin worker threads, an attacker learns its real IP, every instance has to carry its own TLS certificate and CPU cost, and the same `logo.png` is read from disk ten thousand times. A reverse proxy is a front desk that sits between clients and servers. Clients talk only to the proxy, and the proxy talks to backends over a private network. It can absorb slow clients, hide topology, decrypt TLS once, cache and compress, and reuse a small pool of warm connections to backends.
 
-The thing to keep straight is who is hidden. A **forward proxy** sits in front of clients and hides the user from the internet (a VPN or corporate egress filter: the destination sees the proxy's IP). A **reverse proxy** sits in front of servers and hides the servers from the internet (the client thinks it is talking to `google.com`, but a proxy fetches from a hidden internal server).
+The thing to keep straight is who is hidden. A **forward proxy** sits in front of clients and hides the user from the internet (a VPN, a corporate egress filter or Squid: the destination sees the proxy's IP, and uses include anonymity, content filtering, caching and bypassing geo-restrictions; the client knows it is using one). A **reverse proxy** sits in front of servers and hides the servers from the internet (the client thinks it is talking to `google.com`, but a proxy such as NGINX, HAProxy, Envoy or Traefik fetches from a hidden internal server, and the client never knows it exists).
 
 Everything below follows from one fact: because the reverse proxy sees every request, it is the cheapest place to do cross-cutting work. That also makes it a critical-path component that has to be redundant.
 
@@ -36,6 +36,7 @@ Everything below follows from one fact: because the reverse proxy sees every req
 - **Compression:** gzip or brotli at the proxy shrinks HTML/JSON for slow mobile links.
 - **Connection pooling and keep-alive:** thousands of short client connections are multiplexed onto a small pool of long-lived backend connections, which avoids connection-setup storms against the backend. This alone justifies a proxy even with one backend.
 - **Request buffering:** the proxy absorbs a slow client's upload or download so the backend thread is released quickly.
+- **Request collapsing:** on a cache miss for a hot object, `proxy_cache_lock on` lets one request fetch from the backend while concurrent identical requests wait, so a cold or expired object costs one backend hit instead of thousands. `proxy_cache_use_stale updating` serves the old copy during the refresh, and `proxy_cache_background_update on` refreshes it asynchronously.
 - **Health checks and outlier ejection:** the proxy probes backends and ejects ones that return 5xx or time out, which is where reverse proxy and load balancer responsibilities merge.
 
 ### The edge stack: who does what
@@ -47,7 +48,18 @@ Everything below follows from one fact: because the reverse proxy sees every req
 | L7 reverse proxy / LB | Route by URL, header or cookie; terminate TLS; retry; per-route limits | Nginx, Envoy, ALB |
 | API gateway | L7 proxy plus auth, quotas, transformation, per-API routing | Kong, AWS API Gateway |
 
-A reverse proxy is the L7 box. Load balancer and reverse proxy overlap because one process (Nginx, Envoy) plays both roles. The distinction is the job, not the binary: a reverse proxy hides and protects servers, a load balancer spreads traffic across several.
+The three boxes differ in how much they do beyond forwarding:
+
+| Capability | Reverse proxy | Load balancer | API gateway |
+|---|---|---|---|
+| Primary job | Forward and protect | Distribute traffic | Manage APIs |
+| TLS termination | Yes | Yes | Yes |
+| Caching | Yes | No | Yes |
+| Rate limiting and auth | Basic | No | Yes |
+| Request transformation, API versioning | Basic / no | No | Yes |
+| Monitoring | Basic | Health checks | Full analytics |
+
+NGINX can play all three, with the gateway role limited to basic features unless you add modules, while a gateway adds business logic (auth, quotas, analytics) on top. A reverse proxy is the L7 box. Load balancer and reverse proxy overlap because one process (Nginx, Envoy) plays both roles. The distinction is the job, not the binary: a reverse proxy hides and protects servers, a load balancer spreads traffic across several.
 
 ### L4 vs L7 tradeoff
 
@@ -102,6 +114,8 @@ server {
         proxy_cache static;
         proxy_cache_valid 200 1h;
         proxy_cache_use_stale error timeout updating;
+        proxy_cache_lock on;                 # collapse concurrent misses into one backend fetch
+        proxy_cache_background_update on;
         proxy_pass http://app;
     }
 
@@ -160,8 +174,9 @@ Run a horizontally scaled fleet of stateless proxies behind an L4 LB or anycast 
 - A reverse proxy hides and protects servers and centralizes TLS, caching, compression and connection pooling.
 - It is the L7 role in the edge stack: CDN, then L4 LB, then L7 proxy or gateway, then services.
 - Pick the TLS mode from your trust model: terminate, bridge or pass through.
+- Reverse proxy, load balancer and API gateway are one binary doing different jobs: hide and protect, distribute, and manage APIs respectively.
 - It is on the critical path, so run it as a stateless fleet.
 
-Related: [Load Balancers](01-load-balancers.md), [API Gateway](03-api-gateway.md), [CDN](05-cdn.md), [Caching Layer](../02-performance/01-caching-layer.md), [Security foundations](../../01-foundations/04-security/01-security.md).
+Related: [Load Balancers](01-load-balancers.md), [Overload Control and Timeouts](../../03-scaling/06-overload-control-and-timeouts.md), [API Gateway](03-api-gateway.md), [CDN](05-cdn.md), [Caching Layer](../02-performance/01-caching-layer.md), [Security foundations](../../01-foundations/04-security/01-security.md).
 
 Applied in: [CDN design](../../05-hld-problems/03-hard/cdn-design.md), [YouTube](../../05-hld-problems/02-medium/youtube.md), [URL Shortener](../../05-hld-problems/01-easy/url-shortener.md).

@@ -10,7 +10,7 @@ status: "unread"
 
 # Design a Hotel Booking System (Booking.com)
 
-Asked at Booking.com, Expedia, Airbnb, and Amazon. The easy lesson, [Booking System](../01-easy/booking-system.md), introduces the hold-then-confirm reservation model for a single inventory. This hard variant adds what changes at marketplace scale: **date-range inventory** (a stay is many nights), **two-stage search** over hundreds of thousands of hotels with deliberately stale availability, **materialized per-night pricing**, and flash-sale contention. Read the easy one first. This lesson does not re-derive hold and confirm basics.
+Asked at Booking.com, Expedia, Airbnb, and Amazon. The easy lesson, [Booking System](../01-easy/booking-system.md), introduces the hold-then-confirm reservation model for a single inventory. This hard variant adds what changes at marketplace scale: **date-range inventory** (a stay is many nights), **two-stage search** over hundreds of thousands of hotels with deliberately stale availability, **materialized per-night pricing**, and flash-sale contention. Read the easy one first. This lesson does not re-derive hold and confirm basics, and it leans on the same idea as [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md): a correctness guarantee must live where the data lives, not in a lock a client can lose.
 
 ```mermaid
 flowchart LR
@@ -71,9 +71,13 @@ Split the query. **Stage 1 (expensive filter):** Elasticsearch returns candidate
 
 A rate plan is a policy that changes, but a booking is a contract that must not. Flatten policy into `room_pricing(room_id, date, base_price, min_stay_nights)`. At booking, sum the concrete per-night prices and **snapshot** them on the booking. Manager edits affect only future bookings, and the table doubles as the audit record for disputes. Minimum stay is the `max()` across the range, so one holiday night with a 3-night minimum gates the whole stay.
 
+### Sharding, modification and cancellation
+
+Bookings shard cleanly by `hotel_id`: every overlap check involves one room, and a room belongs to one hotel, so the exclusion constraint stays inside a single shard and no cross-shard transaction is needed. Search is the only read path that crosses hotels, and it goes through Elasticsearch and Redis, not the bookings shards. Modifying dates is a cancel plus a new hold done in one transaction, so the guest never ends up with neither stay if the new dates conflict. Cancellation flips the row to `cancelled`, which removes it from the partial exclusion constraint, then emits a `booking-events` message so Redis counters are `INCRBY`-ed back. Refund amount comes from the cancellation policy applied to the snapshotted prices, not today's prices.
+
 ### Flash sales
 
-When one hotel drops prices at midnight and 100,000 users chase 50 rooms, contention is on a handful of rows. Use the optimistic constraint approach, a Redis atomic `DECR` as a fast admission semaphore in front (reject early when it hits zero, reconcile with the DB asynchronously), and a queue or waiting room to smooth the burst.
+When one hotel drops prices at midnight and 100,000 users chase 50 rooms, contention is on a handful of rows. Use the optimistic constraint approach, a Redis atomic `DECR` as a fast admission semaphore in front (reject early when it hits zero, reconcile with the DB asynchronously), and a queue or waiting room to smooth the burst (admission and shedding mechanics are in [Overload Control and Timeouts](../../03-scaling/06-overload-control-and-timeouts.md); the waiting room is a queue whose depth you bound, see [Queueing and Tail Latency](../../03-scaling/05-queueing-and-tail-latency.md)).
 
 | Concern | Naive | Chosen design | Tradeoff |
 |---|---|---|---|
@@ -234,5 +238,5 @@ Front-load an atomic Redis counter as an admission semaphore so excess requests 
 - Enforce non-overlap in the database. Treat holds as UX, search availability as best-effort, and pricing as a per-night snapshot.
 - Two-stage search (ES candidates, Redis counters) is what makes 50K-hotel cities tractable.
 - Payment needs idempotency keys, authorize-then-capture, and a compensation flow on cancellation.
-- Related: [Booking System](../01-easy/booking-system.md), [Payment System](payment-system.md), [Ticketmaster Seat Booking](ticketmaster-seat-booking.md), [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [Saga Pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md), [Two-Phase Commit](../../09-patterns/01-data-consistency/02-two-phase-commit.md), [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [PostgreSQL Internals](../../04-advanced-topics/03-internals/06-postgresql-internals.md), [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md).
+- Related: [Booking System](../01-easy/booking-system.md), [Payment System](payment-system.md), [Ticketmaster Seat Booking](ticketmaster-seat-booking.md), [Distributed Locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [Saga Pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md), [Two-Phase Commit](../../09-patterns/01-data-consistency/02-two-phase-commit.md), [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [PostgreSQL Internals](../../04-advanced-topics/03-internals/06-postgresql-internals.md), [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Overload Control and Timeouts](../../03-scaling/06-overload-control-and-timeouts.md), [Search System](search-system.md).
 - Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

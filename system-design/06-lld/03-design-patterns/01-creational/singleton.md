@@ -253,6 +253,10 @@ assert p1 is p2
 
 **What breaks first in practice:** Testability and hidden state leaks, closely followed by unsynchronized internal methods. Teams make `getInstance()` thread-safe, forget to synchronize the collections inside the singleton, and hit race conditions the moment two request threads mutate `availableConnections` concurrently. Even when thread-safe, hardcoded `.getInstance()` calls across 40 services make parallel unit testing impossible without reflection hacks—which is why DI containers manage singletons by scope rather than baking static globals into domain classes.
 
+### Versus the nearest alternatives, and when not to use it
+
+A class of only `static` methods looks similar but cannot implement an interface, cannot be swapped for a test double, and has no lifecycle. A DI-scoped singleton gives the same one-instance behaviour while keeping the class ignorant of its own cardinality, which is why it is the default in Spring, Guice and FastAPI `Depends`. Do not use a hand-written Singleton for mutable shared state that tests must reset, for anything that must be unique across processes (that needs a database row, a lock service or leader election, not a static field), or when you merely want to avoid passing an argument.
+
 ## 6. Interview Angles
 
 **[Easy] Why is Singleton often called an anti-pattern, and when is it actually justified?**
@@ -282,3 +286,4 @@ Three mechanisms can break a classic class-based Singleton: (1) **Reflection** c
 - Concurrency deep-dive: [Thread-Safe Singleton](../../04-concurrency/thread-safe-singleton.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
 - Sibling creational patterns: [Factory Pattern](factory-pattern.md), [Abstract Factory](abstract-factory-pattern.md), [Builder Pattern](builder-pattern.md), [Prototype Pattern](prototype-pattern.md).
 - Principle backing & applied problems: [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md), [Design a Parking Lot](../../06-problems/01-core-problems/01-design-parking-lot.md), [Design a Logger Library](../../06-problems/03-domain-specific/19-design-logger-library.md), [Mediator Pattern](../03-behavioral/mediator-pattern.md).
+- Condensed book notes: [Singleton (Dive Into Design Patterns)](../../../08-reference/book-notes/dive-into-design-patterns/04-creational/05-singleton.md).

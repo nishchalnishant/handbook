@@ -22,7 +22,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-One Redis box holds maybe 100-250 GB and tops out near 100K ops/s on its single event-loop thread. The goal is a cache fleet that holds terabytes, serves a million-plus ops/s at sub-millisecond P99 (GET under 1 ms, SET under 2 ms), survives node loss, and grows without a miss storm. Functional needs: GET/SET/DELETE with TTL, LRU-style eviction when memory is full, partitioned data, replication, and atomic ops (INCR, SETNX).
+A single-node cache (the caching-layer lesson) stops working when the working set or the request rate outgrows one machine. One Redis box holds maybe 100-250 GB and tops out near 100K ops/s on its single event-loop thread. The goal is a cache fleet that holds terabytes, serves a million-plus ops/s at sub-millisecond P99 (GET under 1 ms, SET under 2 ms), survives node loss, and grows without a miss storm. Functional needs: GET/SET/DELETE with TTL, LRU-style eviction when memory is full, partitioned data, replication, and atomic ops (INCR, SETNX).
 
 The naive scheme `node = hash(key) % N` fails exactly when you need it most. Going from 3 to 4 nodes remaps about 75% of keys (and 80 to 81 remaps about 99%), so the whole cache goes cold at once and every request stampedes the database. The design is therefore about minimizing churn: consistent hashing for placement, replication for failure, sampled approximations for eviction and expiry so the hot path stays lock-light, and explicit handling for hot keys, because uniform key hashing does not mean uniform load.
 
@@ -51,9 +51,22 @@ Exact LRU needs a list update on every GET (write on read, under a lock), which 
 
 Hashing balances keys, not traffic. One celebrity key can saturate one node's thread. Mitigations: an in-process micro-cache with a 1-5 s TTL in each app server (absorbs most reads before the network), and key splitting (`hot:{key}:{0..k-1}`, write all copies, read a random one) which spreads load over k nodes at the cost of k-fold write and memory. Detect them with sampled per-key counters or server-side hot-key stats. Reads on replicas are another lever when staleness is tolerable.
 
-### Cache patterns and failure posture
+### Cache patterns and consistency with the database
 
-Cache-aside (app checks cache, on miss loads from DB and populates) is the default because the cache never holds data the DB lacks. Write-through keeps cache and DB aligned at the cost of write latency; write-behind is fast but risks data loss. Wrap the cache in a circuit breaker ([Circuit Breaker](../../02-building-blocks/02-performance/03-circuit-breaker.md)) so cache unavailability falls through to the DB, with the DB protected by limits on fall-through rate.
+How the cache is written relative to the database decides what kind of staleness you accept.
+
+| Pattern | Write path | Strength | Weakness |
+|---|---|---|---|
+| Cache-aside | App reads cache, on miss loads DB and populates; on write, updates DB then deletes the key | Cache never holds data the DB lacks; default | Miss latency; race windows below |
+| Write-through | Write goes to cache and DB synchronously | Reads always warm and consistent | Write latency; caches never-read data |
+| Write-behind | Write hits cache, flushed to DB asynchronously | Fastest writes, batches DB load | Data loss if the node dies before flush |
+| Write-around | Write goes to DB only; cache fills on next read | Avoids polluting cache with write-once data | First read after write always misses |
+
+For invalidation prefer **delete over update** on write. Updating the cache with the new value races: two writers can finish the DB write in order A, B but update the cache in order B, A, leaving a stale value until TTL. Deleting is idempotent and the next reader repopulates. A residual race remains (a reader loads the old DB row, a writer commits and deletes, then the reader sets the old value), which is why every key keeps a TTL as the backstop and why Facebook's memcache paper adds lease tokens: a miss returns a token, and a `set` carrying a token invalidated by a delete is rejected. A common production compromise is delete plus a short delayed second delete, or change-data-capture from the DB log driving invalidations.
+
+### Stampedes, TTL jitter and negative caching
+
+When a popular key expires, thousands of concurrent readers miss together and all query the DB. Three tools combine. **Single-flight** lets one request per key per process do the load while others wait on it (a lock key with `SET NX PX` does the same across processes, with waiters sleeping briefly and re-reading). **TTL jitter** (for example `ttl * uniform(0.9, 1.1)`) prevents keys loaded together, such as after a warm-up, from expiring together. **Stale-while-revalidate** serves the expired value while one refresher renews it. **Negative caching** stores "not found" with a short TTL (30-60 s) so a flood of lookups for a nonexistent id (a scanner or a bug) does not hit the DB every time; keep it short because a row created right after would otherwise stay invisible. A Bloom filter of existing ids in front of the cache is the heavier alternative. Wrap the cache in a circuit breaker ([Circuit Breaker](../../02-building-blocks/02-performance/03-circuit-breaker.md)) so cache unavailability falls through to the DB, and cap the fall-through rate so the DB is not the casualty. Runnable demos: [cache policies and stampede lab](../../labs/03_cache_policies_and_stampede.py) and [consistent hashing lab](../../labs/01_consistent_hashing.py).
 
 ## 3. Worked Numerical / Trace Example
 
@@ -115,13 +128,38 @@ class ConsistentHashRing:
         return seen
 
 
-def get_with_cache_aside(cache, db, key, ttl=3600):
+import random
+import threading
+
+_NOT_FOUND = "__nf__"
+_inflight = {}
+_inflight_lock = threading.Lock()
+
+
+def get_with_cache_aside(cache, db, key, ttl=3600, neg_ttl=45):
     value = cache.get(key)
-    if value is None:
-        value = db.load(key)
-        if value is not None:
-            cache.set(key, value, ex=ttl)
-    return value
+    if value == _NOT_FOUND:
+        return None                              # negative cache hit
+    if value is not None:
+        return value
+    with _inflight_lock:                         # single-flight per key in this process
+        lock = _inflight.setdefault(key, threading.Lock())
+    with lock:
+        value = cache.get(key)                   # another thread may have filled it
+        if value is None:
+            value = db.load(key)
+            if value is None:
+                cache.set(key, _NOT_FOUND, ex=neg_ttl)
+            else:
+                cache.set(key, value, ex=int(ttl * random.uniform(0.9, 1.1)))  # jitter
+        with _inflight_lock:
+            _inflight.pop(key, None)
+    return None if value in (None, _NOT_FOUND) else value
+
+
+def invalidate_on_write(cache, db, key, new_value):
+    db.save(key, new_value)
+    cache.delete(key)                            # delete, do not update: avoids reorder races
 ```
 
 ```text
@@ -141,6 +179,8 @@ Wire protocol (RESP): `SET user:123 <v>` is `*3\r\n$3\r\nSET\r\n$8\r\nuser:123\r
 | Miss storm on resize | DB CPU spikes after adding nodes | Modulo hashing remaps most keys | Consistent hashing / slots, gradual slot migration |
 | Hot key | One node at 100% CPU, others idle | Skewed access, not skewed hashing | Local micro-cache, key splitting, replica reads |
 | Cache stampede | DB overload when a popular key expires | Many concurrent misses | Request coalescing / single-flight, jittered TTLs, stale-while-revalidate |
+| Stale value after write | Old data until TTL | Update-in-cache race or reader repopulating after delete | Delete on write, lease tokens, TTL backstop, CDC-driven invalidation |
+| Penetration | DB load from lookups of missing ids | Nothing cached for absent keys | Negative caching with short TTL, Bloom filter of valid ids |
 | Lost writes on failover | Stale or missing recent keys | Async replication, RPO > 0 | Accept for cache; quorum only for critical keys |
 | Split brain | Two primaries accept writes | Partition plus eager promotion | Majority-based failover (cluster quorum), fencing |
 | Eviction thrash | Hit rate collapses | Working set exceeds memory | Resize, TTL tuning, LFU for skew, shrink values |
@@ -166,6 +206,11 @@ Default to async (W=1): lowest latency, RPO > 0, fine because the DB can recompu
 **Cross-questions to expect:** What if the old primary returns? How do you detect a stale replica? Would you use consensus (Raft) for a cache? (Rarely: cost not worth it, see [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md).)
 **Trap:** Promising "zero data loss" with async replication.
 
+**[Medium] How do you keep the cache consistent with the database, and what does a stampede look like?**
+Cache-aside with delete-on-write, a TTL as the backstop, and an honest statement that the cache is eventually consistent with a bounded window. Updating the cache on write is riskier than deleting because concurrent writers can reorder. A stampede is many concurrent misses on one expired hot key; fix with single-flight, jittered TTLs and serve-stale-while-refreshing.
+**Cross-questions to expect:** Write-through versus cache-aside? What is negative caching and what is its downside? How do leases fix the set-after-delete race?
+**Trap:** Saying "update the cache after the DB write" without mentioning ordering races.
+
 **[Hard] A single key gets 500K reads/s and a node falls over. What do you do?**
 Add a per-app-server micro-cache with a 1-5 s TTL (absorbs most reads); split the key into k copies and read a random copy; route reads to replicas if staleness is tolerable; detect hot keys by sampling. Beware cost: splitting multiplies write and memory by k and complicates invalidation (delete all k).
 **Cross-questions to expect:** How do you detect hot keys automatically? How do you invalidate k copies atomically? What about hot writes?
@@ -178,4 +223,4 @@ Add a per-app-server micro-cache with a 1-5 s TTL (absorbs most reads); split th
 - Eviction and expiry are sampled approximations chosen to keep the read path cheap.
 - Capacity is rarely the issue; hot keys, stampedes, and cold restarts are.
 
-Related: [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md) · [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md) · [Replication](../../02-building-blocks/03-data-partitioning/02-replication.md) · [Redis Internals](../../04-advanced-topics/03-internals/04-redis-internals.md) · [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md) · [Key-Value Store](../01-easy/key-value-store.md) · [CDN Design](cdn-design.md) · [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)
+Related: [Overload Control](../../03-scaling/06-overload-control-and-timeouts.md) · [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md) · [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md) · [Replication](../../02-building-blocks/03-data-partitioning/02-replication.md) · [Redis Internals](../../04-advanced-topics/03-internals/04-redis-internals.md) · [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md) · [Key-Value Store](../01-easy/key-value-store.md) · [CDN Design](cdn-design.md) · [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)

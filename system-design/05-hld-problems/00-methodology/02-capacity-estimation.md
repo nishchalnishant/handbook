@@ -30,6 +30,8 @@ So the discipline is: derive four numbers in a fixed order, from the Step 1 figu
 
 ## 2. First-Principles Mechanics
 
+The arithmetic is also scripted in [labs/07_capacity_estimator.py](../../labs/07_capacity_estimator.py); change the inputs there to see how each number moves.
+
 Compute in this order, because each step feeds the next:
 
 1. **QPS.** Daily operations divided by about 100,000 (a deliberate round-up of 86,400 seconds/day). Do it separately for reads and writes. Then **peak** = average x 2-3, or 10-50x for spiky traffic like ticket sales and flash sales. Architecture must survive peak, not average.
@@ -61,7 +63,7 @@ Inputs from Step 1: 10M users, 5 saves/user/day, 200 KB per article. Reads (list
 
 **Storage (content)**
 - 50M x 200 KB = 10,000,000 MB = **10 TB/day**; x 365 = **3.65 PB/year**.
-- Sanity check, said aloud: that is a large-company number for a "lightweight" app. The inputs are consistent (5 saves/user/day x 10M users), but the 200 KB figure dominates. At the 50 KB text-only size the load is 50M x 50 KB = 2.5 TB/day. Either way the conclusion is the same and robust: this is object-storage (S3-class) scale, never a relational blob column.
+- Sanity check, said aloud: that is a large-company number for a "lightweight" app. The inputs are consistent (5 saves/user/day x 10M users), but the 200 KB figure dominates. At the 50 KB text-only size the load is 50M x 50 KB = 2.5 TB/day. Either way the conclusion is the same: this is object-storage (S3-class) scale, never a relational blob column.
 
 **Storage (metadata)**
 - Assume about 500 B per `Article` row (ids, url, title, timestamps, state, content reference).
@@ -71,6 +73,9 @@ Inputs from Step 1: 10M users, 5 saves/user/day, 200 KB per article. Reads (list
 **Bandwidth**
 - Ingest: 500/s x 200 KB = **100 MB/s** (800 Mbps) average; **300 MB/s** (2.4 Gbps) at peak.
 - Read (upper bound, if every read pulled full content): 1,500/s x 200 KB = **300 MB/s** (2.4 Gbps) average, **900 MB/s** (7.2 Gbps) peak. A CDN must absorb most of this.
+
+**Replication overhead**
+- The figures above are logical bytes. With 3-way replication the raw footprint is 3x (about 11 PB/year of content); erasure coding (for example 10+4 in S3-class stores) brings that to about 1.4x. Metadata indexes typically add 30-100% on top of row size, so the 9.1 TB/year is a floor. Quote the multiplier when you size disks, not when you tier.
 
 **Memory**
 - Content is served via CDN/object store, so the cache targets metadata. Keep the last 2 days of hot rows: 2 x 25 GB = **50 GB**, easily a small Redis cluster.
@@ -144,4 +149,5 @@ Model answer: QPS alone does not justify it, since one primary handles that. Sto
 - Tier on each dimension separately; storage often decides before QPS does.
 - Sanity-check out loud; a caught implausible number is a positive signal.
 - Method and rounding: [capacity estimation cheat sheet](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md); constants: [numbers to know](../../08-reference/numbers-to-know.md); ladder: [architecture by scale](../../07-interview-templates/02-cheat-sheets/04-architecture-by-scale.md).
-- Previous: [01-requirements-and-scope.md](01-requirements-and-scope.md). Next: [03-api-and-data-model.md](03-api-and-data-model.md).
+- Previous: [01-requirements-and-scope.md](01-requirements-and-scope.md). Next: [03-api-and-data-model.md](03-api-and-data-model.md), which keeps these volumes in view when it picks storage: the 10 TB/day pushes content out of the database, and the 9.1 TB/year of metadata shapes the shard key.
+- Related building blocks: [caching and performance](../../02-building-blocks/02-performance/README.md) and [data partitioning](../../02-building-blocks/03-data-partitioning/README.md). Runnable estimator: [labs/07_capacity_estimator.py](../../labs/07_capacity_estimator.py).

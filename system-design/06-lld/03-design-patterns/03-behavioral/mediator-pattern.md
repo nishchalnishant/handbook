@@ -199,6 +199,12 @@ print(a.type("hi"), c.type("blocked"))   # 2 0
 
 What breaks first in practice: the mediator quietly becoming a god object. The honest test is whether colleagues have any behaviour left; if every decision is in the mediator, you have rebuilt a procedural script.
 
+### Mediator versus Observer versus pub/sub, and when not to use it
+
+The three get confused because all of them reduce direct references. Observer is a one-way broadcast: the subject does not know who listens and has no rules about who should hear what. Mediator is a coordinator: it knows every colleague and encodes interaction rules ("when the country dropdown changes, reset the city list and disable submit"). Pub/sub through a broker removes even the in-process reference and adds durability, routing and delivery guarantees (see [Message Brokers](../../../02-building-blocks/04-coordination/01-message-brokers.md)). A chat room server is a mediator in-process but becomes pub/sub the moment it is spread across nodes.
+
+Do not introduce a mediator for two or three stable components that talk directly; the extra indirection hides a call path that was obvious. Do not let it absorb business rules that belong to a single colleague, or you have built a god object with passive data classes around it.
+
 ## 6. Interview Angles
 
 **[Easy] What does the Mediator pattern do and why use it?**
@@ -224,3 +230,5 @@ Decompose: one mediator per cohesive group (room, dialog), move colleague-local 
 - Sibling behavioral patterns: [Iterator](iterator-pattern.md), [Memento](memento-pattern.md), [Visitor](visitor-pattern.md), [Interpreter](interpreter-pattern.md), [Command](command-pattern.md), [State](state-pattern.md), [Strategy](strategy-pattern.md), [Chain of Responsibility](chain-of-responsibility.md), [Template Method](template-method-pattern.md).
 - Related structure: [Facade](../02-structural/facade-pattern.md), [Singleton](../01-creational/singleton.md) (often how a mediator is obtained).
 - Principles: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md); recognition: [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Condensed book notes: [Dive into Design Patterns, Mediator](../../../08-reference/book-notes/dive-into-design-patterns/06-behavioral/04-mediator.md).
+- Distributed counterpart: [Message Brokers](../../../02-building-blocks/04-coordination/01-message-brokers.md).

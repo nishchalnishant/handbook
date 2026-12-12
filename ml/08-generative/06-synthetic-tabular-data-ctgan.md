@@ -197,6 +197,6 @@ Model answer: Not guaranteed. A GAN can memorise rare rows, so you measure (DCR,
 - Statistics are not rules: enforce domain constraints explicitly and report the violation rate.
 - Release synthetic data only through fidelity, utility and privacy gates, with thresholds agreed in advance.
 - Most of the real effort is cleaning the source table.
-- GAN training mechanics behind CTGAN: [02-gans.md](02-gans.md). Variational encoders and TVAE's roots: [01-autoencoders.md](01-autoencoders.md).
-- Privacy and governance context: [../14-responsible-ai/README.md](../14-responsible-ai/README.md) and [../../ai-engineering/14-safety-security-and-governance/05-compliance-privacy-and-governance.md](../../ai-engineering/14-safety-security-and-governance/05-compliance-privacy-and-governance.md).
-- Synthetic data for LLM fine-tuning is a different problem: [../../ai-engineering/10-fine-tuning-and-adaptation/02-fine-tuning-data-engineering-and-synthetic-data.md](../../ai-engineering/10-fine-tuning-and-adaptation/02-fine-tuning-data-engineering-and-synthetic-data.md).
+- GAN training mechanics behind CTGAN: [02-gans.md](02-gans.md). Variational encoders and TVAE's roots: [01-autoencoders.md](01-autoencoders-and-vaes.md).
+- Privacy and governance context: [../14-responsible-ai/README.md](../12-responsible-ai/README.md) and [../../ai-engineering/14-safety-security-and-governance/05-compliance-privacy-and-governance.md](../../ai-engineering/15-safety-security-and-governance/05-compliance-privacy-and-governance.md).
+- Synthetic data for LLM fine-tuning is a different problem: [../../ai-engineering/10-fine-tuning-and-adaptation/02-fine-tuning-data-engineering-and-synthetic-data.md](../../ai-engineering/11-fine-tuning-and-adaptation/02-fine-tuning-data-engineering-and-synthetic-data.md).

@@ -36,6 +36,16 @@ Containers come first because they make this possible. A container image bundles
 
 A VM carries its own OS copy (2-4 GB RAM, minutes to boot) on a hypervisor. Containers share the host kernel and isolate with namespaces and cgroups: roughly 100 MB overhead, millisecond start, and 10-20x denser packing. The trade-off is weaker isolation than a VM, since the kernel is shared.
 
+| | Bare metal | Virtual machine | Container |
+|---|---|---|---|
+| Isolation | Physical machine | Hypervisor | OS-level (process) |
+| Startup | Minutes | Seconds to minutes | Milliseconds |
+| Overhead | None | About 15-20% | About 1-2% |
+| Density | 1 app per server | About 10-20 VMs | Hundreds of containers |
+| Best for | Latency-critical or legacy workloads | Multi-tenant, strong isolation | Microservices, CI/CD |
+
+Docker's contribution is the packaging workflow: a **Dockerfile** builds a read-only **image** (app plus dependencies), a **container** is a running instance of it, a **registry** (Docker Hub, ECR, GCR) stores images, **volumes** hold persistent data, and Docker networks connect containers. The same image runs identically everywhere, which ends "works on my machine". Docker is still the dominant image builder, but the ecosystem has been standardized by the OCI image and runtime specs: Kubernetes now talks to containerd or CRI-O rather than the Docker engine, and Podman or Rancher Desktop can replace Docker Desktop.
+
 ### Architecture
 
 | Component | Role |
@@ -52,8 +62,21 @@ A VM carries its own OS copy (2-4 GB RAM, minutes to boot) on a hypervisor. Cont
 - **Pod:** one or more co-located containers sharing a network namespace. Ephemeral: never depend on a pod IP.
 - **Deployment:** declares N replicas and an update strategy; owns ReplicaSets.
 - **Service:** stable virtual IP and DNS name load-balancing across pods matching a label selector. Types: `ClusterIP` (internal), `NodePort`, `LoadBalancer` (cloud LB).
+- **ConfigMap and Secret:** configuration and credentials injected as env vars or files (Secrets are base64, not encrypted, unless etcd encryption is on); **Namespaces** give logical isolation within a cluster.
 - **Ingress:** L7 HTTP router (host and path rules) in front of Services; in effect your reverse proxy or gateway ([API Gateway](../../02-building-blocks/01-networking/03-api-gateway.md), [Load Balancers](../../02-building-blocks/01-networking/01-load-balancers.md)).
 - **Requests and limits:** requests drive scheduling and HPA percentages; limits cap usage (CPU is throttled, memory overage is OOM-killed).
+
+### Scheduling
+
+The scheduler runs two phases per pod: **filter** (drop nodes that cannot host it: insufficient allocatable CPU or memory after summing *requests*, unmatched `nodeSelector`, untolerated taints) and **score** (rank survivors, preferring spread or bin packing depending on config). Four knobs steer it. **Taints and tolerations** repel pods from nodes (GPU nodes tainted so only GPU jobs land there). **Node affinity** attracts pods to labelled nodes. **Pod anti-affinity** and **topology spread constraints** (`topologyKey: topology.kubernetes.io/zone`, `maxSkew: 1`) keep replicas of one service in different zones, which is what makes the N-1 zone sizing below actually hold. **Priority classes** let critical pods preempt lower-priority ones when the cluster is full.
+
+### Probes
+
+Three probes, three different jobs. **Readiness** decides whether the pod receives Service traffic; failure removes it from endpoints without restarting it. **Liveness** decides whether the container is wedged and should be restarted; point it at a cheap local check, never at a dependency, or one database blip restarts the whole fleet at once. **Startup** holds off liveness until a slow-booting app (JVM, model load) finishes initialising. On shutdown, kubelet sends SIGTERM and removes the pod from endpoints concurrently, so a short `preStop` sleep plus graceful drain avoids dropped in-flight requests.
+
+### Disruption budgets
+
+Voluntary disruptions (node drains for upgrades, cluster autoscaler scale-down) ignore your replica count unless you tell them otherwise. A **PodDisruptionBudget** (`minAvailable: 2` or `maxUnavailable: 1`) makes `kubectl drain` and the autoscaler evict pods only while the budget holds. It does not protect against involuntary failures such as node crashes, and a budget of `minAvailable` equal to the replica count blocks drains forever.
 
 ### Autoscaling
 
@@ -145,8 +168,35 @@ spec:
           requests: { cpu: "500m", memory: "256Mi" }
           limits:   { cpu: "1",    memory: "512Mi" }
         readinessProbe:
-          httpGet: { path: /healthz, port: 8000 }
+          httpGet: { path: /ready, port: 8000 }
           periodSeconds: 5
+        livenessProbe:
+          httpGet: { path: /healthz, port: 8000 }   # local check only
+          periodSeconds: 10
+          failureThreshold: 3
+        startupProbe:
+          httpGet: { path: /healthz, port: 8000 }
+          failureThreshold: 30
+          periodSeconds: 2
+        lifecycle:
+          preStop:
+            exec: { command: ["sleep", "5"] }       # let endpoints drain
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels: { app: my-api }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api-pdb
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: my-api
 ---
 apiVersion: v1
 kind: Service
@@ -231,6 +281,8 @@ assert pods_for_peak(12000, 400) == 45
 | Traffic to unready pods | 5xx during deploy | Missing readiness probe | Readiness probes, preStop drain, graceful shutdown |
 | Stalled rollout | Old and new pods mixed, new CrashLoop | Bad image or config | `rollout undo`, canary first |
 | AZ loss overload | Remaining pods saturate | Sized for exact peak without zone headroom | Provision for N-1 AZ |
+| Drain takes down the service | All replicas evicted during node upgrade | No PodDisruptionBudget | PDB with `minAvailable`, spread across nodes |
+| Fleet-wide restart | Every pod restarts when a DB blips | Liveness probe checks a dependency | Liveness checks only the process; dependencies go in readiness |
 | HPA flapping | Replica count oscillates | No stabilization, noisy metric | Stabilization windows, smoothed metrics |
 
 **What breaks first in practice:** missing or wrong resource requests. HPA percentages are computed against requests, the scheduler packs by requests, and limits cause throttling or OOM kills; get them wrong and autoscaling, bin packing, and latency all go wrong at once. Second is the readiness probe: without it, deploys and scale-ups send traffic to pods that cannot serve yet.
@@ -263,5 +315,7 @@ Heartbeats stop; after ~40 s the node goes `NotReady`; the controller evicts its
 - Kubernetes is a reconciliation loop over desired state; the interview answer is containers, Deployments with HPA, readiness-gated rolling updates, Services and Ingress.
 - HPA formula is `ceil(current * metric / target)`; size for peak, then for N-1 zone failure.
 - Requests, limits, and readiness probes are the settings that most often cause production incidents.
+- "Cloud native" means containerized, orchestrated, microservice-oriented, and automated through CI/CD and infrastructure as code; the CNCF hosts the ecosystem (Kubernetes, Prometheus, Envoy, Helm, Istio). Kubernetes descends from Google's Borg.
 - Depth on cluster operations lives in DevOps: [Kubernetes](../../../devops/05_Kubernetes/README.md), [Docker](../../../devops/04_Docker/README.md).
-- Related: [Microservices](03-microservices.md), [Deployment Safety](../02-system-reliability/04-deployment-safety.md), [Service Discovery](../../02-building-blocks/01-networking/04-service-discovery.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md).
+- Scheduling spread plus PDBs plus probes are what turn "3 replicas" into actual availability.
+- Related: [Distributed Toolkit](02-distributed-concepts.md) (etcd leases and quorum), [Microservices](03-microservices.md), [Deployment Safety](../02-system-reliability/04-deployment-safety.md), [Service Discovery](../../02-building-blocks/01-networking/04-service-discovery.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md).

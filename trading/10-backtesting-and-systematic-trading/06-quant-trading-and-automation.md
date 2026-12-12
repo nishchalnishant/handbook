@@ -53,7 +53,7 @@ Trend following is typified by the Turtle system and time-series momentum; its l
 
 **Levels of automation.** Manual with a checklist, then semi-automated (alerts, you place orders), then fully automated. Move up only when the strategy is validated and execution (slippage, partial fills, errors) is understood.
 
-**LLMs in the workflow.** Language-model agents can assist research (summarizing filings, drafting backtest code, triaging alerts) but should not sit in the order path without deterministic guardrails: the risk layer, position limits and kill switch must be ordinary code. See [AI agents and agentic systems](../../ai-engineering/09-agents-and-agentic-systems/README.md) for tool-use and guardrail patterns, and [ML](../../ml/README.md) for model-based signals and their validation pitfalls.
+**LLMs in the workflow.** Language-model agents can assist research (summarizing filings, drafting backtest code, triaging alerts) but should not sit in the order path without deterministic guardrails: the risk layer, position limits and kill switch must be ordinary code. See [AI agents and agentic systems](../../ai-engineering/07-agents-and-agentic-systems/README.md) for tool-use and guardrail patterns, and [ML](../../ml/README.md) for model-based signals and their validation pitfalls.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -167,4 +167,4 @@ First test whether the gap is statistically meaningful: with trade sigma 1.4R th
 - Monitor with logs, P&L tracking, heartbeats and alerts; change code only through review.
 - LLM agents may assist research but must not bypass deterministic risk controls.
 
-**Connections:** [Backtesting Basics](01-backtesting-basics.md), [Overfitting and Robustness](02-overfitting-and-robustness.md), [Walk-Forward and Forward Testing](03-walk-forward-and-forward-testing.md), [Market Data and Broker APIs](05-market-data-and-broker-apis.md), [Leverage, Margin and Risk of Ruin](../08-risk-management/04-leverage-margin-and-risk-of-ruin.md), [Position Sizing](../08-risk-management/01-position-sizing-and-risk-per-trade.md), [AI agents and agentic systems](../../ai-engineering/09-agents-and-agentic-systems/README.md), [ML overview](../../ml/README.md).
+**Connections:** [Backtesting Basics](01-backtesting-basics.md), [Overfitting and Robustness](02-overfitting-and-robustness.md), [Walk-Forward and Forward Testing](03-walk-forward-and-forward-testing.md), [Market Data and Broker APIs](05-market-data-and-broker-apis.md), [Leverage, Margin and Risk of Ruin](../08-risk-management/04-leverage-margin-and-risk-of-ruin.md), [Position Sizing](../08-risk-management/01-position-sizing-and-risk-per-trade.md), [AI agents and agentic systems](../../ai-engineering/07-agents-and-agentic-systems/README.md), [ML overview](../../ml/README.md).

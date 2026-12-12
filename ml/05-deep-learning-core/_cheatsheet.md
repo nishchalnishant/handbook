@@ -1,201 +1,104 @@
 ---
-module: Deep Learning Core
-topic: Revision Card
-subtopic: ""
-status: unread
-tags: [deep-learning, revision, cheatsheet]
+module: "05 — Deep Learning Core"
+topic: "Revision Cheatsheet"
+subtopic: "10-Minute Reference Card Across Lessons 01–10"
+prerequisites: ["README.md"]
+difficulty: "intermediate"
+tags: ["deep-learning", "cheatsheet", "revision"]
+status: "unread"
 ---
-# Deep Learning — 10-Minute Revision Card
 
----
-
-## Architecture Decision Tree
-
-| Task | Start with |
-|------|-----------|
-| Images (classification) | ResNet / EfficientNet |
-| Images (detection) | YOLO / Faster R-CNN |
-| Sequence (generation) | Transformer decoder |
-| Sequence (understanding) | BERT-style encoder |
-| Tabular | Gradient Boosting first, then MLP |
-| Time series | Temporal Conv / Transformer |
-| Small data + images | Pretrained CNN + fine-tune top layers |
+# Deep Learning Core — 10-Minute Revision Card
 
 ---
 
-## Backpropagation in 60 Seconds
+## 1. Backpropagation & Gradient Checkpointing
 
-**Problem:** assign credit to millions of weights from a single scalar loss.
-
-**Chain rule:** $\frac{\partial L}{\partial w} = \frac{\partial L}{\partial a} \cdot \frac{\partial a}{\partial z} \cdot \frac{\partial z}{\partial w}$
-
-**Vanishing gradient:** sigmoid derivative ≤ 0.25 → $0.25^{10} \approx 10^{-6}$ after 10 layers → early layers stop learning.
-
-**Fixes (in order of effectiveness):**
-1. ReLU activations (gradient = 1 for positive inputs)
-2. Residual connections (gradient highway: $x_{l+1} = x_l + F(x_l)$)
-3. Layer/Batch Normalization (prevents saturation)
-4. He initialization (keeps signal variance stable across layers)
-
-**Exploding gradients:** opposite problem — clip gradients (`max_norm=1.0`).
+- **Reverse-mode VJP** computes all $P$ weight gradients in $O(1)$ backward pass ($\approx 2\times$ forward FLOPs): for $\mathbf{Z} = \mathbf{X}\mathbf{W} + \mathbf{b}$ with upstream $\delta$, $\nabla_{\mathbf{W}} = \mathbf{X}^\top \delta$, $\nabla_{\mathbf{X}} = \delta \mathbf{W}^\top$.
+- **Vanishing vs. Exploding:** Sigmoid derivatives $\le 0.25 \implies 0.25^{10} \approx 10^{-6}$ (fix with ReLU/GELU, residual skips, norm, He init). Exploding Jacobians $> 1$ (fix with `clip_grad_norm_(params, max_norm=1.0)`, preserving direction).
+- **Gradient Checkpointing:** Drop inner block activations on forward pass, recompute during backward $\implies O(L) \to O(\sqrt{L})$ activation VRAM for $\approx +33\%$ FLOPs (`use_reentrant=False`).
 
 ---
 
-## Activation Functions
+## 2. Activation Functions
 
-| Activation | Formula | Use | Gotcha |
-|-----------|---------|-----|--------|
-| ReLU | $\max(0, x)$ | Default hidden layers | Dead neurons (neg input → zero gradient always) |
-| LeakyReLU | $\max(0.01x, x)$ | When dying ReLU is a problem | Small negative slope (0.01) allows gradient flow |
-| GELU | $x \cdot \Phi(x)$ | Transformers | Smooth approximation, better than ReLU in practice |
-| Sigmoid | $\frac{1}{1+e^{-z}}$ | Binary output only | Saturates → vanishing gradient in hidden layers |
-| Softmax | $\frac{e^{z_i}}{\sum e^{z_j}}$ | Multiclass output | Numerically unstable without log-sum-exp trick |
-
----
-
-## Optimizers
-
-| Optimizer | Key insight | Use |
-|-----------|------------|-----|
-| SGD + momentum | Gradient + velocity term; escapes local minima | Vision models with LR schedule |
-| Adam | Adaptive per-parameter LR; momentum + RMS scaling | Default for NLP/transformers |
-| AdamW | Adam + decoupled weight decay | Transformers (L2 reg done right) |
-
-**Adam formulas:**
-- $m_t = \beta_1 m_{t-1} + (1-\beta_1)g_t$ (momentum)
-- $v_t = \beta_2 v_{t-1} + (1-\beta_2)g_t^2$ (variance)
-- $\theta_t = \theta_{t-1} - \alpha \frac{\hat{m}_t}{\sqrt{\hat{v}_t} + \epsilon}$
-
-**Gotcha:** Adam's adaptive scaling interacts with L2 regularization — always use AdamW for transformers, not Adam + weight_decay.
+| Activation | Formula | Derivative / Property | Use When |
+| :--- | :--- | :--- | :--- |
+| **Sigmoid** | $1 / (1 + e^{-z})$ | Peak $0.25$; non-zero-centered | Binary / multi-label outputs, LSTM gates |
+| **Tanh** | $(e^z - e^{-z})/(e^z + e^{-z})$ | Peak $1.0$; zero-centered, saturates | RNN hidden states |
+| **ReLU** | $\max(0, z)$ | $1$ ($z>0$), $0$ ($z<0$); dying ReLU | CNNs, fast MLPs |
+| **LeakyReLU / ELU** | $\max(\alpha z, z)$ / $\alpha(e^z-1)$ | Non-zero negative gradient | Mitigating dying ReLU |
+| **GELU** | $z \cdot \Phi(z)$ | Smooth stochastic gate | BERT, GPT-2, ViT |
+| **SwiGLU** | $(\operatorname{SiLU}(xW_g) \odot xW_u) W_d$ | Multiplicative gate, $d_{\text{ff}} \approx \frac{8}{3}d$ | Modern LLM FFNs |
 
 ---
 
-## Attention Mechanism
+## 3. Weight Initialization & Skip Connections
 
-**Problem:** RNNs compress entire sequence into fixed-size state → information loss at long range.
-
-**Solution:** let every token attend directly to every other token.
-
-$$\text{Attention}(Q, K, V) = \text{softmax}\!\left(\frac{QK^T}{\sqrt{d_k}}\right)V$$
-
-- **Q (Query):** what this token is looking for
-- **K (Key):** what each token offers
-- **V (Value):** what each token returns
-- **$\sqrt{d_k}$ scaling:** prevents dot products from growing large → softmax saturation → near-zero gradients
-
-**Multi-head attention:** H independent attention heads with different projections → each specializes (syntax, coreference, semantics, etc.)
-
-**Self vs Cross:**
-- Self-attention: Q, K, V from same sequence → contextual understanding
-- Cross-attention: Q from one sequence, K/V from another → RAG, encoder-decoder
-
-**Causal masking:** mask future positions to $-\infty$ → softmax gives zero weight → autoregressive generation works correctly. Makes model unidirectional — wrong for BERT-style understanding.
-
-**Complexity:** $O(T^2 \cdot d)$ — quadratic in sequence length. At T=8192, this is the bottleneck.
+- **Variance identity:** $\operatorname{Var}(y) = n_{\text{in}} \operatorname{Var}(w)\operatorname{Var}(x)$.
+- **Xavier / Glorot** (Tanh/Linear): $\operatorname{Var}(w) = \frac{2}{n_{\text{in}} + n_{\text{out}}}$.
+- **Kaiming / He** (ReLU): $\operatorname{Var}(w) = \frac{2}{n_{\text{in}}}$ (factor of $2$ offsets ReLU zeroing half the pre-activations; LeakyReLU uses $\frac{2}{(1+\alpha^2)n_{\text{in}}}$).
+- **GPT-2 Residual Scaling:** Scale `W_O` and `W_down` std by $1 / \sqrt{2N}$ for $N$ Transformer blocks ($2N$ additive branches).
+- **Residual Highway:** $\mathbf{y} = \mathbf{x} + \mathcal{F}(\mathbf{x}) \implies \frac{\partial \mathcal{L}}{\partial \mathbf{x}} = \frac{\partial \mathcal{L}}{\partial \mathbf{y}}\big(I + \frac{\partial \mathcal{F}}{\partial \mathbf{x}}\big)$ solves deep optimization degradation.
 
 ---
 
-## Transformers
+## 4. Loss Functions (Exact Identities)
 
-**Encoder block:** Multi-head self-attention → Add & Norm → FFN → Add & Norm
-
-**Decoder block:** Masked self-attention → Cross-attention (to encoder) → FFN → each with Add & Norm
-
-**Positional encoding:** attention has no sense of order; add sinusoidal or learned position embeddings.
-
-**FFN is 2/3 of parameters:** $d_{model} \rightarrow 4 \times d_{model} \rightarrow d_{model}$ — most knowledge stored here, not in attention.
-
-**Layer Norm placement:**
-- Post-LN (original paper): normalize after residual → training instability at scale
-- Pre-LN (modern): normalize before sublayer → stable training, most models use this
+- **Cross-Entropy & KL:** $D_{\mathrm{KL}}(p \| q) = H(p, q) - H(p) \ge 0$. Pass **raw logits** into `nn.CrossEntropyLoss` and `nn.BCEWithLogitsLoss` (fused Log-Sum-Exp stability).
+- **Label Smoothing:** $y_{\text{smooth}} = (1 - \epsilon)y + \epsilon / K$ prevents infinite logit gaps and improves calibration.
+- **Focal Loss:** $-\alpha_t (1 - p_t)^\gamma \log(p_t)$ down-weights easy samples under extreme class imbalance.
+- **Huber Loss ($e = y - \hat{y}$):** $\frac{1}{2}e^2$ when $|e| \le \delta$, and $\delta(|e| - \frac{1}{2}\delta)$ when $|e| > \delta$.
+- **InfoNCE:** $-\log \frac{\exp(\operatorname{sim}(z_i, z_j)/\tau)}{\sum_k \exp(\operatorname{sim}(z_i, z_k)/\tau)}$; temperature $\tau$ sharpens hard negatives.
 
 ---
 
-## Regularization in Deep Learning
+## 5. Optimizers & Mixed Precision (`torch.amp`)
 
-| Technique | How | When |
-|-----------|-----|------|
-| Dropout | Zero activations randomly during training | FC layers; not attention (usually) |
-| Weight Decay (L2) | Add $\lambda \|w\|^2$ to loss | Almost always |
-| Batch Norm | Normalize activations per mini-batch | CNNs; problematic with small batch |
-| Layer Norm | Normalize per token/example | Transformers |
-| Early Stopping | Stop when val loss stagnates | Always use |
-| Data Augmentation | Synthetic training examples | Vision; some NLP |
+- **AdamW:** $\theta_t = \theta_{t-1} - \eta \big(\frac{\hat{m}_t}{\sqrt{\hat{v}_t} + \epsilon} + \lambda \theta_{t-1}\big)$ with $\hat{m}_t = m_t/(1-\beta_1^t)$, $\hat{v}_t = v_t/(1-\beta_2^t)$. Decoupled decay bypasses $\sqrt{\hat{v}_t}$; exclude 1D biases and norm gains.
+- **Cosine Warmup:** Linearly ramp LR over first $1$–$5\%$ steps, then decay smoothly via cosine.
+- **Mixed Precision:** Always use `torch.amp.autocast("cuda", dtype=...)`.
+  - **`bfloat16`** ($8$ exponent bits, same range as `fp32`): **NO `GradScaler` needed**.
+  - **`float16`** ($5$ exponent bits, max $65{,}504$): **Requires `torch.amp.GradScaler("cuda")`**; call `scaler.unscale_(optimizer)` *before* `clip_grad_norm_`.
 
 ---
 
-## Training Diagnostics
+## 6. Normalization & Regularization
 
-| Symptom | Likely cause | Fix |
-|---------|-------------|-----|
-| Loss NaN immediately | LR too high or bad init | Lower LR, check init |
-| Train loss low, val loss high | Overfitting | More data, dropout, weight decay |
-| Both losses high and flat | Vanishing gradient or LR too low | Check activations, raise LR |
-| Loss oscillates wildly | LR too high | LR schedule, gradient clipping |
-| Slow convergence | LR too low or bad batch size | Increase LR, try warmup |
-| GPU memory OOM | Batch too large | Gradient accumulation, reduce batch |
+- **Normalization Axes:** BatchNorm averages `(N, H, W)` per channel (needs large batch + `model.eval()` at inference); LayerNorm/RMSNorm average `D` per token (batch-independent; RMSNorm drops mean/$\beta$ for $\sim 10\text{--}15\%$ speedup).
+- **Pre-LN vs. Post-LN:** Pre-LN ($x + F(\operatorname{Norm}(x))$) preserves an unobstructed residual gradient highway and needs a Final Norm before the output head; **QK-Norm** bounds attention logits at scale.
+- **Regularizers:** Inverted Dropout scales surviving units by $1/(1-p)$ during `train()`. For CNN spatial feature maps, `DropBlock2D` scales seed rate by $\gamma = \frac{p}{B^2}\frac{HW}{(H-B+1)(W-B+1)}$ inside the valid inner grid and normalizes by realized keep ratio `numel / sum`.
 
 ---
 
-## Transfer Learning Decision Tree
-
-1. **Data < 1k examples:** freeze all layers, train only classifier head
-2. **Data 1k–10k:** freeze early layers, fine-tune last 2–3 blocks
-3. **Data > 10k:** fine-tune entire network with lower LR for pretrained layers
-4. **Domain very different from ImageNet/NLP pretraining:** full fine-tune or train from scratch
-
-**Why it works:** early layers learn universal features (edges, curves, tokens) → later layers learn task-specific patterns. Fine-tuning adapts the latter while retaining the former.
-
----
-
-## CNN Building Blocks
-
-- **Conv layer:** kernel slides over input, learns local patterns. Output size: $\lfloor\frac{W - K + 2P}{S}\rfloor + 1$
-- **Pooling:** reduce spatial dimensions. MaxPool keeps sharpest feature; AvgPool smooths.
-- **Receptive field:** grows with depth — deeper layers "see" larger input regions.
-- **Depthwise separable conv (MobileNet):** factorize $K^2 \times C_{in} \times C_{out}$ into depthwise ($K^2 \times C_{in}$) + pointwise ($C_{in} \times C_{out}$) → ~8–9× fewer operations.
-
----
-
-## PyTorch Pattern Cheatsheet
+## 7. PyTorch Training & Transfer Learning Loop
 
 ```python
-# Training loop skeleton
-model.train()
-optimizer.zero_grad()
-output = model(x)
-loss = criterion(output, y)
-loss.backward()
-torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-optimizer.step()
-scheduler.step()
+from __future__ import annotations
 
-# Validation
-model.eval()
-with torch.no_grad():
-    output = model(x)
+import torch
+
+
+def train_and_eval_skeleton(model, loader, val_loader, optimizer, dtype=torch.bfloat16):
+    use_scaler = dtype == torch.float16
+    scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
+
+    model.train()
+    for bx, by in loader:
+        optimizer.zero_grad(set_to_none=True)
+        with torch.amp.autocast("cuda", dtype=dtype):
+            loss = torch.nn.functional.cross_entropy(model(bx), by)
+        scaler.scale(loss).backward()
+        scaler.unscale_(optimizer)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+        scaler.step(optimizer)
+        scaler.update()
+
+    model.eval()
+    with torch.inference_mode():
+        val_losses = [float(torch.nn.functional.cross_entropy(model(vx), vy)) for vx, vy in val_loader]
+    return sum(val_losses) / max(1, len(val_losses))
 ```
 
-**Common mistakes:**
-- Forgetting `optimizer.zero_grad()` → gradients accumulate
-- Running validation without `torch.no_grad()` → unnecessary memory
-- Calling `loss.backward()` on non-scalar → need `.mean()` or `.sum()` first
-
----
-
-## Interview Quick-Draws
-
-**"Why does batch normalization help?"**
-→ Reduces internal covariate shift — each layer sees inputs with stable distribution. Also acts as regularizer (noise from batch statistics). Allows higher LRs.
-
-**"What's the difference between Layer Norm and Batch Norm?"**
-→ BN normalizes across batch dimension (needs large batch, breaks at small batch). LN normalizes across feature dimension per example → works for any batch size → preferred in transformers.
-
-**"Explain attention in one minute."**
-→ Each token computes a weighted sum over all tokens' values, where weights come from query-key similarity. Lets model route information selectively across arbitrary distances. Complexity is O(T²).
-
-**"Why residual connections?"**
-→ Gradient highway: addition operation has gradient = 1 so gradient flows unchanged through skip path. Enables training of very deep networks. Also provides identity path (model can learn no-op).
-
-**"Dropout at inference time?"**
-→ Disabled at inference. Scale activations by keep probability (1-p) at training, or equivalently scale outputs by keep probability at test time (inverted dropout — what PyTorch does).
+- **Transfer Checklist:** Freeze backbone + `.eval()` on BatchNorm buffers for linear probing; use gradual unfreezing + discriminative LRs for medium datasets; use LoRA (`../../ai-engineering/11-fine-tuning-and-adaptation/03-lora-qlora-and-peft-mechanics.md`) for foundation models.
+- **Related Cards:** [_comparison.md](_comparison.md) · [_interview-questions.md](_interview-questions.md) · [README.md](README.md)

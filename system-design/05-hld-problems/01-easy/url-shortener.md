@@ -17,7 +17,7 @@ flowchart LR
     CDN -->|"miss"| LB["Load Balancer"]
     LB --> APP["App Servers (Stateless)"]
     APP -->|"batch IDs"| ID["Ticket Server / Snowflake"]
-    APP <-->|"write-through + read-through"| REDIS["Redis Cluster (Hot 20% URLs)"]
+    APP <-->|"write-through + read-through"| REDIS["Redis Cluster (Hot working set)"]
     APP -->|"shard by hash(short_code)"| DB[("PostgreSQL Shards + Read Replicas")]
     APP -.->|"async click event"| K["Kafka"]
     K --> CH[("ClickHouse (Analytics)")]
@@ -25,7 +25,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon, Google, Meta, and Microsoft. A user submits an arbitrary long URL and receives a short alias (such as `https://short.ly/abc1234`); every visitor hitting that short code is redirected to the original target while clicks are counted accurately.
+Asked at Amazon, Google, Meta, and Microsoft. The [caching lesson](../../02-building-blocks/02-performance/01-caching-layer.md) and the [sharding lesson](../../02-building-blocks/03-data-partitioning/01-sharding.md) supply the two big levers here: a read-heavy path served from cache, and a keyspace partitioned by the lookup key. A user submits an arbitrary long URL and receives a short alias (such as `https://short.ly/abc1234`); every visitor hitting that short code is redirected to the original target while clicks are counted accurately.
 
 **Clarifying scope and functional requirements:** shorten long URLs into unique short codes, redirect `GET /{short_code}` via HTTP 302, support optional custom aliases (`short.ly/mycompany`), track per-link click counts and metadata analytics, and honor optional TTL expiration.
 
@@ -60,7 +60,7 @@ At 40 writes/s, a **batched ticket server** (trading gapless contiguity for a 1,
 | `301 Moved Permanently` | Destination is permanent | Browser caches locally and skips your server forever | Kills click tracking; cannot revoke or update expired links |
 | `302 Found` | Temporary redirect | Browser re-requests (unless CDN/Cache-Control permits) | Server/CDN sees every click; TTL and delete take effect |
 
-Choose **302** so analytics remain intact and deleted/expired links stop redirecting promptly. To protect the origin from latency, let the CDN edge cache the `302` with `Cache-Control: public, max-age=min(3600, remaining_ttl)` and emit edge logs or hit-beacons asynchronously.
+`307` and `308` are the method-preserving variants of `302` and `301`; for a GET-only redirect service the distinction does not matter. Choose **302** so analytics remain intact and deleted/expired links stop redirecting promptly. To protect the origin from latency, let the CDN edge cache the `302` with `Cache-Control: public, max-age=min(3600, remaining_ttl)` and emit edge logs or hit-beacons asynchronously.
 
 ### Multi-tier read acceleration and cache warming
 
@@ -68,11 +68,15 @@ A URL shortener's access pattern is bimodal and front-loaded: a creator shortens
 
 1. **Write-through cache warming:** Synchronously write `url:{short_code} -> {long_url, expires_at}` to Redis during `POST /api/v1/urls`. This collapses the cold-miss thundering herd on viral links to zero.
 2. **CDN edge layer:** CloudFront/Fastly PoPs serve ~95% of globally hot `GET /{short_code}` redirects directly from the nearest edge (< 10 ms P99).
-3. **Redis + Sharded PostgreSQL:** Redis caches the top ~20% working set driving 80% of origin traffic. Misses hit PostgreSQL sharded by `hash(short_code)` (4 shards x ~4 TB each for 5-year storage) with regional read replicas performing O(log N) primary-key lookups.
+3. **Redis + Sharded PostgreSQL:** Redis caches the working set of recently active links (about 12M URLs in the estimate below, a tiny slice of 6B stored rows) that drives most origin traffic. Misses hit PostgreSQL sharded by `hash(short_code)` (4 shards x ~4 TB each for 5-year storage) with regional read replicas performing O(log N) primary-key lookups.
 
 ### Custom aliases and single-namespace correctness
 
 Custom aliases (e.g., `short.ly/amazon`) share the exact namespace as generated codes. Checking "does `amazon` exist?" and then inserting is a classic TOCTOU race under concurrent requests. Instead, keep all short codes in one `urls` table with a `UNIQUE(short_code)` constraint: let PostgreSQL be the atomic concurrency arbiter. Validate format (`3-20` alphanumeric + hyphens), check `reserved_aliases` for brand reservations, attempt `INSERT`, and map a unique-violation error directly to HTTP `409 Conflict`. Rate-limit custom aliases (e.g., 10/user/day) to block namespace squatting.
+
+### Negative caching and unknown codes
+
+Scanners and typos generate a steady stream of lookups for codes that do not exist, and each one misses Redis and hits PostgreSQL. Cache the miss too: store a short-lived tombstone (`url:{code} -> NOT_FOUND`, TTL 30-60 s) so repeated lookups for a bad code never reach the database, and return `404` for never-existed codes and `410 Gone` for expired or deleted ones. Add jitter to cache TTLs on hot entries so a batch of links created together does not expire together and refill the cache in one burst. For concurrent misses on the same key, coalesce them in-process (singleflight) so one request reloads and the rest wait. The mechanics of each are in [Lab 03: cache policies and stampede](../../labs/03_cache_policies_and_stampede.py).
 
 ### Asynchronous click analytics
 
@@ -93,7 +97,7 @@ Base62 capacity:  62^7 = 3,521,614,606,208 codes (~586x larger than 5-year 6B ne
 **End-to-end trace:**
 
 1. App server 2's local batch (`1,000,000..1,000,999`) issues ID `1,000,000`.
-2. Base62 encoding `1,000,000`: `1000000 = 4*62^3 + 12*62^2 + 9*62 + 2` -> `"4c92"` (left-padded or offset from `62^6` so every generated code is 7 characters).
+2. Base62 encoding `1,000,000`: `1000000 = 4*62^3 + 12*62^2 + 9*62 + 2` -> digits `4, c, 9, 2`; the encoder left-pads with `0` to give `"0004c92"`. Zero-padding makes early codes look uniform but trivially guessable, which is why the permutation in section 4 is applied to the counter first.
 3. App server hashes `short_code` -> routes `INSERT` to PostgreSQL shard 1 -> writes `url:{code}` to Redis immediately with `EX` matching `ttl_days`.
 4. Seconds later, 50,000 users click the link: CDN caches the `302 Location: <long_url>` after the first miss, Redis serves remaining regional misses in < 1 ms, and Kafka absorbs 50,000 click events with zero database lock contention.
 
@@ -180,6 +184,24 @@ class BatchTicketAllocator:
         return encode_base62(num)
 ```
 
+Sequential counters are enumerable, so permute the counter before encoding. A small Feistel network over 40 bits is a bijection (no collisions, reversible), and 2^40 is below 62^7, so every output still fits in 7 characters:
+
+```python
+def feistel40(n: int, keys=(0x9E37, 0x79B9, 0x7F4A, 0x7C15)) -> int:
+    """Bijective scramble of a 40-bit counter (n < 2**40)."""
+    left, right = n >> 20, n & 0xFFFFF
+    for k in keys:
+        round_fn = ((right * 2654435761 + k) >> 7) & 0xFFFFF
+        left, right = right, left ^ round_fn
+    return (left << 20) | right
+
+
+def short_code(counter: int) -> str:
+    return encode_base62(feistel40(counter))
+```
+
+Keep the keys secret. 2^40 is about 1.1 trillion codes, still 180 times the 6B five-year need. This is obfuscation, not cryptography: it stops casual enumeration, and abuse protection still needs rate limits.
+
 ## 5. Failure Modes, Tradeoffs & Production Reality
 
 | Failure Mode | Symptom | Root Cause | Fix |
@@ -188,6 +210,7 @@ class BatchTicketAllocator:
 | Custom alias TOCTOU race | 500 error or silent overwrite on concurrent alias create | App runs `SELECT` then `INSERT` without unique guard | Enforce `UNIQUE(short_code)` in DB and map conflict to `409` |
 | Hot-row DB lock contention | Redirect P99 spikes from 5 ms to seconds | Synchronous `UPDATE click_count = click_count + 1` | Emit click events to Kafka and batch-aggregate into ClickHouse/DB |
 | Expired/deleted link still works | Users redirected after `DELETE` or `expires_at` | CDN `max-age` exceeds TTL or browser cached `301` | Use `302`, cap `max-age` at `min(3600, ttl_left)`, purge CDN/Redis on delete |
+| Bot lookups of nonexistent codes | DB load from `404` traffic | Every miss falls through the cache | Negative-cache tombstones, per-IP rate limit on redirects |
 | Redis outage | Redirect latency jumps from 3 ms to 50+ ms | All reads fall through to DB replicas simultaneously | Keep regional read replicas sized for burst + CDN edge layer absorbs 95% |
 | Predictable sequential codes | Competitors enumerate all newly shortened URLs | Raw monotonic counter exposed in Base62 | Apply format-preserving Feistel/XOR permutation before Base62 encoding |
 | Phishing/malware abuse | Domain blocklisted by Safe Browsing / ISPs | Unchecked destination URLs redirected transparently | Check Safe Browsing APIs on write + async scanning to quarantine bad links |
@@ -218,4 +241,4 @@ Give each region disjoint ticket ranges (or embed a 2-bit region prefix inside t
 - A single `UNIQUE(short_code)` constraint solves custom-alias vs generated-code races atomically without app-level locks.
 - Decouple click analytics via Kafka so viral links never lock database rows.
 
-Related: [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [DynamoDB Internals](../../04-advanced-topics/03-internals/08-dynamodb-internals.md), [Database Selection Tree](../../07-interview-templates/02-cheat-sheets/03-database-selection-tree.md), [Unique ID Generator](unique-id-generator.md), [Key-Value Store](key-value-store.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).
+Run it: [Lab 03](../../labs/03_cache_policies_and_stampede.py) and [Lab 09](../../labs/09_id_generation.py) cover stampede handling and Base62. Related: [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [CDN](../../02-building-blocks/01-networking/05-cdn.md), [Pastebin](pastebin.md), [DynamoDB Internals](../../04-advanced-topics/03-internals/08-dynamodb-internals.md), [Database Selection Tree](../../07-interview-templates/02-cheat-sheets/03-database-selection-tree.md), [Unique ID Generator](unique-id-generator.md), [Key-Value Store](key-value-store.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

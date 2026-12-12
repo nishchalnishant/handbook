@@ -3,7 +3,7 @@ module: "System Design / Low-Level Design"
 topic: "Design Coupon System"
 subtopic: "Validation Chain of Responsibility, Discount Strategy, Composite stacking, and atomic usage caps"
 prerequisites: ["../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../03-design-patterns/03-behavioral/chain-of-responsibility.md", "../../03-design-patterns/02-structural/composite-pattern.md"]
-difficulty: "medium"
+difficulty: "intermediate"
 tags: ["06-lld", "lld", "coupon-system", "strategy", "chain-of-responsibility", "composite"]
 status: "unread"
 ---
@@ -421,7 +421,7 @@ Add `BOGODiscount` implementing `DiscountStrategy` (filter items matching `scope
 **Trap:** Checking `coupon.total_used < coupon.total_usage_limit` in application memory and incrementing in a separate SQL `UPDATE`.
 
 **[Hard] A stacking bug let users combine two incompatible promos, costing 2M USD over a month. How do you redesign the policy layer and safeguards so it cannot ship silently again?**
-Move stacking compatibility out of imperative `if` statements in `apply_coupon()` into a declarative **Policy Matrix / Exclusion Group** model (e.g., each coupon belongs to a `stacking_group` with explicit `mutually_exclusive_groups`, maximum total discount cap `%`, and order-of-application rules evaluated by a `CompositeDiscount` engine). Add two operational guardrails: (1) a **pre-launch policy simulation harness** that replays every newly configured campaign against a sample of 100k historical orders and blocks activation if effective discount exceeds threshold; and (2) a **real-time anomaly detector** alerting and auto-pausing any coupon whose rolling 5-minute effective discount rate spikes beyond forecast.
+Move stacking compatibility out of imperative `if` statements in `apply_coupon()` into a declarative **Policy Matrix / Exclusion Group** model (e.g., each coupon belongs to a `stacking_group` with explicit `mutually_exclusive_groups`, maximum total discount cap `%`, and order-of-application rules evaluated by a `CompositeDiscount` engine). Add two operational guardrails: (1) a **pre-launch policy simulation replay** that replays every newly configured campaign against a sample of 100k historical orders and blocks activation if effective discount exceeds threshold; and (2) a **real-time anomaly detector** alerting and auto-pausing any coupon whose rolling 5-minute effective discount rate spikes beyond forecast.
 **Cross-questions to expect:** How does the order of applying `Percentage` before vs after `FixedAmount` affect the final price? (Always enforce canonical evaluation order inside the policy engine, e.g., item-level fixed $\rightarrow$ percentage $\rightarrow$ shipping.)
 **Trap:** Trying to patch the 2M USD leak by adding 5 more hardcoded `if (code.equals(...))` exclusions inside `CouponService`.
 

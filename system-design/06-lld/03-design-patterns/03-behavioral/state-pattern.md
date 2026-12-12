@@ -312,6 +312,10 @@ print(vm.insert_coin())  # Machine out of stock
 
 **What breaks first in practice:** **concurrent state races** (two API requests racing on the same `Order` or `VendingMachine` in `IDLE`/`PENDING` and double-fulfilling) and **state explosion** when independent flags are baked into state names instead of Context fields.
 
+### When not to use it
+
+With two or three states and one or two transitions, a boolean or an `enum` plus a `switch` is easier to read than five classes. If the transitions are data rather than logic (loaded from config, shown in an admin UI, or audited), prefer a transition table (`Map<State, Map<Event, State>>`) over classes. And if the behaviour varies by something the *client* picks and that never changes by itself, you want [Strategy](strategy-pattern.md), not State: the class diagrams match, but in State the objects replace each other from the inside, and in Strategy the caller swaps them from the outside.
+
 ## 6. Interview Angles
 
 **[Easy] What is the State pattern, and when should you use it over `if/else`?**
@@ -337,3 +341,4 @@ Persist the state and a monotonic `version` in the database; perform every trans
 - Sibling behavioral patterns: [Strategy](strategy-pattern.md) (same UML, client-chosen algorithm), [Chain of Responsibility](chain-of-responsibility.md), [Command](command-pattern.md), [Observer](observer-pattern.md), [Mediator](mediator-pattern.md), [Iterator](iterator-pattern.md), [Memento](memento-pattern.md), [Template Method](template-method-pattern.md), [Visitor](visitor-pattern.md), [Interpreter](interpreter-pattern.md).
 - Principles: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Applied in: [Design Tic-Tac-Toe](../../06-problems/01-core-problems/03-design-tic-tac-toe.md), [Design a Vending Machine](../../06-problems/01-core-problems/04-design-vending-machine.md), [Design BookMyShow](../../06-problems/02-frequent-problems/06-design-bookmyshow.md), [Design Elevator System](../../06-problems/02-frequent-problems/09-design-elevator-system.md), [Design a Hotel Management System](../../06-problems/02-frequent-problems/11-design-hotel-management.md), [Design an ATM System](../../06-problems/02-frequent-problems/12-design-atm.md), [Design a Food Delivery System](../../06-problems/02-frequent-problems/14-design-food-delivery.md), [Design Mentorship Platform](../../06-problems/03-domain-specific/18-design-mentorship-platform.md).
+- Condensed book notes: [Dive into Design Patterns, State](../../../08-reference/book-notes/dive-into-design-patterns/06-behavioral/07-state.md).

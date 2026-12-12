@@ -38,6 +38,8 @@ Protobuf messages over HTTP/2, with a required `.proto` schema that generates cl
 - **HTTP/2 multiplexing:** many concurrent streams on one TCP connection, binary framing, header compression, no HTTP-level head-of-line blocking.
 - **Four call modes:** unary, server streaming, client streaming, bidirectional streaming.
 - **Deadlines:** a deadline set at the edge (say 500 ms) propagates across hops, so every downstream call times out within the remaining budget instead of piling up.
+- **Streaming mechanics:** streams ride on HTTP/2 flow control, so a slow consumer applies backpressure to the sender instead of exhausting memory. A long-lived stream pins to one backend for its lifetime, so set keepalives and a maximum connection age to force periodic re-balancing, and make clients resume from a cursor after a reconnect.
+- **Errors and retries:** gRPC has its own status codes (`DEADLINE_EXCEEDED`, `UNAVAILABLE`, `RESOURCE_EXHAUSTED`) independent of HTTP. Only retry `UNAVAILABLE` (and idempotent methods) with jittered backoff and a retry budget; retrying `DEADLINE_EXCEEDED` after the budget is spent only adds load. Deadlines are absolute in effect: each hop subtracts the time already used, so a 500 ms edge budget leaves ~300 ms for a downstream call after 200 ms of work.
 - **Evolution:** add fields with new numbers; never reuse or renumber an existing field number, since that is the breaking change.
 - **Limits:** browsers cannot speak raw gRPC (gRPC-Web needs an Envoy-style proxy), payloads are not curl-readable (use `grpcurl`), and schema changes require regenerating stubs. HTTP caching does not apply.
 
@@ -49,6 +51,7 @@ The costs move to the server:
 
 - **Resolver N+1:** `orders { user { name } }` runs the `User` resolver once per order, so 100 orders means 100 DB queries. The fix is **DataLoader**: collect all keys requested in one tick, issue one `WHERE id IN (...)` query, and return results by key.
 - **Unbounded queries:** `user { orders { user { orders { ... } } } }` can recurse until the server dies. Enforce depth limits, complexity (cost) analysis, and timeouts.
+- **Pagination and federation:** use cursor-based connections (`edges`, `pageInfo`) rather than offsets for lists, and split a large schema across teams with federation (Apollo Federation, or schema stitching) so each service owns its types behind one gateway.
 - **Caching:** every query is a POST with a different body, so HTTP caching does not apply by default. Use persisted queries (hash the query, cache by hash, allow GET) or application-level caches (Redis, Apollo client cache).
 
 ### Comparison
@@ -73,6 +76,8 @@ The costs move to the server:
 - **REST:** public APIs with unknown clients, debugging by curl and Postman, CDN-cacheable content, simple CRUD.
 - **gRPC:** internal microservice calls where latency and throughput matter, bidirectional streaming (telemetry, chat), polyglot services needing a strict contract.
 - **GraphQL:** several client types needing different slices of the same hierarchical data, frontend teams iterating without backend endpoint changes, developer platforms (GitHub, Shopify).
+
+Two questions resolve nearly every case. **Who calls this?** Third parties get REST, because they must debug with curl and cache with standard infrastructure; your own services get gRPC, because you control both ends and can take binary encoding and codegen, where breaking the contract becomes a compile error rather than a production 500. **Who initiates?** If the server must push, request/response is the wrong shape whatever the answer to the first question: SSE for one-directional flows (live scores, notifications; plain HTTP, reconnects natively, traverses proxies) and WebSocket only when the client must also push on the same connection (chat, collaborative editing). Answering "REST" reflexively in a design with heavy internal fan-out is a missed signal. A related status-code cost: GraphQL returns `200` with an `errors` array, which blinds proxies, monitors and retry logic that key off status codes (see [API Design Contracts](../../02-building-blocks/05-composition/02-api-design-contracts.md)).
 
 ### Hybrid architectures
 
@@ -343,4 +348,5 @@ Internal: gRPC with shared `.proto` repos, deadlines, retries with idempotency, 
 - Protobuf wins on size via field-number tags and varints (15 vs 57 bytes in the example); HTTP/2 wins on multiplexing.
 - GraphQL moves N+1 from the network to the resolver; DataLoader, depth limits, and persisted queries are mandatory companions.
 - Hybrids are the norm: gRPC inside, REST or GraphQL at the edge through a gateway or BFF.
-- Related: [Microservices](03-microservices.md), [API Gateway](../../02-building-blocks/01-networking/03-api-gateway.md), [WebSockets and SSE](../../02-building-blocks/01-networking/06-websockets-sse.md), [API Design Template](../../07-interview-templates/01-frameworks/03-api-design-template.md), [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).
+- Ask who calls and who initiates: third parties get REST, internal fan-out gets gRPC, server push gets SSE (or WebSocket if bidirectional).
+- Related: [Distributed Toolkit](02-distributed-concepts.md) (deadlines and idempotency), [Microservices](03-microservices.md), [API Gateway](../../02-building-blocks/01-networking/03-api-gateway.md), [WebSockets and SSE](../../02-building-blocks/01-networking/06-websockets-sse.md), [API Design Template](../../07-interview-templates/01-frameworks/03-api-design-template.md), [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md), [API Design Contracts](../../02-building-blocks/05-composition/02-api-design-contracts.md).

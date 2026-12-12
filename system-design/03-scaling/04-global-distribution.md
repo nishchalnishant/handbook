@@ -32,6 +32,8 @@ Reads are easy to distribute; **writes are the hard part**. The design question 
 
 A geo-routing or latency-based DNS (AWS Route 53) returns the IP of the nearest healthy region based on the requester's location: Paris goes to Ireland, California to Virginia. Failover is the same mechanism with health checks, bounded by DNS TTL.
 
+**Anycast** is the alternative: several regions announce the same IP via BGP and the network delivers each packet to the topologically nearest one (Cloudflare, Google's global load balancer, AWS Global Accelerator). It avoids DNS's two weaknesses, the resolver-location guess (a user on 8.8.8.8 is placed by the resolver's address, not their own, unless EDNS Client Subnet is sent) and TTL-bound failover: withdrawing the BGP route moves traffic in seconds. The catch is that a route change mid-connection can send later packets of a long-lived TCP flow to a different site, so anycast suits short requests and edge termination (CDN, DNS, TLS) better than sticky sessions. In practice you terminate at an anycast edge, then forward to a region over the provider's backbone.
+
 ### Active-passive vs active-active
 
 | | Active-passive | Active-active |
@@ -56,6 +58,10 @@ Synchronous strong consistency across continents costs one cross-region round tr
 | Synchronous quorum (Spanner) | Paxos commit over at least 3 regions | Strong (external consistency via TrueTime) | Willing to pay latency for global strong consistency |
 
 The senior line: partition writes by home region whenever you can; it avoids conflict resolution entirely. Only reach for multi-primary when data is genuinely globally mutable. For sovereignty, configure records so EU data is pinned to Frankfurt shards and never replicates to the US.
+
+### Data residency in the design
+
+Residency is a constraint on the replication graph, not a feature bolted on later. Tag each record with a home region at write time (the `users` table below), keep a small global directory that maps `user_id` to home region and contains no personal data, and make replication, backups, search indexes, logs and analytics exports all respect the tag. The leaks that audits find are usually secondary: a global Elasticsearch cluster, cross-region backups, or a data warehouse fed from every region. Access from another region (a US support agent opening an EU profile) is either proxied to the home region on demand or denied; it is not served from a replica. The cost is that cross-region features (global search, a user who travels) take an extra hop to the home region, and a regional outage affects that region's users with no failover target allowed outside the boundary, so residency usually means at least two zones inside the legal area.
 
 ### Conflict resolution
 
@@ -177,7 +183,7 @@ Active-passive serves from one region while the standby replicates and waits for
 **[Medium] How do you route a London user to the European region?**
 Geo-routing or latency-based DNS (Route 53) maps the resolver's location to the nearest healthy region, with health checks for failover; TTL bounds how fast clients move.
 **Cross-questions to expect:** Anycast vs DNS? What if the resolver's location differs from the user's? How does a CDN fit?
-**Trap:** Ignoring DNS caching delaying failover.
+**Trap:** Ignoring DNS caching delaying failover. Anycast answers the cross-question: BGP withdrawal moves traffic in seconds, at the cost of mid-flow route flips for long TCP connections.
 
 **[Hard] Two regions write the same key concurrently. How do you resolve it?**
 LWW (lossy, clock-dependent), version vectors (detect and merge in the app), or CRDTs (automatic convergence, no loss). Better: partition writes by home region so the conflict never happens.
@@ -200,5 +206,6 @@ Split-brain risk. CP: stop writes on the minority side using a quorum or witness
 - Prefer home-region write partitioning; it removes conflicts and satisfies data sovereignty.
 - Resolve true conflicts with CRDTs or version vectors; LWW loses data.
 - State RPO and RTO explicitly; active-active proves failover continuously.
+- Capacity for a multi-region fleet (N+1 regions, failover headroom): [capacity estimator lab](../labs/07_capacity_estimator.py). CRDT and vector-clock code: [lab 08](../labs/08_crdt_and_vector_clocks.py).
 - Related: [consistency and conflicts](../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), [consensus algorithms](../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md), [database scaling](03-database-scaling.md), [CDN](../02-building-blocks/01-networking/05-cdn.md), [replication](../02-building-blocks/03-data-partitioning/02-replication.md).
 - Used in [Twitter / News Feed](../05-hld-problems/02-medium/twitter-news-feed.md), [CDN design](../05-hld-problems/03-hard/cdn-design.md), [Google Maps](../05-hld-problems/03-hard/google-maps.md), [Ride-Sharing](../05-hld-problems/03-hard/ride-sharing.md).

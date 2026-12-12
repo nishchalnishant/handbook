@@ -58,18 +58,20 @@ A 4-node cluster split 2/2 leaves neither side with a majority, so it freezes; a
 
 ### Failure detection
 
-A timeout cannot separate a crashed node from a slow one, so every detector is a trade. Aggressive timeouts give fast failover and false positives (healthy but slow nodes evicted, causing flapping); conservative timeouts are stable but slow to react. **Phi-accrual detectors** (Cassandra) output a continuous suspicion level adapted to observed heartbeat variance rather than a boolean.
+A timeout cannot separate a crashed node from a slow one, so every detector is a trade. Aggressive timeouts give fast failover and false positives (healthy but slow nodes evicted, causing flapping); conservative timeouts are stable but slow to react. **Phi-accrual detectors** (Cassandra, Akka) output a continuous suspicion level `phi = -log10(P(heartbeat still arrives))`, computed from the observed distribution of heartbeat gaps, and the application picks a threshold (Cassandra defaults to 8). A noisy network widens the distribution, so the same silence is treated as less suspicious.
+
+At scale, all-to-all heartbeats cost O(N^2) messages. **SWIM** (used by Consul/Serf and Hashicorp memberlist) has each node probe one random peer per round and, if it gets no ack, ask k other nodes to probe indirectly before marking the peer suspect. This cuts the false positives caused by one bad link, keeps per-node load constant, and spreads membership changes by gossip in O(log N) rounds.
 
 ### Logical clocks
 
 - **Lamport clock:** each node keeps a counter; increment on every local event, attach it to messages, and on receipt set `counter = max(local, received) + 1`. If A happened-before B then `L(A) < L(B)`, but the converse is false, so Lamport cannot tell concurrency from causality.
 - **Vector clock:** one counter per node. Vector `V1` dominates `V2` if every entry is >= and at least one is greater. If neither dominates, the events are **concurrent**, which is a true conflict needing a merge (last-write-wins, app-level merge, or a CRDT). Dynamo uses this to detect sibling writes.
 
-Use Lamport when you need *a* consistent total order; vector clocks when you must detect real conflicts.
+Use Lamport when you need *a* consistent total order; vector clocks when you must detect real conflicts. Vector clocks grow with the number of writers, so Dynamo-style stores prune them (Riak used dotted version vectors), and the managed DynamoDB service moved to last-write-wins; for wall-clock-flavoured ordering without TrueTime hardware, hybrid logical clocks are the usual choice (see [Why Distribution Is Hard](01-distributed-systems.md)). The theory of conflict resolution and CRDTs is in [Consistency and Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), and you can run both clock types in the [CRDT and vector clock lab](../../labs/08_crdt_and_vector_clocks.py).
 
 ### Idempotency keys
 
-Because delivery is at-least-once, an operation must be safe to repeat. The client attaches a unique key; the server records `key -> result` atomically with the effect and returns the stored result on replay. Full treatment, including key scoping, TTLs, and in-flight request handling, is in [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md). Agreement across nodes (leader election, replicated logs) is the job of [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md).
+Because delivery is at-least-once, an operation must be safe to repeat. The client attaches a unique key; the server records `key -> result` atomically with the effect and returns the stored result on replay. Full treatment, including key scoping, TTLs, and in-flight request handling, is in [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md). "Exactly-once" in practice is this key mechanism plus a transactional sink: the effect and the dedupe record commit together, so a replay finds the record and skips. Agreement across nodes (leader election, replicated logs) is the job of [Consensus Algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md).
 
 ## 3. Worked Numerical / Trace Example
 

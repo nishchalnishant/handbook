@@ -24,6 +24,8 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
+[Change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md) showed how to turn a database log into a stream of events; the outbox is the pattern that decides which rows deserve to be in that stream, and why. It starts from a failure every service with a database and a broker eventually hits.
+
 A user clicks Pay. The service saves `PaymentCompleted` in PostgreSQL, then publishes `payment_success` to Kafka so the Order Service ships the item. If Kafka is unreachable for five seconds, the card is charged, no message goes out, and the order is stuck in `PENDING` forever. Flip the order and it is worse: the event fires, the item ships, then the database write fails and you shipped a laptop with no payment record.
 
 This is the **dual-write problem**. Writing a database and a broker is two operations on two systems with no shared transaction, so every ordering has a failure window:
@@ -37,6 +39,27 @@ Retries do not close the window. A crash between the two calls leaves no process
 The insight is to turn two writes into one. Write the event as a **row in the same database, in the same transaction** as the business change. Atomicity now comes from the local ACID transaction: either both rows commit or neither does. Publishing becomes an independent, retryable step performed by a **relay** that reads committed outbox rows and ships them to the broker. Think of filing a contract in your cabinet and dropping its copy in the "outbox" folder inside the same locked drawer; a mailroom worker later mails it, and if the post office is closed, tries again tomorrow.
 
 ## 2. First-Principles Mechanics
+
+### The protocol
+
+```mermaid
+sequenceDiagram
+    participant S as "Order Service"
+    participant DB as "PostgreSQL"
+    participant R as "Relay (poller or Debezium)"
+    participant K as "Kafka"
+    participant C as "Consumer"
+    S->>DB: "BEGIN; INSERT orders; INSERT outbox_events; COMMIT"
+    DB-->>S: "committed (broker never touched)"
+    R->>DB: "claim PENDING rows (FOR UPDATE SKIP LOCKED)"
+    R->>K: "publish, key = aggregate_id"
+    K-->>R: "ack"
+    R->>DB: "mark PUBLISHED"
+    K->>C: "deliver (possibly twice)"
+    C->>C: "insert event_id into processed_events + side effect, one transaction"
+```
+
+The invariant: an outbox row exists if and only if the business change committed. Everything after the commit is retryable and may repeat, which is why the guarantee is at-least-once.
 
 ### Components
 
@@ -186,6 +209,49 @@ Debezium log-tailing relay using the outbox event router:
 }
 ```
 
+Polling relay in Python (psycopg 3 style). `FOR UPDATE SKIP LOCKED` lets several relays share the table without blocking each other, but it does not preserve per-aggregate order on its own. Each worker therefore owns a hash shard of `aggregate_id`, so one aggregate is always handled by one worker:
+
+```python
+import json
+
+
+CLAIM_SQL = """
+    SELECT event_id, aggregate_id, event_type, payload
+    FROM outbox_events
+    WHERE status = 'PENDING'
+      AND mod(abs(hashtext(aggregate_id)), %(shards)s) = %(shard)s
+    ORDER BY created_at
+    LIMIT %(batch)s
+    FOR UPDATE SKIP LOCKED
+"""
+
+
+def relay_once(conn, producer, shard, shards, batch=100):
+    """Publish one batch. Returns the number of events published.
+
+    Rows stay locked until commit, so a crash anywhere rolls the batch back
+    and the same rows are re-published (at-least-once).
+    """
+    published = 0
+    with conn.transaction():
+        with conn.cursor() as cur:
+            cur.execute(CLAIM_SQL, {"shards": shards, "shard": shard, "batch": batch})
+            for event_id, aggregate_id, event_type, payload in cur.fetchall():
+                future = producer.send(
+                    topic=event_type,
+                    key=aggregate_id.encode(),
+                    value=json.dumps(payload).encode(),
+                )
+                future.get(timeout=5)  # raises on failure: whole batch retries, order kept
+                cur.execute(
+                    "UPDATE outbox_events SET status='PUBLISHED', published_at=now() "
+                    "WHERE event_id = %s",
+                    (event_id,),
+                )
+                published += 1
+    return published
+```
+
 Idempotent consumer (dedup row and side effect in one transaction):
 
 ```java
@@ -246,4 +312,4 @@ On restart the row is still pending, so the event is published twice. Kafka cons
 - Key by aggregate id for per-entity ordering; prune or partition the outbox.
 - Use outbox for domain events between services and raw CDC for replicating rows to caches and search.
 
-Related lessons: [Change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md), [Two-phase commit](02-two-phase-commit.md), [Saga pattern](03-saga-pattern.md), [Retry and idempotency](../02-architecture-and-scaling/03-retry-and-idempotency.md), [E-commerce platform](../../05-hld-problems/02-medium/e-commerce-platform.md), [Notification service](../../05-hld-problems/02-medium/notification-service.md), [Payment system](../../05-hld-problems/03-hard/payment-system.md).
+Related lessons: [Change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md), [Two-phase commit](02-two-phase-commit.md), [Saga pattern](03-saga-pattern.md), [Retry and idempotency](../02-architecture-and-scaling/03-retry-and-idempotency.md), [CQRS and event sourcing](../02-architecture-and-scaling/01-cqrs-event-sourcing.md), [Message brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [E-commerce platform](../../05-hld-problems/02-medium/e-commerce-platform.md), [Notification service](../../05-hld-problems/02-medium/notification-service.md), [Payment system](../../05-hld-problems/03-hard/payment-system.md).

@@ -288,6 +288,7 @@ public class StripedLRUCache<K, V> {
 | **Hot-stripe thrashing** | Cache hit rate drops sharply on skewed keys | Poor `hashCode()` or Zipfian hot keys collide on 1 of $N$ stripes | Mix hash bits (`h ^ (h >>> 16)`) or avoid hard capacity slicing via global eviction |
 | **Dead expired-key memory bloat** | Unread expired keys still consume capacity slots | Lazy expiry in `get()` never runs on cold keys | Add background janitor calling `purgeExpired()` periodically from the LRU tail |
 | **Non-atomic `ConcurrentHashMap` + DLL** | Evicted key remains in map or orphaned node stays in DLL | Map and DLL updated under separate locks | Guard both map and DLL under the same segment lock |
+| **Lock-order deadlock** | Threads hang on cross-stripe operations such as `size()` or `clear()` | Two threads acquire stripe locks in different orders | Always acquire stripes in ascending index order, or avoid multi-stripe operations on the hot path |
 | **Zero-capacity NPE** | `popTail()` tries to remove `head` sentinel | `capacity == 0` allowed by constructor | Validate `capacity > 0` in `LRUCache` constructor |
 
 **What breaks first in practice:** assuming `get()` is read-only and guarding it with a shared read lock (instantly corrupting the DLL under concurrent reads), and under-sizing capacity per stripe when keys are Zipfian-skewed.
@@ -316,4 +317,6 @@ Striping fragments total capacity $C$ into $N$ rigid $C/N$ buckets. On a skewed 
 - For production JVM workloads, adopt **Caffeine (W-TinyLFU + striped read ring buffers)** over hand-rolled locks.
 - Patterns & SOLID: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Interface Segregation](../../02-solid-principles/04-interface-segregation.md).
 - Concurrency & Practice: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Thread-Safe Singleton](../../04-concurrency/thread-safe-singleton.md), [Design an LRU Cache](../02-frequent-problems/13-design-lru-cache.md), [Design a Lock-Free Queue](34-design-lock-free-queue.md).
+- Caffeine avoids taking the lock on reads: `get()` appends to a lossy per-thread ring buffer and a maintenance task replays those hits against the policy, so recency is approximate but reads scale.
+- HLD counterpart: [Design a Distributed Cache](../../../05-hld-problems/03-hard/distributed-cache.md).
 - Frameworks: [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md), [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md), [OOP Four Pillars](../../01-oop-fundamentals/four-pillars.md).

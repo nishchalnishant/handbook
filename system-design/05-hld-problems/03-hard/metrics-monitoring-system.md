@@ -25,7 +25,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Asked at Google, Datadog, Netflix, and Uber. Services emit counters, gauges, and histograms continuously; the observability platform must ingest millions of time-series samples per second, answer PromQL dashboard queries in seconds, and page on-call engineers reliably without drowning in false alarms or crashing during an outage.
+Asked at Google, Datadog, Netflix, and Uber. Observability tells you what to measure ([Observability](../../04-advanced-topics/02-system-reliability/01-observability.md)); this lesson is about storing and querying those measurements when the volume itself is the problem. Services emit counters, gauges, and histograms continuously; the observability platform must ingest millions of time-series samples per second, answer PromQL dashboard queries in seconds, and page on-call engineers reliably without drowning in false alarms or crashing during an outage.
 
 **Clarifying scope and functional requirements:** ingest metrics via pull (`/metrics` scrape) or push (agents/Kafka for short-lived jobs), retain high-resolution samples for 2 weeks (10 s) and downsampled rollups for 1 year (1 min), support PromQL aggregation/rate queries and Grafana dashboards, evaluate alert rules every 10–30 s, and support anomaly detection.
 
@@ -36,13 +36,13 @@ Asked at Google, Datadog, Netflix, and Uber. Services emit counters, gauges, and
 - Alert latency: < 30–60 s from threshold breach to notification.
 - Availability: 99.99%—engineers cannot fly blind during an outage.
 
-**Why the naive design breaks.** Storing `(metric, labels, timestamp, value)` in a general row store wastes 16+ bytes per sample without compression and cannot `mmap` contiguous time ranges. Retaining raw 1-second metrics across 1M services requires ~864 PB/day. Worse, unbounded label values (`user_id`, `trace_id`) multiply 5M series into 500M overnight and OOM the TSDB right when you need telemetry most.
+**Why the naive design breaks.** Storing `(metric, labels, timestamp, value)` in a general row store wastes 16+ bytes per sample without compression and cannot `mmap` contiguous time ranges. Retaining raw 1-second metrics across 1M services requires ~864 TB/day. Worse, unbounded label values (`user_id`, `trace_id`) multiply 5M series into 500M overnight and OOM the TSDB right when you need telemetry most.
 
 ## 2. First-Principles Mechanics
 
 ### Pull vs push collection and multi-resolution rollups
 
-Traditional Prometheus **pulls** `/metrics` every 15 s, which makes liveness detection trivial (`up == 0` when scrape fails) and centralizes scrape rate control. However, at 1M+ ephemeral emitters or 1-second granularity, maintaining 1M outbound scrape connections overwhelms scrapers—use **push-to-Kafka** (with Pushgateway for short batch jobs) and Flink 10 s / 1 min tumbling-window downsampling to shrink 864 PB/day raw streams by 60x–224,000x before long-term storage.
+Traditional Prometheus **pulls** `/metrics` every 15 s, which makes liveness detection trivial (`up == 0` when scrape fails) and centralizes scrape rate control. However, at 1M+ ephemeral emitters or 1-second granularity, maintaining 1M outbound scrape connections overwhelms scrapers—use **push-to-Kafka** (with Pushgateway for short batch jobs) and Flink 10 s / 1 min tumbling-window downsampling to cut the 864 TB/day raw stream by 10x (10 s) to 60x (1 min) before long-term storage.
 
 ### Gorilla compression and immutable 2-hour chunks
 
@@ -52,6 +52,10 @@ Time-series compression works because monitoring samples arrive on regular inter
 2. **Values (XOR):** Consecutive floats (`42.0, 42.1, 41.9`) share most leading/trailing bits; XORing consecutive samples stores only the differing bit window (~3.5 bytes -> **~1.37 bytes/sample** combined with timestamps, or ~60–80 GB for 2 weeks after ZSTD vs 1.4 TB raw).
 
 Sealing 2-hour chunks makes files immutable, enabling zero-copy `mmap` range scans and clean shipping to S3 via Thanos/Cortex.
+
+### Scaling past one node
+
+A single Prometheus handles roughly 1M to 10M active series on one big machine, which covers 5M series here. Beyond that the evolution is: shard scrape targets across several Prometheus servers by `hashmod` relabeling; run each shard as an HA pair that scrapes independently (the query layer deduplicates by an external replica label, as Thanos and Mimir do); ship sealed 2-hour blocks to object storage; and put a global query layer (Thanos Querier, Mimir, VictoriaMetrics cluster) in front. Federation of pre-aggregated series gives cross-region views without moving raw samples. The cost model changes with each step: HA pairs double ingest cost, while the global query layer turns a dashboard query into a fan-out whose tail latency is set by the slowest shard (see [Queueing and Tail Latency](../../03-scaling/05-queueing-and-tail-latency.md)).
 
 ### Inverted index and recording rules
 
@@ -80,8 +84,8 @@ Exact distinct-counting of `(metric_name, label_set)` reproduces the very memory
 Hot TSDB sizing (500K/s): 5M series x 1 sample/10s x 14 days = 86B samples
                           Uncompressed (16 B) = 1.4 TB | Gorilla (1.37 B) = ~120 GB (~70 GB ZSTD)
 Query scan (24h, 10K ser):10,000 series x 12 two-hour chunks x ~1 KB = ~120 MB parallel read
-High-scale ingest (1M svc):100M/s x 100 B = 10 GB/s = 864 PB/day raw -> 1,000 Kafka partitions (10 MB/s each)
-Rollup reduction:         1m bucket = 1.67M/min = 880B pts/yr (~14 TB raw -> ~1.4 TB/yr Gorilla)
+High-scale ingest (1M svc):100M/s x 100 B = 10 GB/s = 864 TB/day raw -> 1,000 Kafka partitions (10 MB/s each)
+Rollup (1m, 100M series):  100M x 1,440 pts/day = 144B pts/day x 1.37 B = ~200 GB/day = ~72 TB/yr
 Alert evaluation:         10K rules x 12 pts (2 min @ 10s) = 120K reads / 10s cycle = ~0.12 s in RAM
 ```
 
@@ -185,8 +189,8 @@ Exact distinct-series tracking reproduces the OOM you are guarding against. Use 
 ## 7. Takeaways & Connections
 
 - Cardinality control is survival: measure total series with **HLL** and isolate top-talker labels with **CMS** in bounded constant memory.
-- Gorilla compression (`delta-of-delta + XOR`) achieves ~10x savings because 2-hour chunks are columnar and immutable—which also unlocks `mmap` scans and S3 tiering.
+- Gorilla compression (`delta-of-delta + XOR`) achieves ~10x savings because 2-hour chunks are columnar and immutable—which also enables `mmap` scans and S3 tiering.
 - Pre-aggregate predictable queries with recording rules (`O(series)`) and high-rate streams with multi-resolution rollups (10 s -> 1 m -> 1 h).
 - Suppress noise on three distinct axes: `for` duration (temporal), inhibition (causal cascades), and silences (planned maintenance), backed by an external watchdog.
 
-Related: [Observability](../../04-advanced-topics/02-system-reliability/01-observability.md), [Telemetry & Tracing](../../04-advanced-topics/02-system-reliability/03-telemetry-tracing.md), [Stream Processing](../../04-advanced-topics/01-distributed-architecture/05-stream-processing.md), [Cassandra Internals](../../04-advanced-topics/03-internals/05-cassandra-internals.md), [Stream vs Batch](../../04-advanced-topics/03-internals/12-stream-vs-batch.md), [Ad Click Aggregator](ad-click-aggregator.md), [Distributed Job Scheduler](distributed-job-scheduler.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).
+Related: [Observability](../../04-advanced-topics/02-system-reliability/01-observability.md), [Telemetry & Tracing](../../04-advanced-topics/02-system-reliability/03-telemetry-tracing.md), [Stream Processing](../../04-advanced-topics/01-distributed-architecture/05-stream-processing.md), [Cassandra Internals](../../04-advanced-topics/03-internals/05-cassandra-internals.md), [Stream vs Batch](../../04-advanced-topics/03-internals/12-stream-vs-batch.md), [Probabilistic structures lab](../../labs/05_probabilistic_structures.py), [Bloom Filter](../../02-building-blocks/02-performance/04-bloom-filter.md), [Ad Click Aggregator](ad-click-aggregator.md), [Distributed Job Scheduler](distributed-job-scheduler.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

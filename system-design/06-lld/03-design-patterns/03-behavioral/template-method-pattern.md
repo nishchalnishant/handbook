@@ -37,6 +37,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+The [Open/Closed Principle](../../02-solid-principles/02-open-closed.md) says new behavior should arrive as new code, not as edits to old code. Template Method is the inheritance-based way to get that when many variants share one workflow.
+
 You are building a notification service supporting Email and SMS. Every send follows the exact same workflow: check rate limit -> validate recipient -> trim/format message -> write audit log -> compose payload -> dispatch -> record analytics. Only payload composition, delivery transport, and optional custom analytics differ. The copy-paste implementation duplicates the workflow in every sender class:
 
 ```java
@@ -92,6 +94,10 @@ This embodies the **Hollywood Principle** (*"Don't call us, we'll call you"*): t
 | **[Builder](../01-creational/builder-pattern.md)** | Composition (Director + Builder) | Step-by-step construction of complex objects | Yes (swap builder) | Constructing multi-part immutable objects |
 
 Note the modern Java/Python evolution: **callback-based Template Method** (like Spring `JdbcTemplate.execute(sql, rowMapper)`). The outer resource-acquire -> execute -> close skeleton stays fixed in one class, while the varying step arrives as a lambda/[Strategy](strategy-pattern.md) instead of requiring a new subclass.
+
+### When not to use it
+
+Skip Template Method when the variants share only one or two steps (the skeleton is then too thin to justify a hierarchy), when the variation must change at runtime (a subclass is chosen at construction and cannot be swapped), or when the language lets you pass a function (Python and modern Java lambdas make a callback parameter lighter than a subclass). It is also a poor fit when subclasses need to skip or reorder steps: that means the skeleton is not actually invariant, and `final` will fight you. Because subclasses depend on the base class's call order, a change to that order can break them silently, which is the fragile-base-class problem in the failure table below.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -294,5 +300,6 @@ Separate the invariant workflow from the orthogonal axes using a **Strategy-back
 - Remember the **Hollywood Principle** (*"Don't call us, we'll call you"*) and always keep overridable calls out of constructors.
 - When multiple steps vary independently or need runtime swapping, inject callbacks/[Strategy](strategy-pattern.md) objects into the template rather than multiplying subclasses.
 - Sibling behavioral patterns: [Strategy](strategy-pattern.md), [State](state-pattern.md), [Command](command-pattern.md), [Chain of Responsibility](chain-of-responsibility.md), [Observer](observer-pattern.md), [Mediator](mediator-pattern.md), [Iterator](iterator-pattern.md), [Memento](memento-pattern.md), [Visitor](visitor-pattern.md), [Interpreter](interpreter-pattern.md).
+- Book notes: [Template Method (Dive Into Design Patterns)](../../../08-reference/book-notes/dive-into-design-patterns/06-behavioral/09-template-method.md) and the [behavioral overview](../../../08-reference/book-notes/dive-into-design-patterns/06-behavioral/00-behavioral-overview.md).
 - Creational cousin: [Factory Method](../01-creational/factory-pattern.md) (specialization of Template Method), [Builder](../01-creational/builder-pattern.md).
 - Principles: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Liskov Substitution](../../02-solid-principles/03-liskov-substitution.md); method & framework: [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

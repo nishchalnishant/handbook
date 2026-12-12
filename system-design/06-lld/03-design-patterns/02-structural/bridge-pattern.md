@@ -201,6 +201,10 @@ class MobilePlayer(VideoPlayer):
 
 **What breaks first in practice:** **over-abstraction on one stable dimension**. When one side only ever has one concrete class (for example, only one renderer), Bridge adds two files of indirection for zero decoupling gain. Introduce the bridge only when a second concrete variant on *both* axes is real or imminent.
 
+### When not to use it
+
+Bridge is a design-time decision about two axes that will both keep growing. Do not apply it to a hierarchy that has one axis, or where the second axis has a single implementation and no plausible sibling: you pay for an extra interface and a delegation hop with no payoff. If you are only swapping an algorithm inside one class, Strategy is the lighter tool, and if you are retrofitting two existing incompatible classes, you want Adapter. Refactor toward Bridge when you notice class names forming a grid such as `RedCircle`, `BlueCircle`, `RedSquare`.
+
 ## 6. Interview Angles
 
 **[Easy] What problem does the Bridge pattern solve?**
@@ -225,3 +229,4 @@ Use Bridge along the two primary structural hierarchies (e.g., `Notification` ur
 - Bridge is an upfront structural split of two hierarchies; [Strategy](../03-behavioral/strategy-pattern.md) swaps one algorithm; [Adapter](adapter-pattern.md) retrofits incompatible existing APIs.
 - Siblings: [Composite](composite-pattern.md), [Decorator](decorator-pattern.md), [Facade](facade-pattern.md).
 - Principles & framing: [Open/Closed](../../02-solid-principles/02-open-closed.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Condensed book notes: [Bridge (Dive Into Design Patterns)](../../../08-reference/book-notes/dive-into-design-patterns/05-structural/02-bridge.md).

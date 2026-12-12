@@ -194,6 +194,14 @@ class TreeFactory:
 | Premature optimization | Added factory & split-state complexity for 50 objects | Applying Flyweight when object count is small | Profile memory first; optimize only when `N >> K` creates measurable RAM/GC pressure |
 | Identity vs equality bug | `Integer.valueOf(200) == Integer.valueOf(200)` returns `false` | Relying on flyweight pointer equality outside pool bounds | Always compare value objects with `.equals()`, never `==` |
 
+### When not to use it
+
+Skip Flyweight when the object count is in the thousands rather than millions, when most state is extrinsic anyway (little is actually shared, so you pay the factory lookup for no saving), or when objects need to be mutated independently. Measure first: a heap histogram showing that one class dominates retained size is the trigger, not a hunch. The lookup cost on every creation and the split between intrinsic and extrinsic state are real complexity that only pays back at scale.
+
+### Where it shows up in real systems
+
+Beyond `String` interning and `Integer` caching, database and network layers use the same idea: Netty's pooled buffers, interned symbol tables in compilers, and the shared glyph and style tables in rendering engines. Note the difference from an object pool: a pool hands out exclusive instances that are returned, while flyweights are shared concurrently and must be immutable.
+
 **What breaks first in practice:** **accidental mutability** (one shared setter or mutable `byte[]` corrupting thousands of instances simultaneously) and **unbounded cache leaks** when keys include user-generated or high-cardinality styles that are never evicted.
 
 ## 6. Interview Angles
@@ -221,3 +229,4 @@ Separate `CharacterStyle` (intrinsic flyweight: `(font, size, color, flags)`, po
 - Siblings & contrast: [Singleton](../01-creational/singleton.md) (one global instance vs many pooled keys), [Composite](composite-pattern.md) (frequently shares Flyweight leaves in trees), [Factory](../01-creational/factory-pattern.md) (pools flyweights).
 - Principles & method: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Applied in: [Design a Text Editor](../../06-problems/04-advanced-niche/31-design-text-editor.md).
+- Condensed book notes: [Flyweight (Dive Into Design Patterns)](../../../08-reference/book-notes/dive-into-design-patterns/05-structural/06-flyweight.md); overview of the family in [structural overview](../../../08-reference/book-notes/dive-into-design-patterns/05-structural/00-structural-overview.md).

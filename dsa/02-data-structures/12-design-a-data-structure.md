@@ -317,5 +317,5 @@ For 18+ additional design problems (`Snapshot Array`, `Underground System`, `All
 - **Next & Related Topics:**
   - Underlying DLL & HashMap pointers: [Linked Lists & Pointer Manipulation](07-linked-list.md) · [Hashing & Canonical Keys](02-hashing.md)
   - Lazy-deletion heap internals: [Heaps & Priority Queues](10-heap.md)
-  - 18+ worked Design-DS problems & Senior Follow-Up Chain: [Design Practice](../04-practice/data-structures/12-design.md) · [Ladder 12](../05-review/02-ladders.md#ladder-12--design-a-data-structure-l4-signature) · [Concurrency Discussion](../05-review/03-interview-judgment.md#5-concurrency-discussion) · [L4 / SDE-2 Delta](../00-start-here/03-l4-sde2-delta.md)
+  - 18+ worked Design-DS problems & Senior Follow-Up Chain: [Design Practice](../04-practice/data-structures/12-design.md) · [Ladder 12](../05-review/02-ladders.md#ladder-12--design-a-data-structure-l4-signature) · [Concurrency Discussion](../05-review/03-interview-judgment.md#5-concurrency-discussion-talk-only--never-implement) · [L4 / SDE-2 Delta](../00-start-here/03-l4-sde2-delta.md)
   - Code labs & Java Concurrent LRU LLD: [Lab 02: Stacks, Deques, Linked Lists & LRU](../labs/02_stack_deque_linkedlist_lru.py) · [Concurrent LRU Cache LLD](../java/lld/problems/p35_concurrent_lru_cache/README.md)

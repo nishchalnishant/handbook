@@ -1,50 +1,55 @@
 ---
-module: Math Foundations
-topic: Foundations
-subtopic: ""
-status: unread
-tags: [foundations, ml, foundations]
+module: "01 — Math Foundations"
+topic: "Overview"
+subtopic: "Linear Algebra, Probability, Hypothesis Testing, Optimization, Learning Theory & Derivations"
+prerequisites: ["../00-overview/README.md"]
+difficulty: "intermediate"
+tags: ["math-foundations", "linear-algebra", "probability", "statistics", "optimization", "learning-theory", "derivations"]
+status: "unread"
 ---
-# Foundations
+# 01 — Math Foundations
 
-The starting point for the whole repo. Before the algorithm-specific tracks, this folder covers what an ML system *is*, the math you need to reason about models, and the vocabulary you'll see everywhere else. If you're new to the material, read these in order; if you're revising, jump to the flashcards and glossary.
+Every model failure in production or on a whiteboard traces back to a mathematical assumption breaking: an ill-conditioned feature matrix blowing up OLS/LoRA updates, a misspecified prior or likelihood collapsing tail probabilities, unchecked peeking inflating A/B false positives, Adam weight-decay entanglement, or an over-parameterized model memorizing noise before crossing the double-descent threshold.
 
----
+Read Lessons `01`–`06` in order for a unified progression from linear algebra and probability to optimization, generalization theory, and pen-and-paper ML derivations—then drill `_rapid-fire.md` before interviews.
 
-## Core Modules
+```mermaid
+flowchart LR
+    LA["01. Linear Algebra & Matrix Calculus"] --> PROB["02. Probability & Distributions"]
+    PROB --> STATS["03. Hypothesis Testing & Stats Traps"]
+    LA --> OPT["04. Optimization & Loss Landscapes"]
+    PROB --> SLT["05. Statistical Learning Theory"]
+    OPT --> SLT
+    LA --> DER["06. Core ML Derivations"]
+    PROB --> DER
+    OPT --> DER
+    STATS --> RF["_rapid-fire.md (Stats Drill)"]
+```
 
-| File | What it covers |
-| :--- | :--- |
-| [01-math-and-theory-foundations.md](01-math-and-theory-foundations.md) | The math you can whiteboard — linear algebra, probability, optimization, the theory underpinning ML. |
-| [02-maths.md](02-maths.md) | Core math reference — condensed formulas and identities. |
-| [03-math-derivations.md](03-math-derivations.md) | Worked derivations — chain rule to attention, with your pen. |
-| [04-probability-and-statistics.md](04-probability-and-statistics.md) | Distributions, estimators, hypothesis testing, Bayesian vs. frequentist reasoning. |
-| [05-canonical-stats-questions.md](05-canonical-stats-questions.md) | Canonical statistics interview questions, worked. |
-| [06-optimization.md](06-optimization.md) | Gradient descent variants, convexity, constrained optimization. |
-| [07-optimization-theory.md](07-optimization-theory.md) | Deeper optimization theory — convergence, second-order methods. |
-| [08-learning-theory.md](08-learning-theory.md) | Bias-variance, VC dimension, generalization bounds, PAC learning. |
+## Module Lessons
 
-**Related, hosted in other modules:**
+| Lesson | Core Focus | Key Invariants & Takeaways |
+|---|---|---|
+| [01 — Linear Algebra and Matrix Calculus](01-linear-algebra-and-matrix-calculus.md) | Spectral Geometry, SVD/PCA, Jacobians, Hessians, Conditioning | Eigenvalues vs. singular values, `SVD` stability over $X^TX$, condition number $\kappa(A)$, `einsum` shapes |
+| [02 — Probability and Distributions](02-probability-and-distributions.md) | Bayes, MLE/MAP, Conjugates, LLN/CLT, Information Theory | Gaussian/Laplace MAP as $L_2$/$L_1$, bias-variance decomposition, forward vs. reverse KL asymmetry |
+| [03 — Hypothesis Testing and Statistical Traps](03-hypothesis-testing-and-stats-traps.md) | p-Values, Power & MDE, Parametric/Non-Parametric Tests, FDR | Sample-size inverse-square law, Welch vs. Student $t$-test, BH FDR, peeking & Simpson's paradox |
+| [04 — Optimization and Loss Landscapes](04-optimization-and-loss-landscapes.md) | Convexity, Saddle Points, Momentum, AdamW, L-BFGS, SAM | Decoupled weight decay vs. adaptive $L_2$, K-FAC/natural gradient, cosine schedules & gradient clipping |
+| [05 — Statistical Learning Theory](05-statistical-learning-theory.md) | Bias-Variance, PAC Bounds, VC Dimension, Rademacher, Double Descent | Uniform convergence bounds, No-Free-Lunch theorem, grokking & benign overfitting in deep nets |
+| [06 — Core ML Derivations](06-core-ml-derivations.md) | OLS, Ridge MAP, Logistic BCE, Softmax Jacobian, SVM KKT, ELBO, PCA | Whiteboard-ready step-by-step gradients, KKT complementary slackness, VAE/EM ELBO decomposition |
 
-| File | What it covers |
-| :--- | :--- |
-| [00-meta/01-ai-ml-systems-and-application.md](../00-meta/01-ai-ml-systems-and-application.md) | Applied AI/ML systems guide — golden rules, architectures, infra patterns, deployment gotchas. The night-before cheat sheet. |
-| [02-data/01-python-and-data-tooling.md](../02-data/01-python-and-data-tooling.md) | NumPy, Pandas, Polars, SciPy, Matplotlib/Seaborn — vectorization, broadcasting, memory/performance. |
-| [02-data/02-data-processing-and-eda.md](../02-data/02-data-processing-and-eda.md) | EDA workflow, missing values, outliers, feature engineering, data leakage, validation strategy, sklearn pipelines. |
+## Quick Reference & Study Aids
 
-## Quick Reference
+| Resource | What it covers |
+|---|---|
+| [Statistics & Probability Rapid-Fire](_rapid-fire.md) | Fast Q&A drill on distributions, Bayes, MLE/MAP, hypothesis tests, CI traps, and A/B pitfalls |
+| [Root ML Cheatsheet](../CHEATSHEET.md) | High-density formulas and decision rules across all 16 ML modules |
+| [Root ML Flashcards](../FLASHCARDS.md) | Active-recall prompts for core definitions and failure modes |
+| [Root ML Flowcharts](../FLOWCHARTS.md) | End-to-end model, metric, and optimizer selection trees |
+| [Root ML Glossary](../GLOSSARY.md) | Canonical definitions for ML and statistical terminology |
 
-| File | What it covers |
-| :--- | :--- |
-| [_flashcards.md](_flashcards.md) | Active-recall flashcards for foundational ML concepts. |
-| [_comparison.md](_comparison.md) | Dense side-by-side comparison tables. |
-| [_rapid-fire.md](_rapid-fire.md) | Rapid-fire Q&A drill. |
-| [ml-glossary.md](../18-resources/02-ml-glossary.md) | Definitions for the vocabulary used across the rest of the repo. |
+## Next Modules
 
----
-
-## Where to Next
-
-- **Classical algorithms** → [03-classical-ml/](../03-classical-ml/)
-- **Neural networks** → [05-deep-learning-core/](../05-deep-learning-core/)
-- **Structured study path** → [00-meta/](../00-meta/)
+- **Build leak-free feature matrices:** [02 — Data](../02-data/README.md)
+- **Apply math to tabular baselines:** [03 — Classical ML](../03-classical-ml/README.md)
+- **Connect stats to online testing & causality:** [04 — Evaluation](../04-evaluation/README.md)
+- **Scale gradients into neural architectures:** [05 — Deep Learning Core](../05-deep-learning-core/README.md)

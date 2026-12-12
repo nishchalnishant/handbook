@@ -95,7 +95,7 @@ Trace of `startDownload("http://example.com/file.zip", "/out/file.zip", 3)` wher
 |---|---|---|---|---|---|
 | 1 | `startDownload` | `300 / 3 = 100`: `C0=[0..99]`, `C1=[100..199]`, `C2=[200..299]` | `0 / 3` | `DOWNLOADING` | `0.00` |
 | 2 | Worker 0 (`C0`) | Streams 100 bytes -> `C0.part`, `C0 = COMPLETED` | `1 / 3` | `DOWNLOADING` | `0.33` |
-| 3 | Worker 2 (`C2`) | Attempt 1 `IOException` -> sleep `1s` (`2^0 s`) | `1 / 3` | `DOWNLOADING` | `0.33` |
+| 3 | Worker 2 (`C2`) | Attempt 1 `IOException` -> sleep `random(0, 1s)` (full jitter, cap `2^0 s`) | `1 / 3` | `DOWNLOADING` | `0.33` |
 | 4 | Worker 1 (`C1`) | Streams 100 bytes -> `C1.part`, `C1 = COMPLETED` | `2 / 3` | `DOWNLOADING` | `0.67` |
 | 5 | Worker 2 (`C2`) | Attempt 2 succeeds -> 100 bytes -> `C2.part`, `C2 = COMPLETED` | **`3 / 3` (wins merge)** | `DOWNLOADING` | `1.00` |
 | 6 | `FileMerger` | Appends `C0.part` + `C1.part` + `C2.part` -> `/out/file.zip`, deletes `.part`s | `3 / 3` | `COMPLETED` | `1.00` |
@@ -394,6 +394,7 @@ class DownloadManager {
 | **Partial resume overwrites or gaps** | Resumed file fails SHA-256 checksum | Appending restarted bytes or forgetting `bytesDownloaded` offset | Either truncate and restart chunk, or send `Range: bytes=(start+downloaded)-end` + append |
 | **Server ignores `Range` (returns 200)** | Every thread downloads full file and corrupts merge | Server ignored `Range` header and sent `200 OK` instead of `206 Partial Content` | Check HTTP status `== 206`; if `200`, cancel other chunks and stream once |
 | **Thundering-herd retry storm** | Origin collapses right after transient outage | Deterministic `2^attempt` backoff synchronizes clients | Add full random jitter + honor HTTP `Retry-After` |
+| **Throttle shared across chunks ignored** | Download saturates the user's link or trips server 429s | Each worker pulls at full speed | Share one `TokenBucket` across all chunk workers (shown in the code) and honor `Retry-After` |
 | **Leftover `.part` files on crash/cancel** | `/tmp` fills disk over time | Merge error or `CANCELLED` skips temp file cleanup | Delete `.part` files in `finally` on terminal cancel/failure |
 
 **What breaks first in practice:** assuming a server honored `Range` without checking `206 Partial Content` (some CDNs or signed URLs silently return `200 OK` with the entire file!), and the **double-merge race** when two final chunks finish concurrently.
@@ -419,6 +420,7 @@ Align chunk boundaries to CDN cache blocks (e.g., 1 MB–4 MB multiples) and avo
 
 - Parallel downloads rely on HTTP `HEAD` + `Range` (`206 Partial Content`), `ExecutorService`, cooperative `volatile` state polling, and an atomic single-trigger `FileMerger`.
 - Always stream merge via bounded buffers (or zero-copy `FileChannel.transferTo`), verify `SHA-256`, and add jitter to exponential retries.
+- A chunk that fails after the maximum retries should fail the whole download (cancel siblings, clean `.part` files) rather than leave a download stuck at `n-1 / n`.
 - Patterns applied: [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md).
 - Concurrency & SOLID: [Producer-Consumer](../../04-concurrency/producer-consumer.md), [Futures & Async Patterns](../../04-concurrency/futures-async-patterns.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md).
 - Practice next & frameworks: [Design Tunneling Service](30-design-tunneling-service.md), [Design Elevator System](../02-frequent-problems/09-design-elevator-system.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md), [UML Diagrams](../../01-oop-fundamentals/uml-diagrams.md).

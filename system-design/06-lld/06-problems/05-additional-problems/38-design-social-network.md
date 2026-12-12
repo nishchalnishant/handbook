@@ -58,6 +58,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+The Observer and Strategy lessons show how to fan an event out to many listeners; a social network pushes that to its limit, because one author can have millions of listeners and every friendship is a pair of users that must be locked together.
+
 **Prompt:** Design a social network like Facebook or LinkedIn supporting mutual friend/connection requests, creating posts with visibility scopes, likes and comments, and generating a ranked news feed efficiently.
 
 **Clarifying dialogue:**
@@ -493,3 +495,4 @@ Pick threshold `T` (e.g., `1,000–5,000` connections) where amortized push writ
 - Related patterns: [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
 - SOLID & method: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Practice next: [Design Pub-Sub](../03-domain-specific/23-design-pub-sub.md), [Design Notification System](../02-frequent-problems/16-design-notification-system.md).
+- HLD counterpart: [Twitter News Feed](../../../05-hld-problems/02-medium/twitter-news-feed.md) covers the same push/pull fan-out at multi-machine scale, and [Instagram](../../../05-hld-problems/02-medium/instagram.md) adds media and ranking.

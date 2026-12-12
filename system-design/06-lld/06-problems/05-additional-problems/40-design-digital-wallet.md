@@ -56,6 +56,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+The Command and SRP lessons treat an operation as one unit with one reason to change; a wallet transfer is exactly that unit, and the whole design is about making it atomic, idempotent and auditable.
+
 **Prompt:** Design a digital wallet service (like PayPal, Venmo, or PhonePe) where users hold single-currency balances, transfer money atomically between wallets with idempotent retry guarantees, top up from linked bank accounts, and maintain a complete double-entry transaction ledger without ever deadlocking or creating/destroying money.
 
 **Clarifying dialogue:**
@@ -432,6 +434,7 @@ public class WalletConcurrencyTest {
 | Concurrent retry double-debit | Timeout retry debits sender twice | Single idempotency check before acquiring locks | Re-check `idempotencyStore` inside wallet locks (or DB `UNIQUE(idempotency_key)`) |
 | Wallet stall during bank outage | All transfers involving User A hang for 30s | Holding `wallet.lock` during slow `BankGateway` RPC | Call `BankGateway` *before* acquiring `wallet.lock` |
 | Silent balance corruption | Balance diverges from sum of transactions | Updating mutable balance without double-entry ledger or DB tx | Wrap `debit`, `credit`, both ledger rows, and dedup insert in one ACID DB tx |
+| Lost update on balance | Two credits to one wallet leave only one applied | Read-modify-write on `balance` outside the wallet lock (or no `version` check in SQL) | Mutate under the wallet lock, or `UPDATE ... SET balance = balance + ?` with a `CHECK (balance >= 0)` constraint |
 | Retry parameter mismatch | Client sends same `idempotencyKey` with different amount | Reusing UUID across distinct transfers | Store request hash alongside `idempotencyKey` and return `409` on mismatch |
 
 **What breaks first in practice:** **hot-wallet lock contention** (a popular merchant/payout wallet receiving 1,000 credits/s serializing on one `walletId` row lock, solved via sub-account sharding or batched settlement) and **external gateway timeouts** during `topUp` (requiring async webhook reconciliation when the bank charges the user after your HTTP client timed out).
@@ -461,3 +464,4 @@ For multi-currency, keep each `Wallet` in its native currency (or `Map<Currency,
 - Related patterns: [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
 - SOLID & method: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Practice next: [Design Stock Brokerage](39-design-stock-brokerage.md), [Design Order Management](../03-domain-specific/21-design-order-management.md).
+- HLD counterpart: [Payment System](../../../05-hld-problems/03-hard/payment-system.md) extends this to multiple services, where the in-process lock becomes a database transaction, idempotency keys and a saga or reconciliation job.

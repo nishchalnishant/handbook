@@ -285,6 +285,10 @@ bob.send("bob@example.com")
 
 **What breaks first in practice:** Half-deep copies when a class evolves. Version 1 of `EmailTemplate` has only `String` fields, so `super.clone()` works cleanly; six months later someone adds `List<String> attachments` or `Metadata config` and forgets to update `clone()` / the copy constructor. Adding a unit test that mutates every collection on a clone and asserts the prototype remained unchanged catches this immediately.
 
+### Versus the nearest pattern, and when not to use it
+
+Prototype is the creational pattern closest to Factory, but a factory builds from scratch while a Prototype copies a configured instance, so it pays off only when construction is expensive (remote fetch, parsing, heavy initialization) or when the runtime configuration cannot be recreated from a class name. Do not use it for cheap objects (allocation plus a few fields is faster than a deep copy), for objects holding unclonable resources such as sockets, file handles or threads, or for graphs with cycles unless the copy logic tracks visited nodes. For immutable types, sharing the same instance (Flyweight) beats copying.
+
 ## 6. Interview Angles
 
 **[Easy] When would you choose Prototype over a Factory or plain constructor?**
@@ -313,3 +317,5 @@ Maintain a `visited` map keyed by **object identity** (`IdentityHashMap<Node, No
 - Sibling creational patterns: [Factory Pattern](factory-pattern.md) (build from scratch by subtype), [Abstract Factory](abstract-factory-pattern.md) (build matched families), [Builder Pattern](builder-pattern.md) (step-by-step construction of optional fields), [Singleton Pattern](singleton.md) (exactly one instance).
 - Related structural pattern for shared immutable state: [Flyweight Pattern](../02-structural/flyweight-pattern.md).
 - Methodology & overview: [Creational Patterns Overview](README.md), [Spotting the Pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Condensed book notes: [Prototype (Dive Into Design Patterns)](../../../08-reference/book-notes/dive-into-design-patterns/04-creational/04-prototype.md).
+- Principle backing: [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md) (clients copy through an abstraction, not a concrete class) and [Open/Closed](../../02-solid-principles/02-open-closed.md) (new prototypes register without editing callers).

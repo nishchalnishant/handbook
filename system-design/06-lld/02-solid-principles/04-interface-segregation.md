@@ -23,7 +23,7 @@ This lesson explains why bloated interfaces break substitution guarantees, how t
 
 ## 1. The Problem & Intuition
 
-Suppose you define a `Worker` interface with `work()`, `eat()`, and `sleep()`. Both `HumanWorker` and `Robot` implement `Worker`. What should `robot.eat()` do? Robots do not eat or sleep, so the author of `Robot` has only two bad options: throw `UnsupportedOperationException` (breaking Liskov Substitution for any caller holding a `Worker`) or return silently (telling a lie—the caller thinks `eat()` succeeded). Worse, whenever someone adds `takeBreak()` to `Worker`, `Robot` must be edited, recompiled, and retested even though `Robot` never uses that capability.
+[Liskov Substitution](03-liskov-substitution.md) showed that a subtype which cannot keep a method's promise breaks callers; ISP removes the cause by not offering the promise in the first place. Suppose you define a `Worker` interface with `work()`, `eat()`, and `sleep()`. Both `HumanWorker` and `Robot` implement `Worker`. What should `robot.eat()` do? Robots do not eat or sleep, so the author of `Robot` has only two bad options: throw `UnsupportedOperationException` (breaking Liskov Substitution for any caller holding a `Worker`) or return silently (a lie, since the caller thinks `eat()` succeeded). Worse, whenever someone adds `takeBreak()` to `Worker`, `Robot` must be edited, recompiled, and retested even though `Robot` never uses that capability.
 
 Mental model: a TV remote with 200 buttons versus small remotes built for each viewer. Design interfaces from the **caller's** need ("what does the shift scheduler need?"), not from the **fattest implementer's** complete feature list ("everything a human or enterprise printer can do").
 
@@ -167,10 +167,10 @@ What breaks first in practice: **shared "Manager" or `Repository` interfaces**. 
 **[Easy] Give a concrete example of an ISP violation and how you fix it.**
 A `MultiFunctionPrinter` interface declaring `print()`, `scan()`, `fax()`, and `staple()` forces a `BasicPrinter` to throw `UnsupportedOperationException` on `fax()` and `staple()`. Fix it by splitting into `Printable`, `Scannable`, `Faxable`, and `Stapleable`: `BasicPrinter` implements only `Printable` and `Scannable`, while `EnterprisePrinter` implements all four.
 **Cross-questions:** How do you spot an ISP violation during code review? (Empty methods, `UnsupportedOperationException`, or `NotImplementedError`.)
-**Trap:** Leaving `fax()` on the base interface with a `default` no-op body in Java—that hides the violation instead of fixing the contract.
+**Trap:** Leaving `fax()` on the base interface with a `default` no-op body in Java; that hides the violation instead of fixing the contract.
 
 **[Medium] How does violating ISP lead directly to violating Liskov Substitution (LSP)?**
-LSP requires every subtype to be safely substitutable wherever its supertype is expected without surprising callers. When a fat interface forces `Robot` to throw `UnsupportedOperationException` inside `eat()`, passing a `Robot` into a method expecting `Worker` breaks the caller's contract at runtime—a classic LSP violation caused directly by an unsegregated interface.
+LSP requires every subtype to be safely substitutable wherever its supertype is expected without surprising callers. When a fat interface forces `Robot` to throw `UnsupportedOperationException` inside `eat()`, passing a `Robot` into a method expecting `Worker` breaks the caller's contract at runtime, a classic LSP violation caused directly by an unsegregated interface.
 **Cross-questions:** Can you fix that LSP breach without splitting `Worker`? (Only awkwardly, e.g., `canEat()` checks, which still leak subtype knowledge.)
 **Trap:** Treating SOLID letters in isolation instead of explaining how ISP enforces LSP and enables clean DIP.
 
@@ -184,5 +184,7 @@ Keep the legacy fat interface temporarily as a **composed bridge** (`interface L
 - ISP means **client-centric contracts**: never force a caller or implementer to depend on methods it does not use.
 - `UnsupportedOperationException`, `NotImplementedError`, and silent no-op methods are the clearest smells of a fat interface.
 - Group methods that serve the same client role together so you get cohesive narrow interfaces without single-method clutter.
+- Patterns that embody ISP: [Adapter](../03-design-patterns/02-structural/adapter-pattern.md) to present a narrow role over a wide legacy API, and [Facade](../03-design-patterns/02-structural/facade-pattern.md) to expose a small client-specific surface.
+- Previous: [Liskov Substitution](03-liskov-substitution.md). Next: [Dependency Inversion](05-dependency-inversion.md).
 - Adjacent SOLID lessons: [Single Responsibility](01-single-responsibility.md), [Liskov Substitution](03-liskov-substitution.md), [Dependency Inversion](05-dependency-inversion.md).
 - Methodology & problems: [Verbs to Methods and Interfaces](../00-methodology/04-verbs-to-methods-and-interfaces.md), [LRU Cache](../06-problems/02-frequent-problems/13-design-lru-cache.md), [Pub-Sub Messaging System](../06-problems/03-domain-specific/23-design-pub-sub.md).

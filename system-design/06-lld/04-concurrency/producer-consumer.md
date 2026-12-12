@@ -18,7 +18,7 @@ flowchart LR
     Q -->|"take() blocks if empty"| C2["Consumer 2 (exits on pill)"]
 ```
 
-This lesson explains how bounded queues decouple producer and consumer rates, why Mesa condition semantics require a `while` loop around `wait()`, and how poison pills shut down multi-consumer pipelines cleanly.
+[Concurrency Patterns](concurrency-patterns.md) showed that locks and `volatile` give atomicity and visibility but say nothing about waiting. This lesson explains how bounded queues decouple producer and consumer rates, why Mesa condition semantics require a `while` loop around `wait()`, and how poison pills shut down multi-consumer pipelines cleanly.
 
 ## 1. The Problem & Intuition
 
@@ -51,6 +51,19 @@ Therefore, you must **always** guard `wait()` with `while (condition_is_false)`,
 | Single lock + `notifyAll()` | Wakes all waiters (`while` re-checks) | Safe, but extra context switches ("thundering herd") |
 | Dual `Condition` (`notFull`, `notEmpty`) | Producers signal `notEmpty`; Consumers signal `notFull` | Targeted wakeups, zero wrong-type wakeups (what `ArrayBlockingQueue` does internally) |
 
+### BlockingQueue operations
+
+`java.util.concurrent.BlockingQueue` offers four ways to fail on a full or empty queue, and choosing among them is choosing the overload policy.
+
+| Operation | Full queue (insert) | Empty queue (remove) |
+|---|---|---|
+| Throws | `add(e)` throws `IllegalStateException` | `remove()` throws `NoSuchElementException` |
+| Special value | `offer(e)` returns `false` | `poll()` returns `null` |
+| Blocks | `put(e)` waits for space | `take()` waits for an element |
+| Times out | `offer(e, t, unit)` returns `false` after `t` | `poll(t, unit)` returns `null` after `t` |
+
+`ArrayBlockingQueue` uses one lock and two conditions over a fixed array. `LinkedBlockingQueue` uses separate put and take locks, so producers and consumers contend less, but its default capacity is `Integer.MAX_VALUE`. `SynchronousQueue` has zero capacity: each `put` waits for a matching `take`, which is what `Executors.newCachedThreadPool` uses. `PriorityBlockingQueue` is unbounded, so it offers no backpressure.
+
 ### Bounded queues, backpressure, and poison-pill shutdown
 
 - **Backpressure:** A bounded queue (`ArrayBlockingQueue(cap)` in Java, `queue.Queue(maxsize=cap)` in Python) blocks `put()` when full, or lets producers fail fast / shed load via timed `offer(item, timeout)` / `put(item, timeout=...)`.
@@ -68,6 +81,20 @@ Therefore, you must **always** guard `wait()` with `while (condition_is_false)`,
 | 4 | `C1` | `0` | Reacquires lock and resumes after `wait()` |
 | 5 (`if`) | `C1` | `0` | Skips re-check, calls `removeFirst()` $\rightarrow$ **CRASH (`NoSuchElementException`)** |
 | 5 (`while`) | `C1` | `0` | Re-evaluates `while (queue.isEmpty())`, calls `wait()` safely |
+
+### Trace 1b: Why `notify()` deadlocks on a single condition
+
+Capacity 1, one lock and one wait set shared by producers and consumers, and `notify()` wakes an arbitrary waiter.
+
+| Step | Event | Buffer | Wait set |
+|---|---|---|---|
+| 1 | Buffer is full; `P1` and `P2` call `wait()` | full | `P1`, `P2` |
+| 2 | `C1` takes the item and calls `notify()`, which happens to wake `P1` | empty | `P2` |
+| 3 | `C1` loops and calls `take()` before `P1` re-acquires the lock; empty, so `C1` waits | empty | `P2`, `C1` |
+| 4 | `P1` runs, inserts, calls `notify()`, which wakes `P2` | full | `C1` |
+| 5 | `P2` re-checks, sees full, and waits again | full | `C1`, `P2` |
+
+The buffer is full, a consumer is waiting, and nobody will signal it: deadlock. `notifyAll()` avoids it because `C1` would also wake at step 4. Separate `notFull` and `notEmpty` conditions avoid it by construction, because a producer can only signal `notEmpty`.
 
 ### Trace 2: Backpressure math under overload
 
@@ -177,6 +204,8 @@ class BoundedBuffer<T> {
 
 ### Python (`queue.Queue` + `threading.Condition` Bounded Buffer)
 
+`queue.Queue` is already thread-safe and blocks on `put`/`get`. The GIL protects the interpreter's own data structures but not your compound logic, and it means CPU-bound consumers gain nothing from threads, so use `multiprocessing.Queue` or a process pool for those. `q.join()` plus `task_done()` waits until every item has been processed, not merely dequeued.
+
 ```python
 from __future__ import annotations
 
@@ -280,7 +309,7 @@ What breaks first in practice: **unbounded queues and missing backpressure**. A 
 **Trap:** Using `Executors.newFixedThreadPool` or `new LinkedBlockingQueue<>()` without an explicit bound and assuming you have backpressure.
 
 **[Medium] Why is a `while` loop mandatory around `wait()`, and why does `notify()` fail with a single condition?**
-Under Mesa semantics, `notifyAll()` does not guarantee the woken thread still sees the condition true when it finally reacquires the lock—another thread can intervene and steal the item or slot, and OSes permit spurious wakeups—so `while` forces a re-check. With a single shared condition and `notify()`, if the buffer is full and two producers and one consumer wait, the consumer might consume one item and call `notify()`, waking a *second consumer* (which sees empty and waits again) or a producer waking another producer, stalling progress.
+Under Mesa semantics, `notifyAll()` does not guarantee the woken thread still sees the condition true when it finally reacquires the lock—another thread can intervene and steal the item or slot, and OSes permit spurious wakeups—so `while` forces a re-check. With a single shared wait set and `notify()`, the signal can reach the wrong kind of thread: a producer that just filled the last slot wakes another producer, which sees full and sleeps again, while the consumer that needed the signal sleeps on (Trace 1b). Every thread is then waiting and the pipeline is deadlocked.
 **Cross-questions:** How does `ReentrantLock` with two `Condition` instances eliminate wrong-type wakeups?
 **Trap:** Explaining `while` solely as "because of spurious wakeups" without explaining the stolen-condition race between `notifyAll()` and lock re-acquisition.
 
@@ -294,5 +323,6 @@ Shut down producers first and wait for them to finish (`join()`), or reject new 
 - Always bound your queue (`ArrayBlockingQueue(cap)` / `queue.Queue(maxsize=cap)`) so slow consumers propagate **backpressure** upstream instead of causing OOM.
 - Wrap every `wait()` / `await()` in a **`while` loop** (Mesa semantics) and prefer separate `notFull`/`notEmpty` `Condition`s or standard `BlockingQueue` / `queue.Queue`.
 - Shut down multi-consumer pipelines cleanly with one non-null **poison pill** per consumer after producers stop.
+- Queue depth and wait time under load follow the arithmetic in [Queueing & Tail Latency](../../03-scaling/05-queueing-and-tail-latency.md); overload policy is covered in [Overload Control & Timeouts](../../03-scaling/06-overload-control-and-timeouts.md); a runnable simulation is in [the queueing lab](../../labs/04_queueing_tail_latency.py).
 - Related concurrency lessons: [Concurrency Patterns](concurrency-patterns.md), [Futures & Async Patterns](futures-async-patterns.md), [Concurrency README](README.md).
 - Applied in: [Pub-Sub Messaging System](../06-problems/03-domain-specific/23-design-pub-sub.md), [Download Manager](../06-problems/04-advanced-niche/32-design-download-manager.md), [Lock-Free Queue](../06-problems/04-advanced-niche/34-design-lock-free-queue.md).

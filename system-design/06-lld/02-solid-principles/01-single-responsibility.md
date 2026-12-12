@@ -23,7 +23,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Picture an `Employee` class with `setName()`, `setSalary()`, `calculateBonus()`, `save()` and `generateReport()`. The DBA team changes the schema, the reporting team changes the output format, and HR changes the bonus rule. All three requests land in the same file. Every change forces a recompile of a class imported everywhere, every bug in the bonus code puts persistence and reporting at risk during testing, and two engineers working on database logic and bonus logic collide in merge conflicts. Testing the bonus rule requires a class that also knows how to reach a database.
+The [four pillars of OOP](../01-oop-fundamentals/four-pillars.md) tell you how to build a class; SRP tells you where to stop adding to it. Picture an `Employee` class with `setName()`, `setSalary()`, `calculateBonus()`, `save()` and `generateReport()`. The DBA team changes the schema, the reporting team changes the output format, and HR changes the bonus rule. All three requests land in the same file. Every change forces a recompile of a class imported everywhere, every bug in the bonus code puts persistence and reporting at risk during testing, and two engineers working on database logic and bonus logic collide in merge conflicts. Testing the bonus rule requires a class that also knows how to reach a database.
 
 The mental model is a kitchen: a chef who also takes orders, runs the till and cooks is a single point of failure for three jobs. Splitting the jobs does not make any one job easier, but it makes a change to one job unable to break the others.
 
@@ -276,13 +276,16 @@ class LoginController {
     private final SessionManager sessionManager;
     private final AuditLogger auditLogger;
     private final NotificationService notificationService;
+    private final UserRepository userRepository;
 
     public LoginController(
+        UserRepository userRepository,
         AuthenticationService authService,
         SessionManager sessionManager,
         AuditLogger auditLogger,
         NotificationService notificationService
     ) {
+        this.userRepository = userRepository;
         this.authService = authService;
         this.sessionManager = sessionManager;
         this.auditLogger = auditLogger;
@@ -379,6 +382,6 @@ Separation of concerns is the broad architectural idea of dividing a system by c
 - Next: [Open/Closed Principle](02-open-closed.md), then [Liskov Substitution](03-liskov-substitution.md), [Interface Segregation](04-interface-segregation.md), and [Dependency Inversion](05-dependency-inversion.md).
 - Foundations: [Four pillars](../01-oop-fundamentals/four-pillars.md), [OOP principles](../01-oop-fundamentals/principles.md).
 - Method: [Nouns to classes](../00-methodology/02-nouns-to-classes.md) and [Problem decomposition](../00-methodology/01-problem-decomposition.md).
-- Patterns: [Facade](../03-design-patterns/02-structural/facade-pattern.md) as a coordinator; [Strategy](../03-design-patterns/03-behavioral/strategy-pattern.md).
+- Patterns that embody SRP: [Facade](../03-design-patterns/02-structural/facade-pattern.md) as a thin coordinator over single-purpose collaborators, [Strategy](../03-design-patterns/03-behavioral/strategy-pattern.md) to lift one varying rule out of a class, and [Observer](../03-design-patterns/03-behavioral/observer-pattern.md) to move side effects such as email and audit out of the login path.
 - Interview framework: [LLD template](../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Applied in: [Parking Lot](../06-problems/01-core-problems/01-design-parking-lot.md), [Vending Machine](../06-problems/01-core-problems/04-design-vending-machine.md), [Splitwise](../06-problems/01-core-problems/05-design-splitwise.md), [BookMyShow](../06-problems/02-frequent-problems/06-design-bookmyshow.md).

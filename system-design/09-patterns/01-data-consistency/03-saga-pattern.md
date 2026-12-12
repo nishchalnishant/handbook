@@ -59,6 +59,20 @@ Pros: explicit flow, easy debugging, easy to add parallel branches and timeouts.
 | SPOF | None | Orchestrator (mitigated by persistence plus HA) |
 | Use when | 2 to 4 linear steps | 5+ steps, parallelism, complex compensation |
 
+```mermaid
+sequenceDiagram
+    participant O as "Orchestrator"
+    participant I as "Inventory"
+    participant P as "Payment"
+    O->>I: "reserve(O-1001)"
+    I-->>O: "reserved"
+    O->>P: "charge(O-1001)"
+    P-->>O: "DECLINED"
+    O->>I: "release(O-1001) (compensation)"
+    I-->>O: "released"
+    O->>O: "mark order FAILED"
+```
+
 ### 2.4 Reliable messaging and isolation anomalies
 
 Each step must update its database and emit its event atomically, otherwise a crash between the two strands the saga. That is exactly what the [outbox pattern](01-outbox-pattern.md) provides, optionally relayed by [change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md).
@@ -85,9 +99,9 @@ Between T2 and C2, a concurrent shopper sees only 8 units available. That is the
 
 A refund API is down. Retry with backoff: attempt 1 immediate, attempt 2 after 30 s, attempt 3 after 2 min, growing to attempt 7 after 24 h. If the compensation is still failing after 48 h, move it to a **dead letter queue (DLQ)** and page a human, who may refund through the bank portal manually. Compensations must never be silently dropped.
 
-### 3.3 Availability arithmetic
+### 3.3 Why availability behaves differently from 2PC
 
-A saga of 4 steps, each service 99.9% available, completes without any step stalling with probability 0.999^4 = 0.996, but each step can be retried independently and compensations run asynchronously. With 2PC, all participants must be reachable at the same moment while locks are held, and the lock hold time rather than the success probability is what causes cascading failure.
+Four services at 99.9% are all reachable at one instant with probability 0.999^4 = 0.996. 2PC needs exactly that instant, with locks held while it waits. A saga needs each service only for its own short local transaction, and a step that finds its service down is simply retried later, so the cost of an outage is delay on that saga rather than locks frozen across all four databases.
 
 ## 4. Minimal Code / Config / Execution Pattern
 
@@ -106,28 +120,69 @@ CREATE INDEX idx_saga_running ON saga_instance (status, updated_at)
     WHERE status IN ('RUNNING', 'COMPENSATING');   -- recovery scan
 ```
 
-Orchestrator sketch (Python):
+Orchestrator state machine (Python). Each transition is persisted before the next call, so a restarted orchestrator resumes from `state`; steps and compensations are idempotent on `saga_id`:
 
 ```python
+class BusinessRejection(Exception):
+    pass
+
+
 STEPS = [
     ("reserve_inventory", "release_inventory"),
     ("charge_payment",    "refund_payment"),
     ("confirm_order",     None),
 ]
 
-def run_saga(saga_id, ctx, call):
-    done = []
-    for action, compensation in STEPS:
+
+def run_saga(saga, call, save, max_comp_attempts=7):
+    """saga: dict with saga_id, next_step (index), state; save() persists it.
+
+    state moves RUNNING -> DONE, or RUNNING -> COMPENSATING -> FAILED.
+    """
+    while saga["state"] == "RUNNING" and saga["next_step"] < len(STEPS):
+        action, _ = STEPS[saga["next_step"]]
         try:
-            call(action, saga_id, ctx)           # idempotent on saga_id
-            done.append(compensation)
+            call(action, saga["saga_id"])          # idempotent on saga_id
         except BusinessRejection:
-            for comp in reversed(done):
-                if comp:
-                    retry_forever(lambda c=comp: call(c, saga_id, ctx))
-            call("mark_order_failed", saga_id, ctx)
-            return "FAILED"
-    return "DONE"
+            saga["state"] = "COMPENSATING"
+            save(saga)
+            break
+        saga["next_step"] += 1
+        save(saga)                                 # persisted before the next call
+    if saga["state"] == "RUNNING":
+        saga["state"] = "DONE"
+        save(saga)
+        return saga["state"]
+
+    # compensate completed steps in reverse order; never give up silently
+    for idx in range(saga["next_step"] - 1, -1, -1):
+        comp = STEPS[idx][1]
+        if comp is None:
+            continue
+        for attempt in range(max_comp_attempts):
+            try:
+                call(comp, saga["saga_id"])
+                break
+            except ConnectionError:
+                continue                           # real code: backoff, then DLQ + page
+        else:
+            raise RuntimeError(f"compensation {comp} exhausted retries: DLQ and page a human")
+    saga["state"] = "FAILED"
+    save(saga)
+    return saga["state"]
+
+
+# decline at step 2: expect release_inventory, no refund (nothing was charged)
+log = []
+def fake_call(action, saga_id):
+    log.append(action)
+    if action == "charge_payment":
+        raise BusinessRejection()
+
+result = run_saga({"saga_id": "O-1001", "next_step": 0, "state": "RUNNING"},
+                  fake_call, lambda s: None)
+assert result == "FAILED"
+assert log == ["reserve_inventory", "charge_payment", "release_inventory"]
 ```
 
 Idempotent step example (Java):
@@ -180,4 +235,5 @@ Orchestration. The flow has branching, timeouts and a non-trivial compensation o
 - Choreography suits short linear flows; orchestration suits anything with branching or complex rollback.
 - Use the [outbox](01-outbox-pattern.md) (and [CDC](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md)) so each step's state change and event are atomic.
 - Compare with [two-phase commit](02-two-phase-commit.md); pair with [retry and idempotency](../02-architecture-and-scaling/03-retry-and-idempotency.md) and [bulkheads](../02-architecture-and-scaling/02-bulkhead-pattern.md).
+- Related: [CQRS and event sourcing](../02-architecture-and-scaling/01-cqrs-event-sourcing.md) for event-driven read models over saga events.
 - Applied in: [Booking System](../../05-hld-problems/01-easy/booking-system.md), [E-Commerce Platform](../../05-hld-problems/02-medium/e-commerce-platform.md), [Hotel Booking](../../05-hld-problems/03-hard/hotel-booking.md), [Payment System](../../05-hld-problems/03-hard/payment-system.md), [Ticketmaster seat booking](../../05-hld-problems/03-hard/ticketmaster-seat-booking.md).

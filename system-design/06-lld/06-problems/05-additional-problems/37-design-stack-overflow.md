@@ -62,6 +62,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+Strategy and Observer decouple behavior that varies (ranking, notification) from the core service; this problem adds the harder question of how to keep a vote log, a tally and a reputation score consistent when many threads touch the same post.
+
 **Prompt:** Design a Q&A platform like Stack Overflow where users post tagged questions, submit answers and comments, vote on questions and answers, accept a best answer, search by tag/keyword, and compute reputation under concurrent load.
 
 **Clarifying dialogue:**
@@ -593,3 +595,4 @@ Keep synchronous voting storing immutable `VoteEvent` records (`(voterId, target
 - Related patterns: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
 - SOLID & method: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Practice next: [Design Notification System](../02-frequent-problems/16-design-notification-system.md), [Design Pub-Sub](../03-domain-specific/23-design-pub-sub.md).
+- HLD counterparts: [Search System](../../../05-hld-problems/03-hard/search-system.md) for replacing the in-memory `SearchIndex`, and [Typeahead Search](../../../05-hld-problems/02-medium/typeahead-search.md) for tag suggestions.

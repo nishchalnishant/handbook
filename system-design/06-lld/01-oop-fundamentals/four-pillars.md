@@ -70,7 +70,7 @@ Compile-time (overloading): same name, different parameter lists, chosen by the 
 
 ### IS-A vs HAS-A (short form)
 
-`Dog` IS-A `Animal`: inheritance. `Car` HAS-A `Engine`, `Order` HAS-A `Customer`: composition. Default to HAS-A because it is swappable at runtime and avoids coupling to a parent's internals. The full decision rules and conflicts live in [principles.md](principles.md).
+`Dog` IS-A `Animal` is inheritance; `Car` HAS-A `Engine` is composition. The pillars give you both tools, but the judgment of which to reach for (composition by default, the fragile base class problem, DRY/KISS/YAGNI/Demeter and where they conflict) is owned by [principles.md](principles.md), and the motivation for bundling state at all is in [introduction.md](introduction.md).
 
 ## 3. Worked Numerical / Trace Example
 
@@ -96,37 +96,33 @@ Copy-pasted into 3 classes: 3 edits. In a parent `Employee`: 1 edit.
 
 ## 4. Minimal Code / Config / Execution Pattern
 
-Encapsulation:
+Encapsulation ([introduction.md](introduction.md) shows the basic private-field before/after; this version closes the leak that `private` alone misses, a getter that hands out the internal collection):
 
 ```java
-class BankAccount {
-    private final String accountHolder;
-    private double balance;  // private: the internal mechanism
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
-    public BankAccount(String accountHolder, double initialBalance) {
-        this.accountHolder = accountHolder;
-        this.balance = initialBalance;
+class Ledger {
+    private final List<Double> entries = new ArrayList<>();  // private mechanism
+    private double balance;
+
+    public void deposit(double amount) {
+        if (amount <= 0) throw new IllegalArgumentException("amount must be positive");
+        entries.add(amount);
+        balance += amount;
     }
 
-    public String deposit(double amount) {
-        if (amount > 0) {
-            balance += amount;
-            return "Deposited " + amount + ". New balance: " + balance;
-        }
-        return "Invalid deposit amount";
+    public void withdraw(double amount) {
+        if (amount <= 0 || amount > balance) throw new IllegalStateException("insufficient funds");
+        entries.add(-amount);
+        balance -= amount;
     }
 
-    public String withdraw(double amount) {
-        if (amount > 0 && amount <= balance) {
-            balance -= amount;
-            return "Withdrew " + amount + ". Remaining balance: " + balance;
-        }
-        return "Insufficient funds";
-    }
+    public double getBalance() { return balance; }
 
-    public double getBalance() {
-        return balance;
-    }
+    // Returning `entries` directly would let callers add() and desync balance.
+    public List<Double> getEntries() { return Collections.unmodifiableList(entries); }
 }
 ```
 
@@ -153,11 +149,11 @@ class Circle extends Shape {
     @Override double perimeter() { return 2 * Math.PI * radius; }
 }
 
-class Triangle extends Shape {
+class Triangle extends Shape {  // right triangle: legs are base and height
     private final double base, height;
     Triangle(double base, double height) { this.base = base; this.height = height; }
     @Override double area()      { return 0.5 * base * height; }
-    @Override double perimeter() { return 0; /* needs three sides; omitted in this sketch */ }
+    @Override double perimeter() { return base + height + Math.hypot(base, height); }  // right triangle
 }
 
 List<Shape> shapes = List.of(new Circle(5), new Rectangle(4, 6), new Triangle(3, 8));
@@ -201,21 +197,7 @@ class Calculator {
 // add(5, 10) -> 15, add(5, 10, 20) -> 35, add(1.5, 2.5) -> 4.0
 ```
 
-Composition (HAS-A) for contrast:
-
-```java
-class Engine {
-    String start() { return "Engine running."; }
-    String stop()  { return "Engine off."; }
-}
-
-class Car {
-    private final String model;
-    private final Engine engine;  // owns an Engine, does not inherit from it
-    Car(String model) { this.model = model; this.engine = new Engine(); }
-    String start() { return engine.start(); }
-}
-```
+The composition counterpart (`Car` holding an `Engine`, and swappable collaborators) is worked through in [principles.md](principles.md).
 
 The same dispatch in Python (see [python-oops.md](python-oops.md) for language mechanics):
 
@@ -258,6 +240,7 @@ print(round(sum(s.area() for s in [Circle(5), Rectangle(4, 6)]), 2))  # 102.54
 | Wrong IS-A | `Square extends Rectangle`, `Penguin extends Bird` throws on `fly()` | Subtype breaks parent's contract | Redesign; see [Liskov](../02-solid-principles/03-liskov-substitution.md) |
 | Inheritance for reuse | `Car extends Engine` | "I need engine methods" | Composition |
 | `instanceof` ladders | Type checks in loops | Missing polymorphism | Move behaviour into the types |
+| Leaked internal collection | Callers mutate state behind your back | Getter returns the live `List` | Return an unmodifiable view or a copy |
 | Overload vs override confusion | Wrong method called with a base-typed reference | Overloads resolve on static type | Override when you need runtime choice |
 
 What breaks first in practice: inheritance hierarchies and anemic classes. Hierarchies break when a new subtype cannot honour a parent's guarantee; anemic classes break when invariants are enforced by callers and one forgets. A `User` with a public `password` field is the classic red flag in an LLD round.
@@ -275,7 +258,7 @@ Model answer: Define `PaymentMethod.process()`. The processing loop calls `payme
 **Trap:** Putting the type check in a factory and claiming OCP while the `switch` still lives somewhere that must be edited.
 
 **[Hard] When does inheritance hurt, and how would you fix a `Square extends Rectangle` design?**
-Model answer: Rectangle callers assume width and height vary independently. `Square.setWidth` must also set height, so `r.setWidth(5); r.setHeight(4); area()==20` fails for a Square: the subtype violates the parent's contract. Fix by making them siblings under `Shape` (immutable value objects) or compose, so no caller can rely on independent mutation. The broader rule is that IS-A is about behaviour, not the dictionary definition.
+Model answer: Rectangle callers assume width and height vary independently. `Square.setWidth` must also set height, so `r.setWidth(5); r.setHeight(4); area()==20` fails for a Square: the subtype violates the parent's contract. Fix by making them siblings under `Shape` (immutable value objects) or compose, so no caller can rely on independent mutation. The broader rule is that IS-A is about behaviour, not the dictionary definition; [principles.md](principles.md) covers when inheritance is still the right call.
 **Cross-questions to expect:** How would you detect this in review? How does it connect to LSP?
 **Trap:** "A square is a rectangle in maths, so it is fine."
 
@@ -284,5 +267,6 @@ Model answer: Rectangle callers assume width and height vary independently. `Squ
 - Each pillar solves one bug: unprotected invariants, caller-implementation coupling, duplicated code, type-switch ladders.
 - Polymorphism via interfaces is the most interview-relevant pillar: Strategy, Observer and OCP all depend on it.
 - Prefer composition for HAS-A and runtime swapping; reserve inheritance for stable IS-A.
+- Applied to a shapes loop above: Circle(5) + Rectangle(4, 6) + right Triangle(3, 8) = 114.54 total area.
 - Next: [principles.md](principles.md) (DRY/KISS/YAGNI/Demeter), [java-oops.md](java-oops.md) and [python-oops.md](python-oops.md) for language mechanics, [UML relationships](UML-terms.md), then [SOLID](../02-solid-principles/README.md), [design patterns](../03-design-patterns/README.md) and the [LLD template](../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Applied in: [Parking Lot](../06-problems/01-core-problems/01-design-parking-lot.md), [Tic-Tac-Toe](../06-problems/01-core-problems/03-design-tic-tac-toe.md), [Vending Machine](../06-problems/01-core-problems/04-design-vending-machine.md).

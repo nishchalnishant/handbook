@@ -268,6 +268,14 @@ print(pipeline.handle(good_req), good_req.trace)
 | **Shared mutable state in handler** | Cross-request data corruption | Handler stores per-request fields on `this` | Keep handlers stateless; pass all per-request state inside `Request`/`Context` |
 | **Broken pipeline unwind** | Post-processing never runs or target skipped | Handler forgets `passToNext()` in pipeline mode | Separate filter-chain runner (`List<Filter>` + index) from handler logic |
 
+### When not to use it
+
+Avoid a chain when the receiver is known up front (a `Map<Type, Handler>` dispatches in O(1) and is easier to debug), when exactly one handler must always run (that is a plain call), or when the order is so intricate that nobody can reason about it without running the code. Chains also hurt when every request traverses every link just to fail a cheap check: put the common-case filter first or index the rules.
+
+### Where it shows up in real systems
+
+Servlet filters, Spring Security's filter chain, Express and Koa middleware, gRPC server interceptors and Envoy's HTTP filter chain are all all-run pipelines with short-circuit. Approval workflows (L1 to L3 support, expense limits) and payment-routing rule lists are first-match chains. Against [Command](command-pattern.md): a chain asks who will handle a request, a command packages what to do so it can be queued or undone.
+
 **What breaks first in practice:** silent drops at the tail of the chain and ordering bugs where a permissive rule intercepts requests meant for a downstream handler. Notice also that Servlet `FilterChain` uses an index over a `List<Filter>` rather than a linked list of `next` pointers—that makes handler instances reusable across multiple pipelines without mutating `next` links.
 
 ## 6. Interview Angles
@@ -296,3 +304,4 @@ Keep each middleware stateless and store them in an immutable `List<Middleware>`
 - Structural cousin: [Decorator](../02-structural/decorator-pattern.md); principles: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md).
 - Method & framework: [Spotting the pattern](../../00-methodology/05-spotting-the-pattern.md), [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Applied in: [Design an ATM System](../../06-problems/02-frequent-problems/12-design-atm.md), [Design Notification System](../../06-problems/02-frequent-problems/16-design-notification-system.md), [Design Coupon System](../../06-problems/02-frequent-problems/17-design-coupon-system.md), [Design a Logger Library](../../06-problems/03-domain-specific/19-design-logger-library.md).
+- Condensed book notes: [Chain of Responsibility (Dive Into Design Patterns)](../../../08-reference/book-notes/dive-into-design-patterns/06-behavioral/01-chain-of-responsibility.md); overview of the family in [behavioral overview](../../../08-reference/book-notes/dive-into-design-patterns/06-behavioral/00-behavioral-overview.md).

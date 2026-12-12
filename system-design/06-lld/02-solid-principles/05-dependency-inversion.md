@@ -26,7 +26,7 @@ This lesson explains why high-level business logic should never instantiate conc
 
 ## 1. The Problem & Intuition
 
-Imagine an `OrderService` that calls `new MySQLDatabase()` and `new GmailEmailSender()` inside its methods. When product asks to migrate from Gmail to SendGrid, or switch tests to an in-memory store, you have to edit `OrderService`—the core business policy class—just to swap plumbing. Worse, you cannot unit-test order validation without spinning up a live MySQL instance or triggering real emails.
+[Interface Segregation](04-interface-segregation.md) gives you narrow contracts; DIP decides who owns them and which way the source-code arrows point. Imagine an `OrderService` that calls `new MySQLDatabase()` and `new GmailEmailSender()` inside its methods. When product asks to migrate from Gmail to SendGrid, or switch tests to an in-memory store, you have to edit `OrderService`, the core business policy class, just to swap plumbing. Worse, you cannot unit-test order validation without spinning up a live MySQL instance or triggering real emails.
 
 Mental model: an AC wall socket standard. Your laptop (high-level policy) depends on a standard power-adapter interface, not on the specific power plant or wall wiring (low-level detail). Different countries (implementations) conform to the socket contract without changing the laptop.
 
@@ -36,7 +36,7 @@ Mental model: an AC wall socket standard. Your laptop (high-level policy) depend
 1. *High-level modules should not depend on low-level modules. Both should depend on abstractions.*
 2. *Abstractions should not depend on details. Details should depend on abstractions.*
 
-Why is it called **Inversion**? At runtime, control still flows from `OrderService` down into `MySQLDatabase`. Without DIP, the source-code `import` / dependency arrow points the same way (`OrderService -> MySQLDatabase`). With DIP, `OrderService` defines the `OrderRepository` interface it needs (owned by the domain package), and `MySQLDatabase` implements it—so the **source-code dependency arrow points upward** (`MySQLDatabase -> OrderRepository`), inverting traditional layered coupling.
+Why is it called **Inversion**? At runtime, control still flows from `OrderService` down into `MySQLDatabase`. Without DIP, the source-code `import` / dependency arrow points the same way (`OrderService -> MySQLDatabase`). With DIP, `OrderService` defines the `OrderRepository` interface it needs (owned by the domain package), and `MySQLDatabase` implements it, so the **source-code dependency arrow points upward** (`MySQLDatabase -> OrderRepository`), inverting traditional layered coupling.
 
 ### DIP vs Dependency Injection (DI) vs IoC Container
 
@@ -50,7 +50,7 @@ Note the critical distinction: **DI without an abstraction still violates DIP**.
 
 ### Where `new` belongs: the Composition Root
 
-Concrete instantiation does not disappear—it moves to one outer boundary called the **Composition Root** (`main()`, application bootstrap, or DI container config), where concrete implementations (`PostgresOrderRepository`, `SendGridEmailSender`) are constructed and injected into high-level services.
+Concrete instantiation does not disappear: it moves to one outer boundary called the **Composition Root** (`main()`, application bootstrap, or DI container config), where concrete implementations (`PostgresOrderRepository`, `SendGridEmailSender`) are constructed and injected into high-level services.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -195,29 +195,30 @@ if __name__ == "__main__":
 | Service-locator anti-pattern | Passing `Container.resolve(...)` everywhere | Hides true dependencies until runtime crash | Prefer explicit constructor parameters |
 | Over-abstracting stable libs | Creating `IMath` or `IStringHelper` | Applying DIP to unchanging utilities | Invert only volatile/I/O/external boundaries |
 
-What breaks first in practice: **leaky abstractions and static singletons**. Teams create an interface like `DatabaseGateway` but leak SQL-specific exceptions or `ResultSet` types in its signatures, or leave `Config.getInstance()` / `Metrics.record()` static calls scattered through business logic—making both vendor swaps and isolated parallel unit tests break immediately.
+What breaks first in practice: **leaky abstractions and static singletons**. Teams create an interface like `DatabaseGateway` but leak SQL-specific exceptions or `ResultSet` types in its signatures, or leave `Config.getInstance()` / `Metrics.record()` static calls scattered through business logic, which makes both vendor swaps and isolated parallel unit tests break immediately.
 
 ## 6. Interview Angles
 
 **[Easy] Explain the Dependency Inversion Principle with an example.**
 High-level business logic should not depend directly on low-level infrastructure; both should depend on an abstraction. For example, `OrderService` should depend on a `PaymentGateway` interface rather than instantiating `StripeClient` directly. That lets you swap `StripeClient` for `AdyenClient` or a `FakePaymentGateway` in unit tests without editing `OrderService`.
 **Cross-questions:** Where does `new StripeClient()` actually live? (In the composition root / `main` / DI config.)
-**Trap:** Saying "DIP just means passing arguments into the constructor"—if you pass `StripeClient` directly instead of an interface, you have DI without DIP.
+**Trap:** Saying "DIP just means passing arguments into the constructor"; if you pass `StripeClient` directly instead of an interface, you have DI without DIP.
 
 **[Medium] What is the difference between DIP, Dependency Injection (DI), and Inversion of Control (IoC)?**
-DIP is the architectural *principle* that policy and detail both depend on an abstraction owned by the policy. DI is the *pattern* of supplying those dependencies from outside (via constructor, method, or setter) rather than calling `new` internally. IoC is the broader *control-flow shift*—often implemented by a framework like Spring or FastAPI—where the container/framework instantiates and wires the object graph and invokes your callbacks.
+DIP is the architectural *principle* that policy and detail both depend on an abstraction owned by the policy. DI is the *pattern* of supplying those dependencies from outside (via constructor, method, or setter) rather than calling `new` internally. IoC is the broader *control-flow shift*, often implemented by a framework like Spring or FastAPI—where the container/framework instantiates and wires the object graph and invokes your callbacks.
 **Cross-questions:** Why is constructor injection preferred over field/setter injection? (Required dependencies are explicit, immutable via `final`, and objects cannot be constructed half-wired.)
 **Trap:** Treating DIP and Spring annotations (`@Autowired`) as synonymous; DIP works cleanly in plain Java or Python with zero frameworks.
 
 **[Hard] Your `OrderRepository` interface throws `SQLException` and accepts a `Connection` object. Does this satisfy DIP?**
 No—it violates the second clause of DIP: *"Abstractions should not depend on details; details should depend on abstractions."* Exposing `SQLException` or `Connection` forces every implementation (including MongoDB, HTTP, or an in-memory test fake) to fake SQL concepts and forces `OrderService` to handle SQL details. Define domain-level methods (`save(Order)`, throwing a domain `StorageException`) and let the SQL adapter translate `SQLException` internally.
 **Cross-questions:** How do DIP and [Interface Segregation](04-interface-segregation.md) reinforce each other at package boundaries?
-**Trap:** Putting the interface inside the `mysql` infrastructure package instead of the domain package—the abstraction must be owned by the caller's layer.
+**Trap:** Putting the interface inside the `mysql` infrastructure package instead of the domain package; the abstraction must be owned by the caller's layer.
 
 ## 7. Takeaways & Connections
 
 - Depend on abstractions (`interface`, `Protocol`) owned by the high-level domain layer, never on concrete I/O classes.
 - Use **constructor injection** to make dependencies explicit and keep concrete `new` calls isolated in the **Composition Root**.
 - Never confuse DI (a wiring mechanism) with DIP (abstractions decoupling policy from detail), and never leak SQL/HTTP types into domain interfaces.
-- Related SOLID principles: [Open/Closed](02-open-closed.md), [Interface Segregation](04-interface-segregation.md).
+- Previous: [Interface Segregation](04-interface-segregation.md). Related: [Open/Closed](02-open-closed.md) (DIP is what makes the extension point pluggable), [Single Responsibility](01-single-responsibility.md).
+- Patterns that embody DIP: [Abstract Factory](../03-design-patterns/01-creational/abstract-factory-pattern.md) and [Factory](../03-design-patterns/01-creational/factory-pattern.md) to build concretes behind an abstraction, [Adapter](../03-design-patterns/02-structural/adapter-pattern.md) to make a vendor SDK satisfy your interface, [Bridge](../03-design-patterns/02-structural/bridge-pattern.md) to keep abstraction and implementation hierarchies independent.
 - Patterns & problems: [Factory Pattern](../03-design-patterns/01-creational/factory-pattern.md), [Strategy Pattern](../03-design-patterns/03-behavioral/strategy-pattern.md), [Notification System](../06-problems/02-frequent-problems/16-design-notification-system.md), [Logger Library](../06-problems/03-domain-specific/19-design-logger-library.md).

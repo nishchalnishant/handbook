@@ -23,7 +23,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-A monolith has one URL and routes internally. Decompose it into 50 services and the client either has to know 50 addresses or something has to stand in front. Without that front door, each service reimplements JWT validation, rate limiting and TLS. The internal topology leaks to the internet, and a mobile app makes 6 round trips to render one screen. An API gateway is the single entry point for external clients: it handles shared concerns once and centrally, and the services behind it stay small and focused.
+A reverse proxy ([Reverse Proxy](02-reverse-proxy.md)) forwards traffic and offloads TLS, but it knows nothing about who the caller is or what they may do. A monolith has one URL and routes internally. Decompose it into 50 services and the client either has to know 50 addresses or something has to stand in front. Without that front door, each service reimplements JWT validation, rate limiting and TLS. The internal topology leaks to the internet, and a mobile app makes 6 round trips to render one screen. An API gateway is the single entry point for external clients: it handles shared concerns once and centrally, and the services behind it stay small and focused.
 
 The gateway is a specialized L7 reverse proxy (see [Reverse Proxy](02-reverse-proxy.md)) with application awareness. The tension is that everything you centralize in it also becomes a bottleneck and a coupling point, so most of the design is deciding what belongs there.
 
@@ -37,6 +37,10 @@ The gateway is a specialized L7 reverse proxy (see [Reverse Proxy](02-reverse-pr
 4. **TLS termination:** one place for certificates; backends need no TLS config (or the mesh re-encrypts with mTLS).
 5. **Request/response transformation:** inject auth headers, strip internal headers, add CORS, rewrite paths, rename or filter response fields.
 6. **Observability:** stamp a request ID and log path, method, status, latency, upstream and identity, giving a security audit trail and one place to measure end-to-end latency.
+
+### Contract enforcement at the edge
+
+Because the gateway sees every request, it is the natural place to enforce parts of the API contract. Version prefixes (`/v1/`, `/v2/`) route to different upstream pools without parsing headers, and per-version traffic counters give the data behind any deprecation decision; the gateway can also attach `Deprecation` and `Sunset` headers to old versions. API keys map to SLA tiers, and rate-limit responses should carry `Retry-After` (plus `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`) so throttled clients back off instead of retrying instantly. Keep the gateway out of business semantics: it can pass an `Idempotency-Key` through and log it, but deduplication belongs in the service that owns the write, in the same transaction (see [API Design Contracts](../05-composition/02-api-design-contracts.md)). Inbound webhooks from third parties can terminate here for TLS and IP allowlisting, but signature verification and event-id deduplication stay with the receiving service.
 
 ### API composition
 
@@ -57,6 +61,10 @@ Mobile wants minimal pre-aggregated payloads, web wants rich fields, partners wa
 | Example | Kong, AWS API GW, Nginx | AWS NLB, HAProxy | Istio + Envoy |
 
 Typical Kubernetes path: Internet, then NLB (TCP spread across gateway pods), then gateway/ingress (authN, limits, routing), then mesh sidecars (mTLS, retries, tracing), then the service. They are complementary. At fewer than about 10 services a gateway alone often suffices.
+
+### Resilience and rollout at the gateway
+
+Because every request crosses the gateway, it is also where traffic shaping for releases lives: weighted routing sends 1% of `/orders` to a canary pool, and header-based routing sends internal testers to a new version. Pair that with per-route timeouts (a gateway timeout must be shorter than the client's, or the client gives up while the gateway keeps working), a bounded retry budget for idempotent calls only, and a concurrency cap per upstream so one slow service cannot consume every gateway worker. When the gateway is overloaded it should shed low-priority routes first and return `503` with `Retry-After` rather than queue indefinitely (see [Overload Control and Timeouts](../../03-scaling/06-overload-control-and-timeouts.md)). JWT revocation is the awkward case: local signature checks cannot see a revoked token, so keep access tokens short (5 to 15 minutes) and consult a small revocation set only for sensitive routes.
 
 ### Discovery integration
 
@@ -210,6 +218,6 @@ Use it when mobile, web and partner clients need genuinely different shapes or a
 - Compose with parallel fan-out, per-upstream timeouts and explicit partial results.
 - Strip then re-inject identity headers, and restrict who can reach services.
 
-Related: [Reverse Proxy](02-reverse-proxy.md), [Load Balancers](01-load-balancers.md), [Service Discovery](04-service-discovery.md), [Rate Limiting](../02-performance/02-rate-limiting.md), [Circuit Breaker](../02-performance/03-circuit-breaker.md), [API Design Template](../../07-interview-templates/01-frameworks/03-api-design-template.md).
+Related: [Overload Control and Timeouts](../../03-scaling/06-overload-control-and-timeouts.md), [API Design Contracts](../05-composition/02-api-design-contracts.md), [Reverse Proxy](02-reverse-proxy.md), [Load Balancers](01-load-balancers.md), [Service Discovery](04-service-discovery.md), [Rate Limiting](../02-performance/02-rate-limiting.md), [Circuit Breaker](../02-performance/03-circuit-breaker.md), [API Design Template](../../07-interview-templates/01-frameworks/03-api-design-template.md).
 
 Applied in: [E-Commerce Platform](../../05-hld-problems/02-medium/e-commerce-platform.md), [Payment System](../../05-hld-problems/03-hard/payment-system.md), [Notification Service](../../05-hld-problems/02-medium/notification-service.md).

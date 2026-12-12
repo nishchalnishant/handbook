@@ -42,6 +42,8 @@ The pairs below recur in nearly every prompt. Learn each as a fork with a decidi
 | Monolith vs microservices | One deploy, easy tests, no network between modules | Independent deploy and failure isolation, at the cost of distributed-systems problems | Is the team too large to share a codebase? |
 | Stateful vs stateless | Local state is fast (games, sessions in memory) | Any server can take any request; scale by adding boxes | Can state live in a shared store or a signed token instead? |
 | Normalized vs denormalized | One write location, no anomalies | Reads without joins | Is the workload write-correctness or read-latency bound? |
+| Fan-out on write vs on read | Cheap reads: the timeline is precomputed (Twitter-style home feed) | Cheap writes: no per-follower copies, merge at read time | Is the follower count bounded? Celebrities force a hybrid |
+| Batch vs stream | Simple, cheap, replayable (nightly jobs, Spark) | Seconds of freshness, harder state and ordering (Kafka plus Flink) | How old may the answer be? |
 
 ### 2.2 CAP in one scenario
 

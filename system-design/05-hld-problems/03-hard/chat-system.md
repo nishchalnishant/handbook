@@ -24,11 +24,19 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Team chat looks like WhatsApp but differs where it hurts. Users belong to workspaces; channels can have up to 10,000 members; history is permanent and searchable; threads, reactions, files, and presence all exist. Requirements: DMs and channels, persistent history, search, files up to 1 GB, reactions/threads, presence. Scale: 10M DAU, 1B messages/day, delivery under 100 ms P99 for online users in region, 99.99% availability, and strict per-channel ordering.
+[WhatsApp](../02-medium/whatsapp.md) solved the first half of messaging: getting one message to a connected socket reliably. Team chat reuses that machinery but differs where it hurts. Users belong to workspaces; channels can have up to 10,000 members; history is permanent and searchable; threads, reactions, files, and presence all exist. Requirements: DMs and channels, persistent history, search, files up to 1 GB, reactions/threads, presence. Scale: 10M DAU, 1B messages/day, delivery under 100 ms P99 for online users in region, 99.99% availability, and strict per-channel ordering.
 
 The naive design is HTTP polling plus a single `messages` table. Polling at 10M users generates tens of millions of empty requests, delivery latency is the poll interval, and a message to a 10,000-member channel requires knowing which of 10,000 sockets, on which of N servers, to write to. That last problem, **routing a message to the right gateway for each member**, is the heart of the design. After it come three hard sub-problems: fan-out cost for large channels, ordering without synchronized clocks, and search that never leaks a private channel.
 
-Differentiation from [WhatsApp](../02-medium/whatsapp.md): WhatsApp is mostly 1:1 and small groups with end-to-end encryption, store-and-forward, and delete-after-delivery. Slack-style chat is server-readable (needed for search and compliance), keeps history forever, has very large channels, and so its core costs are fan-out amplification and search, not E2E key management.
+How this differs from [WhatsApp](../02-medium/whatsapp.md):
+
+| Axis | WhatsApp (02-medium) | Chat system (this lesson) |
+|---|---|---|
+| Typical conversation | 1:1 or groups up to a few hundred | Channels up to 10K (100K+ on enterprise tiers) |
+| Server visibility | End-to-end encrypted, server relays ciphertext | Server-readable (search, compliance, retention) |
+| Storage | Store-and-forward, delete after delivery | Permanent, searchable history |
+| Hard cost | Offline queues and key management | Fan-out amplification, search with ACLs, retention |
+| Ordering unit | Per conversation | Per channel (the shard key everywhere) |
 
 ## 2. First-Principles Mechanics
 
@@ -42,15 +50,15 @@ Differentiation from [WhatsApp](../02-medium/whatsapp.md): WhatsApp is mostly 1:
 | `Message` | channel_id, seq, sender_id, text, thread_id, created_at |
 | `Reaction` | channel_id, seq, emoji, user_id |
 
-Real-time traffic uses a WebSocket `wss://chat.example.com/ws?workspace_id=W123&token=...` with `{"type":"message","channel_id":"C456","text":"...","client_msg_id":"uuid"}` going up and the same shape plus `message_id`/`ts` coming down. REST handles history (`GET /channels/{id}/messages?oldest&latest&limit`), reactions, replies, and search (`GET /search?q=...&workspace_id=`). `client_msg_id` makes sends idempotent on retry.
+Real-time traffic uses a WebSocket `wss://chat.example.com/ws?workspace_id=W123&token=...` with `{"type":"message","channel_id":"C456","text":"...","client_msg_id":"uuid"}` going up and the same shape plus `message_id`/`ts` coming down. REST handles history (`GET /channels/{id}/messages?oldest&latest&limit`), reactions, replies, and search (`GET /search?q=...&workspace_id=`). `client_msg_id` makes sends idempotent on retry: the Message Service keeps a short-lived `(channel_id, client_msg_id) -> seq` mapping, so a resend after a dropped ack returns the original sequence instead of creating a second message.
 
 ### Routing: gateways and the connection registry
 
-Gateways hold the sockets and are stateful only in that sense. A Redis hash maps `user_id -> gateway_id` (with TTL refreshed by heartbeat). The pipeline is: sender -> gateway -> Message Service (validate, assign sequence, persist) -> Kafka `channel-messages` partitioned by `channel_id` -> fan-out workers -> internal gRPC push to each member's gateway -> WebSocket. See [WebSockets and SSE](../../02-building-blocks/01-networking/06-websockets-sse.md) and [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md).
+Gateways hold the sockets and are stateful only in that sense. A Redis registry maps `user_id -> gateway_id`, one key per connection (`route:{user_id}`) with a TTL refreshed by heartbeat; per-field TTLs on a single hash are not available in older Redis versions, and a user with phone plus laptop has several entries. The pipeline is: sender -> gateway -> Message Service (validate, assign sequence, persist) -> Kafka `channel-messages` partitioned by `channel_id` -> fan-out workers -> internal gRPC push to each member's gateway -> WebSocket. See [WebSockets and SSE](../../02-building-blocks/01-networking/06-websockets-sse.md) and [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md).
 
 ### Fan-out for large channels
 
-Cost is O(online members), not O(members). Selective fan-out pushes only to members with an active socket; offline members get an unread-counter increment in Redis and catch up over REST on reconnect (typically 20-30% of a large channel is online). Looking up 10,000 gateway assignments with single GETs is about 10,000 x 100 microseconds = 1 s; pipelined `MGET` in batches of 100 reduces that to roughly 50 ms. Membership is cached in Redis (`channel_members:{channel_id}`, 5-minute TTL, invalidated on join/leave). Partitioning fan-out work by `channel_id` means one worker owns a channel, which preserves per-channel order; sharding by message would reorder. Enterprise-scale channels (hundreds of thousands of members) should switch from per-user push to a channel-subscription model with lazy loading, since pushing to everyone is wasteful.
+Cost is O(online members), not O(members). Selective fan-out pushes only to members with an active socket; offline members get an unread-counter increment in Redis and catch up over REST on reconnect (typically 20-30% of a large channel is online). Looking up 10,000 gateway assignments with single GETs is about 10,000 x 100 microseconds = 1 s; pipelined `MGET` in batches of 100 reduces that to roughly 50 ms (100 round trips of about 0.5 ms). Membership is cached in Redis (`channel_members:{channel_id}`, 5-minute TTL, invalidated on join/leave). Partitioning fan-out work by `channel_id` means one worker owns a channel, which preserves per-channel order; sharding by message would reorder. Enterprise-scale channels (hundreds of thousands of members) should switch from per-user push to a channel-subscription model with lazy loading, since pushing to everyone is wasteful.
 
 ### Ordering without global clocks
 
@@ -122,16 +130,14 @@ from collections import defaultdict
 def fan_out(redis, channel_id: int, seq: int, payload: dict, send_to_gateway):
     members = [int(m) for m in redis.smembers(f"channel_members:{channel_id}")]
     online_by_gateway = defaultdict(list)
-    pipe = redis.pipeline()
     for start in range(0, len(members), 100):
-        for uid in members[start:start + 100]:
-            pipe.hget("routing", uid)
-    gateways = pipe.execute()
-    for uid, gw in zip(members, gateways):
-        if gw is None:
-            redis.incr(f"unread:{uid}:{channel_id}")      # offline: catch up via REST
-        else:
-            online_by_gateway[gw].append(uid)
+        batch = members[start:start + 100]
+        gateways = redis.mget([f"route:{uid}" for uid in batch])   # one round trip per 100
+        for uid, gw in zip(batch, gateways):
+            if gw is None:
+                redis.incr(f"unread:{uid}:{channel_id}")  # offline: catch up via REST
+            else:
+                online_by_gateway[gw].append(uid)
     for gw, uids in online_by_gateway.items():
         send_to_gateway(gw, uids, channel_id, seq, payload)  # one batched gRPC per gateway
 ```
@@ -140,7 +146,7 @@ def fan_out(redis, channel_id: int, seq: int, payload: dict, send_to_gateway):
 
 | Failure Mode | Symptom | Root Cause | Fix |
 |---|---|---|---|
-| Gateway crash | 100K users disconnect, thundering reconnect | Stateful sockets | Client jittered backoff, resync from `last_read_seq` via REST |
+| Gateway crash | 100K users disconnect, thundering reconnect | Stateful sockets | Client jittered backoff, server-side admission control on new connections, resync from `last_read_seq` via REST |
 | Stale routing entry | Pushes to dead gateway, lost real-time delivery | TTL not yet expired | Delivery is best-effort; clients reconcile by seq gap detection |
 | Out-of-order messages | Replies appear before questions | Ordering by wall clock or multi-worker fan-out | Per-channel sequence and per-channel worker |
 | Hot channel | One fan-out worker pegged | 100K-member channel | Batch per gateway, subscription model, split workers by member range |
@@ -180,4 +186,4 @@ Use Cassandra TTL at write time (`USING TTL`) or time-bucketed partitions with T
 - Scope ordering to the channel and reuse `channel_id` as the shard key for Kafka, fan-out, and Cassandra.
 - Search is a derived, eventually-consistent index with ACL inside the query.
 
-Related: [WhatsApp](../02-medium/whatsapp.md) (1:1 and E2E subset) · [Notification Service](../02-medium/notification-service.md) · [WebSockets and SSE](../../02-building-blocks/01-networking/06-websockets-sse.md) · [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md) · [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md) · [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md) · [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)
+Related: [WhatsApp](../02-medium/whatsapp.md) (1:1 and E2E subset) · [Overload Control](../../03-scaling/06-overload-control-and-timeouts.md) · [Message Queue design](distributed-message-queue.md) · [Notification Service](../02-medium/notification-service.md) · [WebSockets and SSE](../../02-building-blocks/01-networking/06-websockets-sse.md) · [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md) · [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md) · [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md) · [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)

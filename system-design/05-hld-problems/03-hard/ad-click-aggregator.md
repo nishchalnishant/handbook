@@ -26,7 +26,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Advertisers pay per click, so this system is a billing pipeline wearing a dashboard costume. It must ingest at least 10,000 clicks per second (spikes to 100,000), show live counts within 10 seconds, and produce historical hour/day reports that are exactly right. Each click carries `ad_id`, `user_id`, `ip`, `user_agent`, `country`, and a client `timestamp`. Duplicate clicks within 60 seconds from the same user on the same ad must count once, and bot clicks must be excluded.
+Stream processing gives you continuous aggregates, but this problem adds a constraint most streaming tutorials skip: the output is money. Advertisers pay per click, so this system is a billing pipeline wearing a dashboard costume. It must ingest at least 10,000 clicks per second (spikes to 100,000), show live counts within 10 seconds, and produce historical hour/day reports that are exactly right. Each click carries `ad_id`, `user_id`, `ip`, `user_agent`, `country`, and a client `timestamp`. Duplicate clicks within 60 seconds from the same user on the same ad must count once, and bot clicks must be excluded.
 
 The naive design is "API writes `UPDATE counts SET n = n+1` to a SQL row per ad". It breaks three ways. A hot ad turns one row into a lock hotspot. A 10x spike saturates DB connections and drops clicks, which is lost revenue. And retries (network, consumer replays) double-count, which is a billing dispute.
 
@@ -48,14 +48,14 @@ The mental model that resolves this is that the requirements are contradictory i
 
 Exactly-once is not achievable end to end, so dedup is defense in depth, each layer cheap-but-fuzzy until the last, which is exact-but-slow:
 
-1. **click_id (retries):** the SDK reuses the same UUID on retry. The ingestion API does `SETNX click:{click_id} 1 EX 3600`; if the key exists, return 200 without producing to Kafka.
+1. **click_id (retries):** the SDK reuses the same UUID on retry. The ingestion API does `SETNX click:{click_id} 1 EX 3600`; if the key exists, return 200 without producing to Kafka. Order matters: set the key only after Kafka acknowledges the write (or accept the small window). If you SETNX first and the produce then fails, the client's retry sees the key, gets a 200, and the click is silently lost.
 2. **User x ad window (double clicks):** `SETNX dedup:{user_id}:{ad_id} 1 EX 60` in the stream path.
 3. **Bloom pre-filter:** a per-minute Bloom filter of seen click_ids. A "no" is definitive (new click, skip the Redis lookup); a "maybe" falls through to Redis. False positives cost extra work, never a wrong answer.
 4. **Batch ground truth:** Spark re-reads raw clicks from S3 and does an exact `GROUP BY (user_id, ad_id, floor(ts/60000))`; ClickHouse history is overwritten with this result. You never bill from a probabilistic dedup.
 
 ### Event time, watermarks, and the Lambda seam
 
-Flink keys by `ad_id` and uses a 60 s tumbling window on **event time**, not arrival time. A mobile client that buffers offline and uploads an hour later would otherwise land clicks in the wrong minute and corrupt per-minute spend. A watermark of 10 s is the explicit completeness-vs-latency knob: events later than that go to a side output and are reconciled by the hourly batch. Both paths must use identical bucketing semantics or they cannot be reconciled. Flink state lives in RocksDB; checkpoints every 30 s bound replay on failure to 30 s. See [Stream Processing](../../04-advanced-topics/01-distributed-architecture/05-stream-processing.md) and [Stream vs Batch](../../04-advanced-topics/03-internals/12-stream-vs-batch.md).
+Flink keys by `ad_id` and uses a 60 s tumbling window on **event time**, not arrival time. A mobile client that buffers offline and uploads an hour later would otherwise land clicks in the wrong minute and corrupt per-minute spend. A watermark of 10 s is the explicit completeness-vs-latency knob: events later than that go to a side output and are reconciled by the hourly batch. Both paths must use identical bucketing semantics or they cannot be reconciled. Flink state lives in RocksDB; checkpoints every 30 s bound replay on failure to 30 s. Flink's exactly-once covers its own state: after a restart it rewinds Kafka offsets to the last checkpoint and replays, so any sink that is not transactional or idempotent sees the same window result twice. That is why the ClickHouse sink below is keyed by `(ad_id, window_start)` and every write for a window is a full overwrite of that window's value, never an increment. See [Stream Processing](../../04-advanced-topics/01-distributed-architecture/05-stream-processing.md) and [Stream vs Batch](../../04-advanced-topics/03-internals/12-stream-vs-batch.md).
 
 The Redis live store is a sorted set per ad: `ZADD clicks:{ad_id} {window_start} {count}` and `ZRANGEBYSCORE` for a time range, with a 7-day TTL (older data comes from ClickHouse).
 
@@ -78,6 +78,8 @@ Exact unique users per ad needs a set of every user_id, which is unbounded. **Hy
 | Unique users | HyperLogLog | 12 KB/counter | about 0.81%, two-sided |
 | Hottest IPs | Count-Min Sketch | 40 KB total (w=2000, d=5, 4 B) | Never undercounts |
 | Billable clicks | ClickHouse + Spark | TBs | Exact |
+
+Bloom filter and Count-Min internals are in [Bloom Filter](../../02-building-blocks/02-performance/04-bloom-filter.md) and the runnable [probabilistic structures lab](../../labs/05_probabilistic_structures.py).
 
 ## 3. Worked Numerical / Trace Example
 
@@ -147,7 +149,15 @@ class CountMinSketch:
 
 def window_start(event_ts_ms: int, size_ms: int = 60_000) -> int:
     return event_ts_ms - (event_ts_ms % size_ms)
+
+
+def salted_key(ad_id: str, click_id: str, salts: int = 8) -> str:
+    # Stage 1 of two-stage aggregation for a viral ad: spread one hot ad_id over
+    # `salts` subtasks, then stage 2 sums the partials per (ad_id, window).
+    return f"{ad_id}#{int(hashlib.md5(click_id.encode()).hexdigest(), 16) % salts}"
 ```
+
+Idempotent sink: write the window total, not a delta. Re-running a window after a checkpoint rollback inserts the same `(ad_id, window_start, clicks)` row again, and `ReplacingMergeTree` collapses it. For inserts that may be retried as whole blocks, ClickHouse also deduplicates identical blocks on replicated tables, and you can pass an explicit `insert_deduplication_token` to make a retry recognisable.
 
 Redis reach commands: `PFADD reach:{ad}:{date} {user}`, `PFCOUNT reach:a123:2026-07-22`, `PFMERGE reach:a123:july <daily keys...>`.
 
@@ -182,6 +192,11 @@ Exactly-once end to end is not achievable; we get effectively-once by stacking i
 **Cross-questions to expect:** How do you make the ClickHouse insert idempotent? How do you handle a Flink checkpoint rollback producing duplicate sink writes? What if the 60 s dedup TTL is shorter than the retry window?
 **Trap:** Saying "Flink exactly-once" solves it; that covers Flink state, not the Redis or sink side effects.
 
+**[Hard] Where exactly can a click be lost or counted twice, end to end?**
+Walk the path. SDK to API: a lost ack makes the client retry, which is a duplicate unless `click_id` dedup catches it. API to Kafka: with `acks=all` and an idempotent producer a produce retry cannot duplicate within a partition session, but a SETNX before a failed produce loses the click. Kafka to Flink: a restart replays from the last checkpoint, so results are recomputed (duplicate at the sink unless it overwrites). Flink to Redis/ClickHouse: overwrite by `(ad_id, window)` makes this idempotent. The 60 s user-by-ad dedup uses a TTL, so a retry arriving after 60 s counts twice in the stream path; the batch `GROUP BY` fixes it for billing.
+**Cross-questions to expect:** Would you use Flink's two-phase-commit Kafka sink? Why is the dedup window 60 s and not 24 h? How do you prove to an advertiser the count is final?
+**Trap:** Treating the Redis dedup as the source of truth; it is a cost-saving filter with a TTL and an outage mode (fail open).
+
 **[Hard] 10x spike to 100K clicks/s: where does it break first and how do you scale?**
 Kafka absorbs it (30 MB/s). The first bottlenecks are the dedup Redis (shard by user_id, rely on the Bloom pre-filter to shed lookups) and hot-ad keys in Flink (two-stage salted aggregation). ClickHouse takes batched inserts every 30 s rather than per event.
 **Cross-questions to expect:** What do you drop under overload? How do you add partitions without breaking ordering?
@@ -194,4 +209,4 @@ Kafka absorbs it (30 MB/s). The first bottlenecks are the dedup Redis (shard by 
 - Event time plus watermarks, with a side output, is the correctness knob, not a detail.
 - Fraud is a retrospective clawback; sketches (HLL, CMS) serve reach and heavy hitters, never billing.
 
-Related: [Stream Processing](../../04-advanced-topics/01-distributed-architecture/05-stream-processing.md) · [Stream vs Batch](../../04-advanced-topics/03-internals/12-stream-vs-batch.md) · [Kafka Internals](../../04-advanced-topics/03-internals/03-kafka-internals.md) · [Bloom Filter](../../02-building-blocks/02-performance/04-bloom-filter.md) · [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md) · [Metrics Monitoring System](metrics-monitoring-system.md) · [YouTube](../02-medium/youtube.md) · [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)
+Related: [Overload Control](../../03-scaling/06-overload-control-and-timeouts.md) · [Stream Processing](../../04-advanced-topics/01-distributed-architecture/05-stream-processing.md) · [Stream vs Batch](../../04-advanced-topics/03-internals/12-stream-vs-batch.md) · [Kafka Internals](../../04-advanced-topics/03-internals/03-kafka-internals.md) · [Bloom Filter](../../02-building-blocks/02-performance/04-bloom-filter.md) · [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md) · [Metrics Monitoring System](metrics-monitoring-system.md) · [YouTube](../02-medium/youtube.md) · [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)

@@ -50,7 +50,7 @@ Naive approaches fail in specific ways:
 
 ### Tiles
 
-The world is a quadtree: at zoom z there are 4^z tiles, addressed by (z, x, y). Tiles are pre-rendered (vector `.pbf` or raster) for zoom 0 to 20 and stored in object storage. Because a tile is immutable until map data changes (about weekly, with urgent road-closure overrides propagating in minutes), it is ideal for CDN caching with a long TTL and versioned URLs. Search over places uses a geospatial index (geohash or H3 cells for proximity, R-tree for bounding boxes) in a search service. See [CDN](../../02-building-blocks/01-networking/05-cdn.md).
+The world is a quadtree: at zoom z there are 4^z tiles, addressed by (z, x, y). Tiles are pre-rendered (vector `.pbf` or raster) for zoom 0 to 20 and stored in object storage. Because a tile is immutable until map data changes (about weekly, with urgent road-closure overrides propagating in minutes), it is ideal for CDN caching with a long TTL and versioned URLs. Search over places uses a geospatial index (geohash or H3 cells for proximity, R-tree for bounding boxes) in a search service; the design of that index, including cell sizing and boundary handling, is worked through in [Proximity Service](proximity-service.md). See [CDN](../../02-building-blocks/01-networking/05-cdn.md).
 
 ### Routing with Contraction Hierarchies
 
@@ -86,7 +86,7 @@ ETA and route are coupled (the route determines arrival times, and arrival times
 **GPS ingest.** Use 10M concurrent navigating users at peak (10% of the 100M daily sessions) pinging every 5 s.
 
 - Pings: 10M / 5 = 2M pings/s. At about 80 B per ping, 2M x 80 B = 160 MB/s.
-- If pings were sent every 1 s the peak would be 10M/s = 800 MB/s, the upper bound the source NFR quotes.
+- If pings were sent every 1 s the peak would be 10M/s x 80 B = 800 MB/s, the upper bound to plan for during active navigation.
 - Kafka: 100 partitions at 160 MB/s = 1.6 MB/s each, comfortable. Even 800 MB/s would be 8 MB/s per partition.
 
 **Traffic state.** About 1B segments (2B directed edges, roughly 2 directions per road); about 5M are active in any 5-minute window. 5M x 100 B = 500 MB, so it fits one Redis node (replicated for HA).
@@ -219,8 +219,8 @@ Use time-dependent edge weights that blend current speed with historical speed a
 ## 7. Takeaways & Connections
 
 - Tiles are static, versioned, and CDN-served. Routing cost moves to offline pre-processing (CH) because topology is stable and weights are not.
-- Traffic quality is gated by map matching (HMM over trajectories) and robust aggregation (median).
+- Traffic quality is gated by map matching (HMM over trajectories) and outlier-resistant aggregation (median).
 - ETA means predicting speed at arrival time, and updates are pushed on thresholds to avoid jitter.
 - Related: [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md), [CDN](../../02-building-blocks/01-networking/05-cdn.md), [Global Distribution](../../03-scaling/04-global-distribution.md).
-- Practice next: [Real-Time Gaming Leaderboard](realtime-gaming-leaderboard.md) and [Hotel Booking](hotel-booking.md) (geospatial proximity search).
+- Practice next: [Proximity Service](proximity-service.md) (place search), [Ride Sharing](ride-sharing.md) (ETA and geospatial matching), [Distributed Message Queue](distributed-message-queue.md) (the `gps-pings` backbone), [Real-Time Gaming Leaderboard](realtime-gaming-leaderboard.md) and [Hotel Booking](hotel-booking.md) (geospatial proximity search).
 - Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

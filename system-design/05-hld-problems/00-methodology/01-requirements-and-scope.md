@@ -25,7 +25,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-The prompt ("design Twitter", "design a ride-sharing app") is underspecified on purpose. Real systems do not ship with a spec, so someone has to produce one, and producing it is the first thing an interviewer evaluates. The failure this step prevents is the panic-freeze, or its opposite, the premature leap: a candidate who hears "bookmarking service" and immediately says "Kafka and Cassandra" has pattern-matched a memorized shape without knowing the scale, the consistency need, or what is out of scope. Every later step in this methodology (capacity, API, architecture, deep dive) must trace back to a line written here. If you cannot point to the requirement that justified a component, you are about to over-engineer it or fail to defend it.
+This is the first step of the derivation chain laid out in the [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md), so there is no earlier lesson to build on, only a vague prompt. The prompt ("design Twitter", "design a ride-sharing app") is underspecified on purpose. Real systems do not ship with a spec, so someone has to produce one, and producing it is the first thing an interviewer evaluates. The failure this step prevents is the panic-freeze, or its opposite, the premature leap: a candidate who hears "bookmarking service" and immediately says "Kafka and Cassandra" has pattern-matched a memorized shape without knowing the scale, the consistency need, or what is out of scope. Every later step in this methodology (capacity, API, architecture, deep dive) must trace back to a line written here. If you cannot point to the requirement that justified a component, you are about to over-engineer it or fail to defend it.
 
 The mental model is a fixed checklist, not free association. Four categories, asked every time, give you a script that works even on a prompt you have never seen. The running example for Steps 1 to 6 is a **read-it-later service** (Pocket/Instapaper-like): users save article URLs and read them later, offline.
 
@@ -38,11 +38,11 @@ The mental model is a fixed checklist, not free association. Four categories, as
 | Functional | What must a user be able to do? | 5-8 verbs: save, list, mark read, view | Step 3 API |
 | Scale / non-functional numbers | How big is it really? | DAU/MAU, read:write ratio, payload size, growth | Step 2 math |
 | Constraints and non-goals | What are we NOT building? | Single vs multi-region, excluded features | Step 4 (justifies a smaller design) |
-| Consistency and availability | What can be stale or down? | Read-your-writes? Seconds of lag OK? Downtime ever OK? | SQL vs NoSQL, replication choices |
+| Consistency and availability | What can be stale or down? | Read-your-writes? Seconds of lag OK? Downtime ever OK? Can a write ever be lost (durability)? Latency target (for example p99 under 300 ms)? | SQL vs NoSQL, replication choices |
 
 Stop at 5-8 functional actions; more means you have not found the scope boundary yet. Get digits, not adjectives: "fast and scalable" is not a requirement, "10M users, 5 saves/user/day" is. Explicit non-goals are as valuable as features because "we scoped that out in requirements" is a defensible answer to "what about search?", whereas discovering the gap mid-diagram is not. Consistency is the category candidates skip most; leaving it unstated means you silently guessed CP or AP, and that single answer often decides SQL versus NoSQL before anything is drawn.
 
-If the interviewer has no number in mind, state an assumption out loud ("I will assume 10M users unless you say otherwise") and move on. Indecision burns more time than a slightly wrong assumption you can revise. Budget roughly 5-8 minutes for an easy or medium problem.
+If the interviewer has no number in mind, state an assumption out loud ("I will assume 10M users unless you say otherwise") and move on. Indecision burns more time than a slightly wrong assumption you can revise. Also pin down the read:write ratio and who the users are (consumers on flaky mobile networks, or internal services), because both change the numbers in the next step: a 100:1 read-heavy system and a write-heavy telemetry sink share almost no architecture. Budget roughly 5-8 minutes for an easy or medium problem.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -132,5 +132,5 @@ Model answer: the consistency expectation. "Own writes visible immediately" forc
 - Four categories, every time: functional, scale numbers, constraints/non-goals, consistency/availability.
 - The numbered list is the deliverable; every component later must cite a line in it.
 - Non-goals are a defensive tool; assumptions stated aloud beat stalling.
-- Next: [02-capacity-estimation.md](02-capacity-estimation.md) turns the scale numbers into QPS, storage, and bandwidth.
+- Hand-off: the scale lines (users, saves/day, article size, read:write) are the only inputs [02-capacity-estimation.md](02-capacity-estimation.md) is allowed to use; the functional lines become the endpoints in [03-api-and-data-model.md](03-api-and-data-model.md); the consistency line decides replication in [04-deriving-the-architecture.md](04-deriving-the-architecture.md). [06-worked-example-end-to-end.md](06-worked-example-end-to-end.md) shows all of that traced back to these line numbers.
 - Framework and timeline: [01-hld-template.md](../../07-interview-templates/01-frameworks/01-hld-template.md). LLD analog: [problem decomposition](../../06-lld/00-methodology/01-problem-decomposition.md).

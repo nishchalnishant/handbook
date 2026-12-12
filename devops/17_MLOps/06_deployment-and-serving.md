@@ -39,7 +39,7 @@ Two operational traps bite engineers shipping their first model servers:
 
 - **KServe (Kubernetes-native):** Standardizes V2 Open Inference Protocol APIs across scikit-learn, XGBoost, PyTorch, and ONNX, adds Knative scale-to-zero, transformer pre/post-processing pods, and canary traffic splitting.
 - **NVIDIA Triton Inference Server:** C++ engine supporting dynamic batching (coalescing concurrent requests into one GPU forward pass), concurrent model execution on one GPU, and ensemble graphs.
-- **vLLM:** Specialized continuous-batching and PagedAttention runtime covered in [09 — LLMOps & GenAI](09_llmops-and-genai.md) and [Inference Serving Engines](../../ai-engineering/11-inference-serving-and-ai-infra/02-serving-engines-paged-attention-and-batching.md).
+- **vLLM:** Specialized continuous-batching and PagedAttention runtime covered in [09 — LLMOps & GenAI](09_llmops-and-genai.md) and [Inference Serving Engines](../../ai-engineering/12-inference-serving-and-ai-infra/02-serving-engines-paged-attention-and-batching.md).
 
 ### Four-Stage Safe Model Rollout
 

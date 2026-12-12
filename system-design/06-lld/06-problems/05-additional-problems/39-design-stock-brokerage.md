@@ -62,6 +62,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+Strategy and Observer give the shape of an order engine (execution rules plus price-triggered callbacks), but money makes the concurrency unforgiving: any check-then-act gap becomes an overdrawn account or a double fill.
+
 **Prompt:** Design an online stock brokerage system (like Robinhood) where users hold cash accounts and stock portfolios, place Market and Limit buy/sell orders against a live quote feed, cancel pending orders, and never overspend buying power or double-execute triggered orders under concurrency.
 
 **Clarifying dialogue:**
@@ -544,6 +546,7 @@ public class StockBrokerageConcurrencyTest {
 | Double-triggered limit order | Quote tick storms fill the same `LimitOrder` twice | Iterating pending list without claiming `OrderStatus` atomically | `tryClaim()` CAS (`PENDING -> EXECUTING`) per order |
 | Cancel + fill both succeed | Cash debited AND locked funds released | Cancel and price callback lack shared claim lock | Route both `cancelOrder` and `onPriceUpdate` through `tryClaim()` |
 | Floating-point penny drift | Ledger off by `$0.01` across thousands of fills | Using `double` instead of `BigDecimal` / integer minor units | Use `BigDecimal` (`RoundingMode.HALF_EVEN`) or integer cents |
+| Partial fill or halted symbol | Order stays `EXECUTING` forever, funds stay locked | Execution assumes all-or-nothing fill at one quote | Add `PARTIALLY_FILLED` state with remaining-quantity tracking; release the unfilled reserve on cancel or expiry |
 | Sell-side overselling shares | Concurrent sell orders short-sell unowned shares | Checking `hasSufficientQuantity` without reserving share count | Add `lockedQuantity` reservation on `Holding` alongside cash locking |
 
 **What breaks first in practice:** **buying-power / share-reservation races** at order entry and **quote-tick fan-out saturation** at market open—not single-order arithmetic.
@@ -573,3 +576,4 @@ For SEC/FINRA best-execution compliance, every order state transition (`NEW`, `L
 - Related patterns: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
 - SOLID & method: [Open/Closed](../../02-solid-principles/02-open-closed.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Practice next: [Design Digital Wallet](40-design-digital-wallet.md), [Design Rate Limiter](../01-core-problems/02-design-rate-limiter.md).
+- HLD counterpart: [Stock Exchange](../../../05-hld-problems/03-hard/stock-exchange.md) covers the matching engine this design deliberately leaves out (order book, price-time priority, sequencer).

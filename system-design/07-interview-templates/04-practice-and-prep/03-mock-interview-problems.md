@@ -20,7 +20,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Reading about system design is like reading about riding a bike. Skill appears only under a clock, speaking aloud. A problem like "design Twitter" is also too vague; real prompts carry constraints ("100 million users, feed in 200 ms") that determine the design. These five problems each have explicit constraints and one decisive idea. Set a 45-minute timer and do not look at the outlines until it rings.
+The [prep toolkit](./01-prep-toolkit.md) tells you how to study; this file is the part where you stop reading. Design skill shows up only under a clock, out loud, because the failure you are training against (freezing, drifting into breadth, forgetting to do the arithmetic) does not occur while you read a finished design. A bare prompt like "design Twitter" is also too vague to practise on. Real prompts carry constraints ("300 million users, feed in 200 ms") and those constraints pick the design. Each of the five problems below has explicit constraints and one decisive mechanism, so you can check afterwards whether you found it. Set a 45-minute timer, speak aloud, and do not open the outlines until it rings.
 
 ## 2. First-Principles Mechanics
 
@@ -34,17 +34,28 @@ Each problem is chosen to force one core mechanism, which is also what an interv
 | Ticketmaster | 1M buyers, 50,000 seats, no double booking | Pessimistic row locking | [ticketmaster-seat-booking](../../05-hld-problems/03-hard/ticketmaster-seat-booking.md) |
 | YouTube processing | 500 hours uploaded per minute, 3 resolutions, no buffering on seek | Async transcode pipeline, chunked segments | [youtube](../../05-hld-problems/02-medium/youtube.md) |
 
+### What a strong answer covers
+
+Grade each attempt against the same four questions, then against the problem-specific outline.
+
+| Dimension | Weight | Full marks when you... |
+|---|---|---|
+| Requirements | 1 | State 3-5 functions, the numbers that matter, and one scope cut within 5 minutes |
+| Estimation | 1 | Land on 2-3 numbers (QPS, storage, peak), each ending in a decision |
+| Mechanism | 2 | Name the decisive mechanism in the table above and the alternative you rejected |
+| Failure and scale | 1 | Volunteer a failure mode and the 10x bottleneck before being asked |
+
 ### Outlines
 
-**1. URL shortener.** Do not use a random hash; collisions follow. Generate a unique ID (Snowflake-style) and convert to Base62. A key-value store such as DynamoDB fits since the only query is short URL to long URL; no joins. 10 billion clicks is too much for the database alone, so put Redis in front for the most popular URLs (top 10%).
+**1. URL shortener.** A random hash collides, and each collision costs a read plus a retry, so generate a unique ID (Snowflake-style, see [unique ID generator](../../05-hld-problems/01-easy/unique-id-generator.md)) and convert it to Base62. The only query is short code to long URL with no joins, so a key-value store such as DynamoDB fits. At 115k reads/s average the database should not see every redirect, so put Redis in front for the hottest URLs. A strong answer also picks 301 versus 302 (301 is cached by browsers and cuts load but hides click analytics) and says whether codes may be guessable.
 
-**2. Twitter news feed.** If a celebrity tweets, pushing to 100 million follower timelines would crash the system. Use a pull model for celebrities: a regular user's feed merges their precomputed timeline with a real-time pull of celebrity tweets they follow.
+**2. Twitter news feed.** Pushing one celebrity tweet into 100 million follower timelines is 100 million writes for a single event, which backs up the fan-out queue for minutes. Push is right for ordinary accounts (reads become one cache lookup), so use a hybrid: a reader's feed merges their precomputed timeline with a read-time pull of tweets from the few celebrities they follow. The threshold is roughly where `followers x posts_per_day` stops being cheaper than the extra read work.
 
-**3. Rate limiter.** Limits must be shared across 100 gateways, so local memory is wrong; use a central Redis, which every gateway asks "how many requests has this user made in the last 60 seconds?" Use a sliding window; a fixed window lets users send 1,000 at 12:00:59 and 1,000 more at 12:01:01.
+**3. Rate limiter.** The limit is per user across 100 gateways, so per-gateway memory would allow up to 100 x 1,000 requests; use a central Redis that every gateway asks "how many requests has this user made in the last 60 seconds?" Use a sliding window, because a fixed window lets a user send 1,000 at 12:00:59 and 1,000 more at 12:01:01 (2,000 in two seconds). The sliding-window log stores up to 1,000 entries per active user, so mention the sliding-window counter as the cheaper approximation.
 
-**4. Ticketmaster.** Use pessimistic locking in SQL (`SELECT ... FOR UPDATE`). When user A selects seat 1 the row is locked; user B a millisecond later must wait. If A buys, B gets an error; if A's card fails, the lock releases and B can try.
+**4. Ticketmaster.** Use pessimistic locking in SQL (`SELECT ... FOR UPDATE`). When user A selects seat 1 the row is locked and user B a millisecond later waits or, with `NOWAIT`, fails immediately. Do not hold a DB lock while the user types a card number: convert the lock into a hold row with an expiry (5 minutes), and a sweeper releases expired holds. If A pays, B is told the seat is gone; if A's payment fails or the hold lapses, B can take it.
 
-**5. YouTube processing.** Do not make the user wait: store raw video in object storage (S3), enqueue a message in Kafka, and let background workers transcode to 1080p, 720p, 360p. Serve video in 5-second chunks so seeking to the middle requests, say, chunk 100 rather than a 5 GB file.
+**5. YouTube processing.** Transcoding takes longer than a request timeout, so do not make the user wait: upload the raw video straight to object storage (S3) with a presigned URL, enqueue a message in Kafka, and let background workers transcode to 1080p, 720p and 360p in parallel. Split into roughly 5-second segments (HLS/DASH) so seeking to the middle fetches, say, segment 100 rather than a 5 GB file, and so the player can switch resolution between segments.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -56,7 +67,9 @@ Capacity for problem 1.
 4. Storage: assume 500 bytes per record (URL plus metadata): 100M x 500 B = 50 GB/day, about 18.25 TB/year, 91 TB over 5 years.
 5. Cache: if the hot set is 10% of one day's new URLs, 10M x 500 B = 5 GB, which fits in one Redis node. With a 90% hit rate, DB reads fall from 115,741/s to about 11,600/s.
 
-For problem 4: 1,000,000 buyers / 50,000 seats = 20 contenders per seat, which is why contention handling, not throughput, is the design.
+For problem 4: 1,000,000 buyers / 50,000 seats = 20 contenders per seat on average, and far more for the front rows, which is why contention handling, not throughput, is the design.
+
+For problem 3: a log-based sliding window at 1,000 requests/min holds up to 1,000 sorted-set entries per user. At roughly 50 bytes per entry that is about 50 KB per user, so 1M active users would need about 50 GB. That number is the reason to propose the two-bucket sliding counter (a few bytes per user) when memory is the constraint.
 
 ## 4. Minimal Code / Config / Execution Pattern
 
@@ -100,7 +113,23 @@ def to_base62(n: int) -> str:
     return "".join(reversed(out))
 ```
 
-Opening line: "Could we clarify the constraints? Are we optimizing for a read-heavy system like a feed or a write-heavy one like an IoT dashboard?"
+A scoring script keeps self-grading honest. Record your 0-2 score per dimension after each attempt and watch the weakest dimension, not the total.
+
+```python
+WEIGHTS = {"requirements": 1, "estimation": 1, "mechanism": 2, "failure_and_scale": 1}
+
+def score(marks: dict) -> tuple[float, str]:
+    """marks: dimension -> 0, 1 or 2. Returns (percent, weakest dimension)."""
+    total = sum(WEIGHTS[d] * m for d, m in marks.items())
+    best = sum(w * 2 for w in WEIGHTS.values())
+    weakest = min(marks, key=lambda d: marks[d])
+    return round(100 * total / best, 1), weakest
+
+print(score({"requirements": 2, "estimation": 1, "mechanism": 2, "failure_and_scale": 0}))
+# (70.0, 'failure_and_scale')
+```
+
+Opening line for any attempt: "Could we clarify the constraints? Are we optimizing for a read-heavy system like a feed or a write-heavy one like an IoT dashboard?"
 
 ## 5. Failure Modes, Tradeoffs & Reality
 
@@ -109,8 +138,9 @@ Opening line: "Could we clarify the constraints? Are we optimizing for a read-he
 | Random hash for short URLs | Collisions, retry loops | No unique ID source | Snowflake ID plus Base62 |
 | Pushing celebrity tweets | Fan-out storm, write amplification | Uniform push model | Pull (or hybrid) for high-follower accounts |
 | Fixed-window limiter | Burst of 2x limit at the boundary | Window edges | Sliding window log or counter |
-| Rate-limiter Redis down | All requests blocked or unmetered | No failure policy | Decide fail-open vs fail-closed explicitly |
+| Rate-limiter Redis down | All requests blocked or unmetered | No failure policy | Decide fail-open vs fail-closed explicitly (see [worked examples](./04-worked-examples.md)) |
 | Held seats never released | Seats stuck unsold | No lock expiry | Hold TTL and release job |
+| Estimation skipped | Cannot justify cache or sharding | Went straight to boxes | Do the capacity math first, end each number in a decision |
 | User waits during transcode | Timeouts on upload | Synchronous processing | Queue plus background workers |
 
 What breaks first in practice: the hot spot the constraints hint at (celebrity, boundary burst, seat 1 on sale day), not the average path.
@@ -134,7 +164,7 @@ Row lock on seat 1 via `FOR UPDATE`; the loser blocks briefly or fails fast with
 
 ## 7. Takeaways & Connections
 
-- Exactly five problems; each isolates one mechanism: ID generation, hybrid fan-out, shared-state limiting, pessimistic locking, async media pipeline.
-- Do the capacity math first; it showed 100:1 reads and a 96-year key space.
-- Grade yourself with the [Prep Toolkit](./01-prep-toolkit.md) rubric and pace with the [45-minute walkthrough](./06-45-minute-walkthrough.md).
-- Full designs: [HLD problems index](../../05-hld-problems/README.md); worked dialogues: [Worked Examples](./04-worked-examples.md); method: [capacity estimation](../02-cheat-sheets/02-capacity-estimation.md).
+- Five problems, each isolating one mechanism: ID generation, hybrid fan-out, shared-state limiting, pessimistic locking, async media pipeline.
+- Do the capacity math first; here it showed 100:1 reads and a 96-year key space, which settled the cache and the ID length.
+- Grade with the table in section 2 and pace with the [45-minute walkthrough](./06-45-minute-walkthrough.md); hear what a passing conversation sounds like in [Worked Examples](./04-worked-examples.md).
+- Full designs: [URL shortener](../../05-hld-problems/01-easy/url-shortener.md), [rate limiter](../../05-hld-problems/01-easy/rate-limiter.md), [Twitter news feed](../../05-hld-problems/02-medium/twitter-news-feed.md), [YouTube](../../05-hld-problems/02-medium/youtube.md), [Ticketmaster](../../05-hld-problems/03-hard/ticketmaster-seat-booking.md); method: [capacity estimation](../02-cheat-sheets/02-capacity-estimation.md); more reps: [Prep Toolkit](./01-prep-toolkit.md).

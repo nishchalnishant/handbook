@@ -21,6 +21,8 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
+Observer and Command give two independent capabilities, event fan-out and undo; the interesting question is what happens when two people drag the same card at the same time, which is a lost-update problem rather than a locking problem.
+
 **Prompt:** Design a Kanban-style task management system (like Trello/Jira/Asana) where users create boards with workflow columns (`TODO`, `IN_PROGRESS`, `IN_REVIEW`, `DONE`), create and assign tasks with priority and due dates, move tasks across columns with transition enforcement, append comments, record an audit log, notify assignees, undo/redo moves, and prevent lost updates under concurrent edits.
 
 ### Clarifying Questions & Scope
@@ -518,3 +520,4 @@ Replace the hardcoded `TaskStatus` enum with a per-board `BoardWorkflow` graph (
 - **Scale & extensibility:** Evolve fixed enums to data-driven `BoardWorkflow` graphs and paginate audit logs with composite `(timestamp, eventId)` cursors.
 - Patterns & concurrency: [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
 - Companion lessons & problems: [API Design for LLD](../../05-architecture-and-data/02-api-design-for-lld.md), [Design Order Management](../03-domain-specific/21-design-order-management.md), [Design Comment System](../02-frequent-problems/10-design-comment-system.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- HLD counterpart: [Notification Service](../../../05-hld-problems/02-medium/notification-service.md) for delivering the events this design emits through an outbox.

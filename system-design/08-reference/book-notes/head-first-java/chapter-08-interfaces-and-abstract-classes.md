@@ -1,301 +1,60 @@
 ---
 module: "System Design / Reference"
-topic: "Book Summaries"
-subtopic: "Head First Java"
-tags: ["08-reference", "system-design", "book-notes"]
+topic: "Head First Java: Interfaces and Abstract Classes"
+subtopic: "abstract, Object, casting, interfaces, default methods"
+difficulty: "intermediate"
+tags: ["08-reference", "system-design", "book-notes", "java"]
 status: "unread"
 ---
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The power of abstraction in Java, using `abstract` classes and `interface`s.
->
-> **Key concepts:**
-> - Abstract Classes: Used when a class is so general that it shouldn't be instantiated (e.g., `new Animal()` doesn't make sense). Use the `abstract` keyword.
-> - Abstract Methods: Methods with no body. If a class has an abstract method, the class *must* be abstract. The first concrete subclass *must* implement all abstract methods.
-> - Interfaces: A 100% pure abstract class. They define a contract (what a class can do) without specifying how. Use the `implements` keyword.
-> - Multiple Inheritance: Java doesn't allow a class to `extend` multiple classes, but it *does* allow a class to `implements` multiple interfaces.
->
-> **Key takeaway:** Use an abstract class for a shared base implementation among closely related classes (IS-A). Use an interface to define a role that any class can play, regardless of where it is in the inheritance tree (e.g., `Pet`, `Serializable`).
+# Chapter 08: Interfaces and Abstract Classes
 
-# Ch 08: Interfaces and Abstract Classes
+The point: some types should never be instantiated on their own (`Animal`, `Shape`), and some capabilities cut across hierarchies (`Comparable`, `Runnable`). Abstract classes cover the first case; interfaces cover the second and are the main tool for decoupling in LLD.
 
-**Source**: Head First Java, Second Edition | **Pages**: 231-268
+## Abstract classes
 
-## 🎯 Learning Objectives
+- `abstract class` cannot be instantiated. It may mix concrete methods, fields, constructors and `abstract` methods (no body).
+- A concrete subclass must implement every inherited abstract method, or itself be abstract.
+- An abstract method forces a contract while letting a base class hold shared state and template logic (the template method pattern).
 
-Abstraction and multiple inheritance
+## Interfaces
 
-## 📚 Key Concepts
+- Define a capability: `interface Payable { long amountDue(); }`. A class can implement many.
+- Members are `public` by default; fields are `public static final` constants.
+- Since Java 8, interfaces can have `default` methods (with body) and `static` methods; Java 9 added `private` helper methods. Defaults let you add a method to a published interface without breaking implementors.
+- Diamond problem: if two interfaces provide the same default, the class must override and may pick one with `A.super.m()`. A class method always wins over an interface default.
+- An interface with one abstract method is a functional interface; lambdas implement it.
 
-* Abstract classes
-* Abstract methods
-* Interfaces
-* Implementing interfaces
-* Multiple inheritance via interfaces
-* When to use abstract vs interface
-* Object class and polymorphism
+## Abstract class vs interface
 
-***
+| | Abstract class | Interface |
+|---|---|---|
+| Instance state | yes | no (constants only) |
+| Constructors | yes | no |
+| Inheritance | one | many |
+| Use when | closely related types sharing code and state | unrelated types sharing a capability |
 
-## 📖 Detailed Notes
+Default to an interface for the contract and offer an abstract skeleton (for example `AbstractList` next to `List`) if sharing code helps. In an LLD round, "program to an interface" is the standard answer for anything you may need to swap, such as payment gateways or eviction policies.
 
-### 1. Abstract classes
+## `Object` and casting
 
-_Essential concept for mastering Java and OOP._
-
-**Example**:
+Every class inherits `equals`, `hashCode`, `toString`, `getClass`. A variable typed `Object` can hold anything, but you may call only `Object` methods on it until you cast. A downcast is checked at runtime, so guard it:
 
 ```java
-The class structure isn’t too bad. We’ve designed 
+if (shape instanceof Circle c) {   // pattern matching, Java 16+
+    return c.radius();
+}
 ```
 
-### 2. Abstract methods
+Overusing `Object` parameters loses compile-time checking; generics (chapter 16) are the fix.
 
-_Essential concept for mastering Java and OOP._
+## Modern Java
 
-**Example**:
+- Sealed interfaces and records give a closed, data-oriented alternative to abstract class hierarchies.
+- Default methods blur the old "interfaces have no behavior" rule, but they still have no instance state. Do not use them to build a hidden abstract class.
 
-```java
-Wolf aWolf = new Wolf();
-```
+## Where this shows up in the handbook
 
-### 3. Interfaces
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
-
-```java
-Animal aHippo = new Hippo();
-```
-
-### 4. Implementing interfaces
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
-
-```java
-Animal anim = new Animal();
-```
-
-### 5. Multiple inheritance via interfaces
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
-
-```java
-abstract subclasses of class Animal, not Animal itself. 
-```
-
-### 6. When to use abstract vs interface
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
-
-```java
-Fortunately, there’s a simple way to prevent a class 
-```
-
-### 7. Object class and polymorphism
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
-
-```java
-the class as abstract, the compiler will stop any 
-```
-
-***
-
-## 💡 Important Points to Remember
-
-* methods in
-* stuff
-* than that...
-* is
-* that an abstract class can have both abstract and non-abstract
-
-***
-
-## ✅ Self-Check Questions
-
-Test your understanding:
-
-1. Can you explain the main concepts covered in this chapter?
-2. Can you write code examples demonstrating these concepts?
-3. Do you understand when and why to use these features?
-4. Can you explain the benefits and tradeoffs?
-
-## 🔄 Quick Revision Points
-
-* [ ] Abstract classes
-* [ ] Abstract methods
-* [ ] Interfaces
-* [ ] Implementing interfaces
-* [ ] Multiple inheritance via interfaces
-* [ ] When to use abstract vs interface
-* [ ] Object class and polymorphism
-
-***
-
-## 📝 Practice Exercises
-
-1. Write your own code examples for each key concept
-2. Modify existing examples to test edge cases
-3. Explain concepts to someone else
-4. Create a small project using these concepts
-
-## 🔗 Related Chapters
-
-Review related concepts from other chapters to build comprehensive understanding.
-
-***
-
-_For complete details, diagrams, and all examples, refer to Head First Java Second Edition, pages 231-268._
-
-
-
-## Chapter 8: Serious Polymorphism — Study Notes
-
-This chapter explores how to exploit polymorphism fully by using abstract classes and interfaces. It focuses on designing flexible architectures where you can write code that works on generic types (like `Animal`) but executes specific behaviors at runtime (like `Dog` or `Cat`).
-
-***
-
-### 1. Abstract Classes
-
-Sometimes a class is too generic to be instantiated. For example, in an animal simulation, you need `Dog` and `Cat` objects, but a generic `Animal` object doesn't make sense.
-
-*   Definition: An abstract class is a class that cannot be instantiated (you cannot say `new Animal()`). It exists solely to be extended.
-
-    <a class="button secondary"></a>
-* Purpose: It serves as a template for subclasses, enforcing a common protocol (a set of methods) that all subclasses must have.
-*   Syntax: Use the `abstract` keyword.
-
-    Java
-
-    ```
-    abstract class Animal {
-        // methods and variables
-    }
-    ```
-
-***
-
-### 2. Abstract Methods
-
-An abstract class can contain abstract methods. These are methods that _must_ be overridden by the first concrete (non-abstract) subclass.
-
-*   No Body: Abstract methods have no body (no curly braces), just a semicolon.
-
-    Java
-
-    ```
-    public abstract void eat();
-    ```
-*   The Rule: If a class contains even one abstract method, the class _must_ be marked abstract.
-
-    <a class="button secondary"></a>
-*   Enforcement: This forces all concrete subclasses to implement the method, ensuring they all have that specific behavior (e.g., every `Animal` _must_ implement `eat()`, but a `Dog` eats differently than a `Lion`).
-
-    <a class="button secondary"></a>
-
-***
-
-### 3. The Ultimate Superclass: `Object`
-
-In Java, every class extends `Object`, either directly or indirectly.
-
-* Universal Methods: Since every class inherits from `Object`, every object has certain methods, such as:
-  *   `equals(Object o)`: Decides if two objects are "equal".
-
-      <a class="button secondary"></a>
-  *   `getClass()`: Returns the class type of the object.
-
-      <a class="button secondary"></a>
-  *   `hashCode()`: Returns a unique ID for the object (used in collections).
-
-      <a class="button secondary"></a>
-  *   `toString()`: Returns a string representation of the object (often overridden to provide meaningful output).
-
-      <a class="button secondary"></a>
-*   Polymorphism with Object: You can use `Object` as a "universal type" to pass any object around (e.g., `ArrayList<Object>`), but this comes with a price: you lose the specific type information.
-
-    <a class="button secondary"></a>
-
-***
-
-### 4. Casting and Type Safety
-
-When you store a `Dog` in an `Object` reference (or `ArrayList<Object>`), the compiler only sees it as an `Object`. You cannot call `Dog`-specific methods (like `bark()`) on it unless you convert it back.
-
-*   Downcasting: Converting a general reference back to a specific type.
-
-    Java
-
-    ```
-    Object o = new Dog();
-    Dog d = (Dog) o; // Cast the Object back to a Dog
-    d.bark();
-    ```
-*   Risk: If you cast an object to the wrong type (e.g., casting a `Cat` to a `Dog`), Java will throw a `ClassCastException` at runtime.
-
-    <a class="button secondary"></a>
-*   `instanceof` Operator: Use this to check an object's type safely before casting.
-
-    Java
-
-    ```
-    if (o instanceof Dog) {
-        Dog d = (Dog) o;
-    }
-    ```
-
-***
-
-### 5. Interfaces
-
-Java does not support "multiple inheritance" (a class cannot extend two parents like `Dog extends Animal, Pet`). To solve this, Java uses interfaces.
-
-* Definition: An interface is a 100% abstract class. All methods in an interface are abstract by default.
-* Contract: An interface defines a "role" that a class can play (e.g., `Pet`, `Serializable`). It says, "If you implement this interface, you promise to define these methods."
-* Syntax:
-  * Define: `public interface Pet { ... }`
-  * Implement: `public class Dog extends Animal implements Pet { ... }`
-*   Multiple Implementation: A class can extend only one parent class, but it can implement many interfaces.
-
-    Java
-
-    ```
-    class Dog extends Animal implements Pet, Saveable, Runnable { ... }
-    ```
-
-***
-
-### 6. Abstract Class vs. Interface
-
-| **Feature** | **Abstract Class**                                      | **Interface**                                            |
-| ----------- | ------------------------------------------------------- | -------------------------------------------------------- |
-| Methods     | Can have both abstract and concrete methods.            | All methods are implicitly `public` and `abstract`.      |
-| Inheritance | A class can extend only one abstract class.             | A class can implement multiple interfaces.               |
-| Usage       | Use when classes share a common "core" identity (IS-A). | Use to define a "role" or capability (e.g., `Playable`). |
-
-***
-
-### 7. Revision Checklist
-
-*   `abstract` vs `concrete`: Can you explain why you can't say `new Animal()` if Animal is abstract?
-
-    <a class="button secondary"></a>
-*   Polymorphism: Do you understand that `List<Animal>` can hold `Dog`, `Cat`, and `Lion` objects?
-
-    <a class="button secondary"></a>
-* Interface Implementation: Remember that when you implement an interface, you _must_ write the code for _every_ method defined in that interface.
-*   Super: Use `super.methodName()` to call the superclass version of a method from within a subclass override.
-
-    <a class="button secondary">+1</a>
+- [Four pillars: abstraction](../../../06-lld/01-oop-fundamentals/four-pillars.md), [Java OOP](../../../06-lld/01-oop-fundamentals/java-oops.md)
+- [Interface segregation](../../../06-lld/02-solid-principles/04-interface-segregation.md), [dependency inversion](../../../06-lld/02-solid-principles/05-dependency-inversion.md), [template method](../../../06-lld/03-design-patterns/03-behavioral/template-method-pattern.md)
+- Previous: [Chapter 07](./chapter-07-inheritance-and-polymorphism.md). Next: [Chapter 09](./chapter-09-life-and-death-of-an-object.md)

@@ -1,33 +1,38 @@
 ---
 module: "System Design / Reference"
-topic: "Decision Trees — 'Which One Do I Pick?'"
-tags: ["system-design", "08-reference"]
+topic: "Decision Trees: Which One Do I Pick?"
+subtopic: "Eighteen technology-selection trees (database, consistency, cache, delivery, partitioning, broker, search, transactions, topology, IDs) with the sentence to say out loud"
+prerequisites: ["numbers-to-know.md", "cloud-services-cheat-sheet.md"]
+difficulty: "intermediate"
+tags: ["system-design", "decision-trees", "reference", "tradeoffs"]
 status: "unread"
 ---
 
-# Decision Trees — "Which One Do I Pick?"
+# Decision Trees: Which One Do I Pick?
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Technology-selection decision trees for the moments in an interview where you must *choose* — SQL vs NoSQL, which consistency model, which cache strategy, push vs pull, sync vs async, and more. Each tree ends at a concrete choice with the one-line justification you'd say out loud.
->
-> **Key concepts:**
-> - These are *selection* trees (pick a technology/approach), not concept-recall maps — for topic recall see [../FLOWCHARTS.md](../FLOWCHARTS.md).
-> - Every leaf names a default and the trigger that would change it — interviewers reward "I'd pick X, but switch to Y if Z."
-> - Read a leaf as a starting position, not dogma; state your assumption, then commit.
->
-> **Key takeaway:** In an interview, don't enumerate options — traverse the tree out loud to a decision, then justify. Indecision reads as junior; a defended default reads as senior.
+```mermaid
+flowchart LR
+    A["Requirement"] --> B["Discriminating question"]
+    B --> C["Default + trigger to switch"]
+    C --> D["Justify with a number"]
+```
 
----
+## 1. The Problem & Intuition
 
-## How to use these
+A candidate who lists five databases and their features has not answered the question; the interviewer asked which one to use. Seniority shows when you walk a short chain of discriminating questions out loud, land on a default, and name the condition that would change it. Each tree below encodes those questions in the order that matters, so you converge in a minute and can say why. The sentence to voice is: "Default X because of property P; I'd switch to Y if trigger T." For topic recall rather than selection, use [../FLOWCHARTS.md](../FLOWCHARTS.md).
 
-Interviewers don't want a survey of every database. They want you to **pick one and defend it**. Each tree below encodes the discriminating questions in the order that actually matters, so you converge fast and can say *why*. The pattern to voice: **"Default X because [property]; I'd switch to Y if [trigger]."**
+## 2. First-Principles Mechanics
 
----
+Every tree is built from the same three moves: eliminate options with a hard requirement (transactions, ordering, latency floor), split the remainder by access pattern or scale, and finish at a leaf that states a default plus the trigger that overturns it. Read a leaf as a starting position, not dogma. The numbers that justify the splits are in [numbers-to-know.md](numbers-to-know.md), and the cloud product behind each leaf is in [cloud-services-cheat-sheet.md](cloud-services-cheat-sheet.md).
 
-## 1. SQL vs NoSQL
+| Question type | Typical splits | Where it appears |
+|---|---|---|
+| Hard requirement | ACID across rows, global ordering, sub-10 ms reads | Trees 1, 2, 7, 13 |
+| Access pattern | Key lookup, range scan, full-text, graph, time series | Trees 1, 8, 12, 17 |
+| Scale and skew | Write rate past one primary, hot keys, fan-out size | Trees 3, 4, 8, 14 |
+| Blast radius and ops cost | Team size, regional failure, migration risk | Trees 15, 16 |
+
+### Tree 1: SQL vs NoSQL
 
 ```mermaid
 flowchart TD
@@ -47,7 +52,7 @@ flowchart TD
 
 ---
 
-## 2. Consistency model
+### Tree 2: Consistency model
 
 ```mermaid
 flowchart TD
@@ -66,7 +71,7 @@ flowchart TD
 
 ---
 
-## 3. Caching strategy (read path)
+### Tree 3: Caching strategy (read path)
 
 ```mermaid
 flowchart TD
@@ -84,7 +89,7 @@ flowchart TD
 
 ---
 
-## 4. Push vs Pull (feeds, notifications, fan-out)
+### Tree 4: Push vs Pull (feeds, notifications, fan-out)
 
 ```mermaid
 flowchart TD
@@ -101,7 +106,7 @@ flowchart TD
 
 ---
 
-## 5. Sync vs Async (request handling)
+### Tree 5: Sync vs Async (request handling)
 
 ```mermaid
 flowchart TD
@@ -118,7 +123,7 @@ flowchart TD
 
 ---
 
-## 6. Load balancing layer
+### Tree 6: Load balancing layer
 
 ```mermaid
 flowchart TD
@@ -135,7 +140,7 @@ flowchart TD
 
 ---
 
-## 7. Message delivery guarantee
+### Tree 7: Message delivery guarantee
 
 ```mermaid
 flowchart TD
@@ -150,7 +155,7 @@ flowchart TD
 
 ---
 
-## 8. Which partitioning / sharding key
+### Tree 8: Which partitioning / sharding key
 
 ```mermaid
 flowchart TD
@@ -167,7 +172,7 @@ flowchart TD
 
 ---
 
-## 9. Rate limiting algorithm
+### Tree 9: Rate limiting algorithm
 
 ```mermaid
 flowchart TD
@@ -183,7 +188,7 @@ flowchart TD
 
 ---
 
-## 10. Storage for a blob / file
+### Tree 10: Storage for a blob / file
 
 ```mermaid
 flowchart TD
@@ -200,7 +205,7 @@ flowchart TD
 
 ---
 
-## 11. Message broker / queue
+### Tree 11: Message broker / queue
 
 ```mermaid
 flowchart TD
@@ -215,7 +220,7 @@ flowchart TD
     E -->|"Yes"| P["Pulsar<br/>both models in one system<br/>higher operational cost"]
 ```
 
-\* SQS FIFO queues give ordering and exactly-once processing, capped at 300 TPS per message group.
+\* SQS FIFO queues give ordering within a message group and deduplicated (exactly-once) delivery; throughput is 300 messages/s per API action (3,000 with batching) by default, and high-throughput mode raises it substantially.
 
 | | Kafka | RabbitMQ | SQS | Pulsar |
 |---|---|---|---|---|
@@ -230,7 +235,7 @@ flowchart TD
 
 ---
 
-## 12. Search store
+### Tree 12: Search store
 
 ```mermaid
 flowchart TD
@@ -249,7 +254,7 @@ flowchart TD
 
 ---
 
-## 13. Distributed transaction strategy
+### Tree 13: Distributed transaction strategy
 
 ```mermaid
 flowchart TD
@@ -269,7 +274,7 @@ flowchart TD
 
 ---
 
-## 14. Stream vs batch processing
+### Tree 14: Stream vs batch processing
 
 ```mermaid
 flowchart TD
@@ -287,7 +292,7 @@ flowchart TD
 
 ---
 
-## 15. Monolith vs service split (where to draw the boundary)
+### Tree 15: Monolith vs service split (where to draw the boundary)
 
 ```mermaid
 flowchart TD
@@ -305,7 +310,7 @@ flowchart TD
 
 ---
 
-## 16. Multi-region topology
+### Tree 16: Multi-region topology
 
 ```mermaid
 flowchart TD
@@ -323,7 +328,7 @@ flowchart TD
 
 ---
 
-## 17. Time-series storage
+### Tree 17: Time-series storage
 
 ```mermaid
 flowchart TD
@@ -342,7 +347,7 @@ flowchart TD
 
 ---
 
-## 18. ID generation
+### Tree 18: ID generation
 
 ```mermaid
 flowchart TD
@@ -359,12 +364,57 @@ flowchart TD
 
 **Say it:** "My default in a distributed system is UUIDv7 — it needs no coordination and its time-ordered prefix keeps B-tree inserts local, which is exactly what UUIDv4 gets wrong: random IDs scatter writes across the index and destroy cache locality. I'd reach for Snowflake when 64 bits matters for index size at scale, accepting that I now have to assign worker IDs and handle clock skew. And I'd never expose a sequential ID publicly — it tells competitors my order volume and lets anyone enumerate my records."
 
----
+## 3. Worked Numerical / Trace Example
 
-## Related
+Prompt: "Design the store for a chat app doing 50K message writes/s, read mostly by conversation, history kept for years."
 
+1. Tree 1: strong multi-row integrity is not needed per message, and the access pattern is key lookup with massive write throughput, so the leaf is a key-value or wide-column store (Cassandra or DynamoDB).
+2. Tree 8: partition by conversation ID. A single-user hot conversation is bounded, whereas partitioning by time would send every write to the newest shard.
+3. Check scale against [numbers-to-know.md](numbers-to-know.md): 50K writes/s at a few KB each is roughly 100-250 MB/s sustained, far past one relational primary but routine for a 20-node wide-column cluster.
+4. Tree 2: per-conversation ordering and read-your-writes are enough, so eventual consistency across conversations is acceptable.
+5. Say it: "Cassandra keyed by conversation, because write throughput exceeds one primary; I'd switch to Postgres with partitioning if volume were under 2K writes/s and I needed joins."
+
+## 4. Minimal Code / Config / Execution Pattern
+
+When a tree says "async", the minimal artifact is a queue with a dead-letter policy. An SQS redrive configuration that parks a message after five failed receives:
+
+```json
+{
+  "deadLetterTargetArn": "arn:aws:sqs:us-east-1:123456789012:orders-dlq",
+  "maxReceiveCount": 5
+}
+```
+
+Pair it with an idempotent consumer, as in [../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md](../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).
+
+## 5. Failure Modes, Tradeoffs & Reality
+
+| Failure Mode | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| Listing options without choosing | Interviewer asks "so which?" repeatedly | No default or trigger prepared | State "X because P, switch to Y if T" |
+| Choosing by familiarity | Redesign when a number is mentioned | Skipped the hard-requirement split | Check transactions, ordering and scale first |
+| Dogmatic leaf | Rejects the interviewer's changed constraint | Treating the default as the only answer | Re-enter the tree at the changed question |
+| No number behind the choice | "It scales better" with no figure | Skipped the arithmetic | Quote QPS, size or latency from numbers-to-know |
+
+What breaks first in practice is the justification, not the choice: most candidates pick a reasonable store but cannot explain which property decided it.
+
+## 6. Interview Angles
+
+**[Easy] How do you choose between SQL and NoSQL?** Start relational because ACID and joins scale further than people expect with replicas and partitioning, and leave only for a specific pressure: write throughput past one primary, schema flexibility, or a query shape SQL handles poorly.
+**Cross-questions to expect:** "What is the trigger number?" (a single primary tops out near 10K writes/s). **Trap:** Saying NoSQL is faster by nature.
+
+**[Medium] When do you prefer push over pull for a feed?** Push (fan-out on write) when followers per author are bounded and reads dominate; pull for celebrity accounts, where one write would trigger millions of deliveries; hybrid in practice.
+**Cross-questions to expect:** "Where is the threshold?" **Trap:** Ignoring inactive users whose precomputed feeds are wasted work.
+
+**[Hard] The interviewer changes a constraint after you commit. What do you do?** Re-enter the tree at the question the new constraint touches, say which leaf moves and why, and keep the unaffected choices.
+**Cross-questions to expect:** "What if consistency must now be linearizable?" **Trap:** Restarting the whole design instead of changing one decision.
+
+## 7. Takeaways & Connections
+
+- Traverse out loud, commit to a default, name the trigger that would change it, and back it with one number.
 - Concept-recall flowcharts for every topic: [../FLOWCHARTS.md](../FLOWCHARTS.md)
 - The numbers behind these tradeoffs: [numbers-to-know.md](numbers-to-know.md)
 - Cloud-service equivalents for each leaf: [cloud-services-cheat-sheet.md](cloud-services-cheat-sheet.md)
+- Building blocks behind the leaves: [../02-building-blocks/04-coordination/01-message-brokers.md](../02-building-blocks/04-coordination/01-message-brokers.md) and [../09-patterns/01-data-consistency/03-saga-pattern.md](../09-patterns/01-data-consistency/03-saga-pattern.md)
 - How to roll out the choice you just made: [../04-advanced-topics/02-system-reliability/04-deployment-safety.md](../04-advanced-topics/02-system-reliability/04-deployment-safety.md)
 - Bounding the damage when the choice is wrong: [../04-advanced-topics/02-system-reliability/05-blast-radius-isolation.md](../04-advanced-topics/02-system-reliability/05-blast-radius-isolation.md)

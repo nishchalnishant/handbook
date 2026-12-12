@@ -48,5 +48,8 @@ High-level design problems at **SDE-3 / Staff** level. Focus: multi-region, cons
 | **LLM Chat System** | [llm-chat-system.md](llm-chat-system.md) | Streaming inference, context windows, session management, token cost |
 | **RAG System** | [rag-system.md](rag-system.md) | Vector embeddings, semantic search, retrieval pipeline, LLM grounding |
 | **Stock Exchange** | [stock-exchange.md](stock-exchange.md) | Order book, matching engine, low-latency, market data distribution |
+| **Proximity Service (Yelp)** | [proximity-service.md](proximity-service.md) | Geohash/quadtree, read-heavy geo queries |
+| **Collaborative Editor (Google Docs)** | [collaborative-editor.md](collaborative-editor.md) | OT vs CRDT, presence, operation log |
+| **Object Storage (S3)** | [object-storage.md](object-storage.md) | Metadata vs data plane, erasure coding, durability math |
 
 Use the [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md) and [45-Minute Walkthrough](../../07-interview-templates/04-practice-and-prep/06-45-minute-walkthrough.md) when practicing.

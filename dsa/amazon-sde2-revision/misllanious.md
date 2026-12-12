@@ -24,7 +24,7 @@ status: "unread"
 
 ## Table of Contents
 
-- [Special Algorithms — Google Interview Reference (L3)](#special-algorithms--google-interview-reference-l3)
+- [Special Algorithms — Amazon SDE-2 Reference](#special-algorithms--amazon-sde-2-reference)
   - [What's Here](#whats-here)
   - [Table of Contents](#table-of-contents)
   - [Graph — Shortest Paths](#graph--shortest-paths)

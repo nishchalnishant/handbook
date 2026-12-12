@@ -58,7 +58,7 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon, Google, and Atlassian. Design a Git-like local version control system supporting repository initialization, staging, content-addressed commits, branches and detached `HEAD`, commit diffs, fast-forward and 3-way merges via Least Common Ancestor (LCA), and unreachable-object garbage collection.
+Earlier composite and memento lessons showed how to snapshot state cheaply; a version control system is that idea applied to a whole directory tree, with history. Design a Git-like local version control system supporting repository initialization, staging, content-addressed commits, branches and detached `HEAD`, commit diffs, fast-forward and 3-way merges via Least Common Ancestor (LCA), and unreachable-object garbage collection.
 
 **Clarifying Q&A and scope:**
 
@@ -82,6 +82,8 @@ Asked at Amazon, Google, and Atlassian. Design a Git-like local version control 
 | `DiffResult` | Value Object | Lists `added`, `removed`, and `modified` paths by comparing two `Tree` maps |
 
 ### Why CAS + Commit DAG works
+
+The structure is a Merkle DAG: every object's key is the hash of its content, and a `Tree` or `Commit` embeds the hashes of its children, so one commit hash transitively authenticates the entire history and snapshot beneath it. Changing a single byte in an old blob changes its hash, its tree's hash, and every descendant commit's hash. That is why history rewriting always produces new hashes, and why two repositories can compare a single 32-byte tip to know whether they agree.
 
 1. **Deduplication, integrity, and immutability:** Two files with identical text hash to the exact same `Blob` key and share one entry in `ObjectStore`. On disk (like `.git/objects/ab/cdef...`), the first two hex digits shard directories to keep filesystem directories fast.
 2. **Branch = O(1) pointer:** A branch is literally `branches.put(name, commitHash)`. Switching or creating branches takes O(1) metadata work, while `HEAD` tracks either a branch name or a detached commit hash.
@@ -453,6 +455,9 @@ public class VcsDemo {
 | Partial commit wipes repo | Unmodified files vanish in commit `C2` | Building `Tree` solely from `stagingArea` | Inherit `prevTree.getFiles()` first, then overlay staged paths |
 | Broken GC deletes live blobs | Checkout fails after `garbageCollect()` | Only traversing `HEAD` instead of all branches/tags | Mark from every branch tip + detached `HEAD` (`Commit -> Tree -> Blob`) |
 | Merge conflict silently picks one | Parallel edits overwrite silently | Skipping 3-way LCA comparison | Compare `(base, ours, theirs)` per path and abort on divergent edits |
+| Ambiguous commit serialization | Two different commits hash identically, or a message containing `\|` shifts fields | Fields joined with a delimiter that can appear inside a field | Length-prefix each field (Git writes `commit <len>\0...`) and include a timestamp or sequence number |
+| Criss-cross merges | Wrong merge base picked when two branches merged into each other earlier | `findCommonAncestor` returns the first common ancestor found by BFS, not the lowest one | Compute all merge bases and pick the one that is not an ancestor of another (Git's recursive/ort strategy merges multiple bases) |
+| Concurrent writers corrupt refs | Two processes move `main` and one commit is lost | Branch pointer updated with a plain write | Update refs with compare-and-swap on the old hash under a lock file (`main.lock`), as Git does |
 | Rebase breaks shared branches | Teammates get divergent histories | Rebase rewrites commit hashes in place | Rebase only unpushed local branches; merge shared branches |
 
 **What breaks first in practice:** **forgetting to carry forward unchanged tree entries** on commit and **non-deterministic map hashing** breaking blob/tree deduplication.
@@ -479,5 +484,7 @@ Replace full upfront clones with **shallow clones** (`--depth=1`, dropping histo
 - **Content-addressed `Blob` + sorted `Tree` + parent `Commit` DAG** deliver deduplication, O(1) branch pointers, and O(changed paths) diffs.
 - **LCA + 3-way merge** resolves independent branch edits cleanly while surfacing true parallel conflicts.
 - **Mark-and-sweep GC** must trace all branches and tags (`Commit -> Tree -> Blobs`) before sweeping unreachable hashes.
+- Real Git hashes with SHA-1 (migrating to SHA-256), stores objects zlib-compressed, and packs similar blobs as deltas in packfiles; this lesson keeps full objects for clarity.
+- HLD counterpart: [Design GitHub-style Code Repository](../../../05-hld-problems/03-hard/github-code-repo.md), which scales this object model to replicated storage and pull requests.
 
 Related: [Composite Pattern](../../03-design-patterns/02-structural/composite-pattern.md), [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md), [Memento Pattern](../../03-design-patterns/03-behavioral/memento-pattern.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [Design S3 Object Storage](26-design-s3-object-storage.md), [Design Text Editor](31-design-text-editor.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

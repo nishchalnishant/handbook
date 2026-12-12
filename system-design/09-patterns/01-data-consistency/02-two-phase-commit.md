@@ -42,7 +42,7 @@ The wedding analogy captures the shape. The priest (coordinator) asks the groom 
 
 **Phase 2, commit or abort (decision).** If every vote is `YES`, the coordinator durably writes `COMMIT xid` to its log. That write is the **commit point**: from this instant the transaction is committed, even though no participant has heard yet. It then sends `COMMIT`; each participant applies the change, releases locks, writes its own commit record, and ACKs. When all ACKs arrive the coordinator logs `DONE`. If any vote is `NO` (or a vote times out), the coordinator logs `ABORT` and sends `ABORT` to everyone; participants roll back and release locks.
 
-The sequence diagram above shows the happy path. In the abort path, Participant B answers `VOTE NO` (for example, a row lock conflict), the coordinator sends `ABORT` to A and B, and both roll back and unlock.
+The sequence diagram above shows the happy path. In the abort path, Participant B answers `VOTE NO` (for example, a row lock conflict), the coordinator sends `ABORT` to A and B, and both roll back and release their locks.
 
 ### 2.2 Why the coordinator's WAL is the whole protocol
 
@@ -72,9 +72,9 @@ A participant that has voted `YES` is **in doubt**. It cannot commit alone, beca
 | E: `COMMIT` sent to some | `COMMIT` | Re-send to those without ACK | Yes, on the rest |
 | F: all ACKed | `DONE` | Nothing | No |
 
-Atomicity is never violated at any point; what suffers is **availability** at C to E. A crash at C is not safe because locks are free; it is "safe" only in the sense that the decision (abort) is unambiguous once the coordinator returns.
+Atomicity is never violated at any point; what suffers is **availability** at C to E. A crash at C is not free: participants still hold their locks until the coordinator returns. It is "safe" only in the sense that the decision (abort) is unambiguous once it does.
 
-### 2.5 Three-Phase Commit and its place in the landscape
+### 2.5 Three-Phase Commit and real non-blocking commit
 
 3PC inserts a `PRE-COMMIT` phase so that, if the coordinator dies, participants who all received pre-commit can safely finish by talking among themselves. It is non-blocking only under the assumption of bounded network delay and no partitions. Under a partition, two groups can reach opposite decisions (split-brain), and the extra round trip adds latency, so it is almost never deployed. Real systems that need non-blocking atomic commit make the coordinator itself fault tolerant: **Google Spanner** runs 2PC across Paxos groups so each participant and the coordinator are replicated state machines (see [consensus algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md)). A crash of any one replica does not stall the transaction.
 
@@ -112,7 +112,7 @@ Transaction `tx-42`: debit alice (database A) USD 100, credit bob (database B) U
 | t = 10 ms | **Coordinator process crashes before sending any COMMIT** (point D) |
 | 10 ms to 30,010 ms | A and B are in doubt, holding row locks on alice and bob |
 | t = 30,010 ms | Coordinator restarts, reads log: `COMMIT` without `DONE` |
-| t = 30,011 ms | Re-sends `COMMIT` to A and B; both apply, unlock, ACK |
+| t = 30,011 ms | Re-sends `COMMIT` to A and B; both apply, release locks, ACK |
 | t = 30,013 ms | Coordinator logs `DONE tx-42` |
 
 Final state is correct (both applied), but see the cost. The happy path took about 13 ms of lock-hold time (t = 1 to about 13), compared with about 1 ms for a single-database transaction. Two consequences:
@@ -127,6 +127,69 @@ If the crash had happened at point C (before the 10 ms fsync), the coordinator w
 If the coordinator and each of two participants are 99.9% available, the transaction needs all three: 0.999^3 = 0.997, or 99.7%. Downtime goes from about 8.8 hours per year to about 26 hours. Every extra participant multiplies in another factor, which is why 2PC does not scale to many services.
 
 ## 4. Minimal Code / Config / Execution Pattern
+
+### 4.0 Runnable coordinator simulation with a crash injected after the commit point
+
+```python
+class Participant:
+    def __init__(self, name, vote_yes=True):
+        self.name, self.vote_yes = name, vote_yes
+        self.state = "INIT"          # INIT -> PREPARED -> COMMITTED | ABORTED
+
+    def prepare(self, xid):
+        self.state = "PREPARED" if self.vote_yes else "ABORTED"
+        return self.vote_yes
+
+    def commit(self, xid):           # idempotent: duplicate decisions are harmless
+        self.state = "COMMITTED"
+
+    def abort(self, xid):
+        self.state = "ABORTED"
+
+
+class Coordinator:
+    def __init__(self, participants):
+        self.parts, self.log = participants, []      # log stands in for the durable WAL
+
+    def run(self, xid, crash_after_commit_record=False):
+        self.log.append(("PREPARING", xid))
+        if not all(p.prepare(xid) for p in self.parts):
+            self.log.append(("ABORT", xid))
+            for p in self.parts:
+                p.abort(xid)
+            return "ABORTED"
+        self.log.append(("COMMIT", xid))             # commit point
+        if crash_after_commit_record:
+            raise RuntimeError("coordinator crashed (crash point D)")
+        self._deliver_commit(xid)
+        return "COMMITTED"
+
+    def _deliver_commit(self, xid):
+        for p in self.parts:
+            p.commit(xid)
+        self.log.append(("DONE", xid))
+
+    def recover(self, xid):
+        decisions = [rec for rec, x in self.log if x == xid]
+        if "DONE" in decisions:
+            return
+        if "COMMIT" in decisions:
+            self._deliver_commit(xid)                # re-send decision
+        else:
+            for p in self.parts:                     # presumed abort
+                p.abort(xid)
+
+
+a, b = Participant("A"), Participant("B")
+coord = Coordinator([a, b])
+try:
+    coord.run("tx-42", crash_after_commit_record=True)
+except RuntimeError:
+    assert a.state == b.state == "PREPARED"          # in doubt, locks still held
+coord.recover("tx-42")
+assert a.state == b.state == "COMMITTED"
+```
+
 
 ### 4.1 PostgreSQL manual 2PC (requires `max_prepared_transactions > 0`)
 
@@ -251,4 +314,5 @@ They do not remove 2PC; they make its participants and coordinator replicated st
 - Crash points A and B abort; C aborts after recovery; D and E commit after recovery; F is done.
 - 3PC reduces blocking only under idealized networks; production fixes are replicated coordinators (Spanner) or avoiding distributed transactions.
 - Adjacent patterns: [Saga](03-saga-pattern.md), [Outbox](01-outbox-pattern.md), [Consensus algorithms](../../01-foundations/05-advanced-distributed-theory/02-consensus-algorithms.md), [Retry and idempotency](../02-architecture-and-scaling/03-retry-and-idempotency.md).
+- Hands-on: the [Raft leader election lab](../../labs/06_raft_leader_election.py) shows the replication that makes a coordinator highly available.
 - Applied in: [Booking System](../../05-hld-problems/01-easy/booking-system.md), [Hotel Booking](../../05-hld-problems/03-hard/hotel-booking.md), [Payment System](../../05-hld-problems/03-hard/payment-system.md), [Ticketmaster seat booking](../../05-hld-problems/03-hard/ticketmaster-seat-booking.md).

@@ -63,6 +63,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+The State and Strategy lessons both assume one thread drives the object; a ticketing system breaks that assumption on day one, because thousands of users race for the same row of seats and payment takes seconds.
+
 **Prompt:** Design a movie ticket booking system (BookMyShow) where users browse shows across cinemas and halls, temporarily lock seats before paying, confirm bookings, and cancel with refunds—while preventing double-booking under concurrent traffic.
 
 **Clarifying dialogue:**
@@ -123,7 +125,7 @@ from __future__ import annotations
 import threading
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Dict, List, Optional, Protocol, Set
 
@@ -186,7 +188,7 @@ class SeatLock:
     expires_at: datetime
 
     def is_expired(self, now: Optional[datetime] = None) -> bool:
-        return (now or datetime.utcnow()) > self.expires_at
+        return (now or datetime.now(timezone.utc)) > self.expires_at
 
 
 class PaymentService(Protocol):
@@ -248,7 +250,7 @@ class BookingService:
 
     def create_booking(self, show: Show, seat_ids: List[str], user_id: str, ttl_minutes: int = 10) -> Booking:
         seat_map = {s.seat_id: s for s in show.hall.seats}
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         with show.lock:
             self._evict_expired(show, now)
             selected: List[Seat] = []
@@ -281,7 +283,7 @@ class BookingService:
     def confirm_booking(self, booking: Booking) -> Booking:
         if booking.status != BookingStatus.PENDING:
             raise ValueError(f"Cannot confirm booking in state {booking.status}")
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         with booking.show.lock:
             for s in booking.seats:
                 lk = booking.show.seat_locks.get(s.seat_id)
@@ -307,7 +309,7 @@ class BookingService:
     def cancel_booking(self, booking: Booking) -> float:
         if booking.status != BookingStatus.CONFIRMED:
             raise ValueError("Only CONFIRMED bookings can be cancelled")
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         if booking.show.start_time <= now:
             raise ValueError("Cannot cancel after show has started")
         refund = self._policy.compute_refund(booking, now)
@@ -327,6 +329,7 @@ class BookingService:
 |---|---|---|---|
 | Double-booking TOCTOU race | Two users hold tickets for the same seat | Availability check and lock creation not atomic | Guard validate + insert inside one `show.lock` (or DB `UNIQUE(show_id, seat_id)`) |
 | Partial multi-seat lock leak | Locking `[A1, A2]` fails on `A2` but leaves `A1` locked | Mutating locks in pass 1 before validating all seats | Validate all seats first; insert locks only after all pass |
+| Slow payment under `show.lock` | Every other user of the show stalls while one card gateway call runs (1-3 s) | The single-node sketch calls `charge` inside the critical section | In production, charge outside the lock against the Redis lease, then re-take the lock (or DB transaction) only to verify ownership and commit; money should be integer cents, not `float` |
 | Payment succeeds after TTL expires | User charged, yet another user already booked seat | Payment call takes longer than remaining lock TTL | Re-verify lock ownership inside DB transaction before capture/commit; refund on race |
 | Stale "Sold Out" ghost seats | Abandoned checkouts stay locked indefinitely | Relying only on lazy eviction when nobody clicks seat | Run background TTL sweeper every 30s alongside lazy eviction |
 | Hot-show lock contention | One blockbuster show saturates single Redis/DB row | 500K users polling seat map and calling `SET NX` on one key | Cache seat map at edge (1–2 s TTL) + virtual waiting room admission queue |
@@ -341,7 +344,7 @@ class BookingService:
 **Trap:** Storing `is_booked` on `Seat`, breaking multiple showtimes in the same hall.
 
 **[Medium] Implement atomic multi-seat `lock_seats`, compare lazy vs scheduled TTL cleanup, and add best-available seat recommendation.**
-Validate every requested seat under `show.lock` before inserting any `SeatLock` so partial failures roll back cleanly. Lazy eviction removes expired locks on the next `lock_seats` call; a 30-second background scheduler keeps browse counts accurate. Best-available seat selection scores unoccupied, unlocked seats by matching `SeatCategory` first, then Manhattan distance to `(rows/2, cols/2)`, preferring `count` contiguous seats in one row.
+Validate every requested seat under `show.lock` before inserting any `SeatLock` so partial failures roll back cleanly. Lazy eviction removes expired locks on the next `lock_seats` call; a 30-second background scheduler keeps browse counts accurate. Best-available seat selection scores seats with no booking or active hold by matching `SeatCategory` first, then Manhattan distance to `(rows/2, cols/2)`, preferring `count` contiguous seats in one row.
 **Cross-questions to expect:** How do you compute `is_sold_out` accurately with lazy expiry? Why check `lk.user_id == booking.user_id` on confirm?
 **Trap:** Updating `seat_locks` as you iterate seat-by-seat and leaking `A1` locked when `A2` is taken.
 
@@ -357,4 +360,5 @@ In multi-instance production, acquire `SET seat_lock:{show}:{seat} {user} NX PX 
 - Isolate payment and refund rules behind `PaymentService` and `CancellationPolicy` (Strategy + DIP).
 - Related patterns: [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
 - SOLID & method: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- HLD counterpart: [Ticketmaster Seat Booking](../../../05-hld-problems/03-hard/ticketmaster-seat-booking.md) covers the distributed lease, waiting room, and DB uniqueness barrier.
 - Practice next: [Design Hotel Management](11-design-hotel-management.md), [Design Locker Service](15-design-locker-service.md).

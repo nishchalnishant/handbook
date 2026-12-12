@@ -1,372 +1,57 @@
 ---
 module: "System Design / Reference"
 topic: "Book Summaries"
-subtopic: "Head First Java"
-tags: ["08-reference", "system-design", "book-notes"]
+subtopic: "Head First Java: Ch 15, Make a Connection"
+difficulty: "intermediate"
+tags: ["08-reference", "system-design", "book-notes", "java", "sockets", "threads", "concurrency"]
 status: "unread"
 ---
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** Network programming with Sockets and Multithreading in Java.
->
-> **Key concepts:**
-> - Sockets: A `Socket` is an object representing a network connection between two machines. A `ServerSocket` listens for incoming client requests.
-> - Multithreading: You need threads so your program can do two things at once (like reading from the network while updating the GUI).
-> - `Runnable` and `Thread`: You implement the `Runnable` interface (defining a `run()` method), pass it to a new `Thread` object, and call `start()`.
-> - Synchronization: If two threads modify the same object at the same time, you get a race condition. Use the `synchronized` keyword to lock the object so only one thread accesses it at a time.
->
-> **Key takeaway:** Multithreading introduces extreme complexity (race conditions, deadlocks). Always lock the minimum amount of code necessary when dealing with shared mutable state.
-
 # Ch 15: Make a Connection
 
-**Source**: Head First Java, Second Edition | **Pages**: 505-562
+The point: a program that talks over a network needs two things, a socket to carry bytes and a way to wait on I/O without freezing everything else. The book builds a chat client and server from `Socket` plus raw threads. The shared-state bug at the end of the chapter is the most interview-relevant part.
 
-## 🎯 Learning Objectives
+## Sockets
 
-Networking and concurrency
+TCP gives you a reliable ordered byte stream between two endpoints, each identified by IP and port. Ports 0-1023 are reserved for well-known services; pick something higher for your own.
 
-## 📚 Key Concepts
-
-* Networking basics
-* Sockets
-* TCP/IP overview
-* Threads
-* Runnable interface
-* Thread class
-* Thread safety issues
-* synchronized keyword
-* Building chat client
-
-***
-
-## 📖 Detailed Notes
-
-### 1. Networking basics
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
+- Server: `new ServerSocket(port)`, then `accept()` blocks until a client arrives and returns a `Socket` for that one conversation.
+- Client: `new Socket(host, port)`.
+- Both sides get an input stream and an output stream from the socket. Wrap them in a `BufferedReader` / `PrintWriter` for lines of text.
 
 ```java
-Socket chatSocket = new Socket(“196.164.1.103”, 5000);
-```
-
-### 2. Sockets
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
-
-```java
-Socket chatSocket = new Socket(“127.0.0.1”, 5000);
-```
-
-### 3. TCP/IP overview
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
-
-```java
-BufferedReader reader = new BufferedReader(stream);
-String message = reader.readLine();
-```
-
-### 4. Threads
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
-
-```java
-InputStreamReader stream = new InputStreamReader(chatSocket.getInputStream());
-```
-
-### 5. Runnable interface
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
-
-```java
-Socket chatSocket = new Socket(“127.0.0.1”, 5000);
-```
-
-### 6. Thread class
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
-
-```java
-writer.println(“message to send”);
-writer.print(“another message”);
-```
-
-### 7. Thread safety issues
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
-
-```java
-PrintWriter writer = new PrintWriter(chatSocket.getOutputStream());
-```
-
-### 8. synchronized keyword
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
-
-```java
-import java.io.*;
-import java.net.*;
-public class DailyAdviceClient {    
-   public void go() {
-       try {
-           Socket s = new Socket(“127.0.0.1”, 4242);
-           InputStreamReader streamReader = new InputStreamReader(s.getInputStream());
-           BufferedReader reader = new BufferedReader(streamReader);
-           String advice = reader.readLine();
-           System.out.println(“Today you should: “ + advice);
-           reader.close();
-        } catch(IOException ex) {
-           ex
-```
-
-***
-
-## 💡 Important Points to Remember
-
-* a
-* the imports
-* that
-* our earlier example that kept giving us different
-* for you physics-savvy readers: yes, the convention of using the word ‘atomic’ here does not reflect
-
-***
-
-## ✅ Self-Check Questions
-
-Test your understanding:
-
-1. Can you explain the main concepts covered in this chapter?
-2. Can you write code examples demonstrating these concepts?
-3. Do you understand when and why to use these features?
-4. Can you explain the benefits and tradeoffs?
-
-## 🔄 Quick Revision Points
-
-* [ ] Networking basics
-* [ ] Sockets
-* [ ] TCP/IP overview
-* [ ] Threads
-* [ ] Runnable interface
-* [ ] Thread class
-* [ ] Thread safety issues
-* [ ] synchronized keyword
-* [ ] Building chat client
-
-***
-
-## 📝 Practice Exercises
-
-1. Write your own code examples for each key concept
-2. Modify existing examples to test edge cases
-3. Explain concepts to someone else
-4. Create a small project using these concepts
-
-## 🔗 Related Chapters
-
-Review related concepts from other chapters to build comprehensive understanding.
-
-***
-
-_For complete details, diagrams, and all examples, refer to Head First Java Second Edition, pages 505-562._
-
-
-
-## Chapter 15: Make a Connection — Study Notes
-
-This chapter moves beyond standalone applications to explore Networking and Multithreading. You will learn how to connect your Java programs to the outside world and how to do multiple things at once (like sending a message while listening for a reply).
-
-***
-
-### 1. Networking with Sockets
-
-Java makes networking simple with the `java.net` package. The key concept is the Socket, which represents a connection between two machines.
-
-#### The Client and Server Relationship
-
-* Client: The machine that initiates the connection (e.g., your chat app).
-  * Needs to know the IP Address (who to contact) and the TCP Port (which application to talk to).
-* Server: The machine that waits for connections.
-  * Runs on a specific port and listens for incoming requests.
-
-#### TCP Ports
-
-A port is a 16-bit number (0–65535) identifying a specific program on a server.
-
-<a class="button secondary">+1</a>
-
-*   0–1023: Reserved for well-known services (HTTP=80, FTP=21, Telnet=23). Don't use these for your own programs!.
-
-    <a class="button secondary">+1</a>
-*   1024–65535: Free for you to use (mostly).
-
-    <a class="button secondary">+1</a>
-
-#### Establishing a Connection
-
-To connect to a server, you need a `Socket` object.
-
-Java
-
-```
-// Connect to server at IP 196.164.1.103 on port 5000
-Socket chatSocket = new Socket("196.164.1.103", 5000);
-```
-
-#### Reading from a Socket
-
-Reading from a network is just like reading from a file. You use a `BufferedReader` chained to an `InputStreamReader`.
-
-<a class="button secondary">+1</a>
-
-1. Get the Stream: Ask the socket for its input stream.
-2. Chain It: Wrap it in a reader to handle text.
-
-Java
-
-```
-InputStreamReader stream = new InputStreamReader(chatSocket.getInputStream());
-BufferedReader reader = new BufferedReader(stream);
-String message = reader.readLine();
-```
-
-#### Writing to a Socket
-
-Writing is also standard I/O using `PrintWriter`.
-
-<a class="button secondary">+1</a>Java
-
-```
-PrintWriter writer = new PrintWriter(chatSocket.getOutputStream());
-writer.println("message to send");
-writer.print("another message");
-```
-
-***
-
-### 2. Multithreading (Doing Two Things at Once)
-
-In a chat program, you need to send messages and receive them at the same time. You can't just wait in a loop for the user to type (sending) because you might miss an incoming message. The solution is Threads.
-
-#### Threads vs. Processes
-
-* Process: Has its own memory space (like a separate program running).
-*   Thread: A separate "path of execution" within the _same_ program. Threads share the same heap (objects) but have their own stacks (method calls).
-
-    <a class="button secondary">+1</a>
-
-#### Creating a Thread
-
-To launch a new thread, you need two things:
-
-1.  The Job: A class that implements the `Runnable` interface. This class must have a `run()` method containing the code you want the thread to execute.
-
-    <a class="button secondary">+1</a>
-2. The Worker: A `Thread` object. You pass the `Runnable` (the job) to the `Thread` constructor.
-
-Java
-
-```
-public class MyJob implements Runnable {
-    public void run() {
-        // Code to run in the new thread
-        System.out.println("Job running");
-    }
-}
-
-public class ThreadTester {
-    public static void main(String[] args) {
-        Runnable job = new MyJob();      // 1. Create the job
-        Thread worker = new Thread(job); // 2. Create the worker, give it the job
-        worker.start();                  // 3. Start the thread!
+try (var server = new ServerSocket(5000)) {
+    while (true) {
+        Socket s = server.accept();                     // blocks
+        new Thread(() -> handle(s)).start();            // one thread per client
     }
 }
 ```
 
-#### Thread States
+TCP has no message boundaries, only a stream. Chat protocols therefore need framing: newline-delimited text, or a length prefix. Forgetting this is a classic bug.
 
-* New: A `Thread` object has been created but not started.
-* Runnable: You called `start()`. The thread is ready and waiting for the Scheduler to choose it.
-* Running: The Scheduler has selected this thread to execute code.
-*   Blocked/Waiting: The thread is waiting for something (like data from a stream or a `sleep()` timeout) and cannot run until that event occurs.
+## Threads
 
-    <a class="button secondary"></a>
+Without threads, a chat client that blocks on `readLine()` cannot also react to the user typing. Give the reading loop its own thread.
 
-***
+- Put the work in a `Runnable` (or a lambda), hand it to a `Thread`, call `start()`. Calling `run()` directly just executes on the current thread.
+- States: new, runnable, running, blocked/waiting, dead. The scheduler decides which runnable thread runs and for how long, and you cannot control it. `Thread.sleep` hints but guarantees nothing about ordering.
+- Output order varying between runs is normal, not a bug in your machine.
 
-### 3. The Thread Scheduler
+## Shared state
 
-The Scheduler decides which thread gets to run and for how long.
+Two threads doing read-modify-write on the same field interleave and lose updates (check-then-act on a balance is the standard demo). The book's fix is `synchronized`: a method or block that takes the object's monitor, so only one thread at a time is inside. Increment is not atomic, which is why `count++` on a shared field is broken without it.
 
-*   Unpredictability: You cannot guarantee the order in which threads will run. Different operating systems and JVMs may schedule threads differently.
+Know the next tier: `volatile` for visibility only, `AtomicInteger` for lock-free counters, `ConcurrentHashMap` for shared maps, and lock the smallest region possible. Deadlock occurs when threads hold locks while waiting for each other; fix by always acquiring locks in a fixed order.
 
-    <a class="button secondary"></a>
-*   `Thread.sleep()`: A method to force a thread to pause, giving other threads a chance to run.
+## What changed in modern Java
 
-    Java
+- Thread-per-connection used to cap out at a few thousand clients because platform threads are heavy. Java 21 virtual threads make that model cheap again: `Thread.ofVirtual().start(r)` or `Executors.newVirtualThreadPerTaskExecutor()`, and blocking calls like `accept()` or `read()` park the virtual thread instead of an OS thread. Simple blocking code, high concurrency. Keep `synchronized` regions short with virtual threads (older JDKs pin the carrier thread).
+- Prefer an `ExecutorService` over creating raw `Thread` objects, and `CompletableFuture` for composing async results.
+- At very high connection counts, event-loop frameworks (Netty, NIO selectors) remain the alternative.
 
-    ```
-    try {
-        Thread.sleep(2000); // Sleep for 2 seconds
-    } catch (InterruptedException ex) {
-        ex.printStackTrace();
-    }
-    ```
+## Where this shows up in the handbook
 
-***
-
-### 4. Concurrency Issues (The "Ryan and Monica" Problem)
-
-When two threads access the same object (shared data) at the same time, data corruption can occur. This is often called a Race Condition.
-
-<a class="button secondary"></a>
-
-* Example: Two threads try to withdraw money from the same bank account simultaneously. Both check the balance (100), see it's enough, and withdraw 100. Result: The account is overdrawn because they "interleaved" their actions.
-
-#### Synchronization
-
-To fix race conditions, you must make the operations atomic (indivisible). You do this with the `synchronized` keyword.
-
-<a class="button secondary"></a>
-
-* Locks: Every object has a "lock" (or monitor). When a method is `synchronized`, a thread must acquire the object's lock before entering the method.
-* Behavior: If Thread A has the lock, Thread B must wait outside the method until Thread A finishes and releases the lock.
-
-Java
-
-```
-public synchronized void withdraw(int amount) {
-    // Only one thread can be in here at a time!
-    if (balance >= amount) {
-        balance = balance - amount;
-    }
-}
-```
-
-***
-
-### 5. Revision Checklist
-
-* `implements Runnable`: Remember that to make a job for a thread, you implement `Runnable`, not extend `Thread`.
-* `start()` vs. `run()`: Always call `worker.start()` to launch a new thread of execution. If you call `run()` directly, the code just runs in the _current_ thread, which defeats the purpose.
-* Closing Sockets: Like files, sockets should be closed when you are done to release resources.
-*   Lost Update: Be aware that `i++` is not an atomic operation (it's read, increment, write). If multiple threads increment a variable without synchronization, some updates will be lost.
-
-    <a class="button secondary"></a>
+- Concurrency lessons: [concurrency README](../../../06-lld/04-concurrency/README.md), [producer-consumer](../../../06-lld/04-concurrency/producer-consumer.md), [concurrency patterns](../../../06-lld/04-concurrency/concurrency-patterns.md), [futures and async](../../../06-lld/04-concurrency/futures-async-patterns.md)
+- TCP, ports, and connections: [networking](../../../01-foundations/02-hardware-and-networking/02-networking.md); long-lived connections: [WebSockets and SSE](../../../02-building-blocks/01-networking/06-websockets-sse.md)
+- Previous: [Ch 14](chapter-14-saving-objects.md). Next: [Ch 16](chapter-16-data-structures.md)

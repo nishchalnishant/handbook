@@ -66,6 +66,10 @@ OT needs a central sequencer and is notoriously hard to get right for every op p
 
 Sharing a folder is a single row. Descendants inherit it, so a share is one write rather than a rewrite of every child. The cost lands on the read path: an effective-role check walks ancestors and group memberships. The standard answer is to cache the resolved role per (user, file) in Redis with a short TTL, which moves the hard problem to **invalidation**. Changing a permission high in the tree must invalidate cached descendants. A missed invalidation is a security bug (someone keeps access after removal), not a stale read. "Anyone with the link" is modeled as just another principal type, with the share token stored as `sha256(token)` so a DB leak cannot reconstruct live links.
 
+### Search, trash, and ACL-aware results
+
+Content search flows from `file-change-events` on Kafka into an Elasticsearch index (see [Elasticsearch Internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md)), and the index must carry each document's readable-by principals or filter results through the permission service afterwards, otherwise search becomes a side channel that leaks titles of files the caller cannot open. Deletes go to trash first (a metadata flag with a 30-day timer), and only the retention sweeper drops manifests, which is what lets chunk GC stay a background job. Offline mode, as in Dropbox, queues local edits, but for Docs the queue holds OT operations rather than file versions. For the blob tier beneath all of this see [Object Storage](object-storage.md).
+
 | Concern | Naive | Chosen design | Tradeoff |
 |---|---|---|---|
 | Upload | One request via app | Resumable, offset-based, presigned direct-to-blob | More client logic |
@@ -223,9 +227,9 @@ Versions are manifests of content-addressed chunks, so only changed chunks cost 
 
 ## 7. Takeaways & Connections
 
-- Offset-based resumable upload, presigned direct-to-blob transfer, and atomic compose make big uploads robust.
+- Offset-based resumable upload, presigned direct-to-blob transfer, and atomic compose make big uploads reliable.
 - Content-addressed chunks plus manifests give dedup and cheap versioning. GC and dedup side channels are the costs.
 - Collaboration needs intent-preserving ops that converge (OT with a sequencer, or CRDT).
 - Permissions: cheap writes via inheritance, cached reads, and invalidation treated as a security boundary.
-- Related: [Dropbox Sync](dropbox-sync.md) (client-side sync), [Pastebin](../01-easy/pastebin.md), [Storage Fundamentals](../../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md), [CDN](../../02-building-blocks/01-networking/05-cdn.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md).
+- Related: [Dropbox Sync](dropbox-sync.md) (client-side sync), [Object Storage](object-storage.md), [Elasticsearch Internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md), [Pastebin](../01-easy/pastebin.md), [Storage Fundamentals](../../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md), [CDN](../../02-building-blocks/01-networking/05-cdn.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md).
 - Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

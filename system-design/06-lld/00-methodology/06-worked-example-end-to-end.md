@@ -23,7 +23,7 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
-[Step 5](05-spotting-the-pattern.md) ended the method on a running ride-sharing example. The doubt that remains is whether the process transfers to a problem you have never seen. This lesson runs all five steps back to back on a fresh prompt. Try Steps 2 to 5 yourself from the requirements list before reading on.
+[Step 5](05-spotting-the-pattern.md) ended the method on the ride-sharing running example. The doubt that remains is whether the process transfers to a problem you have never seen. This lesson runs all five steps back to back on a fresh prompt. Try Steps 2 to 5 yourself from the requirements list before reading on.
 
 **Prompt:** "Design a gym membership and class booking system. Members hold a membership, book into scheduled group classes (yoga, spin) up to capacity, and cancel a booking. The gym wants to experiment with different cancellation-fee policies over time."
 
@@ -92,13 +92,56 @@ Final count: 6 classes, 1 interface, 1 pattern, 1 concurrency guard. Stating why
 ## 4. Minimal Code / Config / Execution Pattern
 
 ```java
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
+
+record Money(long amountMinor, String currency) {}
+record Member(String id) {}
+enum BookingStatus { CONFIRMED, WAITLISTED, CANCELLED }
+
 interface CancellationFeePolicy { Money calculateFee(Booking b); }
 
+class FlatFeePolicy implements CancellationFeePolicy {
+    public Money calculateFee(Booking b) { return new Money(1000, "USD"); }
+}
+class FreeWithinWindowPolicy implements CancellationFeePolicy {
+    public Money calculateFee(Booking b) {
+        boolean early = Duration.between(Instant.now(), b.gymClass().startsAt())
+                                .compareTo(Duration.ofHours(24)) > 0;
+        return early ? new Money(0, "USD") : new Money(1000, "USD");
+    }
+}
+
+class Booking {
+    private final Member member;
+    private final GymClass gymClass;
+    private BookingStatus status;
+    Booking(Member m, GymClass c) { this.member = m; this.gymClass = c; }
+    GymClass gymClass() { return gymClass; }
+    void confirm() { status = BookingStatus.CONFIRMED; }
+    void waitlist() { status = BookingStatus.WAITLISTED; }
+
+    Money cancel(CancellationFeePolicy policy) {      // Booking owns its status
+        if (status == BookingStatus.CANCELLED)
+            throw new IllegalStateException("already cancelled");
+        Money fee = policy.calculateFee(this);       // compute before status flips
+        gymClass.cancel(this);                       // frees seat, promotes under lock
+        status = BookingStatus.CANCELLED;
+        return fee;
+    }
+}
+
 class GymClass {
+    private final Instant startsAt;
     private final int capacity;
     private final List<Booking> confirmed = new ArrayList<>();
     private final Deque<Booking> waitlist = new ArrayDeque<>();
-    GymClass(int capacity) { this.capacity = capacity; }
+    GymClass(Instant startsAt, int capacity) { this.startsAt = startsAt; this.capacity = capacity; }
+    Instant startsAt() { return startsAt; }
 
     synchronized Booking book(Member m) {
         Booking b = new Booking(m, this);
@@ -108,14 +151,30 @@ class GymClass {
     }
 
     synchronized void cancel(Booking b) {
-        if (confirmed.remove(b) && !waitlist.isEmpty()) {
-            Booking next = waitlist.pollFirst();
-            next.confirm();
-            confirmed.add(next);
+        if (confirmed.remove(b)) {
+            Booking next = waitlist.pollFirst();     // null when the waitlist is empty
+            if (next != null) { next.confirm(); confirmed.add(next); }
+        } else {
+            waitlist.remove(b);                      // cancelling while still waitlisted
         }
     }
 }
 ```
+
+The earlier version of `cancel` ignored a waitlisted booking being cancelled, which would leave a ghost entry that later gets promoted. Handling that branch is the kind of edge case a follow-up probes.
+
+### Trace: capacity 2, three members
+
+Class Y1 has capacity 2, `FlatFeePolicy` in force, and Ana, Raj and Mei book in that order.
+
+| Call | confirmed | waitlist | Result |
+|---|---|---|---|
+| `book(Ana)` | [Ana] | [] | CONFIRMED (1 of 2) |
+| `book(Raj)` | [Ana, Raj] | [] | CONFIRMED (2 of 2, full) |
+| `book(Mei)` | [Ana, Raj] | [Mei] | WAITLISTED, no overbooking |
+| `Ana.cancel(policy)` | [Raj, Mei] | [] | fee 1000 minor units; Mei promoted inside the same `synchronized` call |
+
+Because the seat release and the promotion happen in one critical section, no third thread can slip a `book()` in between and take the freed seat ahead of Mei. The lock is per `GymClass`, so a full yoga class never blocks booking into spin.
 
 ## 5. Failure Modes, Tradeoffs & Reality
 

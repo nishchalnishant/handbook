@@ -24,7 +24,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon and Cloudflare. Design an ngrok-like HTTP tunneling service that exposes a developer's `localhost` port to the public internet under a unique subdomain URL, multiplexes concurrent HTTP requests across one persistent client-initiated connection, and handles local timeouts, disconnects, streaming, and rate limiting.
+The proxy and futures lessons covered forwarding a call and waiting for its result; a tunnel does both across a connection that the *far* side opened. Design an ngrok-like HTTP tunneling service that exposes a developer's `localhost` port to the public internet under a unique subdomain URL, multiplexes concurrent HTTP requests across one persistent client-initiated connection, and handles local timeouts, disconnects, streaming, and rate limiting.
 
 **Clarifying Q&A and scope:**
 
@@ -378,6 +378,9 @@ public class TunnelingDemo {
 | Memory leak on timeouts | `pending` map grows until server OOMs | Timed-out caller exits without removing `requestId` | Always run `pending.remove(requestId)` in `finally` |
 | Hung threads on disconnect | Callers block 30s after client unplugs | `close()` dropped connection without failing pending futures | Iterate `pending` inside `close()` and complete with `502 Bad Gateway` |
 | Large payload OOM | 2 GB file download crashes proxy heap | Buffering full `HttpResponse` body in memory | Stream chunks via `BlockingQueue<byte[]>` / HTTP/2 DATA frames |
+| Close/send race | A request registered just after `close()` sweeps `pending` hangs until its timeout | `status` check and `pending.put` are not atomic with `close()` | Re-check `status` after `pending.put` and complete the future with 502 if closed |
+| Half-open connection | Tunnel looks ACTIVE but nothing is delivered | Laptop slept or NAT mapping expired without a FIN | Application-level ping/pong heartbeats; mark CLOSED after 2-3 missed beats |
+| Registry inconsistent | Subdomain resolves to a removed tunnel | Two maps (`byId`, `bySubdomain`) updated separately | Keep both under one lock (or a single map keyed by subdomain), as `TunnelRegistry` does |
 | Unbounded public abuse | Exposed `localhost` DDoS'd or mined for spam | No rate limit or auth on public subdomain | Wrap with `RateLimitedTunnel`, auth tokens, and bandwidth quotas |
 
 **What breaks first in practice:** **leaked `pending` futures on client disconnects/timeouts** and **buffering huge HTTP bodies in memory** instead of streaming chunks backpressure-aware.
@@ -404,5 +407,6 @@ Enforce abuse controls purely on metadata and transport metrics—TLS SNI/Host v
 - **Outbound persistent connection** solves NAT/firewall traversal; **reverse proxy + `requestId -> CompletableFuture`** enables lock-free concurrent multiplexing.
 - **Clean up `pending` in `finally` and fail-fast in `close()`** so timeouts and client drops never leak memory or hang threads.
 - **Stream large bodies** and **rate-limit per tunnel** before exposing local ports publicly.
+- `ConcurrentHashMap.remove` is the arbitration point: whichever of `receiveResponse`, the timeout `finally`, or `close()` removes the entry first owns the future, so a response can never be delivered twice.
 
 Related: [Proxy Pattern](../../03-design-patterns/02-structural/proxy-pattern.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md), [Interface Segregation](../../02-solid-principles/04-interface-segregation.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Futures & Async Patterns](../../04-concurrency/futures-async-patterns.md), [Design Pub/Sub](../03-domain-specific/23-design-pub-sub.md), [Design Download Manager](32-design-download-manager.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

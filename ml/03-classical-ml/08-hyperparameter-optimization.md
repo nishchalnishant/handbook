@@ -1,275 +1,202 @@
 ---
-module: Classical ML
-topic: Hyperparameter Optimization
-subtopic: ""
-status: unread
-tags: [classicalml, ml, hyperparameter-optimization]
+module: "03 — Classical ML"
+topic: "Hyperparameter Optimization"
+subtopic: "Grid vs Random Search Geometry, Gaussian Process & Optuna TPE Surrogates, Successive Halving / Hyperband / ASHA Multi-Fidelity Pruning, and Nested CV Anti-Leakage"
+prerequisites:
+  - "07-when-classical-ml-wins.md"
 difficulty: "intermediate"
+tags:
+  - "hyperparameter-optimization"
+  - "random-search"
+  - "bayesian-optimization"
+  - "optuna"
+  - "tpe"
+  - "hyperband"
+  - "nested-cv"
+status: "unread"
 ---
-
 # Hyperparameter Optimization
+
+```mermaid
+flowchart LR
+    HPO["HPO Budget & Search Space"] --> DIM{"Dimensionality & Eval Cost?"}
+    DIM -->|"<= 3 Discrete Knobs, Cheap Fit"| GRID["GridSearchCV"]
+    DIM -->|"4+ Knobs, Fast/Medium Fit"| RAND["Random Search (Log-Uniform Scales)"]
+    DIM -->|"20-200 Expensive Trials"| BO["Bayesian Opt: GP (Continuous) or Optuna TPE (Conditional)"]
+    DIM -->|"Iterative Epochs (DL / Large GBDT)"| MF["Multi-Fidelity: ASHA / Hyperband / BOHB"]
+    GRID & RAND & BO & MF --> EVAL["Report Generalization via Outer Nested CV"]
+```
 
 ## 1. The Problem & Intuition
 
----
+Model parameters (linear weights $w$, tree split thresholds) minimize training loss directly via gradients or greedy impurity reduction. **Hyperparameters** (`learning_rate`, `max_depth`, `C`, `reg_lambda`) govern optimization dynamics and model capacity—and cannot be fitted on the training split without driving complexity to maximum memorization.
 
-### The Problem HPO Solves
-
-**The problem**: You have a model with a learning rate, a tree depth, a regularization strength, and a dropout rate. None of these can be learned from the training data — they control how the model learns, not what it learns. Setting them poorly produces a model that either underfits (too constrained) or overfits (too free). The question is: how do you find good values without manually trying every combination, which would take weeks?
-
-**The core insight**: Hyperparameter optimization is a black-box function optimization problem. The objective function is "validation score given this configuration of hyperparameters." It is expensive to evaluate (requires training a model), noisy (randomness in training), and has no closed-form gradient. The best strategy depends on how expensive evaluations are and how many hyperparameters you have.
-
----
+That turns tuning into **expensive, noisy black-box optimization** over validation scores with two classic traps:
+1. **Wasting 90% of budget on grid symmetry:** Evaluating a `5 x 5 x 5` grid spends `125` runs yet tests only `5` values of the one hyperparameter (`learning_rate`) that actually matters.
+2. **Winner's curse (HPO overfitting):** Selecting the luckiest configuration across `200` CV trials and reporting its inner CV score as expected test accuracy leaks validation-noise optimization directly into your headline metric.
 
 ## 2. First-Principles Mechanics
 
-### Grid Search
+### Grid Search vs. Random Search (Bergstra–Bengio Geometry)
 
-**The problem**: You want to exhaustively evaluate every combination of a small, well-defined set of hyperparameter choices.
+Grid search enumerates the Cartesian product $\prod_{j=1}^K |G_j|$—scaling exponentially ($5^5 = 3{,}125$ runs) and repeating the exact same coordinates along every axis. **Bergstra & Bengio (2012)** proved why **Random Search** strictly dominates Grid Search in virtually all real ML spaces: validation performance usually exhibits **low effective dimensionality**, meaning only $1$–$2$ hyperparameters account for most variance while others plateau.
+- With fixed budget $B$, a $K$-dimensional grid evaluates only **$B^{1/K}$ unique values** per important axis.
+- Independent random draws evaluate **$B$ unique values** along *every* axis simultaneously, exponentially increasing coverage of narrow optimal bands.
+- **Scale rule:** Hyperparameters spanning orders of magnitude (`learning_rate` $\in [10^{-4}, 0.3]$, `C` $\in [10^{-3}, 10^3]$, `reg_lambda`) **must be sampled in log-uniform space** (`loguniform` / `suggest_float(..., log=True)`), giving equal probability mass per decade (`[0.001, 0.01]` vs. `[0.01, 0.1]`).
 
-**The core insight**: If you know which hyperparameter values are worth trying and there are few of them, enumerate all combinations. Every combination is evaluated; you are guaranteed to find the best combination in your grid.
+### Sequential Model-Based Optimization: GP vs. Optuna TPE
 
-**The mechanics**: Define a grid of discrete values for each hyperparameter. Evaluate the cross-validated score for every combination. Return the configuration with the best score.
+Random search ignores trial history—trial `100` is as blind as trial `1`. **Bayesian Optimization (BO)** fits a cheap probabilistic surrogate over observed `{config -> val_score}` pairs and selects the next candidate by maximizing an **acquisition function**:
+- **Expected Improvement (EI):** $\mathbb{E}[\max(0, f(\lambda) - f(\lambda^+))]$ balances predicted mean gain with posterior uncertainty $\sigma(\lambda)$.
+- **Upper Confidence Bound (UCB):** $\mu(\lambda) + \kappa \sigma(\lambda)$ tunes exploration directly via $\kappa$.
+- **Thompson Sampling:** Draws a random sample path from the surrogate posterior and maximizes it—naturally parallelizable across workers.
 
+Two surrogate families dominate practice:
+1. **Gaussian Process (GP) BO:** Models $p(y \mid \lambda)$ directly with smooth covariance kernels. Accurate on low-dimensional continuous spaces ($K \le 10$), but matrix inversion scales **$O(T^3)$** in trial count $T$ and struggles with categorical/conditional spaces (`if kernel == "rbf": tune gamma`).
+2. **Tree-structured Parzen Estimator (TPE — Optuna default):** Inverts Bayes' rule by splitting history at a score quantile $\gamma$ (`top 15%`–`25%`) and modeling two non-parametric KDE densities: $l(\lambda) = p(\lambda \mid y \ge y^*)$ ("good" configs) and $g(\lambda) = p(\lambda \mid y < y^*)$ ("bad" configs). Maximizing EI is algebraically equivalent to **maximizing the density ratio $\frac{l(\lambda)}{g(\lambda)}$**, scaling $O(T \log T)$ and handling conditional/discrete/continuous trees natively.
 
-The runnable pattern is in section 4.
+### Multi-Fidelity Pruning: Successive Halving, Hyperband & ASHA
 
+Training every candidate GBDT or neural network to full convergence wastes compute on obvious duds that diverge by epoch `3`. Multi-fidelity schedulers allocate cheap partial budgets (`epochs`, `n_estimators`, or `subsample` fraction) and promote only winners:
+- **Successive Halving (SHA):** Launch $n_0$ configs at minimum budget $b_{\min}$; evaluate, keep the top $1/\eta$ fraction (typically $\eta = 3$), and multiply their budget by $\eta$ until one reaches $b_{\max}$.
+- **Hyperband:** SHA still forces a tradeoff—many short trials might kill slow-warmup configs, while fewer long trials under-explore. Hyperband runs multiple SHA **brackets** with varying initial $(n_0, b_{\min})$ schedules simultaneously.
+- **ASHA (Asynchronous SHA):** Removes barrier synchronization across workers—as soon as a worker finishes rung $r$ and beats the current top $1/\eta$ percentile at that rung, it promotes immediately without waiting for slow stragglers.
+- **BOHB / Optuna Pruners:** Replace Hyperband's random proposals with TPE surrogate proposals (`TPESampler` + `HyperbandPruner`), pairing guided sampling with early stopping.
 
-Cost: $\prod_i |\text{grid}_i|$ evaluations. With 3 hyperparameters each having 3 values: 27 evaluations. With 5 hyperparameters each having 5 values: 3125 evaluations. Scales exponentially.
+### Nested Cross-Validation (Preventing HPO Meta-Leakage)
 
-**What breaks**: Grid search evaluates the same values for each hyperparameter regardless of which hyperparameters actually matter. If only 1 of 5 hyperparameters affects the objective, grid search wastes evaluations on the 4 irrelevant ones. It also only covers discrete values you specify — the true optimum may lie between grid points.
+When you tune hyperparameters on a 5-fold CV loop (`inner_cv`) and select $\lambda^*$ maximizing CV score, that score carries **optimism bias** from testing dozens or hundreds of configurations against the same folds. **Nested CV** separates model selection from performance estimation:
+- **Outer loop ($K_{\text{out}}$ folds):** Holds out an untouched outer test fold $D_{\text{test}}^{(i)}$.
+- **Inner loop ($K_{\text{in}}$ folds on $D_{\text{train}}^{(i)}$):** Runs full HPO (Random / Optuna / Grid) strictly inside $D_{\text{train}}^{(i)}$ to pick $\lambda_i^*$, refits on $D_{\text{train}}^{(i)}$, and scores once on $D_{\text{test}}^{(i)}$.
+Notice: Nested CV estimates the unbiased generalization score of **the modeling + tuning pipeline**; for final deployment, run HPO once on the full training dataset to produce the single shipped artifact.
 
----
-
-### Random Search
-
-**The problem**: Not all hyperparameters matter equally. If learning rate dominates and tree depth is irrelevant, grid search gives you only 3 distinct learning rate values regardless of how many depth values you tried. You want more exploration of the important dimensions.
-
-**The core insight**: If you sample hyperparameter configurations randomly, each hyperparameter gets explored more independently. With a fixed budget of 50 evaluations, random search covers 50 distinct values of each hyperparameter. Grid search with the same 50 evaluations gives at most $\sqrt[k]{50}$ ≈ 3–4 values per hyperparameter for k=3.
-
-**The mechanics**: Define a probability distribution over each hyperparameter's range (uniform, log-uniform, discrete). Sample N configurations i.i.d. Evaluate each configuration via cross-validation. Return the best.
-
-```python
-from sklearn.model_selection import RandomizedSearchCV
-from scipy.stats import loguniform, randint
-
-param_dist = {
-    'n_estimators':  randint(50, 500),
-    'max_depth':     randint(3, 10),
-    'learning_rate': loguniform(1e-3, 0.5),   # log-uniform because LR varies over orders of magnitude
-    'subsample':     [0.6, 0.8, 1.0],
-}
-rs = RandomizedSearchCV(
-    xgb.XGBClassifier(), param_dist,
-    n_iter=50, cv=5, scoring='roc_auc', random_state=42, n_jobs=-1
-)
-rs.fit(X_train, y_train)
-```
-
-Use log-uniform distributions for learning rates and regularization strengths — these parameters vary over orders of magnitude and you want equal probability mass per order of magnitude.
-
-**What breaks**: Random search is unguided — it doesn't learn from past evaluations. Evaluation 50 is as blind as evaluation 1. With limited budget and many relevant hyperparameters, Bayesian optimization is much more efficient.
-
----
-
-### Bayesian Optimization
-
-**The problem**: You have a limited budget of expensive evaluations (training a deep model takes hours). Random search wastes budget on configurations that nearby evaluations have already shown are poor. You want to use information from past evaluations to guide future ones.
-
-**The core insight**: Maintain a surrogate model of the objective function — a cheap-to-evaluate model that estimates how good each configuration will be. Use the surrogate to choose the next configuration that balances exploration (try uncertain regions) and exploitation (focus on promising regions). Update the surrogate after each evaluation.
-
-**The mechanics**:
-1. Evaluate a small set of initial configurations (random or grid).
-2. Fit the surrogate model on {(configuration, score)} pairs seen so far.
-3. Use an acquisition function to pick the next configuration — the one with the highest expected improvement over the current best.
-4. Evaluate the objective at that configuration. Add to the history.
-5. Repeat.
-
-**Acquisition functions**:
-- **Expected Improvement (EI)**: Expected gain over the current best, under the surrogate's uncertainty. Standard choice.
-- **Upper Confidence Bound (UCB)**: $\mu(\lambda) + \kappa \cdot \sigma(\lambda)$. Optimistic under uncertainty. $\kappa$ controls exploration.
-- **Thompson Sampling**: Sample a function from the surrogate's posterior, maximize it. Simple and parallelizable.
-
-```python
-import optuna
-
-def objective(trial):
-    lr    = trial.suggest_float('lr', 1e-4, 0.3, log=True)
-    n_est = trial.suggest_int('n_estimators', 50, 500)
-    depth = trial.suggest_int('max_depth', 3, 10)
-    model = xgb.XGBClassifier(learning_rate=lr, n_estimators=n_est, max_depth=depth)
-    return cross_val_score(model, X_train, y_train, cv=5, scoring='roc_auc').mean()
-
-study = optuna.create_study(direction='maximize', sampler=optuna.samplers.TPESampler())
-study.optimize(objective, n_trials=100)
-print(study.best_params)
-```
-
-**Optuna's default sampler — TPE (Tree-structured Parzen Estimator)**: Rather than fitting a Gaussian Process surrogate over the full configuration space, TPE models two densities: $l(\lambda)$ = distribution of configurations where score > threshold, and $g(\lambda)$ = distribution where score ≤ threshold. The next configuration is chosen to maximize $l(\lambda) / g(\lambda)$ — prefer configurations that look like good ones rather than bad ones.
-
-**What breaks**: Bayesian optimization is sequential — each evaluation informs the next. Parallelizing it (running multiple evaluations simultaneously) partially breaks this, since the surrogate hasn't seen results from in-progress evaluations. Optuna uses asynchronous TPE to mitigate this. GP-based Bayesian optimization scales as O(n³) in the number of evaluations — practical only up to ~500 evaluations.
-
----
-
-### Hyperband and ASHA
-
-**The problem**: Training a deep neural network to full convergence to evaluate one hyperparameter configuration takes hours. With a budget of 100 configurations, that's hundreds of hours. But most bad configurations are already obviously bad after a few epochs — you're wasting compute on them.
-
-**The core insight**: Run many configurations with a small budget (few epochs). Discard the worst performers early. Give the survivors more budget. Repeat. The total compute is much less than training all configurations to completion, and you still find good configurations.
-
-**The mechanics — Successive Halving**: Start with $n$ configurations, each given budget $b_{min}$. After evaluating, keep the top $1/\eta$ fraction and give them $\eta \times$ more budget. Repeat until one configuration has budget $b_{max}$.
-
-**Hyperband**: Runs multiple brackets of Successive Halving with different starting budgets, parallelizing the tradeoff between many cheap evaluations and few expensive ones.
-
-```
-Bracket (81 configs, η=3):
-  Round 0: 81 configs × 1 epoch  → keep 27 best
-  Round 1: 27 configs × 3 epochs → keep 9 best
-  Round 2:  9 configs × 9 epochs → keep 3 best
-  Round 3:  3 configs × 27 epochs → keep 1 best
-  Round 4:  1 config  × 81 epochs
-```
-
-**ASHA (Asynchronous Successive Halving)**: Removes synchronization barriers — workers promote configurations to the next round as soon as they are ready, without waiting for all peers to finish. More efficient in distributed settings.
-
-```python
-from ray import tune
-from ray.tune.schedulers import ASHAScheduler
-
-scheduler = ASHAScheduler(metric='val_loss', mode='min', max_t=100, grace_period=5)
-analysis = tune.run(train_fn, config=search_space, scheduler=scheduler, num_samples=50)
-```
-
-**What breaks**: Early stopping only works when performance at early rounds correlates with final performance. For hyperparameters that affect training stability (learning rate schedule, warmup) or late-training behavior (annealing), a configuration that looks bad early may be the best at convergence. The `grace_period` parameter prevents eliminating configurations too early.
-
----
-
-### BOHB — Bayesian Optimization with Hyperband
-
-**The problem**: Hyperband's configuration selection is random — it explores many configurations cheaply but doesn't use past results to guide which configurations to try next. Bayesian optimization guides selection but doesn't use multi-fidelity early stopping.
-
-**The core insight**: Combine them. Use a TPE surrogate to propose promising configurations (guided search, like Bayesian optimization), but evaluate them using Hyperband's early stopping schedule (multi-fidelity). Get the best of both worlds: informed search and cheap early rejection.
-
-**What breaks**: BOHB requires a surrogate that can handle multi-fidelity observations (configurations evaluated at different budgets contribute to the same surrogate). Implementation complexity is higher than either method alone. BOHB is the standard for expensive deep learning HPO; for cheap-to-train models, Bayesian optimization without Hyperband is sufficient.
-
----
-
-### Population-Based Training (PBT)
-
-**The problem**: You fixed the hyperparameters before training started. But the optimal learning rate at epoch 1 may differ from the optimal learning rate at epoch 100. HPO methods that treat hyperparameters as fixed miss schedules and dynamic adaptations that improve training.
-
-**The core insight**: Evolve a population of models simultaneously. Models with poor performance copy the weights and hyperparameters of top performers and then randomly perturb those hyperparameters. This creates an evolutionary search over *hyperparameter schedules*, not just fixed configurations.
-
-**The mechanics**:
-1. Initialize a population of models with different random configurations.
-2. Train all models in parallel for N steps.
-3. Rank models by validation score.
-4. Bottom 20% copy weights from top 20% and perturb their hyperparameters (multiply by 0.8 or 1.2, or resample).
-5. Repeat.
-
-**What breaks**: PBT requires training the full population in parallel throughout training — compute cost is K× a single training run where K is population size. The copied weights from a top model may not be compatible with the perturbed hyperparameters of the bottom model — warmup periods after copying are often needed.
-
----
-
-### Cross-Validation for HPO
-
-For unbiased performance estimation after HP tuning, see [Nested Cross-Validation](../04-evaluation/03-cross-validation.md#nested-cross-validation) in the cross-validation module.
-
----
-
-### Practical Guidelines
-
-**Search scale for learning rate and regularization**: These vary over orders of magnitude. Always search in log space — a log-uniform distribution gives equal probability mass per decade.
-```python
-lr = trial.suggest_float('lr', 1e-4, 0.1, log=True)    # Optuna
-# or
-lr_dist = loguniform(1e-4, 0.1)                          # scipy
-```
-
-**Identify which hyperparameters matter**: Before spending compute, estimate HP importance. Optuna provides this directly:
-```python
-optuna.importance.get_param_importances(study)
-```
-
-Focus the remaining budget on the top 2–3 most important hyperparameters. Fixing less important ones at reasonable defaults reduces the search space dramatically.
-
-**Parallelism**:
-- Grid and random search are trivially parallel — no communication needed between workers.
-- Bayesian optimization has a sequential bottleneck — each new configuration depends on all previous results. Use asynchronous variants or batch acquisition (evaluate k configurations simultaneously using approximate acquisition).
-
-**Time series HPO**: Use forward-chaining splits (TimeSeriesSplit) inside the cross-validation fold used to evaluate each configuration — same reasoning as in cross-validation more broadly.
-
-| Method | Evaluations needed | Best when |
-|---|---|---|
-| Grid Search | O(∏ grid sizes) | Few HPs (< 3), discrete choices, fast training |
-| Random Search | 50–200 | Many HPs, unclear which matter, moderate compute |
-| Bayesian Optimization | 20–100 | Expensive models, want guided search |
-| Hyperband / ASHA | Scales with n_configs | Deep learning, early stopping is meaningful |
-| BOHB | 20–100 | Expensive deep models, best general-purpose |
-| PBT | Population size × training cost | Hyperparameter schedules, RL-style training |
-
-For active-recall drilling on these terms, see [classical-ml-flashcards.md](_flashcards.md).
+| Method | Search Intelligence | Compute Scaling | Parallelism | Best Regime |
+|---|---|---|---|---|
+| **Grid Search** | Exhaustive discrete | $O(\prod \|G_j\|)$ (exponential) | Embarrassingly parallel | $\le 3$ discrete knobs, fast fit |
+| **Random Search** | Independent coverage | $O(B)$ linear | Embarrassingly parallel | $4$–$15$ knobs, fast/medium fit |
+| **GP Bayesian Opt** | Smooth posterior $p(y \mid \lambda)$ | $O(T^3)$ surrogate fit | Sequential (needs batch acq.) | $\le 10$ continuous knobs, costly black-box |
+| **Optuna TPE** | Density ratio $l(\lambda) / g(\lambda)$ | $O(T \log T)$ | Async-parallel (stale-tolerant) | Tabular GBDT & conditional spaces |
+| **Hyperband / ASHA** | Early-rung pruning | $\sim B \log_\eta B$ total epochs | Asynchronous distributed | Deep learning / iterative GBDT |
+| **BOHB** | TPE proposals + Hyperband | $O(T \log T)$ + early stop | Distributed workers | Expensive neural / foundation tuning |
 
 ## 3. Worked Numerical / Trace Example
 
-Two classifiers with uncorrelated errors of $0.1$ each, combined by majority vote of three independent copies, err only when at least two are wrong: $3(0.1)^2(0.9) + (0.1)^3 = 0.028$. The ensemble error is under a third of the single-model error. Correlation between the copies eats that gain.
+### Part A — Bergstra–Bengio Coverage Math (Budget $B = 81$, $K = 4$ Hyperparameters)
 
-## 4. Minimal Code / Config / Execution Pattern
+Suppose you tune `4` GBDT knobs (`learning_rate`, `max_depth`, `subsample`, `min_child_samples`) with a hard compute budget of **$B = 81$ evaluations**, and `learning_rate` alone accounts for `85%` of validation variance with a sweet spot covering `10%` of its log-range:
+- **Grid Search ($3^4 = 81$):** Evaluates only $81^{1/4} = \mathbf{3}$ unique `learning_rate` values (repeating each `27` times across the less important knobs). If the three grid ticks (`0.001, 0.03, 0.3`) straddle the true `0.06`–`0.09` peak, every single run misses the optimum.
+- **Random Search ($81$ i.i.d. log-uniform draws):** Evaluates **$81$ distinct `learning_rate` values**. The probability that at least one draw lands inside the `10%` sweet spot is:
+  $$P(\ge 1\text{ hit}) = 1 - (1 - 0.10)^{81} = 1 - 0.90^{81} \approx \mathbf{99.98\%}$$
+  Even for a narrow `5%` optimum, coverage is $1 - 0.95^{81} = \mathbf{98.4\%}$—with identical compute!
+
+### Part B — Successive Halving Compute Savings ($n_0 = 27, \eta = 3, b_{\min} = 1, b_{\max} = 27$ epochs)
+
+Trace one SHA bracket with reduction factor $\eta = 3$:
+- **Rung 0:** Run `27` configs for `1` epoch each $= \mathbf{27}$ epochs. Keep top $27 / 3 = 9$.
+- **Rung 1:** Extend `9` survivors to `3` epochs (`+2` epochs each, or `3` total from checkpoint) $= 9 \times 3 = \mathbf{27}$ epochs (cumulative view). Keep top $3$.
+- **Rung 2:** Extend `3` survivors to `9` epochs $= 3 \times 9 = \mathbf{27}$ epochs. Keep top $1$.
+- **Rung 3:** Train `1` finalist to `27` epochs $= 1 \times 27 = \mathbf{27}$ epochs.
+Total cost counting each rung's budget allocation: $27 + 27 + 27 + 27 = \mathbf{108}$ epoch-equivalents (even less—`81` net epochs if resuming checkpoints!) versus training all `27` configs to full `27` epochs ($27 \times 27 = \mathbf{729}$ epochs): a **`6.75x`–`9.0x` compute reduction**.
+
+## 4. Minimal Production / Reference Pattern
 
 ```python
-from sklearn.model_selection import GridSearchCV
-import xgboost as xgb
+from __future__ import annotations
 
-param_grid = {
-    'n_estimators':  [100, 300, 500],
-    'max_depth':     [3, 5, 7],
-    'learning_rate': [0.01, 0.1, 0.3],
-}
-gs = GridSearchCV(xgb.XGBClassifier(), param_grid, cv=5, scoring='roc_auc', n_jobs=-1)
-gs.fit(X_train, y_train)
-print(gs.best_params_, gs.best_score_)
+import numpy as np
+from scipy.stats import loguniform, randint, uniform
+from sklearn.datasets import make_classification
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.model_selection import RandomizedSearchCV, StratifiedKFold, cross_val_score
+
+
+def run_nested_random_hpo() -> dict[str, float]:
+    """Run leakage-free Nested CV using log-uniform Random Search on HistGradientBoosting."""
+    X, y = make_classification(
+        n_samples=600,
+        n_features=16,
+        n_informative=8,
+        n_redundant=4,
+        random_state=42,
+    )
+
+    param_dist = {
+        "learning_rate": loguniform(1e-3, 0.3),  # log-scale across orders of magnitude
+        "max_leaf_nodes": randint(15, 64),
+        "min_samples_leaf": randint(10, 60),
+        "l2_regularization": loguniform(1e-3, 10.0),
+        "max_features": uniform(0.5, 0.5),
+    }
+
+    inner_cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=42)
+    outer_cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=99)
+
+    base_gbdt = HistGradientBoostingClassifier(max_iter=150, early_stopping=True, random_state=42)
+    search = RandomizedSearchCV(
+        estimator=base_gbdt,
+        param_distributions=param_dist,
+        n_iter=20,
+        cv=inner_cv,
+        scoring="roc_auc",
+        random_state=42,
+        n_jobs=-1,
+    )
+
+    # Outer CV estimates unbiased generalization of the *entire HPO pipeline*
+    nested_scores = cross_val_score(search, X, y, cv=outer_cv, scoring="roc_auc")
+
+    # Single-split fit for comparison (optimistically biased if reported alone)
+    search.fit(X, y)
+    return {
+        "optimistic_inner_cv_auc": round(float(search.best_score_), 4),
+        "unbiased_nested_cv_auc_mean": round(float(np.mean(nested_scores)), 4),
+        "unbiased_nested_cv_auc_std": round(float(np.std(nested_scores)), 4),
+    }
+
+
+if __name__ == "__main__":
+    print(run_nested_random_hpo())
 ```
 
-## 5. Failure Modes, Edge Cases & Reality
+## 5. Failure Modes, Tradeoffs & Reality
 
 | Failure Mode | Symptom | Root Cause | Fix |
 |---|---|---|---|
-| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
-| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
-| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
-| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+| **Linear sampling on log-scale knobs** | Random/BO trials cluster at `lr in [0.1, 0.3]` and never test `1e-3` | Uniform distribution puts `90%` of mass in the top decade | Always sample `lr`, `C`, `reg_lambda`, `gamma` with `log=True` / `loguniform` |
+| **HPO overfitting (Winner's curse)** | Inner CV reports `0.94` AUC after `300` trials; holdout drops to `0.87` | Selecting max across noisy validation runs fits fold noise | Report **Nested CV** or evaluate the single winner on an untouched test split |
+| **Aggressive early pruning kills slow schedules** | ASHA discards cosine-warmup or small-LR runs at epoch `3` | Early validation loss correlates poorly with final converged rank | Set a sufficient `grace_period` before first pruning rung; prune only monotonic curves |
+| **Preprocessing outside CV loop** | Tuned `max_features` or `C` looks artificially strong across all trials | Scaler/target encoder fitted on full `X_train` before inner CV splits | Wrap every preprocessor + estimator inside a `Pipeline` before HPO |
+| **Evaluating time series with shuffled CV** | HPO picks deep overfit trees (`max_depth=12`) that fail live | Random K-fold leaks future regimes into training folds | Use `TimeSeriesSplit(gap=...)` inside HPO objective |
+
+**What breaks first in practice:** **Searching the wrong parameters on the wrong split.** Teams burn days tuning `n_estimators` and `colsample_bytree` to four decimal places on a shuffled CV split when their dataset is temporal (leaking future days) or when fixing `learning_rate` log-bounds and early stopping would have converged in 20 trials.
 
 ## 6. Interview Angles
 
-### [Easy] What problem does Hyperparameter Optimization exist to solve?
+### [Easy] Why does Random Search usually outperform Grid Search at the same compute budget?
+- **Answer:** Real validation objectives typically have **low effective dimensionality**—only `1` or `2` hyperparameters (`learning_rate`, regularization strength) drive most performance while others matter far less. With budget $B$ across $K$ dimensions, Grid Search evaluates only $B^{1/K}$ unique values along each coordinate, repeating redundant combinations. Random Search evaluates **$B$ distinct values** along every axis independently, giving exponentially higher probability of hitting narrow high-performing regions without wasting runs on grid symmetry.
+- **Cross-questions to expect:**
+  - *When does Grid Search still make sense?* → When tuning `1`–`2` discrete/categorical choices (e.g., `penalty in ["l1", "l2"]` and `4` values of `C`), or when evaluating an exact exhaustive sensitivity curve for documentation.
+  - *Why must `learning_rate` and `C` be sampled log-uniformly?* → Because effects scale multiplicatively (`1e-4, 1e-3, 1e-2, 1e-1`); uniform sampling spends `90%` of trials between `0.01` and `0.1` and almost starves smaller decades.
+- **Trap:** Assuming Random Search needs more trials than Grid Search to cover a space—at equal budget $B$, Random Search covers strictly *more* unique slices per important hyperparameter.
 
-State the failure of the naive approach in one sentence, then the invariant this method restores.
+### [Medium] How does Optuna's TPE differ from Gaussian Process Bayesian Optimization, and why is TPE preferred for GBDT / neural tuning?
+- **Answer:** GP Bayesian Optimization models the forward conditional $p(y \mid \lambda)$ using a kernel matrix over configurations, which scales **$O(T^3)$** with trial count and struggles on conditional or discrete-categorical trees (`booster="dart"` enables `rate_drop`, whereas `"gbtree"` does not). **TPE** models two density estimates over past trials—$l(\lambda)$ for top-performing trials and $g(\lambda)$ for the rest—and selects the next configuration maximizing $l(\lambda)/g(\lambda)$ (mathematically proportional to Expected Improvement). TPE scales $O(T \log T)$, handles tree-structured conditional parameters natively, and tolerates asynchronous parallel workers cleanly.
+- **Cross-questions to expect:**
+  - *What happens if you run 32 parallel workers with Bayesian Optimization?* → Workers start before peer trials finish, making the surrogate temporarily stale and risking duplicate suggestions; mitigate with constant-liar/batch acquisition or asynchronous TPE (`n_startup_trials >= 10` random warmup).
+  - *How do you shrink a 12-knob Optuna search space systematically?* → Run `25`–`30` exploratory trials, compute fANOVA parameter importances (`get_param_importances`), freeze low-impact knobs at clean defaults, and focus remaining trials on the top `3`–`4` drivers.
+- **Trap:** Launching Bayesian Optimization with `200` trials across `15` unpruned hyperparameters before checking if early stopping + `3` core knobs already saturate validation score.
 
-**Cross-questions to expect:** What would you measure to show the failure is gone?
-
-**Trap:** Defining the method by its library name and skipping the failure it removes.
-
-### [Medium] Where does this break on data you would actually ship?
-
-Name one assumption (independence, stationarity, overlap, calibration, or capacity) and the production symptom when it fails.
-
-**Cross-questions to expect:** How would you detect that failure within a day of deploy?
-
-**Trap:** Listing algorithms with no decision rule for when you would refuse this one.
-
-### [Hard] What would you change first if the metric and the user outcome disagree?
-
-Separate ranking quality, probability quality, and the product decision. Change the decision or the data before you change the model class.
-
-**Cross-questions to expect:** Which plot or table would you bring to that argument?
-
-**Trap:** Proposing a larger model when the label or the split is the defect.
+### [Hard] Your colleague ran 500 Optuna trials on 5-fold CV and got `0.935` ROC-AUC, then trained the winning config on full data—and production / held-out test AUC dropped to `0.885`. Diagnose every cause and fix it.
+- **Answer:** A `0.05` AUC collapse points to two distinct failures: (1) **HPO meta-overfitting (winner's curse)**—evaluating `500` configs repeatedly on the same 5 folds optimizes random fold noise (`max` of 500 noisy draws has positive upward bias), so the inner CV score is optimistically biased; (2) **Leakage or split mismatch**—preprocessing (`StandardScaler`, target encoding, SMOTE) may have been applied outside the CV loop, or shuffled CV leaked temporal/group structure (`user_id` appearing in both train and validation folds). Fix by keeping a **strictly untouched outer test set / Nested CV**, wrapping all transforms in a `Pipeline`, switching to `GroupKFold` / `TimeSeriesSplit` if rows are grouped/temporal, and limiting search degrees of freedom (`30`–`80` trials with `l2`/`min_samples_leaf` constraints).
+- **Cross-questions to expect:**
+  - *When can ASHA / Hyperband early pruning fail on a neural network or GBDT tune?* → When early epochs anti-correlate with final performance—for instance, a small `learning_rate` (`1e-4`) or long cosine warmup trails `lr=1e-2` at epoch `5` before overtaking it at epoch `40`. Use `grace_period` so pruning begins only after warmup finishes.
+  - *Does Nested CV give you one final model to deploy?* → No; Nested CV gives an unbiased performance estimate of the *tuning procedure*. After validating via Nested CV, run HPO once on the full training set (or average outer-fold ensembles) to build the production model.
+- **Trap:** Reporting `search.best_score_` from `GridSearchCV` / `Optuna` after hundreds of trials as an unbiased estimate of unseen test performance.
 
 ## 7. Takeaways & Connections
 
-- Hyperparameter Optimization is a response to a concrete failure, not a catalog entry.
-- Compute one step by hand before comparing library defaults.
-- The first production break is usually leakage, shift, or a metric that is not the decision.
-- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
-
-Source file: `03-classical-ml/08-hyperparameter-optimization.md`.
+- **Random + log-scale beats grid:** Always use log-uniform priors on learning rates and regularization strengths; use Random or TPE over Grid beyond `3` knobs.
+- **Prune early only when ranks stabilize:** Pair TPE with ASHA/Hyperband (`grace_period` > warmup) for multi-epoch DL or large GBDT runs.
+- **Guard against HPO leakage:** Wrap preprocessors in `Pipeline`, use `TimeSeriesSplit`/`GroupKFold` when rows aren't i.i.d., and validate final generalization with Nested CV or a clean holdout test set.
+- **Previous / Next:** [When Classical ML Wins](07-when-classical-ml-wins.md) establishes the baselines worth tuning; [Anomaly Detection](09-anomaly-detection.md) explains why `contamination` is a threshold budget rather than an HPO hyperparameter.
+- **Related:** [Cross-Validation](../04-evaluation/03-cross-validation.md) covers Nested CV, `GroupKFold`, and `TimeSeriesSplit` mechanics; [LoRA, QLoRA & PEFT](../../ai-engineering/11-fine-tuning-and-adaptation/03-lora-qlora-and-peft-mechanics.md) covers hyperparameter sensitivity (`rank`, `alpha`, `lr`) when fine-tuning LLMs.

@@ -30,7 +30,7 @@ A fraud model scores 0.95 AUC offline and misses half the fraud in production, w
 
 Think of a restaurant that adapts its menu to what customers ordered last month. The kitchen can run flawlessly while sales fall because tastes shifted. That is why an ML system needs data pipelines beside code pipelines, model monitoring beside system monitoring, and retraining infrastructure beside serving infrastructure. The practical consequence for an interview: designing an ML system is mostly data engineering (pipelines, feature stores, monitoring) and a smaller part model training, so centre the design on data flow, not on the network architecture.
 
-LLM serving, RAG, and agents have their own systems concerns and live in the AI engineering handbook: see [AI system design framework](../../ai-engineering/16-ai-system-design-cases/01-ai-system-design-framework-and-math.md), [inference serving](../../ai-engineering/11-inference-serving-and-ai-infra/README.md), and [RAG systems](../../ai-engineering/07-rag-systems/README.md). This page covers classical ML systems.
+LLM serving, RAG, and agents have their own systems concerns and live in the AI engineering handbook: see [AI system design framework](../../ai-engineering/17-ai-system-design-cases/01-ai-system-design-framework-and-math.md), [inference serving](../../ai-engineering/12-inference-serving-and-ai-infra/README.md), and [RAG systems](../../ai-engineering/05-rag-systems/README.md). This page covers classical ML systems.
 
 ## 2. First-Principles Mechanics
 
@@ -54,7 +54,7 @@ The flow is data collection, validation, feature engineering, training, evaluati
 - **Feature engineering:** normalisation, encoding, embeddings, rolling and lag features, cross features. Joins must be point-in-time correct: join features as of the label event's timestamp, never the current time, or the model sees the future (target leakage).
 - **Training:** distributed (parameter servers, data parallelism with PyTorch DDP or Horovod), tuning (grid, random, Bayesian with Optuna), experiment tracking (MLflow, Weights & Biases). Classical theory lives in [ml/](../../ml/README.md).
 - **Evaluation gates:** offline (AUC, precision@k, NDCG, RMSE), business in shadow mode (CTR, conversion, revenue per user), fairness across slices, regression tests on known edge cases. Offline metrics do not always predict online performance, so A/B test before full rollout.
-- **Registry:** training dataset version and time range, metrics, feature schema version, artifact location, stage (staging, production, archived). Tools: MLflow, SageMaker, Vertex AI. Deeper treatment: [feature store architecture](../../ml/13-production-ml/07-feature-store-architecture.md), [model registry](../../ml/13-production-ml/09-model-registry-versioning.md).
+- **Registry:** training dataset version and time range, metrics, feature schema version, artifact location, stage (staging, production, archived). Tools: MLflow, SageMaker, Vertex AI. Deeper treatment: [feature store architecture](../../ml/11-production-ml/06-feature-store-architecture.md), [model registry](../../ml/11-production-ml/08-model-registry-and-versioning.md).
 
 ### Batch versus online inference
 
@@ -81,13 +81,16 @@ Never send a new model to 100% of traffic. Shadow mode first: run the challenger
 | Concept | Input-to-label relationship changes | Device fingerprints once tied to fraud now belong to legitimate users | Delayed labels (chargebacks lag days/weeks), proxy metrics (dispute rate), periodic retraining every N days |
 | Prediction | Output distribution shifts | CTR predictions drop from 0.05-0.15 to 0.01-0.04 | Monitor mean, variance, histogram; works without ground truth |
 
-Also monitor infrastructure: p50/p99/p999 latency, error rate (server errors, feature store timeouts), CPU/GPU utilisation, throughput versus baseline. Concept drift is hardest because labels arrive late. Operations context: [MLOps](../../ml/13-production-ml/01-mlops.md), [production diagnosis](../../ml/13-production-ml/10-production-diagnosis-flowchart.md).
+Also monitor infrastructure: p50/p99/p999 latency, error rate (server errors, feature store timeouts), CPU/GPU utilisation, throughput versus baseline. Concept drift is hardest because labels arrive late. Operations context: [MLOps](../../ml/11-production-ml/01-mlops-lifecycle-and-monitoring.md), [production diagnosis](../../ml/11-production-ml/09-production-diagnosis-playbook.md).
 
 ### Reference systems
 
-- **Recommendation:** candidate generation (user x item embeddings, ANN, 100-500 candidates), ranking with per-candidate features, then business-rule filtering (already purchased, out of stock). Decisions: embedding refresh cadence, cold start (content-based features and popularity fallback), diversity versus relevance to avoid filter bubbles. The challenge is latency at scale, not accuracy.
-- **Fraud detection:** must decide at transaction time, needs high precision (false positives block real users), labels delayed. Combine a rule engine (fast, interpretable) with an ML model (catches novel patterns) and a human review queue. Features: amount, merchant category, velocity (N transactions in the last hour), device fingerprint, location consistency. Fraud is 0.1-1% of transactions: use class weights, SMOTE, threshold tuning, and precision-recall rather than accuracy.
-- **Search ranking:** retrieval (BM25 or dense BERT embeddings + ANN, top 1000) then learning-to-rank (LambdaMART, LightGBM, neural). Click data has position bias, corrected with inverse propensity weighting. Metrics: NDCG@K, MRR; online CTR and zero-result rate.
+Worked HLD walkthroughs for each reference system live in the ML-systems problem set rather than here:
+
+- **Recommendation:** candidate generation then ranking, with latency (not accuracy) as the hard part. See [recommendation system](../05-hld-problems/04-ml-systems/02-recommendation-system.md) and [news feed ranking](../05-hld-problems/04-ml-systems/03-news-feed-ranking.md).
+- **Ads and fraud:** calibrated probabilities, delayed labels and class imbalance (fraud is 0.1-1% of transactions, so use class weights, threshold tuning and precision-recall rather than accuracy). See [ad click prediction](../05-hld-problems/04-ml-systems/04-ad-click-prediction.md) and [fraud detection](../05-hld-problems/04-ml-systems/05-fraud-detection.md).
+- **Search ranking:** retrieval then learning-to-rank, with position bias in click data corrected by inverse propensity weighting. See [search ranking](../05-hld-problems/04-ml-systems/06-search-ranking.md).
+- **Platform pieces:** [serving platform](../05-hld-problems/04-ml-systems/07-model-serving-platform.md) and [feature store and training pipeline](../05-hld-problems/04-ml-systems/08-feature-store-and-training-pipeline.md). The interview framework is [ML system design framework](../05-hld-problems/04-ml-systems/01-ml-system-design-framework.md).
 
 Tool map: feature store (Feast, Tecton), tracking (MLflow, W&B), serving (TF Serving, TorchServe, Triton, BentoML), ANN (FAISS, ScaNN, Pinecone, Weaviate), orchestration (Airflow, Kubeflow, Metaflow, Vertex Pipelines), monitoring (Evidently, Arize, WhyLabs, Grafana), distributed training (DDP, Horovod, SageMaker Training). Cloud equivalents: [cloud services cheat sheet](cloud-services-cheat-sheet.md).
 
@@ -179,4 +182,5 @@ What breaks first in practice: data quality and skew, long before model capacity
 - Prevent skew with one feature definition, point-in-time joins, and parity tests.
 - Choose batch for stale-tolerant scoring and online for freshness, and budget latency per stage.
 - Ship via registry, shadow mode, staged A/B ramp, and automatic rollback; monitor input, prediction, and delayed-label drift.
-- Related: [cloud services cheat sheet](cloud-services-cheat-sheet.md), [HLD template](../07-interview-templates/01-frameworks/01-hld-template.md), [capacity estimation](../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [ML system design (classical)](../../ml/15-system-design/02-ml-system-design.md), [LLM system design cases](../../ai-engineering/16-ai-system-design-cases/README.md).
+- ML HLD problems: [04-ml-systems](../05-hld-problems/04-ml-systems/README.md). LLM-side serving, ANN and RAG: [ai-engineering](../../ai-engineering/README.md).
+- Related: [cloud services cheat sheet](cloud-services-cheat-sheet.md), [HLD template](../07-interview-templates/01-frameworks/01-hld-template.md), [capacity estimation](../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [ML system design (classical)](../../ml/13-system-design/01-ml-system-design-framework.md), [LLM system design cases](../../ai-engineering/17-ai-system-design-cases/README.md).

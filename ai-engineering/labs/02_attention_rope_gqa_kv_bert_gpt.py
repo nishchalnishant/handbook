@@ -9,11 +9,11 @@
 Mask convention: bool tensor with True = "may attend" (0/1 numeric masks are
 also accepted, where 1 = "may attend" and 0 = masked).
 
-Pairs with: ../02-transformer-and-nlp-foundations/03-self-attention-and-multi-head-attention.md,
-            ../02-transformer-and-nlp-foundations/04-transformer-block-internals.md,
-            ../02-transformer-and-nlp-foundations/05-positional-encodings-and-context-extension.md,
-            ../03-model-architectures-and-families/01-bert-vs-gpt-vs-t5-architectures.md,
-            ../03-model-architectures-and-families/02-memory-efficient-attention-and-kv-cache.md
+Pairs with: ../08-transformer-and-nlp-foundations/03-self-attention-and-multi-head-attention.md,
+            ../08-transformer-and-nlp-foundations/04-transformer-block-internals.md,
+            ../08-transformer-and-nlp-foundations/05-positional-encodings-and-context-extension.md,
+            ../09-model-architectures-and-families/01-bert-vs-gpt-vs-t5-architectures.md,
+            ../09-model-architectures-and-families/02-memory-efficient-attention-and-kv-cache.md
 """
 from __future__ import annotations
 

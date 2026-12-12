@@ -31,8 +31,8 @@ The mapping is approximate by design. Names correspond, but limits, consistency 
 | Category | AWS | GCP | Azure | Notes |
 |---|---|---|---|---|
 | Virtual machines | EC2 | Compute Engine | Azure VMs | AWS has the largest market share |
-| Managed Kubernetes | EKS | GKE | AKS | GKE is the most mature |
-| Serverless functions | Lambda | Cloud Functions | Azure Functions | Same concept, different limits |
+| Managed Kubernetes | EKS | GKE | AKS | GKE pioneered the managed model; all three are production-grade |
+| Serverless functions | Lambda | Cloud Run functions (formerly Cloud Functions) | Azure Functions | Same concept, different limits |
 | Serverless containers | Fargate | Cloud Run | Container Apps | Cloud Run has the best developer experience |
 | Batch processing | AWS Batch | Cloud Batch | Azure Batch | |
 | VM auto-scaling | EC2 Auto Scaling Group | Managed Instance Group | VM Scale Set | |
@@ -44,9 +44,9 @@ Lambda versus Fargate: Lambda for event-driven work shorter than 15 minutes; Far
 | Category | AWS | GCP | Azure | Notes |
 |---|---|---|---|---|
 | Object | S3 | GCS | Blob Storage | S3 is the reference implementation |
-| Block (SSD) | EBS | Persistent Disk | Azure Disk | EBS gp3: 16K IOPS, 1 TB (figure used in this sheet) |
+| Block (SSD) | EBS | Persistent Disk | Azure Disk | EBS gp3: 3K IOPS baseline, up to 16K IOPS and 16 TiB per volume |
 | File (NFS) | EFS | Filestore | Azure Files | Shared across hosts |
-| Archive | S3 Glacier | Archive Storage | Archive Tier | Retrieval takes hours to days |
+| Archive | S3 Glacier | Archive Storage | Archive Tier | Glacier Deep Archive takes hours; GCS Archive reads in milliseconds but bills a retrieval fee |
 | Local NVMe (ephemeral) | Instance Store | Local SSD | Temp Disk | High IOPS, data lost on stop |
 
 S3 properties that matter in a design:
@@ -54,8 +54,8 @@ S3 properties that matter in a design:
 ```text
 Durability:   99.999999999% (11 nines), 3+ AZ replication
 Availability: 99.99% (standard tier)
-Latency:      first byte ~100-200 ms (unsuitable for sub-50 ms paths)
-Consistency:  source notes state updates/deletes are eventually consistent
+Latency:      first byte ~100-200 ms for S3 Standard (S3 Express One Zone is single-digit ms)
+Consistency:  strongly consistent for reads after writes and for lists since Dec 2020
 Use for:      static assets, backups, data lake, model artifacts
 ```
 
@@ -66,9 +66,9 @@ Use for:      static assets, backups, data lake, model artifacts
 | Category | AWS | GCP | Azure | Notes |
 |---|---|---|---|---|
 | Managed relational | RDS PostgreSQL/MySQL | Cloud SQL | Azure Database for PostgreSQL | Managed, easy ops |
-| Cloud-native relational | Aurora PostgreSQL | AlloyDB | (none listed) | Aurora is AWS-proprietary, 3-5x faster than RDS |
-| Auto-scaling relational | Aurora Serverless v2 | AlloyDB Omni | Hyperscale (Citus) | Auto-scales compute |
-| Global distributed SQL | Aurora Global | Spanner | Cosmos DB | Spanner is the gold standard |
+| Cloud-native relational | Aurora PostgreSQL | AlloyDB | (none; Azure Database for PostgreSQL) | Aurora is AWS-proprietary, advertised as several times faster than RDS |
+| Auto-scaling relational | Aurora Serverless v2 | (AlloyDB scales storage; compute is resized) | Azure SQL Hyperscale | Serverless v2 scales compute automatically |
+| Global distributed SQL | Aurora Global (single writer region) | Spanner | Cosmos DB (multi-region writes, tunable consistency) | Spanner is the strongly consistent reference; CockroachDB and YugabyteDB are self-managed options |
 | Key-value / wide-column | DynamoDB | Firestore / Bigtable | Cosmos DB | Serverless / managed |
 | In-memory cache | ElastiCache (Redis) | Memorystore | Azure Cache for Redis | Managed Redis |
 | Document | DocumentDB | Firestore | Cosmos DB (MongoDB API) | DynamoDB also works as a document store |
@@ -76,7 +76,7 @@ Use for:      static assets, backups, data lake, model artifacts
 ```text
 Aurora vs RDS
   Aurora: storage shared across 6 copies in 3 AZs, auto-grows to 128 TB
-          up to 15 read replicas (RDS: 5); failover < 30 s (RDS: ~1-2 min)
+          up to 15 read replicas (RDS: 5, up to 15 on newer engines); 128 TiB storage; failover about 30 s (RDS Multi-AZ: about 1-2 min)
           cost ~20% above RDS
   RDS:    single-server Postgres/MySQL with managed ops; pick when you do
           not need Aurora's scale and want lower cost
@@ -103,11 +103,11 @@ Bigtable
 | Queue | SQS | Cloud Tasks / Pub/Sub | Service Bus | SQS is the simple queue |
 | Pub/sub fan-out | SNS | Pub/Sub | Event Grid | |
 | Event streaming | Kinesis Data Streams | Pub/Sub | Event Hubs | Kafka-compatible options |
-| Managed Kafka | MSK | Confluent on GCP | Event Hubs (Kafka protocol) | |
+| Managed Kafka | MSK | Google Cloud Managed Service for Apache Kafka | Event Hubs (Kafka protocol) | |
 
 ```text
 SQS     at-least-once; Standard = no ordering, FIFO = ordered
-        max message 256 KB; retention up to 14 days; job queues, decoupling
+        max message 256 KB (raised to 1 MiB in 2025); default retention 4 days, up to 14; job queues, decoupling
 SNS     pushes to many SQS/Lambda/HTTP subscribers; no persistence, so a down
         subscriber loses the message; notifications and fan-out
 Kinesis ordered partitioned stream; replay 24 h default, up to 365 days extended;
@@ -120,23 +120,23 @@ For delivery semantics and retries, see [../09-patterns/](../09-patterns/README.
 
 | Category | AWS | GCP | Azure | Notes |
 |---|---|---|---|---|
-| CDN | CloudFront | Cloud CDN | Azure CDN / Front Door | CloudFront + Lambda@Edge for edge compute |
+| CDN | CloudFront | Cloud CDN | Azure CDN / Front Door | CloudFront Functions / Lambda@Edge for edge compute |
 | L7 load balancer | ALB | Cloud Load Balancing | Application Gateway | |
 | L4 load balancer | NLB | Cloud Load Balancing | Azure Load Balancer | Ultra-low latency |
-| API gateway | API Gateway / AppSync | Apigee | API Management | |
+| API gateway | API Gateway / AppSync | API Gateway / Apigee | API Management | |
 | Private network | VPC | VPC | Virtual Network | |
 | DNS | Route 53 | Cloud DNS | Azure DNS | Route 53: health checks + GeoDNS |
 | Private connectivity | Direct Connect / PrivateLink | Cloud Interconnect | ExpressRoute | |
 | IAM | IAM | Cloud IAM | Azure RBAC + AAD | |
 | Secrets | Secrets Manager / Parameter Store | Secret Manager | Key Vault | |
 | Keys | KMS | Cloud KMS | Key Vault | |
-| Certificates | ACM | Certificate Manager | App Service Certificate | |
+| Certificates | ACM | Certificate Manager | Key Vault certificates | |
 | WAF | WAF (ALB/CloudFront) | Cloud Armor | Azure WAF | |
 | DDoS | Shield Standard / Advanced | Cloud Armor | DDoS Protection | |
 
 ```text
 CloudFront: origins S3/ALB/EC2/custom; behaviors by path (/api/* no cache,
-  /static/* cache 1 year); Lambda@Edge at 400+ PoPs (auth, rewrites, A/B);
+  /static/* cache 1 year); CloudFront Functions at the PoPs and Lambda@Edge at regional edge caches (auth, rewrites, A/B);
   cache key by headers/query/cookies; price class All / 200 / 100 (US+Europe)
 AWS IAM: least privilege; roles over users (no long-lived credentials);
   resource policies (S3, SQS); condition keys (source IP, MFA, time);
@@ -151,14 +151,14 @@ AWS IAM: least privilege; roles over users (no long-lived credentials);
 | Tracing | X-Ray | Cloud Trace | Application Insights |
 | Logging | CloudWatch Logs | Cloud Logging | Log Analytics |
 | ML platform | SageMaker | Vertex AI | Azure ML |
-| Data warehouse | Redshift | BigQuery | Synapse |
+| Data warehouse | Redshift | BigQuery | Synapse (overlapping with Fabric) |
 | Data lake | S3 + Athena | GCS + BigQuery | Data Lake + Synapse |
-| Stream processing | Kinesis Data Analytics | Dataflow | Stream Analytics |
+| Stream processing | Managed Service for Apache Flink (formerly Kinesis Data Analytics) | Dataflow | Stream Analytics |
 | Batch ETL | Glue | Dataflow | Data Factory |
 | LLM APIs | Bedrock | Vertex AI (Gemini) | Azure OpenAI |
 
 ```text
-BigQuery: serverless; $5/TB scanned (columnar, only touched columns);
+BigQuery: serverless; $6.25/TB scanned on demand (columnar, only touched columns);
   seconds for GB scale, minutes for TB scale; partition by date, cluster within;
   streaming inserts < 1 s freshness (batch load 1-2 min); best for ad-hoc analytics
 ```
@@ -172,7 +172,7 @@ BigQuery: serverless; $5/TB scanned (columnar, only touched columns);
 | Global strong consistency, SQL | Spanner / CockroachDB (multi-cloud) / Cosmos DB strong mode |
 | Leaderboards, sessions, cache | ElastiCache / Memorystore / Azure Cache for Redis |
 | Event streaming with replay | Kinesis / Pub/Sub / Event Hubs (or managed Kafka) |
-| Full-text search | OpenSearch / Elasticsearch / Azure Cognitive Search |
+| Full-text search | OpenSearch / Elasticsearch / Azure AI Search |
 | Objects behind a CDN | S3 + CloudFront / GCS + Cloud CDN / Blob + CDN |
 | Serverless HTTP APIs | Lambda + API Gateway / Cloud Run / Container Apps |
 
@@ -183,10 +183,10 @@ Workload: a photo service with 5M uploads/day at 2 MB each, a 10:1 read-to-write
 1. Upload rate: 5M / 86,400 s ≈ 58 uploads/s average; with a 3x peak factor, about 174/s.
 2. Ingest bandwidth: 174 x 2 MB ≈ 348 MB/s ≈ 2.8 Gbps at peak.
 3. Daily volume: 5M x 2 MB = 10 TB/day; yearly 10 x 365 = 3,650 TB ≈ 3.65 PB/yr.
-4. Block storage test: at the 1 TB per volume figure in the table, 3.65 PB is 3,650 volumes, each attached to one host with no cross-host sharing. That is unmanageable, so photos are not block data.
+4. Block storage test: at the 16 TiB gp3 maximum, 3.65 PB is about 228 volumes, each attached to one host with no cross-host sharing. That is unmanageable, so photos are not block data.
 5. File storage test: EFS shares across hosts, but the photos need HTTP delivery and PB-scale, not POSIX semantics. Reject for photos.
 6. Object storage: S3 holds 3.65 PB/yr with 11 nines durability and no capacity planning. Verdict: photos go to S3, and old ones tier to Glacier (hours-to-days retrieval is acceptable for cold photos).
-7. Reads: 10 x 174 = 1,740 reads/s x 2 MB ≈ 3.5 GB/s ≈ 28 Gbps at peak. With S3 first-byte latency of 100-200 ms, put CloudFront in front so hot photos are served from the edge.
+7. Reads: 10 x 174 = 1,740 reads/s x 2 MB ≈ 3.5 GB/s ≈ 28 Gbps at peak. With S3 Standard first-byte latency of 100-200 ms, put CloudFront in front so hot photos are served from the edge.
 8. Metadata DB: 5K IOPS is well under one gp3 volume's 16K IOPS, so one EBS volume (or RDS/Aurora backed by it) suffices, with headroom of 11K IOPS.
 9. Shared 200 GB config: needs POSIX and cross-host sharing, which is EFS (Filestore/Azure Files elsewhere).
 

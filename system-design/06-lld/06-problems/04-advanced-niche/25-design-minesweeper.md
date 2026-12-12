@@ -17,7 +17,7 @@ classDiagram
         -state: GameState
         -firstMove: boolean
         +reveal(row, col) GameState
-        +flag(row, col) boolean
+        +toggleFlag(row, col) boolean
         +getState() GameState
     }
     class Board {
@@ -27,9 +27,9 @@ classDiagram
         -grid: Cell[][]
         -unrevealedNonMineCount: int
         +reveal(row, col) RevealResult
-        +flag(row, col) boolean
+        +toggleFlag(row, col) boolean
         +isAllRevealed() boolean
-        +getHint() Optional
+        +getHint() Optional~int[]~
     }
     class Cell {
         -mine: boolean
@@ -46,12 +46,12 @@ classDiagram
     Game "1" *-- "1" Board
     Board "1" *-- "1..*" Cell
     Board --> MinePlacementStrategy
-    MinePlacementStrategy <|.. LazyFirstClickPlacer
+    MinePlacementStrategy <|.. LazyRandomMinePlacer
 ```
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon, Google, and Meta. Design the core Minesweeper engine for a configurable `rows x cols` board with `numMines` mines, supporting cell reveals, BFS flood-fill expansion of blank regions, cell flagging, guaranteed first-click safety, and O(1) win detection.
+This lesson builds on the [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md) for mine placement and the [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md) for cell and game states. Asked at Amazon, Google, and Meta. Design the core Minesweeper engine for a configurable `rows x cols` board with `numMines` mines, supporting cell reveals, BFS flood-fill expansion of blank regions, cell flagging, guaranteed first-click safety, and O(1) win detection.
 
 **Clarifying Q&A and scope:**
 
@@ -387,8 +387,8 @@ Use lazy mine placement: construct empty cells initially, and on the first `reve
 **Cross-questions to expect:** Compare lazy placement vs post-click mine relocation. How do you test random mine placement deterministically?
 **Trap:** Relocating a single mine after click 1 without recomputing `adjacentMines` for both old and new neighborhoods.
 
-**[Hard] Ship this as a 50-player co-op multiplayer service without client timing side-channels.**
-Hold the authoritative `Board` server-side behind a single serialized event loop (or `synchronized` per match room) so concurrent `reveal` / `flag` commands apply in strict arrival order and emit board deltas (`CellRevealedDelta`) over WebSockets; clients never hold mine coordinates, eliminating packet inspection cheating. To prevent timing side-channels (where a client infers a cell is safe vs mine by measuring flood-fill compute latency), bound board sizes or run constant-time server-side reveals before flushing the response frame.
+**[Hard] Ship this as a 50-player co-op multiplayer service that resists client cheating.**
+Hold the authoritative `Board` server-side behind a single serialized event loop (or `synchronized` per match room) so concurrent `reveal` / `flag` commands apply in strict arrival order and emit board deltas (`CellRevealedDelta`) over WebSockets; clients never hold mine coordinates, eliminating packet inspection cheating. Timing leaks are a minor concern here, since a reveal reply already tells the client whether the cell was a mine; the real cheat vectors are leaked mine coordinates and automated solvers, so rate-limit commands per player and validate every move server-side.
 **Cross-questions to expect:** How do two players revealing overlapping blank regions resolve conflicts? Why avoid optimistic client-side mine prediction?
 **Trap:** Sending the full `Cell[][]` with `isMine` flags to the browser and hiding them only in UI rendering.
 
@@ -397,5 +397,6 @@ Hold the authoritative `Board` server-side behind a single serialized event loop
 - **Iterative BFS (`ArrayDeque`) + mark-on-enqueue** prevents both `StackOverflowError` and duplicate-node queue explosions.
 - **Lazy first-click mine placement** guarantees safety on move 1 cleanly without stale neighbor-count cleanup.
 - **O(1) `unrevealedNonMineCount`** replaces repeated `O(rows x cols)` board sweeps.
+- Run the demo with `java -ea`, otherwise the `assert` lines are skipped silently. There is no HLD counterpart lesson for this problem.
 
 Related: [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [Design Snake and Ladder](../02-frequent-problems/08-design-snake-and-ladder.md), [Design Unlock Pattern](33-design-unlock-pattern.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

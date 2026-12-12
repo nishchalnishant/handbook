@@ -274,6 +274,10 @@ print(meal)
 
 **What breaks first in practice:** Shallow copying of collections and shared builders. Developers faithfully make the outer fields `private final`, then assign `this.toppings = builder.toppings;` directly—allowing callers who kept a reference to the original `ArrayList` (or `getToppings()`) to mutate the "immutable" object later. Always wrap collections with `List.copyOf(...)` or `Collections.unmodifiableList(new ArrayList<>(...))` at the boundary.
 
+### Versus the nearest pattern, and when not to use it
+
+Builder is closest to Factory: a factory decides *which* type to return in one call, while a Builder assembles *one* complex object across many calls and validates it at `build()`. Do not reach for a Builder when a type has three or fewer fields, when every field is required (a plain constructor or a Java `record` is clearer), or when the object is mutable anyway and a setter-based bean would do. A Builder also doubles the class count, so it is wasted on short-lived internal types.
+
 ## 6. Interview Angles
 
 **[Easy] Why use Builder instead of telescoping constructors or setters?**
@@ -302,3 +306,4 @@ In Java, a subclass builder overriding `.addTopping()` would return `Pizza.Build
 - Sibling creational patterns: [Factory Pattern](factory-pattern.md) (deciding *which* subtype to build), [Abstract Factory](abstract-factory-pattern.md) (matched product families), [Prototype Pattern](prototype-pattern.md) (cloning costly pre-built objects), [Singleton Pattern](singleton.md) (single shared instance).
 - Principle backing: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md).
 - Methodology & applied problems: [Creational Patterns Overview](README.md), [Spotting the Pattern](../../00-methodology/05-spotting-the-pattern.md), [Design a Coupon System](../../06-problems/02-frequent-problems/17-design-coupon-system.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Condensed book notes: [Builder (Dive Into Design Patterns)](../../../08-reference/book-notes/dive-into-design-patterns/04-creational/03-builder.md).

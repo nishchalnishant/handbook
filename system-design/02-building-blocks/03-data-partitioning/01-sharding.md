@@ -35,8 +35,11 @@ The shard key decides everything and is the hardest decision to undo. Judge it o
 | High cardinality | Many distinct values | Low cardinality (such as `country`) caps the shard count |
 | Even distribution | Uniform storage and request spread | Skew produces hotspots |
 | Query alignment | Common queries touch one shard | Misaligned key forces scatter-gather across all shards |
+| Stability | Value rarely changes | A mutable key forces a row to move shards on update |
 
 These conflict: a key that distributes perfectly (hash of `user_id`) scatters related queries, and a key that co-locates data (`tenant_id`) skews. Name the tension and optimize for the dominant access pattern. Composite keys, such as `tenant_id` plus `hash(user_id)`, co-locate a tenant while spreading users within it.
+
+Concrete defaults: users by `user_id`; messages by `conversation_id` so a conversation stays on one shard; posts by `author_id`; orders by `user_id` or `order_id` depending on whether "my orders" or "order lookup" dominates. Bad keys fail predictably: a timestamp sends every new write to one shard, `country` is badly skewed and capped in cardinality, and a boolean has two values and cannot spread across more than two shards.
 
 ### Partitioning strategies
 
@@ -45,11 +48,14 @@ These conflict: a key that distributes perfectly (hash of `user_id`) scatters re
 | Range (IDs 1-500, 501-1000 ...) | Split/merge ranges, easy | Efficient | High: monotonic keys (timestamps, auto-increment IDs) send all writes to the newest shard |
 | Hash (`hash(key) % N`) | Naive modulo moves about N/(N+1) of keys on resize | Scatter-gather | Low unless one key is hot |
 | Consistent hashing | Moves about 1/(N+1) | Scatter-gather | Low; see [consistent hashing](03-consistent-hashing.md) |
-| Directory / lookup table | Move any entry individually | Flexible | Low; the lookup table becomes a bottleneck and SPOF to protect |
+| Directory / lookup table | Move any entry individually | Flexible | Low; the lookup table becomes a bottleneck and SPOF to protect, and adds a hop per query |
+| Geographic (US / EU / AP shards) | Move users between regions | Efficient within a region | Uneven region sizes; gives data locality and residency compliance (GDPR), but cross-region queries are slow |
+
+Range partitioning does not have to be static. HBase, Bigtable, Spanner and CockroachDB split a range automatically when it grows past a size or load threshold (CockroachDB's default range target is 512 MiB) and merge cold neighbors, so a hot range subdivides itself. This is why they accept range keys that would be fatal in a statically ranged MySQL setup, though a purely monotonic key still funnels inserts into the last range until it splits. Directory-based schemes are what MongoDB's config servers and Vitess's topology keyspace provide: the router asks the map, and moving a chunk is a metadata change plus a copy.
 
 ### Hotspots
 
-Even a perfectly even hash does not protect against one celebrity key. If an account with 100 million followers lives on shard 3, every request for it hits shard 3 while others idle. Sharding cannot fix this; caching, replicating the hot key, or splitting it (sub-sharding a fat tenant, or giving a whale its own dedicated shard) does. See [caching](../02-performance/01-caching-layer.md).
+Even a perfectly even hash does not protect against one celebrity key. If an account with 100 million followers lives on shard 3, every request for it hits shard 3 while others idle. Sharding cannot fix this; caching, replicating the hot key, or splitting it (salting the key with a small random suffix so one hot key spreads across several shards, sub-sharding a fat tenant, or giving a whale its own dedicated shard) does. Salting costs reads: a key spread over 8 salts must be read with 8 queries and merged, so apply it only to the few keys known to be hot (detected by monitoring, or by a heavy-hitter sketch from [probabilistic data structures](../02-performance/05-probabilistic-data-structures.md)). Rate limiting the hot key is the last resort. See [caching](../02-performance/01-caching-layer.md).
 
 ### Rebalancing without downtime
 
@@ -60,6 +66,7 @@ Even a perfectly even hash does not protect against one celebrity key. If an acc
 ### What sharding costs
 
 - **Cross-shard joins and aggregates** become application-side scatter-gather and merge; denormalize instead.
+- **Referential integrity:** foreign keys cannot be enforced across shards, so the application must maintain consistency, typically with eventual-consistency patterns.
 - **Cross-shard transactions** lose single-node ACID. Use [two-phase commit](../../09-patterns/01-data-consistency/02-two-phase-commit.md) (slow, blocking) or a [saga](../../09-patterns/01-data-consistency/03-saga-pattern.md) (eventual, compensating actions), and design so a transaction stays in one shard.
 - **Secondary indexes:** a local index is per-shard (queries scatter-gather); a global index is a separate distributed system with added write latency.
 - **Re-sharding** is the hardest operation; pick the key so you never need it.
@@ -181,4 +188,4 @@ Prefer designing it away by co-locating related data. Otherwise use a saga with 
 - Use fixed logical partitions or consistent hashing so resizes move about `1/N`, not `N/(N+1)`.
 - Expect scatter-gather, cross-shard transaction and hotspot costs, and plan mitigations early.
 
-Related lessons: [Replication](02-replication.md), [Consistent Hashing](03-consistent-hashing.md), [Caching Layer](../02-performance/01-caching-layer.md), [Saga Pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md), [Two-Phase Commit](../../09-patterns/01-data-consistency/02-two-phase-commit.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md). Applied in: [Leaderboard](../../05-hld-problems/01-easy/leaderboard.md), [Pastebin](../../05-hld-problems/01-easy/pastebin.md), [URL Shortener](../../05-hld-problems/01-easy/url-shortener.md), [Instagram](../../05-hld-problems/02-medium/instagram.md), [Twitter / News Feed](../../05-hld-problems/02-medium/twitter-news-feed.md), [WhatsApp](../../05-hld-problems/02-medium/whatsapp.md), [YouTube](../../05-hld-problems/02-medium/youtube.md).
+Related lessons: [Replication](02-replication.md), [Database Scaling](../../03-scaling/03-database-scaling.md), [Rate Limiting](../02-performance/02-rate-limiting.md), [Consistent Hashing](03-consistent-hashing.md), [Caching Layer](../02-performance/01-caching-layer.md), [Saga Pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md), [Two-Phase Commit](../../09-patterns/01-data-consistency/02-two-phase-commit.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md). Applied in: [Leaderboard](../../05-hld-problems/01-easy/leaderboard.md), [Pastebin](../../05-hld-problems/01-easy/pastebin.md), [URL Shortener](../../05-hld-problems/01-easy/url-shortener.md), [Instagram](../../05-hld-problems/02-medium/instagram.md), [Twitter / News Feed](../../05-hld-problems/02-medium/twitter-news-feed.md), [WhatsApp](../../05-hld-problems/02-medium/whatsapp.md), [YouTube](../../05-hld-problems/02-medium/youtube.md).

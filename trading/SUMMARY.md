@@ -135,6 +135,7 @@
   * [Assignment and Expiration](12-options/11-assignment-and-expiration.md)
   * [Options with Technical Analysis](12-options/12-options-with-technical-analysis.md)
   * [Options with Fundamental Analysis](12-options/13-options-with-fundamental-analysis.md)
+  * [Portfolio Greeks and Concentration](12-options/14-portfolio-greeks-and-concentration.md)
 
 ## Interview Prep
 
@@ -153,6 +154,11 @@
   * [Options Reading List](14-book-notes/options/options-reading-list.md)
   * [The Options Playbook](14-book-notes/options/the-options-playbook.md)
   * [Trading Options Greeks](14-book-notes/options/trading-options-greeks.md)
+  * [Options Made Easy](14-book-notes/options/options-made-easy.md)
+  * [The Bible of Options Strategies](14-book-notes/options/the-bible-of-options-strategies.md)
+  * [The Complete Guide to Option Strategies](14-book-notes/options/the-complete-guide-to-option-strategies.md)
+  * [Options as a Strategic Investment](14-book-notes/options/options-as-a-strategic-investment.md)
+  * [Option Volatility and Pricing](14-book-notes/options/option-volatility-and-pricing.md)
   * [Encyclopedia of Chart Patterns](14-book-notes/technical-analysis/encyclopedia-of-chart-patterns.md)
   * [Getting Started in Technical Analysis](14-book-notes/technical-analysis/getting-started-in-technical-analysis.md)
   * [How to Make Money in Stocks](14-book-notes/technical-analysis/how-to-make-money-in-stocks.md)

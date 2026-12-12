@@ -48,6 +48,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+The [Composite pattern](../../03-design-patterns/02-structural/composite-pattern.md) lets a node and a collection of nodes be treated uniformly, and a reply tree is exactly that: every comment can hold more comments. The design question is less about the tree itself than about what to do when users delete, like and sort inside it.
+
 **Prompt:** Design a nested comment system (Reddit / YouTube / Hacker News) where users add top-level comments, reply to arbitrary depth, toggle unique likes, soft-delete comments without wiping reply threads, and fetch threads sorted by time or popularity.
 
 **Clarifying dialogue:**
@@ -79,6 +81,7 @@ Notice why `Comment` keeps **both** `parent_id` and `children`: `children` drive
 
 - **Composite (`Comment`):** Every comment holds child `Comment` replies, allowing recursive sibling sorting, serialization, and flagging uniformly at any depth.
 - **Strategy (`SortStrategy`):** Decouples `ByTimeAscending`, `ByTimeDescending`, and `ByLikes` (and future Reddit "Controversial/Wilson score") from `CommentTree`.
+- **Moderation flags (code extension):** `flag_comment` records one flag per reporter and sets `auto_hidden` once `FLAG_THRESHOLD` (5) distinct users report. Keying flags by reporter id stops one user from hiding a comment alone.
 - **Observer (borderline, skipped):** Add only when replies trigger async push notifications, mention emails, or moderation queues.
 
 ### Relational tree storage comparison
@@ -243,6 +246,7 @@ class CommentService:
 | Broken tree sort | Replies appear disconnected from parents | Sorting a flat BFS list globally instead of per sibling list | Sort recursively on `roots` and each `node.children` (`O(N log N)`) |
 | Duplicate / racing likes | `like_count` drifts or double-counts on retries | Non-atomic check-then-add in memory across nodes | SQL `INSERT INTO likes ... ON CONFLICT DO NOTHING` or Redis `SADD`/`SREM` |
 | Deep thread `RecursionError` | Server crashes serializing 2,000-deep comment chain | Recursive DFS on unbounded user-generated depth | Enforce UI/API max depth or render iteratively with explicit stack + "Continue thread" |
+| Unvalidated parent | Reply attached to a comment on a different post, or to a missing id | Looking up `parent_id` globally instead of in the post's own tree | Resolve the parent inside `trees[post_id]` only (the code raises `KeyError`) |
 | Full-thread OOM fetch | Popular post with 100K comments stalls DB/API | Loading entire tree instead of cursor-paginating roots & children | Paginate roots + lazy-load deep children via `(parent_id, cursor)` |
 
 **What breaks first in practice:** **unbounded thread retrieval** on viral posts (loading 50,000 comments synchronously into RAM) and **recursive CTE latency** once a single `comments` table passes tens of millions of rows without partitioning by `post_id`.
@@ -271,4 +275,5 @@ Shard `comments` by **`post_id`** (not `comment_id`!) so every thread lives co-l
 - Shard distributed comment stores by **`post_id`** (co-locating each thread) and paginate roots + `"load more"` cursors.
 - Related patterns: [Composite Pattern](../../03-design-patterns/02-structural/composite-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md).
 - SOLID & method: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- Sharding and caching a comment store at scale builds on [Data Partitioning](../../../02-building-blocks/03-data-partitioning/README.md) and the [Caching Layer](../../../02-building-blocks/02-performance/01-caching-layer.md).
 - Practice next: [Design Pub/Sub](../03-domain-specific/23-design-pub-sub.md), [Design Inventory Management](../03-domain-specific/24-design-inventory-management.md).

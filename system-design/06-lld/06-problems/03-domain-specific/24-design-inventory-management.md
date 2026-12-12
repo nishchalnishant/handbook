@@ -55,7 +55,7 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon, Walmart, and Shopify. Design an inventory management system that tracks `available` vs `reserved` stock per product per warehouse, handles concurrent reservations without overselling (via optimistic CAS versioning), expires stale checkout holds by TTL, splits fulfillment across multiple warehouses with rollback, logs an audit trail of stock movements, and fires low-stock alerts.
+This lesson applies the [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md) for low-stock alerts and the optimistic-locking ideas from [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md). Asked at Amazon, Walmart, and Shopify. Design an inventory management system that tracks `available` vs `reserved` stock per product per warehouse, handles concurrent reservations without overselling (via optimistic CAS versioning), expires stale checkout holds by TTL, splits fulfillment across multiple warehouses with rollback, logs an audit trail of stock movements, and fires low-stock alerts.
 
 **Clarifying Q&A and scope:**
 
@@ -407,6 +407,7 @@ if __name__ == "__main__":
 | CAS livelock on hot SKU | Flash sale exhausts 3–5 CAS retries, failing valid buyers | Optimistic contention on 1 row at 1,000+ RPS | Switch hot SKUs to pessimistic row lock, shard stock buckets, or atomic `UPDATE ... WHERE available_qty >= qty` |
 | Partial multi-warehouse leak | `W1` remains reserved after `W2` fails | Missing compensating release on multi-warehouse split | Release every acquired `Reservation` in reverse if total remaining `> 0` |
 | Zombie expired holds | Stock stuck in `reserved_qty` after abandoned carts | No periodic TTL expiry sweep | Run batched `expire_stale_reservations` using SQL `FOR UPDATE SKIP LOCKED` |
+| Status flipped but stock update failed | Reservation shows `CONFIRMED` or `RELEASED` while `reserved_qty` is unchanged | `confirm_reservation` / `release_reservation` set `status` before the CAS and the CAS retries run out | Revert the status on failure, or do status change and stock update in one DB transaction |
 | Double-release bug | `available_qty` inflated above physical stock | Expiry job and cancel API release the same reservation concurrently | Transition `status: ACTIVE -> RELEASED` atomically before crediting `available_qty` |
 
 What breaks first in practice: **CAS retry exhaustion on hot flash-sale SKUs** and **double-release races between cancellation and TTL expiry**. For hot SKUs, skip read-then-CAS and use an atomic conditional decrement (`UPDATE ... SET available = available - qty, reserved = reserved + qty WHERE available >= qty`), and always guard `Reservation.status` transitions atomically so a hold can be released or confirmed at most once.
@@ -434,4 +435,5 @@ Use **tiered allocation**: reserve guaranteed minimum quotas for high-margin/SLA
 - Use optimistic CAS (`version` + `available_qty >= qty`) for normal SKUs, and roll back partial holds on multi-warehouse splits.
 - Sweep expired holds with `FOR UPDATE SKIP LOCKED`, fire low-stock alerts via Observer, and keep an immutable `StockMovement` ledger.
 - Patterns & SOLID: [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md).
+- HLD counterparts: [HLD E-Commerce Platform](../../../05-hld-problems/02-medium/e-commerce-platform.md) and [HLD Booking System](../../../05-hld-problems/01-easy/booking-system.md), which add sharded stock rows and reservation holds at service scale.
 - Concurrency & practice: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Design Order Management](21-design-order-management.md), [Design Library Management](20-design-library-management.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

@@ -309,6 +309,21 @@ status: "unread"
 └── Global Databases           → CockroachDB, Spanner: globally consistent with TrueTime/HLC; high write latency
 ```
 
+### Scaling › Overload Control & Deadline Propagation
+
+```mermaid
+flowchart TD
+    A["Request arrives at edge"] --> B{"Over capacity (L = λ × W above limit)?"}
+    B -->|"No"| C["Admit into bounded queue"]
+    B -->|"Yes"| D["Shed lowest priority first (429 / 503)"]
+    D --> E["Brownout: serve stale data, skip optional features"]
+    E --> F["Backpressure: signal queue-full upstream"]
+    C --> G{"Remaining deadline above zero?"}
+    G -->|"Yes (subtract elapsed time)"| H["Call dependency with remaining budget"]
+    G -->|"No (deadline passed)"| I["Fail fast, do no work"]
+    H --> J["Hedge after p95 (duplicate to second replica)"]
+```
+
 ---
 
 ## 04 — ADVANCED TOPICS
@@ -628,6 +643,25 @@ status: "unread"
 ├── Low Latency                → Bypass kernel networking (DPDK/kernel bypass); binary protocol; CPU pinning; cache line alignment
 ├── Persistence                → Write to WAL before ack; replay on crash; match journal = audit trail
 └── Market Data                → Best bid/ask (Level 1) → full order book (Level 2) → trade feed; publish via multicast UDP
+```
+
+---
+
+### ML Systems › ML System Design Framework
+
+```mermaid
+flowchart TD
+    A["1. Frame the problem (target, users, business metric)"] --> B["2. Metrics (offline, online, guardrails)"]
+    B --> C["3. Data and labels (sources, delay, logging bias)"]
+    C --> D["4. Features (batch, stream, request time)"]
+    D --> E["5. Training pipeline (point-in-time, eval gate, registry)"]
+    E --> F["6. Serving (retrieval, ranking, re-ranking)"]
+    F --> G{"Within latency budget? (p99 target)"}
+    G -->|"No (cut candidates or model cost)"| F
+    G -->|"Yes"| H["7. Monitor (drift, skew, label maturity)"]
+    H --> I{"Retrain trigger? (drift or new matured labels)"}
+    I -->|"Yes (new matured labels)"| C
+    I -->|"No (keep serving)"| H
 ```
 
 ---

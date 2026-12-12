@@ -64,7 +64,7 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon, Uber, and Lyft. Design a ride-sharing dispatch system where riders request rides from pickup to dropoff, the platform matches the nearest available driver (with rating as tiebreaker), handles driver rejections/rematching, tracks `Ride` and `Driver` state machines, computes standard or surge fares on completion, and updates mutual ratings.
+This lesson combines the [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), and [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md) under the locking rules from [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md). Asked at Amazon, Uber, and Lyft. Design a ride-sharing dispatch system where riders request rides from pickup to dropoff, the platform matches the nearest available driver (with rating as tiebreaker), handles driver rejections/rematching, tracks `Ride` and `Driver` state machines, computes standard or surge fares on completion, and updates mutual ratings.
 
 **Clarifying Q&A and scope:**
 
@@ -421,6 +421,9 @@ if __name__ == "__main__":
 | Rematch ping-pong loop | Driver rejects ride and immediately gets offered the same ride | Missing `skipped_drivers` tracking on `Ride` | Record `skipped_drivers` on `Ride` and exclude in `MatchingStrategy` |
 | Driver offline mid-ride | Rider stuck in `IN_PROGRESS` with unreachable driver | Allowing `go_offline()` regardless of state, or lost heartbeats | Guard `go_offline()` when `ON_RIDE`; handle missed heartbeats via timeout escalation |
 | O(N) city-wide driver scan | Dispatch latency spikes with 100k drivers | Linear scan over `drivers.values()` | Partition drivers by Geohash/H3 hex cell (query center + 8 neighbors) |
+| Events reordered across observers | Rider sees `COMPLETED` before `IN_PROGRESS` | Observers notified outside the lock by different threads | Enqueue events inside the lock and publish them from one ordered dispatcher |
+| Driver never answers an offer | Ride stuck in `REQUESTED` and driver held `ON_RIDE` | No accept deadline on the offer | Give each offer a 10-15 s lease; on expiry release the driver, add to `skipped_drivers`, rematch |
+| Cancel races start | `rider_cancel` and `start_ride` both succeed | State check and transition not atomic | Perform both under the same ride or dispatch lock and re-read state after acquiring it |
 | Boundary missed in Geohash | Nearest driver across a geohash edge is 100 m away but ignored | Querying only the pickup cell | Always query center cell + 8 adjacent cells (or k-ring in H3) |
 
 What breaks first in practice: **double-claiming the same driver under concurrent requests** and **O(N) driver scans**. At production scale, move spatial lookup into an H3/Geohash index (Redis `GEO` or in-memory sharded spatial cells) and protect driver claim with a short-lived lease lock so a slow driver-accept UI timeout cleanly releases the driver and falls back to the next candidate.
@@ -448,4 +451,5 @@ Because driver supply responds to earnings, a bad user-level A/B test pollutes s
 - Track `skipped_drivers` on `Ride` so driver rejections rematch cleanly to the next candidate without loops.
 - Isolate matching (`NearestDriverMatcher` / Geohash) and pricing (`StandardFareStrategy` / `SurgeFareStrategy`) behind Strategy interfaces.
 - Patterns & SOLID: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [Dependency Inversion](../../02-solid-principles/05-dependency-inversion.md).
+- HLD counterpart: [HLD Ride Sharing](../../../05-hld-problems/03-hard/ride-sharing.md), which scales this matcher across regions with a geospatial index and a location stream.
 - Concurrency & practice: [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md), [Futures & Async Patterns](../../04-concurrency/futures-async-patterns.md), [Design Food Delivery](../02-frequent-problems/14-design-food-delivery.md), [Design Mentorship Platform](18-design-mentorship-platform.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

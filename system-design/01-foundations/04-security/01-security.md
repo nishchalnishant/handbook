@@ -92,6 +92,19 @@ spec:
         property: password
 ```
 
+### Password storage
+
+The first design rule is that a password is never stored, only a verifier. On registration you compute `hash(password + salt)` and store the hash and salt; on login you recompute with the stored salt and compare. The **salt** is a per-user random value that defeats precomputed rainbow tables and makes identical passwords hash differently. A **pepper** is an additional secret kept outside the database (in KMS or application config), so a stolen DB dump alone is not enough to crack hashes. The **work factor** (iterations or memory cost) deliberately makes each guess slow, so a leaked table is expensive to brute-force.
+
+| Algorithm | Verdict | Why |
+|---|---|---|
+| Argon2 (id) | Best | Winner of the Password Hashing Competition; tunable time and memory |
+| bcrypt | Great | Built-in salt, configurable cost factor, 72-byte input limit |
+| scrypt | Good | Memory-hard, resists GPU/ASIC cracking |
+| PBKDF2 | Acceptable | Standards-friendly (Django default), CPU-only so weaker against GPUs; use hundreds of thousands of iterations |
+| SHA-256 (plain) | Bad | Designed to be fast, so billions of guesses per second on a GPU |
+| MD5 | Never | Broken and fast |
+
 ### Access control: RBAC vs ABAC
 
 | | RBAC | ABAC |
@@ -118,6 +131,10 @@ An ABAC rule: allow if `user.department == resource.department` and `user.cleara
 | Insufficient logging | Log auth events and denials, structured logs with trace IDs, alert on anomalies |
 | SSRF | Allowlist outbound URLs; block metadata endpoint 169.254.169.254 |
 
+Two additions make the table operational. **Threat modeling** (STRIDE: spoofing, tampering, repudiation, information disclosure, denial of service, elevation of privilege) is the step before the table: draw the data-flow diagram, mark each trust boundary, and ask which STRIDE category applies to each crossing. **CSRF** matters whenever auth rides in cookies: set `SameSite=Lax` or `Strict`, mark cookies `HttpOnly` and `Secure`, and require an anti-CSRF token on state-changing requests; bearer tokens in an `Authorization` header are not sent automatically, so they are not CSRF-prone. For **DDoS** and abuse, absorb volumetric floods at the CDN or anycast edge, filter application attacks with a WAF, and apply per-key rate limits (see [rate limiting](../../02-building-blocks/02-performance/02-rate-limiting.md)) so one tenant cannot starve others. On TLS, prefer 1.3: it needs one round trip, removes legacy ciphers, and makes forward secrecy mandatory through ephemeral key exchange.
+
+For an API specifically, the same ideas become a checklist: HTTPS everywhere, OAuth 2.0 or JWT for user auth and API keys for service-to-service calls, rate limiting and request size limits on every endpoint, validation and sanitization of all input, a restrictive CORS policy, no sensitive data in URLs (they land in logs and referrers), security headers (CSP, X-Frame-Options), access logging with monitoring, and patched dependencies.
+
 ## 3. Worked Numerical / Trace Example
 
 **Envelope encryption of one object, step by step.**
@@ -128,6 +145,8 @@ An ABAC rule: allow if `user.department == resource.department` and `user.cleara
 4. Read: fetch both, call KMS `Decrypt(wrapped_DEK)`, decrypt locally.
 
 **Rotation cost.** A bucket holds 10 million objects of 5 GB average, about 50 PB. Re-encrypting data under a new key means moving 50 PB. Rotating the KEK instead re-wraps 10 million DEKs of about 200 bytes, about 2 GB of metadata and 10 million KMS calls. At a 5,000 calls/s KMS quota that is 2,000 s, about 33 minutes, versus months of bandwidth.
+
+**Cost of a password guess.** A GPU can compute on the order of 10^10 plain SHA-256 hashes per second, so an 8-character lowercase password space of about 2 x 10^11 falls in seconds. With bcrypt at cost 12 (roughly 250 ms per hash on one core and far slower to parallelize on GPU) the attacker is limited to thousands of guesses per second per device, which turns seconds into years. The defender pays about 250 ms once per login, an acceptable price.
 
 **Dynamic secret lifetime.** A leaked Vault-issued database credential with a 1-hour lease is useful to an attacker for at most 60 minutes, while a leaked static password is useful until someone notices and rotates it, often months.
 
@@ -177,6 +196,7 @@ openssl s_client -connect api.example.com:443 -showcerts </dev/null
 | Leaked secret | Credentials found in git history or CI logs | Static secrets in repo or config | Vault dynamic secrets, secret scanning, rotate immediately |
 | Unencrypted Kubernetes Secrets | etcd backup exposes passwords | base64 is not encryption | etcd encryption at rest, External Secrets |
 | Role explosion | Hundreds of unmaintainable roles | RBAC for fine-grained rules | ABAC or policy engine (OPA, Cedar) |
+| Fast password hash | Mass account takeover after a DB leak | SHA-256 or MD5, no salt, low work factor | Argon2id or bcrypt with per-user salt, raise cost over time, rehash on login |
 | KMS dependency outage | Cannot decrypt anything | KMS call on hot path | Cache unwrapped DEKs briefly, multi-region keys |
 | SSRF to metadata service | Cloud credentials stolen | Server fetches user-supplied URLs | URL allowlist, IMDSv2, block link-local ranges |
 

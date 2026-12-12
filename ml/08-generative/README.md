@@ -1,36 +1,29 @@
 ---
-module: Generative Models
-topic: Overview
-subtopic: ""
-status: unread
-tags: [vae, gan, diffusion, index]
-prerequisites: [probability, neural-networks]
+module: "08 — Generative Models"
+topic: "Overview"
+subtopic: "VAEs, GANs, Diffusion, Flow Matching, Normalizing Flows & Autoregressive Models"
+prerequisites: ["../01-math-foundations/02-probability-and-distributions.md", "../05-deep-learning-core/05-loss-functions.md"]
+difficulty: "intermediate"
+tags: ["generative", "vae", "gan", "diffusion", "flow-matching", "normalizing-flows", "autoregressive", "index"]
+status: "unread"
 ---
-# Generative Models
 
-Models that learn a distribution well enough to sample from it, rather than only to discriminate.
+# 08 — Generative Models
 
-| File | Covers |
-| :--- | :--- |
-| [01-autoencoders.md](01-autoencoders.md) | Undercomplete, denoising, sparse, VAE, reparameterization, KL collapse, β-VAE |
-| [02-gans.md](02-gans.md) | Minimax objective, mode collapse, vanishing gradients, oscillation, WGAN-GP |
-| [03-diffusion.md](03-diffusion.md) | Closed-form forward process, noise prediction, DDPM vs. DDIM, latent diffusion, consistency models |
-| [04-flows-and-autoregressive.md](04-flows-and-autoregressive.md) | Change of variables, RealNVP coupling layers, chain-rule factorization, PixelCNN, why LLMs are autoregressive generative models |
-| [05-frontier-generative-models.md](05-frontier-generative-models.md) | Flow matching / rectified flow, consistency models and distillation, DiT backbones (SD3/FLUX), video generation as diffusion over time |
-| [06-synthetic-tabular-data-ctgan.md](06-synthetic-tabular-data-ctgan.md) | Synthetic tabular data: CTGAN mode-specific normalisation, conditional sampling, constraints, fidelity/utility/privacy gates |
+Generative modeling learns a data distribution $p_{\text{data}}(x)$ (or conditional $p_{\text{data}}(x \mid c)$) well enough to synthesize new, coherent samples rather than merely predicting a label. Every major model family trades off three competing goals—**Sample Quality**, **Exact Likelihood / Mode Coverage**, and **Sampling Speed**—and each resolves that trade-off through a different mathematical trick.
 
-## Routing — this folder vs. 06-architectures
+| Lesson | Core Topics Covered | Key Mathematical Object |
+| :--- | :--- | :--- |
+| [01 — Autoencoders & VAEs](01-autoencoders-and-vaes.md) | Undercomplete/denoising/contractive/sparse AEs, ELBO derivation, reparameterization trick, posterior collapse, $\beta$-VAE, VQ-VAE STE & EMA | $\mathcal{L}_{\text{ELBO}} = \mathbb{E}_q[\log p(x \mid z)] - D_{\text{KL}}(q(z \mid x) \,\|\, p(z))$ |
+| [02 — Generative Adversarial Networks](02-gans.md) | Minimax vs. Jensen-Shannon vanishing gradient proof, WGAN-GP Kantorovich-Rubinstein duality, Spectral Normalization, StyleGAN mapping, FID & Precision/Recall | $W_1(p_r, p_g) = \sup_{\|f\|_L \le 1} \mathbb{E}_{p_r}[f] - \mathbb{E}_{p_g}[f]$ |
+| [03 — Diffusion Models & Flow Matching](03-diffusion-and-flow-matching.md) | Closed-form forward noising, DDPM vs. DDIM ODE, score matching, Classifier-Free Guidance, Rectified Flow, Consistency Models, Latent Diffusion & DiT | $x_t = (1-t)x_0 + t x_1,\quad \mathcal{L}_{\text{FM}} = \|v_\theta(x_t, t) - (x_1 - x_0)\|_2^2$ |
+| [04 — Normalizing Flows & Autoregressive](04-normalizing-flows-and-autoregressive.md) | Change of variables, RealNVP/Glow affine coupling, CNFs, PixelCNN masked convs, KV-cached AR factorization, OOD likelihood paradox, Trilemma | $\log p_X(x) = \log p_Z(f^{-1}(x)) + \log\|\det J_{f^{-1}}\|$ |
+| [06 — Synthetic Tabular Data & CTGAN](06-synthetic-tabular-data-ctgan.md) | CTGAN mode-specific normalisation, conditional sampling, constraints, fidelity/utility/privacy gates |
 
-[`../06-architectures/04-dl-architectures.md`](../06-architectures/04-dl-architectures.md) §4–6
-covers the same three model families in **interview-framing** modality: what the interviewer is
-testing → reasoning structure → traps. The files here are the **deep-dive**: derivations and
-mechanics. Both are load-bearing; §4 and §6 now point here for depth, while §5 keeps its framing
-alongside `01-autoencoders.md`.
+## How to Study This Module
 
-**Interviewers probe** the reparameterization trick (why sampling must be moved out of the
-gradient path) and why diffusion largely displaced GANs for image synthesis — and, if they are
-good, where it did not.
-
-**Coverage note.** All five families are now present. The exact-likelihood pair (flows,
-autoregressive) is in `04-`; the bound-based and likelihood-free families are in `01-`–`03-`.
-The comparison table in `04-` is the fastest way to place them against each other.
+1. **Follow the causal progression (`01` $\to$ `04`):** Start with VAEs (`01`) to understand latent bottlenecks and perceptual compression (which Diffusion still relies on today). Read GANs (`02`) to see why minimax games yield crisp 1-pass synthesis yet break on mode coverage and scaling. Move to Diffusion & Flow Matching (`03`) to see how $L_2$ regression over straight ODE paths conquered image/video generation. Finish with Flows & Autoregressive models (`04`) when you need exact log-likelihoods and want to connect image/audio generation to LLM decoding physics.
+2. **Watch the terminology trap:** **Normalizing Flows** (`04`, invertible bijections with tractable Jacobians) and **Flow Matching / Rectified Flow** (`03`, simulation-free ODE velocity regression) share the word "flow" yet are completely different training algorithms with opposite architectural constraints.
+3. **Production Multimodal & LLM Deep-Dives:**
+   - [Image & Video Generation & Understanding](../../ai-engineering/16-multimodal-and-voice-ai/02-image-and-video-generation-and-understanding.md) — FLUX/SD3, ControlNet/LoRA workflows, video spacetime attention, and C2PA/SynthID watermarking.
+   - [Architecture Selection](../06-architectures/04-gnn-and-architecture-selection.md) — choosing between classical ML, CNNs, Transformers, VAEs, GANs, and Diffusion in system design interviews.

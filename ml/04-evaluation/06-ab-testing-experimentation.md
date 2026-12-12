@@ -1,505 +1,285 @@
 ---
-module: Evaluation
-topic: System Design
-subtopic: Ab Testing Experimentation
-status: unread
-tags: [productionml, ml, system-design-ab-testing-exper]
+module: "04 — Evaluation"
+topic: "A/B Testing & Experimentation Infrastructure"
+subtopic: "Power Analysis, Welch t-Test, SRM, CUPED, Interference, Sequential Testing & FDR"
+prerequisites: ["01-classification-regression-ranking-metrics.md", "02-error-analysis-and-offline-online-gap.md"]
 difficulty: "intermediate"
+tags: ["ab-testing", "experimentation", "srm", "cuped", "sequential-testing", "switchback", "interleaving", "fdr"]
+status: "unread"
 ---
 
 # A/B Testing & Experimentation Infrastructure for ML Systems
 
-## 1. The Problem & Intuition
-
 ```mermaid
 flowchart TD
-    A[Experiment Idea] --> B["Define Hypothesis\n& Success Metric"]
-    B --> C["Power Analysis\nSample Size Calc"]
-    C --> D{Sufficient\nTraffic?}
-    D -->|No| E["Multi-Armed Bandit\nor Sequential Test"]
-    D -->|Yes| F["Traffic Split\nAssignment"]
-    F --> G{Interference\nRisk?}
-    G -->|High| H["Cluster Randomization\nor Switchback"]
-    G -->|Low| I["User-Level A/B Split"]
-    H --> J[Run Experiment]
-    I --> J
-    J --> K["Monitor for\nSRM / Bugs"]
-    K --> L["Statistical Analysis\np-value + CI"]
-    L --> M{Significant\n& Practical?}
-    M -->|Yes| N[Ship + Log Decision]
-    M -->|No| O[Iterate or Kill]
-    E --> J
+    A["Experiment Hypothesis + Primary & Guardrail Metrics"] --> B["Power Analysis & MDE Sample Sizing"]
+    B --> C{"Interference / Network Effects?"}
+    C -->|"High (Marketplace / Social)"| D["Cluster, Geo-Market, or Switchback + Washout"]
+    C -->|"Low (Independent Users)"| E["Salted Hash User-Level Split"]
+    D --> F["Run Experiment"]
+    E --> F
+    F --> G["Check Sample Ratio Mismatch (SRM chi-square)"]
+    G -->|"SRM Detected (p < 0.01)"| STOP["STOP: Fix Assignment / Telemetry Bug"]
+    G -->|"Clean Split"| H{"Sequential Peeking Enabled?"}
+    H -->|"Yes"| SEQ["Alpha-Spending (O'Brien-Fleming) or mSPRT"]
+    H -->|"No"| FIX["Fixed-Horizon Welch t-Test + CUPED"]
+    SEQ --> DEC["Effect Size + CI + Guardrails + BH FDR -> Ship / Kill"]
+    FIX --> DEC
 ```
 
----
+## 1. The Problem & Intuition
 
-> This file covers the infrastructure side (traffic splitting, SRM detection, interference/switchback designs, rollout mechanics). For the *observational* case — estimating an effect when you **couldn't** randomize (confounding, PSM/IPW/doubly-robust, diff-in-diff, RDD, IV) — see [Causal Inference When You Can't Randomize](07-causal-inference.md). For the rapid-fire study-design taxonomy see [Canonical Stats Questions](../01-math-foundations/05-canonical-stats-questions.md) §3 and [Statistics & Probability Rapid-Fire](../01-math-foundations/_rapid-fire.md).
+Offline AUC gains frequently vanish or reverse online, and naive before/after rollouts conflate model impact with seasonality, marketing campaigns, and selection bias. Controlled online experimentation isolates the true causal effect of a model change by randomizing exposure—guaranteeing that, in expectation, treatment and control differ only by the model serving them.
 
-### Why Experimentation Infrastructure Matters
-
-**The problem**: without controlled experiments, teams cannot distinguish causation from correlation. A new model that coincidentally launched during a holiday spike looks like a win. A feature that hurts a minority group gets shipped because aggregate metrics improved. Reliable decision-making requires proper experimental infrastructure.
-
-**The core insight**: ML experimentation is harder than web A/B testing because (1) ML systems have longer feedback loops, (2) model predictions create interference between users, and (3) offline metrics often don't predict online results.
-
----
+Yet ML experimentation breaks textbook web A/B assumptions in four recurring ways: (1) **Skewed, high-variance user metrics** (e.g., revenue per user where most spend USD 0 and whales spend USD 500) inflate required sample sizes to millions unless reduced via pre-experiment covariates (**CUPED**); (2) **Assignment or logging bugs** silently drop rows in one arm (**Sample Ratio Mismatch**), invalidating every downstream p-value; (3) **Marketplace and social interference** violates SUTVA when treated riders or sellers change inventory available to control users; and (4) **Continuous peeking and multi-metric dashboards** inflate false positives far beyond $5\%$ unless governed by sequential alpha-spending and False Discovery Rate control. For the observational case when you *cannot* randomize, see [Causal Inference When You Can't Randomize](07-causal-inference.md).
 
 ## 2. First-Principles Mechanics
 
+### Power Analysis, Sample Size & Unbiased Variance (`ddof=1` vs. Welch's t-Test)
 
-### Hypothesis and Metric Definition
+Before launching, fix one **Primary Metric** (ship/no-ship criterion), **Guardrail Metrics** (p99 latency, crash rate, unsubscribe rate—any breach triggers rollback), the **Minimum Detectable Effect (MDE)** $\delta$, significance level $\alpha$ (typically $0.05$), and power $1 - \beta$ (typically $0.80$).
 
-**The mechanics**:
+For a two-arm equal-split continuous metric with per-user variance $\sigma^2$, the per-arm sample size is:
 
+$$n \approx \frac{2\,(z_{1-\alpha/2} + z_{1-\beta})^2\,\sigma^2}{\delta^2}$$
 
-The runnable pattern is in section 4.
+For binary conversion rates $p_1$ and $p_2 = p_1(1 + \text{MDE}_{\text{rel}})$, $\sigma^2_{\text{pooled}}$ uses $\bar{p}(1-\bar{p})$ under $H_0$ and $p_1(1-p_1) + p_2(1-p_2)$ under $H_1$.
 
+**Implementation hygiene in inference:**
+- Always compute sample variances with Bessel's correction (`ddof=1`), $s^2 = \frac{1}{n-1}\sum (x_i - \bar{x})^2$, rather than population variance (`ddof=0`).
+- Use **Welch's t-test** (`equal_var=False`) rather than Student's t-test (`equal_var=True`), because ML treatments often shift metric *variance* as well as mean (e.g., ranking tail changes).
+- Match your confidence interval to the test: compute the **Welch-Satterthwaite degrees of freedom** $\nu$ and exact $t_{1-\alpha/2, \nu}$ critical quantile (rather than mixing a $t$-test p-value with a hardcoded `1.96` normal quantile, which mismatches on smaller cluster/geo experiments!).
 
-### Power Analysis and Sample Size
+### Deterministic Splitting & Sample Ratio Mismatch (SRM)
 
-**The problem**: most teams run experiments that are too small to detect real effects. A 1% improvement needs millions of users to reach significance; an experiment with 10K users can only detect >10% improvements.
+Assign users via a deterministic cryptographic hash salted by `experiment_id`: `hash(f"{experiment_id}:{user_id}") % 10000`. Salting prevents the same cohort of users from landing in treatment across every experiment (carryover bias).
 
-**The mechanics**:
+Whenever you expect a $50/50$ split and observe $48.2\% / 51.8\%$, run a **chi-square goodness-of-fit test** against the intended allocation ratios (typically at $\alpha_{\text{SRM}} = 0.01$ or $0.001$):
 
-```python
-from scipy import stats
-import numpy as np
+$$\chi^2_{\text{SRM}} = \sum_{k} \frac{(O_k - E_k)^2}{E_k}, \qquad df = K - 1$$
 
-def required_sample_size(
-    baseline_rate: float,
-    minimum_detectable_effect: float,
-    alpha: float = 0.05,
-    power: float = 0.80
-) -> int:
-    """
-    Compute required sample size per variant for a proportions test.
-    """
-    p1 = baseline_rate
-    p2 = baseline_rate * (1 + minimum_detectable_effect)
-
-    pooled_p = (p1 + p2) / 2
-    z_alpha = stats.norm.ppf(1 - alpha / 2)  # two-tailed
-    z_beta = stats.norm.ppf(power)
-
-    n = (
-        (z_alpha * np.sqrt(2 * pooled_p * (1 - pooled_p)) +
-         z_beta * np.sqrt(p1*(1-p1) + p2*(1-p2))) ** 2
-    ) / (p2 - p1) ** 2
-
-    return int(np.ceil(n))
-
-# Example: detect 1% lift on 20% CTR baseline
-n = required_sample_size(
-    baseline_rate=0.20,
-    minimum_detectable_effect=0.01,  # 1% relative = 0.002 absolute
-    alpha=0.05,
-    power=0.80
-)
-print(f"Need {n:,} users per variant = {2*n:,} total")
-# → ~390K per variant; 780K total for 14-day experiment
-
-# Experiment duration estimate
-daily_eligible_users = 500_000
-duration_days = (2 * n) / daily_eligible_users
-print(f"Duration: {duration_days:.1f} days")
-```
-
----
-
-
-### Deterministic User Splitting
-
-**The core insight**: assignment must be deterministic (same user always in same variant), independent across experiments, and stable over time.
-
-**The mechanics**:
-
-```python
-import hashlib
-
-def assign_variant(
-    user_id: str,
-    experiment_id: str,
-    traffic_split: dict  # {"control": 0.5, "treatment": 0.5}
-) -> str:
-    """
-    Deterministic assignment: same user always gets same variant.
-    Salted with experiment_id so user isn't always in control.
-    """
-    hash_input = f"{experiment_id}:{user_id}"
-    hash_value = int(hashlib.md5(hash_input.encode()).hexdigest(), 16)
-    bucket = (hash_value % 10000) / 10000.0  # [0, 1)
-
-    cumulative = 0.0
-    for variant, fraction in traffic_split.items():
-        cumulative += fraction
-        if bucket < cumulative:
-            return variant
-    return list(traffic_split.keys())[-1]
-
-# Usage
-variant = assign_variant(
-    user_id="user_12345",
-    experiment_id="ranking_v2_exp_001",
-    traffic_split={"control": 0.5, "treatment": 0.5}
-)
-```
-
-### Sample Ratio Mismatch (SRM) Detection
-
-**The problem**: the assignment logic assigned 50/50, but the experiment dashboard shows 48/52. This is Sample Ratio Mismatch — a sign of a bug, not a real effect. Any analysis on SRM data is invalid.
-
-**The mechanics**:
-
-```python
-from scipy.stats import chi2_contingency
-import numpy as np
-
-def detect_srm(
-    observed_counts: dict,
-    expected_ratios: dict,
-    alpha: float = 0.01
-) -> dict:
-    """
-    Chi-squared test: are observed counts consistent with expected split?
-    """
-    total = sum(observed_counts.values())
-    expected_counts = {
-        variant: ratio * total
-        for variant, ratio in expected_ratios.items()
-    }
-
-    observed = list(observed_counts.values())
-    expected = list(expected_counts.values())
-
-    # Chi-squared goodness of fit
-    chi2_stat = sum(
-        (o - e)**2 / e
-        for o, e in zip(observed, expected)
-    )
-    df = len(observed) - 1
-    from scipy.stats import chi2
-    p_value = 1 - chi2.cdf(chi2_stat, df)
-
-    srm_detected = p_value < alpha
-
-    return {
-        "srm_detected": srm_detected,
-        "p_value": p_value,
-        "observed": observed_counts,
-        "expected": expected_counts,
-        "action": "STOP — diagnose assignment bug" if srm_detected else "Continue"
-    }
-
-# Example
-result = detect_srm(
-    observed_counts={"control": 48200, "treatment": 51800},
-    expected_ratios={"control": 0.5, "treatment": 0.5}
-)
-# p_value ≈ 0.0001 → SRM detected, experiment results invalid
-```
-
----
+If $p_{\text{SRM}} < \alpha_{\text{SRM}}$, **STOP and discard the experiment readout**. SRM proves the arms are no longer comparable (common causes: treatment timeouts dropping telemetry beacons, bot filters hitting one arm unevenly, redirect race conditions, or triggering logs before vs. after eligibility filters).
 
 ### Variance Reduction: CUPED
 
-**The problem**: even with 100K users per variant, experiments take weeks because the metric has high variance. A user-level metric like "revenue per user" varies enormously (most users spend $0; some spend $500). High variance requires huge samples.
+Even with 100k users, high metric variance $\sigma^2$ slows detection. **CUPED** (Controlled-experiment Using Pre-Experiment Data) subtracts out variation predictable from a pre-experiment covariate $X_i$ (typically the same user's metric during the 14 days *prior* to launch):
 
-**The core insight**: CUPED (Controlled-experiment Using Pre-Experiment Data) uses a user's pre-experiment behaviour as a covariate to reduce variance by 30-70%, shrinking experiment duration by the same factor.
+$$Y_i^{\text{CUPED}} = Y_i - \theta\,(X_i - \bar{X})$$
 
-**The mechanics**:
+Because randomization guarantees $\mathbb{E}[X_T] = \mathbb{E}[X_C]$, subtracting $\theta(X_i - \bar{X})$ leaves $\mathbb{E}[Y_T^{\text{CUPED}} - Y_C^{\text{CUPED}}] = \mathbb{E}[Y_T - Y_C]$ **strictly unbiased**. Setting $\theta$ to the OLS slope $\theta^* = \frac{\text{Cov}(Y, X)}{\text{Var}(X)}$ (estimated on pooled data) minimizes variance to:
+
+$$\text{Var}(Y^{\text{CUPED}}) = \text{Var}(Y)\,(1 - \rho_{X, Y}^2)$$
+
+Where $\rho_{X, Y}$ is the pre/post correlation. A correlation of $\rho = 0.70$ eliminates $49\%$ of variance, cutting required sample size and runtime in half! When users have no pre-experiment history (new signups), impute $X_i = \bar{X}$ or use ML covariates (CUPAC / in-experiment pre-trigger features) fit strictly on out-of-fold / pre-treatment data.
+
+### Interference: Cluster Randomization, Switchbacks & Interleaving
+
+User-level randomization assumes **SUTVA** (no spillover across units). In ridesharing, two-sided marketplaces, or social feeds, treated users consume shared supply or alter control users' feeds—biasing estimates toward zero or double-counting cannibalization.
+
+| Design | Randomization Unit | When to Use | Key Tradeoff |
+|---|---|---|---|
+| **User A/B Split** | `user_id` | Independent web/app recommendations | Invalid under shared-supply interference |
+| **Cluster / Geo Split** | Social cluster or city/market | Marketplaces, delivery, social graphs | Effective $N$ drops from millions of users to dozens of markets |
+| **Time Switchback** | `(region, time_window)` | Ride-sharing dispatch, surge pricing | Needs **washout buffer** at window boundaries to block carryover |
+| **Team-Draft Interleaving** | Item slots inside one query | Search / feed ranker comparisons | $10\text{--}100\times$ faster signal; measures relative CTR only, not retention/revenue |
+
+### Sequential Testing vs. Peeking, Novelty Effects & Benjamini-Hochberg FDR
+
+Checking a dashboard daily and stopping the moment $p < 0.05$ (**peeking**) inflates the overall false-positive rate to $20\text{--}30\%+$. Two principled alternatives allow early stopping safely:
+1. **Group Sequential Testing (Alpha-Spending):** Pre-specify $K$ interim checkpoints and an alpha-spending curve. **O'Brien-Fleming** spends almost zero $\alpha$ early (requiring e.g. $p < 0.0005$ at 25% progress) and saves nearly the full $0.05$ for the planned end—preserving fixed-horizon power while letting massive regressions/wins stop early.
+2. **Always-Valid Inference (mSPRT):** Mixture Sequential Probability Ratio Tests construct **anytime-valid p-values** and confidence sequences that maintain $\alpha$ across arbitrary continuous monitoring, trading slightly wider intervals for zero peeking penalty.
+
+**Novelty / Primacy Effects & Multiple Comparisons:** Run experiments for at least **two full weekly cycles** ($14$ days) to smooth day-of-week seasonality and separate initial novelty clicks from steady-state behavior (plot treatment effect by cohort days-since-first-exposure). When evaluating $m$ secondary metrics or slices simultaneously, naive $p < 0.05$ expects $0.05m$ false discoveries. Rather than overly conservative Bonferroni ($\alpha / m$, which crushes power), control the **False Discovery Rate (FDR)** via **Benjamini-Hochberg**: sort p-values $p_{(1)} \le \dots \le p_{(m)}$, find the largest $k$ such that $p_{(k)} \le \frac{k}{m}q$, and reject hypotheses $1 \dots k$.
+
+*When immediate-reward regret matters (e.g., short-lived headline/creative selection without delayed retention goals), **Multi-Armed Bandits** (Thompson Sampling) trade uniform statistical power for adaptive traffic allocation—see [Bandits & Exploration](../09-reinforcement-learning/02-bandits-and-exploration.md).*
+
+## 3. Worked Numerical / Trace Example
+
+### Part A: Power Sizing & CUPED Acceleration
+
+Suppose baseline 7-day revenue per user has $\mu = \text{USD } 10.00$ and standard deviation $\sigma = \text{USD } 5.00$ ($\sigma^2 = 25.0$). You want $80\%$ power ($z_{0.80} = 0.8416$) at $\alpha = 0.05$ ($z_{0.975} = 1.960$) to detect $\delta = \text{USD } 0.25$ ($2.5\%$ relative lift).
+
+1. **Standard unadjusted sample size per arm:**
+   $$n_{\text{std}} = \frac{2\,(1.960 + 0.8416)^2 \cdot 25.0}{0.25^2} = \frac{2\,(7.8490) \cdot 25.0}{0.0625} = \frac{392.45}{0.0625} = \mathbf{6{,}279\text{ users/arm}}$$
+   ($12{,}558$ total users).
+2. **With CUPED ($\rho_{X,Y} = 0.70$ against prior 14-day spend):**
+   $$\sigma^2_{\text{CUPED}} = 25.0 \times (1 - 0.70^2) = 25.0 \times 0.51 = 12.75$$
+   $$n_{\text{CUPED}} = 6{,}279 \times 0.51 = \mathbf{3{,}203\text{ users/arm}}$$
+   CUPED saves $6{,}152$ users—nearly halving experiment duration!
+
+### Part B: SRM Check & Benjamini-Hochberg FDR
+
+1. **SRM Check:** Intended $50/50$ split yields $O_C = 48{,}200$ and $O_T = 51{,}800$ ($N = 100{,}000$, $E_C = E_T = 50{,}000$).
+   $$\chi^2_{\text{SRM}} = \frac{(48{,}200 - 50{,}000)^2}{50{,}000} + \frac{(51{,}800 - 50{,}000)^2}{50{,}000} = \frac{2 \times 1{,}800^2}{50{,}000} = \mathbf{129.6}$$
+   With $df = 1$, critical $\chi^2_{1, 0.999} = 10.83 \ll 129.6$ ($p \approx 5 \times 10^{-30}$). **Hard STOP**—do not analyze lifts until the assignment/logging leak is fixed.
+2. **Benjamini-Hochberg FDR ($q = 0.05$ across $m = 5$ metrics):**
+   Sorted p-values: $p_{(1)}=0.008,\; p_{(2)}=0.019,\; p_{(3)}=0.032,\; p_{(4)}=0.140,\; p_{(5)}=0.410$.
+   - $k=1$: $0.008 \le \frac{1}{5}(0.05) = 0.010$ (pass)
+   - $k=2$: $0.019 \le \frac{2}{5}(0.05) = 0.020$ (pass)
+   - $k=3$: $0.032 > \frac{3}{5}(0.05) = 0.030$ (fail)
+   Largest passing rank is $k = 2$, so reject metrics $(1)$ and $(2)$ (whereas Bonferroni $\alpha/5 = 0.010$ would reject only metric $(1)$).
+
+## 4. Minimal Production / Reference Pattern
 
 ```python
+from __future__ import annotations
+
+import math
 import numpy as np
 from scipy import stats
 
-def cuped_analysis(
-    control_metric: np.ndarray,
-    treatment_metric: np.ndarray,
-    control_pre_exp: np.ndarray,  # same metric, pre-experiment period
-    treatment_pre_exp: np.ndarray
-) -> dict:
-    """
-    CUPED: Controlled experiment Using Pre-Experiment Data
-    Y_cuped = Y - theta * (X - E[X])
-    theta = Cov(Y, X) / Var(X)  -- optimal coefficient
-    """
-    # Estimate theta from pooled data
-    all_Y = np.concatenate([control_metric, treatment_metric])
-    all_X = np.concatenate([control_pre_exp, treatment_pre_exp])
 
-    theta = np.cov(all_Y, all_X)[0, 1] / np.var(all_X)
-    X_mean = np.mean(all_X)
-
-    # Apply CUPED adjustment
-    control_adj = control_metric - theta * (control_pre_exp - X_mean)
-    treatment_adj = treatment_metric - theta * (treatment_pre_exp - X_mean)
-
-    # Variance reduction achieved
-    original_var = np.var(control_metric)
-    adjusted_var = np.var(control_adj)
-    var_reduction = 1 - (adjusted_var / original_var)
-
-    # T-test on CUPED-adjusted values
-    t_stat, p_value = stats.ttest_ind(treatment_adj, control_adj)
-    effect_size = np.mean(treatment_adj) - np.mean(control_adj)
-
+def detect_srm(
+    observed_counts: dict[str, int],
+    expected_ratios: dict[str, float],
+    alpha: float = 0.01,
+) -> dict[str, object]:
+    """Chi-square goodness-of-fit test for Sample Ratio Mismatch."""
+    total = sum(observed_counts.values())
+    if total <= 0:
+        raise ValueError("Total observations must be positive")
+    variants = list(expected_ratios.keys())
+    obs = np.array([observed_counts[v] for v in variants], dtype=float)
+    exp = np.array([expected_ratios[v] * total for v in variants], dtype=float)
+    chi2_stat, p_value = stats.chisquare(f_obs=obs, f_exp=exp)
     return {
-        "variance_reduction_pct": var_reduction * 100,
-        "effect_size": effect_size,
-        "p_value": p_value,
-        "significant": p_value < 0.05
+        "srm_detected": bool(p_value < alpha),
+        "chi2_stat": float(chi2_stat),
+        "p_value": float(p_value),
     }
-```
 
----
-
-### Interference: Network Effects
-
-**The problem**: standard A/B assumes users are independent. In social networks, marketplaces, and ride-sharing, they're not. If user A is in treatment (gets better recommendations), they might interact with user B in control — contaminating the control group.
-
-**Solutions**:
-
-```
-Method                | When to use            | Complexity
-----------------------|------------------------|----------
-Cluster randomization | Social networks        | High — cluster users by connection
-Geographic/Market split| Marketplaces, delivery | Medium — randomize by city/market
-Switchback testing    | Time-varying           | Medium — alternate control/treatment by time
-Hold-out group        | Long-term effects      | Low — permanent holdout, no crossover
-```
-
-```python
-# Switchback experiment: alternate periods (no user-level tracking needed)
-import datetime
-
-def get_variant_switchback(
-    timestamp: datetime.datetime,
-    experiment_id: str,
-    period_minutes: int = 30
-) -> str:
-    """
-    Switchback: every N minutes, flip between control and treatment.
-    Good for marketplace/platform experiments where users interact.
-    """
-    period = int(timestamp.timestamp() // (period_minutes * 60))
-    hash_val = int(hashlib.md5(f"{experiment_id}:{period}".encode()).hexdigest(), 16)
-    return "treatment" if hash_val % 2 == 0 else "control"
-```
-
----
-
-### Multi-Armed Bandits: When A/B is Insufficient
-
-**The problem**: a classic A/B test fixes traffic at 50/50 for the entire duration. If treatment is clearly better after 3 days, you've wasted 11 days sending half your traffic to a worse experience.
-
-**The core insight**: bandits adaptively allocate more traffic to better-performing variants while still exploring. Thompson Sampling is Bayesian: maintain a Beta distribution per variant; sample from it; route to the highest sample.
-
-**The mechanics**:
-
-```python
-import numpy as np
-from scipy.stats import beta as beta_dist
-
-class ThompsonSamplingBandit:
-    def __init__(self, variants: list):
-        self.variants = variants
-        # Beta(alpha, beta): alpha = successes + 1, beta = failures + 1
-        self.alpha = {v: 1 for v in variants}
-        self.beta = {v: 1 for v in variants}
-
-    def select_variant(self) -> str:
-        """Sample from each variant's distribution; pick highest."""
-        samples = {
-            v: beta_dist.rvs(self.alpha[v], self.beta[v])
-            for v in self.variants
-        }
-        return max(samples, key=samples.get)
-
-    def update(self, variant: str, reward: int):
-        """Update posterior: reward=1 for success, 0 for failure."""
-        if reward:
-            self.alpha[variant] += 1
-        else:
-            self.beta[variant] += 1
-
-    def traffic_share(self) -> dict:
-        """Estimated traffic allocation based on current posteriors."""
-        means = {v: self.alpha[v] / (self.alpha[v] + self.beta[v])
-                 for v in self.variants}
-        total = sum(means.values())
-        return {v: m / total for v, m in means.items()}
-
-# Bandit vs A/B: when to use each
-# A/B: primary metric has delayed feedback (D7 retention)
-# Bandit: immediate reward signal (click, purchase), business cost of suboptimal traffic
-```
-
----
-
-### Interleaving: Faster Ranker Comparison
-
-**The problem**: comparing two ranking models with A/B requires weeks because user-level metrics (CTR) have high variance. Interleaving mixes items from both models into a single ranked list and observes which model's items get more clicks — 100x faster signal.
-
-**The mechanics**:
-
-```python
-def interleave_rankings(
-    list_a: list,
-    list_b: list,
-    k: int = 20
-) -> tuple[list, dict]:
-    """
-    Team-Draft Interleaving: randomly pick which team goes first per position.
-    Track which model contributed each selected item.
-    """
-    selected = []
-    attribution = {}  # item_id → model
-
-    team_a = list(list_a)
-    team_b = list(list_b)
-
-    while len(selected) < k and (team_a or team_b):
-        # Randomly pick which team selects next
-        if not team_a:
-            team_picks = 'B'
-        elif not team_b:
-            team_picks = 'A'
-        else:
-            team_picks = np.random.choice(['A', 'B'])
-
-        if team_picks == 'A':
-            for item in team_a:
-                if item not in selected:
-                    selected.append(item)
-                    attribution[item] = 'A'
-                    team_a.remove(item)
-                    break
-        else:
-            for item in team_b:
-                if item not in selected:
-                    selected.append(item)
-                    attribution[item] = 'B'
-                    team_b.remove(item)
-                    break
-
-    return selected, attribution
-
-def compute_interleaving_winner(clicks: list, attribution: dict) -> str:
-    """Model with more clicks from its attributed items wins."""
-    wins = {'A': 0, 'B': 0}
-    for clicked_item in clicks:
-        if clicked_item in attribution:
-            wins[attribution[clicked_item]] += 1
-    return max(wins, key=wins.get) if wins['A'] != wins['B'] else 'tie'
-```
-
----
-
-### Statistical Analysis and Decision
-
-**The mechanics**:
-
-```python
-from scipy import stats
-import numpy as np
 
 def analyze_experiment(
     control: np.ndarray,
     treatment: np.ndarray,
-    alpha: float = 0.05
-) -> dict:
-    t_stat, p_value = stats.ttest_ind(treatment, control)
-    effect_size = np.mean(treatment) - np.mean(control)
-    relative_lift = effect_size / np.mean(control)
+    alpha: float = 0.05,
+) -> dict[str, object]:
+    """Welch's two-sample t-test with ddof=1 variance and matched Welch-Satterthwaite CI."""
+    c = np.asarray(control, dtype=float)
+    t = np.asarray(treatment, dtype=float)
+    nc, nt = len(c), len(t)
+    if nc < 2 or nt < 2:
+        raise ValueError("Each arm requires at least 2 observations")
 
-    # 95% confidence interval
-    se = np.sqrt(np.var(treatment)/len(treatment) + np.var(control)/len(control))
-    ci_low = effect_size - 1.96 * se
-    ci_high = effect_size + 1.96 * se
+    t_stat, p_value = stats.ttest_ind(t, c, equal_var=False)
+    diff = float(t.mean() - c.mean())
+    var_c = float(np.var(c, ddof=1))
+    var_t = float(np.var(t, ddof=1))
+    se_sq = var_t / nt + var_c / nc
+    se = math.sqrt(se_sq)
+
+    # Exact Welch-Satterthwaite degrees of freedom matching ttest_ind(equal_var=False)
+    df_num = se_sq ** 2
+    df_den = ((var_t / nt) ** 2) / (nt - 1) + ((var_c / nc) ** 2) / (nc - 1)
+    df = df_num / df_den if df_den > 0 else float(nc + nt - 2)
+    t_crit = float(stats.t.ppf(1.0 - alpha / 2.0, df))
 
     return {
-        "p_value": p_value,
-        "significant": p_value < alpha,
-        "effect_size_absolute": effect_size,
-        "relative_lift_pct": relative_lift * 100,
-        "confidence_interval_95": (ci_low, ci_high),
-        "recommendation": "SHIP" if p_value < alpha and effect_size > 0 else "NO SHIP"
+        "diff": diff,
+        "rel_lift": diff / float(c.mean()) if c.mean() != 0 else 0.0,
+        "t_stat": float(t_stat),
+        "df": float(df),
+        "p_value": float(p_value),
+        "ci": (diff - t_crit * se, diff + t_crit * se),
+        "significant": bool(p_value < alpha),
     }
+
+
+def cuped_analysis(
+    control_y: np.ndarray,
+    treatment_y: np.ndarray,
+    control_x_pre: np.ndarray,
+    treatment_x_pre: np.ndarray,
+    alpha: float = 0.05,
+) -> dict[str, object]:
+    """CUPED variance reduction using pre-experiment covariate X."""
+    cy, ty = np.asarray(control_y, dtype=float), np.asarray(treatment_y, dtype=float)
+    cx, tx = np.asarray(control_x_pre, dtype=float), np.asarray(treatment_x_pre, dtype=float)
+
+    all_y = np.concatenate([cy, ty])
+    all_x = np.concatenate([cx, tx])
+    var_x = float(np.var(all_x, ddof=1))
+    theta = float(np.cov(all_y, all_x, ddof=1)[0, 1] / var_x) if var_x > 0 else 0.0
+    x_mean = float(all_x.mean())
+
+    c_adj = cy - theta * (cx - x_mean)
+    t_adj = ty - theta * (tx - x_mean)
+    var_red = 1.0 - (float(np.var(c_adj, ddof=1)) / float(np.var(cy, ddof=1)))
+
+    res = analyze_experiment(c_adj, t_adj, alpha=alpha)
+    res["theta"] = theta
+    res["variance_reduction_pct"] = var_red * 100.0
+    return res
+
+
+def benjamini_hochberg(p_values: list[float], q: float = 0.05) -> list[bool]:
+    """Return boolean rejection mask controlling False Discovery Rate at level q."""
+    m = len(p_values)
+    if m == 0:
+        return []
+    indexed = sorted(enumerate(p_values), key=lambda x: x[1])
+    max_k = -1
+    for rank, (_, p) in enumerate(indexed, start=1):
+        if p <= (rank / m) * q:
+            max_k = rank
+    rejected = [False] * m
+    if max_k > 0:
+        for orig_idx, _ in indexed[:max_k]:
+            rejected[orig_idx] = True
+    return rejected
+
+
+if __name__ == "__main__":
+    assert detect_srm({"c": 48_200, "t": 51_800}, {"c": 0.5, "t": 0.5})["srm_detected"] is True
+    assert benjamini_hochberg([0.008, 0.019, 0.032, 0.140, 0.410], q=0.05) == [
+        True, True, False, False, False
+    ]
 ```
 
-**Common pitfalls**:
-
-```
-Pitfall                  | Description                          | Fix
--------------------------|--------------------------------------|--------------------------------
-Peeking                  | Checking results before n is reached | Sequential testing / fixed horizon
-Multiple comparisons     | Testing 10 metrics, 1 will be p<0.05 | Bonferroni correction
-Novelty effect           | New UI always looks better initially | Run 2+ weeks; check new vs returning
-Primacy effect           | Control users prefer familiar UX     | Same mitigation as novelty
-SRM                      | Assignment bug                       | Always check before analyzing
-Practical vs statistical | p<0.001 but effect is tiny           | Report effect size + CI
-```
-
-## 3. Worked Numerical / Trace Example
-
-Baseline conversion is $0.10$. You want to detect a lift to $0.11$ ($\Delta = 0.01$) at $\alpha = 0.05$ ($z_{\alpha/2} = 1.96$) and 80% power ($z_{\beta} = 0.84$). With $\bar p = 0.105$,
-
-$$n \approx \frac{2(1.96+0.84)^2 \cdot 0.105 \cdot 0.895}{0.01^2} \approx 14700$$
-
-per arm. A one-week test at 1,000 eligible users per day needs about 30 days, not a weekend.
-
-## 4. Minimal Code / Config / Execution Pattern
-
-```python
-# Experiment specification template
-experiment_spec = {
-    "name": "ranking_model_v2_vs_v1",
-    "hypothesis": "New ranking model increases 7-day retention by reducing irrelevant recommendations",
-    "primary_metric": "D7_retention_rate",           # business metric
-    "guardrail_metrics": ["p99_latency_ms", "error_rate"],  # must not regress
-    "secondary_metrics": ["CTR", "session_length", "revenue_per_user"],
-    "minimum_detectable_effect": 0.005,  # 0.5% relative improvement
-    "statistical_power": 0.80,
-    "significance_level": 0.05,
-    "max_duration_days": 14
-}
-```
-
-## 5. Failure Modes, Edge Cases & Reality
+## 5. Failure Modes, Tradeoffs & Reality
 
 | Failure Mode | Symptom | Root Cause | Fix |
 |---|---|---|---|
-| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
-| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
-| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
-| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+| **Ignoring SRM** | Huge fake lift on 48/52 traffic split | Treatment timeouts or trigger mismatch drop rows selectively | Run `detect_srm` automatically; block readouts when $p < 0.01$ |
+| **Naive peeking** | False ship decisions spike 4–6$\times$ | Stopping daily whenever $p < 0.05$ | Pre-commit horizon or use **O'Brien-Fleming / mSPRT** |
+| **SUTVA / network leakage** | Treatment wins offline, flat/negative in full rollout | Treated & control users share drivers, inventory, or feeds | Switch to **cluster**, **geo-market**, or **switchback + washout** |
+| **Day-3 novelty spike** | CTR jumps $+8\%$ in week 1, returns to $0\%$ in week 3 | Users click shiny new UI temporarily | Run $\ge 14$ days and slice effect by user exposure age |
+| **Multiple-testing fishing** | 1 of 20 dashboard metrics shows $p = 0.03$ | Uncorrected Type I error ($1 - 0.95^{20} = 64\%$) | Pre-register 1 primary metric; adjust secondaries via **Benjamini-Hochberg** |
+| **P-value without effect size** | $p < 0.0001$ on a $+0.02\%$ lift | $N = 10\text{M}$ makes trivial noise significant | Require CI lower bound $>$ MDE and positive net ROI |
+
+**What breaks first in practice:** Trigger dilution and late SRM bugs. If your hash splitter assigns 50/50 at page load, yet only users who scroll to the ML widget log an exposure event—and the treatment model takes $300\text{ ms}$ longer to render—users bounce before exposure logs fire, creating an invisible SRM or survivorship bias among logged users. Always log assignment *at decision time* before rendering, and evaluate Intent-to-Treat (all assigned users) alongside triggered slices.
 
 ## 6. Interview Angles
 
-### Flashcards
+- **Q1 [Easy]: Your 50/50 experiment shows 48,500 control vs. 51,500 treatment users, and treatment has +4% revenue ($p = 0.002$). Do you ship?**
+  - **Answer:** **No—stop immediately.** A $48.5\% / 51.5\%$ split over $100{,}000$ users yields $\chi^2 = 90.0$ ($p < 10^{-20}$), an extreme **Sample Ratio Mismatch (SRM)**. Randomization or telemetry is broken (e.g., crash/timeout dropping lower-value control events or assignment skew), which confounds the $+4\%$ lift. Fix the bug and re-run from scratch.
+  - **Cross-questions to expect:** *What are the top three engineering bugs that cause SRM?* (Asymmetric latency/crashes before logging, bot-filter asymmetry, and caching/CDN serving stale variant assignments.)
+  - **Trap:** Offering to "re-weight or propensity-match" around an SRM instead of halting the test.
 
-**Why is Sample Ratio Mismatch (SRM) a "stop the experiment" signal rather than just a metric to note?** #flashcard
-A significant deviation from the intended split (e.g. 48/52 instead of 50/50) means the assignment mechanism itself is broken — any treatment effect measured on top of a biased population is confounded and cannot be trusted, so the fix is to find and fix the assignment bug, not to analyze around it.
+- **Q2 [Medium]: Explain CUPED mathematically and describe when it provides almost zero speedup.**
+  - **Answer:** CUPED forms $Y_{\text{CUPED}} = Y - \theta(X - \bar{X})$ using pre-experiment covariate $X$ and optimal $\theta = \text{Cov}(Y, X)/\text{Var}(X)$, shrinking variance by factor $(1 - \rho_{X,Y}^2)$ without biasing the ATE because $\mathbb{E}[X_T] = \mathbb{E}[X_C]$ under randomization. CUPED yields near-zero reduction when $\rho_{X,Y} \approx 0$—for example, new/cold-start users with no pre-period data, rare one-off purchase products, or metrics dominated by brand-new session shocks unrelated to past behavior.
+  - **Cross-questions to expect:** *Is it valid to fit $\theta$ using post-treatment features collected after exposure?* (**No**—adjusting for post-treatment variables affected by treatment introduces collider/mediator bias; covariates must be strictly pre-experiment!)
+  - **Trap:** Computing separate $\theta_T$ and $\theta_C$ per arm on small samples (which can introduce subtle bias) instead of estimating one pooled $\theta$.
 
-**How does CUPED reduce the sample size needed for an experiment, and what does it require?** #flashcard
-It subtracts out the portion of outcome variance explained by a user's pre-experiment behavior (`Y - theta*(X - E[X])`), cutting variance by 30-70% for metrics correlated with historical behavior — it requires the same metric to be measurable before the experiment starts.
+- **Q3 [Medium]: Why does continuous peeking break A/B tests, and how do O'Brien-Fleming and mSPRT differ?**
+  - **Answer:** Checking $p < 0.05$ every day runs multiple correlated hypothesis tests, inflating Type I error above $20\%$. **O'Brien-Fleming** (group sequential) pre-commits $K$ interim looks and spends almost no $\alpha$ early (stringent early cutoff) so the final boundary stays close to $0.05$, maintaining high power if run to completion. **mSPRT** (always-valid inference) integrates likelihood ratios over a mixing prior, yielding valid p-values at *any* stopping time without pre-specifying checkpoints, at the cost of wider confidence sequences.
+  - **Cross-questions to expect:** *If O'Brien-Fleming lets you stop early, why not run 100 interim checks?* (Group sequential bounds weaken slightly as $K$ grows; if truly continuous peeking is required by stakeholders, switch to mSPRT.)
+  - **Trap:** Stopping an unadjusted fixed-horizon test early just because "the p-value hit 0.01 on day 4."
 
-**Why does a standard user-level A/B test break down in a marketplace or social network setting?** #flashcard
-Treatment and control users interact (a treated driver affects a control rider's wait time, a treated user's post appears in a control friend's feed), so the control group is contaminated by treatment effects — violates the independence assumption behind the statistics.
-
-**Why do interleaving experiments reach significance so much faster than A/B tests for ranking models?** #flashcard
-Interleaving compares two rankers within the same user session (which model's items get clicked), removing between-user variance entirely — that variance, not the ranking signal itself, is what makes user-level CTR comparisons slow to converge.
-
-**When should you use a multi-armed bandit instead of a fixed-split A/B test?** #flashcard
-When the reward signal is immediate (clicks, purchases) and there's real business cost to serving a worse variant during the test — the bandit shifts traffic toward the better arm as evidence accumulates instead of holding a fixed 50/50 split for the full duration.
-
-**Why is "p < 0.001" not sufficient justification to ship a change?** #flashcard
-A tiny effect size can reach very low p-values with a large enough sample; statistical significance only says the effect is real, not that it's large enough to matter — always report effect size and confidence interval alongside p-value to judge practical significance.
+- **Q4 [Hard]: How do you run an A/B test on a two-sided ride-sharing or delivery pricing model where user-level splits fail?**
+  - **Answer:** User-level randomization violates **SUTVA**: if treated riders get lower surge prices and book all nearby drivers, control riders face longer ETAs and lower conversion (cannibalization exaggerates treatment lift). Use either **Geo/Market Cluster Randomization** (randomize whole cities, analyze at city-cluster level—accepting fewer effective $N$ and using synthetic control / pre-period matching) or **Time Switchback Design** (alternate entire cities between Control and Treatment every 30–60 minutes, discarding a **washout buffer** at window transitions so carryover trips from the prior regime don't leak across windows, and computing cluster-robust SEs by window).
+  - **Cross-questions to expect:** *How do you choose the switchback window length?* (Longer than typical trip/fulfillment cycle so carryover decays, yet short enough to accumulate many independent time blocks across peak/off-peak hours.)
+  - **Trap:** Running `stats.ttest_ind` at the *trip* level inside a switchback or geo-cluster test—that pretends trips within a city-hour are independent and massively underestimates standard errors.
 
 ## 7. Takeaways & Connections
 
-- A/B Testing & Experimentation Infrastructure for ML Systems is a response to a concrete failure, not a catalog entry.
-- Compute one step by hand before comparing library defaults.
-- The first production break is usually leakage, shift, or a metric that is not the decision.
-- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
+- **Trust the split before the lift:** Check SRM at $p < 0.01$ before reading a single metric; never ship through an SRM.
+- **Accelerate honestly:** Use CUPED on pre-period covariates (or Team-Draft Interleaving for rankers) instead of peeking.
+- **Respect interference and multiplicity:** Use cluster/switchback designs for marketplaces, exact Welch CIs (`ddof=1`), and Benjamini-Hochberg FDR across metric suites.
 
-Source file: `04-evaluation/06-ab-testing-experimentation.md`.
+**Next & Related:**
+- [Causal Inference When You Can't Randomize](07-causal-inference.md) — DiD, RDD, Synthetic Control, IPW/AIPW, and IV when online A/B isn't possible.
+- [Error Analysis & The Offline–Online Gap](02-error-analysis-and-offline-online-gap.md) — shadow mode, canary guardrails, and bridging offline evals to online tests.
+- [Hypothesis Testing & Statistical Traps](../01-math-foundations/03-hypothesis-testing-and-stats-traps.md) — power, p-value traps, FDR, and experimental design foundations.
+- [Bandits & Exploration](../09-reinforcement-learning/02-bandits-and-exploration.md) — Thompson Sampling and UCB when minimizing regret beats fixed splits.
+- [Online Evaluation & Experimentation (LLMs)](../../ai-engineering/14-evaluation-and-error-analysis/05-online-evaluation-and-experimentation.md) — interleaving, implicit user signals, and guardrail telemetry in AI products.

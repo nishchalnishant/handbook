@@ -29,6 +29,7 @@ This module builds the machinery in order. First the contract and its payoffs, t
 | 11 | [Assignment and Expiration](11-assignment-and-expiration.md) | Early assignment, exercise, expiry-week risk and pin risk |
 | 12 | [Options with Technical Analysis](12-options-with-technical-analysis.md) | Using levels, trend and momentum to choose strikes and timing |
 | 13 | [Options with Fundamental Analysis](13-options-with-fundamental-analysis.md) | Earnings, events and valuation context for option trades |
+| 14 | [Portfolio Greeks and Concentration](14-portfolio-greeks-and-concentration.md) | Book-level delta/theta/vega limits, vega-to-theta ratio, sector/expiry/name concentration |
 
 Position sizing for options, including sizing to maximum loss and portfolio vega, is covered in [Position Sizing and Risk per Trade](../08-risk-management/01-position-sizing-and-risk-per-trade.md).
 

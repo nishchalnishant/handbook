@@ -28,13 +28,13 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Asked at Google, Microsoft (Bing), and Amazon. A web search engine continuously crawls billions of pages, builds compressed inverted indexes and link-graph authority scores, and returns the top 10 most relevant documents—complete with snippets and spell suggestions—within milliseconds of a query.
+Search is where the index structures from [Index Structures](../../04-advanced-topics/03-internals/01-index-structures.md) meet a corpus too big for any one machine. A web search engine continuously crawls billions of pages, builds compressed inverted indexes and link-graph authority scores, and returns the top 10 most relevant documents—complete with snippets and spell suggestions—within milliseconds of a query.
 
 **Functional requirements:** crawl and refresh billions of web pages; tokenize, stem, and index page text into an inverted index; return top-10 ranked results for multi-term queries; combine text relevance (BM25) with link authority (PageRank), freshness, and click signals; support sub-minute freshness for breaking news; suggest spell corrections.
 
 **Non-functional requirements:**
 
-- Scale: 10B indexed documents (50 PB raw HTML), 100K queries/second, 10M updated/new pages/day (~115 docs/s).
+- Scale: 10B indexed documents (50 PB raw HTML), 100K queries/second, 10M updated/new pages/day (~115 docs/s). Every query touches every document shard, so the cost model is fan-out times queries per second, not queries per second alone.
 - Latency: P99 query latency under 100 ms (target ~20 ms core execution to leave headroom for spell-check, personalization, and network).
 - Freshness: breaking/updated pages searchable within 60 seconds of crawl.
 - Availability: 99.99% uptime via replicated index shards.
@@ -59,7 +59,9 @@ Asked at Google, Microsoft (Bing), and Amazon. A web search engine continuously 
 | Term-partitioned | Ships huge postings lists over the network to intersect | Poor: stopwords/viral terms overload one shard | Hits only `k` shards (1 per query term) |
 | Document-partitioned | Local intersection inside each shard; returns only top-K IDs | Even: every shard owns an equal slice of documents | Fans out to all shards (`scatter-gather`) |
 
-Web-scale engines **shard by document** (e.g., `hash(doc_id) % num_shards`) because postings intersection is I/O- and network-bound. Shipping 50 bytes of top-10 candidates back from 10 shards is orders of magnitude cheaper than shipping a 10M-entry postings list across the datacenter. Each shard is replicated for HA and QPS scaling.
+Web-scale engines **shard by document** (e.g., `hash(doc_id) % num_shards`) because postings intersection is I/O- and network-bound. Shipping a few hundred bytes of top-K candidates back from each shard is orders of magnitude cheaper than shipping a 10M-entry postings list across the datacenter. The price is that every query fans out to every shard, so each shard is replicated many times to absorb the full query rate, and the slowest shard sets the latency of the whole query.
+
+Two serving-side tricks keep that price tolerable. A **results cache** keyed by normalized query absorbs the head of the query distribution (roughly half of traffic is repeated queries), and a **tiered index** keeps the highest-quality documents in a small first tier that is searched first, falling through to the larger tiers only when the first tier cannot fill the top-K. Index build also deduplicates near-identical pages (SimHash fingerprints over shingles, compared by Hamming distance) so that mirrors and scraped copies do not fill the result page.
 
 ### Postings compression, skip pointers, and DAAT intersection
 
@@ -80,20 +82,25 @@ Rewriting a sorted multi-gigabyte postings list on every newly crawled page is i
 ## 3. Worked Numerical / Trace Example
 
 ```text
-Corpus & traffic:   10B docs x 500 unique terms/doc = 5T pairs -> ~100B unique (term, doc) postings
-Raw postings size:  100B postings x 16 B (8 B doc_id + 4 B tf-idf + 4 B pos) = 1.6 TB
-Compressed in RAM:  1.6 TB / 5 (Roaring bitmaps + VByte deltas) = ~320 GB -> 10 shards (~32 GB/shard, fits in 64 GB RAM nodes)
-Per-shard QPS:      100K queries/s / 10 shards = 10K QPS/shard (3 replicas/shard = ~3.3K QPS/replica, well under 16-core capacity)
-Delta freshness:    10M updated docs/day = 115 docs/s -> 115 x 60s x 500 terms x 16 B = ~55 MB/min in RAM
+Corpus:             10B docs x ~300 unique terms/doc = ~3T postings (not 100B; each doc appears once per term it contains)
+Raw postings size:  3T x 16 B (8 B doc_id + 4 B tf + 4 B pos) = 48 TB
+Compressed:         delta + VByte averages ~2 B/posting -> ~6 TB (vs 48 TB raw, about 8x)
+Shards:             6 TB / ~30 GB per shard (fits a 64 GB node with OS cache and delta) = ~200 document shards
+Query load:         100K QPS, ~50% served by the results cache -> 50K QPS reach the index tier
+                    Document partitioning means EVERY shard sees all 50K QPS
+Replicas per shard: ~10 ms CPU per shard-query x 16 cores = ~1.6K QPS per node -> 50K / 1.6K = ~32 replicas
+Fleet:              200 shards x ~32 replicas = ~6,400 index nodes (this is why hot-tier / tiered indexes exist)
+Delta freshness:    115 docs/s x 300 terms x 16 B = ~550 KB/s = ~33 MB/min globally, ~165 KB/min per shard (negligible RAM)
 Raw HTML & snippets: 10B x 5 KB = 50 PB raw (~10 PB LZ4 in S3); 10B x 200 B forward summary = 2 TB on fast SSD
 Query latency:      5 ms (RAM postings lookup) + 10 ms (DAAT merge + BM25) + 5 ms (fan-out/merge) = ~20 ms (80 ms headroom under 100 ms SLA)
+Tail at fan-out:    with 200 shards, P(at least one shard hits its own P99) = 1 - 0.99^200 = 87%, so the user-level P99 is dominated by per-shard P99.9
 ```
 
 **Trace of `GET /api/v1/search?q=distributed+systems`:**
 
-1. Query parser normalizes, stems (`system`), checks spell correction, and fans out the query in parallel to all 10 document-partitioned shard replicas (including each shard's live 55 MB delta segment).
+1. Query parser normalizes, stems (`system`), checks spell correction, and fans out the query in parallel to one replica of each of the 200 document shards (each shard also searches its live delta segment).
 2. On Shard 3, `"distributed"` has 200K postings and `"systems"` has 4M postings. DAAT intersection uses skip pointers to leapfrog past non-matching `doc_id`s, reducing 4.2M postings to 1,200 intersections in ~3 ms, scoring BM25 + precomputed PageRank and retaining the local top 20 candidates.
-3. The aggregator collects 10 x 20 = 200 candidates, runs the LambdaMART + freshness + CTR re-ranker, fetches 200-byte forward summaries from SSD for the winning top 10, highlights query terms, and returns JSON in ~22 ms.
+3. The aggregator collects 200 x 20 = 4,000 candidates, keeps the ~200 best by stage-1 score, runs the LambdaMART + freshness + CTR re-ranker, fetches 200-byte forward summaries from SSD for the winning top 10, highlights query terms, and returns JSON in ~22 ms.
 
 ## 4. Minimal Code / Schema / Execution Pattern
 
@@ -205,10 +212,11 @@ if __name__ == "__main__":
 | Failure Mode | Symptom | Root Cause | Fix |
 |---|---|---|---|
 | Stopword / hot-term meltdown | Queries with `"the"` or `"2026"` spike P99 > 1s | Term-partitioned index concentrates giant postings on 1 host | Document-partitioned sharding + stopword pruning / WAND early termination |
-| Unbounded tail latency | 1% of queries stall waiting for slow shard | Fan-out waits on all 10 shards synchronously | Hedged requests (retry slow shard after P95 threshold) + per-shard deadline |
-| Stale breaking-news index | Newly published pages invisible for hours | Batch MapReduce rebuilds index only daily | In-memory delta index (~55 MB/min) merged continuously via segment compaction |
+| Unbounded tail latency | 1% of queries stall waiting for slow shard | Fan-out waits on all 200 shards synchronously | Hedged requests (retry slow shard after P95 threshold) + per-shard deadline |
+| Stale breaking-news index | Newly published pages invisible for hours | Batch MapReduce rebuilds index only daily | In-memory delta index (~33 MB/min globally) merged continuously via segment compaction |
 | Segment merge I/O storm | Query latency jumps every 5 minutes | Background Lucene merge saturates disk/CPU | Rate-limit merge I/O bandwidth and isolate compaction threads |
 | Click feedback loop bias | Top result stays #1 regardless of quality | CTR feature rewards position 1 clicks unadjusted | Inverse propensity weighting / explore-exploit randomization in LTR |
+| Cache stampede on a trending query | Index tier QPS spikes 10x for one query | Results-cache entry expires while a news event drives millions of identical queries | Single-flight per query key, stale-while-revalidate, short TTL with jitter (see [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md)) |
 | Dangling-node rank sink | PageRank mass disappears or fails to converge | Pages with zero outlinks trap random surfer weight | Redistribute dangling rank mass evenly and use damping `d = 0.85` |
 
 **What breaks first in practice:** **tail latency on scatter-gather fan-out** and **multi-term intersection I/O on unpruned high-frequency terms**, not raw storage capacity. A single slow shard stalls the entire user response unless deadlines and hedged reads bound the tail.
@@ -226,7 +234,7 @@ Term-partitioning lets a single-word query hit one shard, but multi-word `AND` q
 **Trap:** Claiming term-partitioning is better for web search because "it avoids fan-out," ignoring cross-shard postings shipping and stopword hotspots.
 
 **[Hard] Design multi-stage ranking with early termination, hedged scatter-gather under tail latency, and crawl-trap defense.**
-Run a retrieval funnel: stage 1 scans impact-ordered or Block-Max WAND postings per document shard, early-terminating once upper-bound scores guarantee no unseen document can enter the local top-K; stage 2 re-ranks the merged ~200 survivors using LTR (BM25, PageRank, de-biased CTR, freshness). Bound scatter-gather tail latency via hedged shard requests and partial-result deadlines (return best-known results if 9/10 shards reply within 40 ms). On the crawler side, enforce per-domain politeness, URL normalization, Bloom-filter/RocksDB seen-set dedup, and depth/pattern caps against infinite calendar/session-ID crawl traps.
+Run a retrieval funnel: stage 1 scans impact-ordered or Block-Max WAND postings per document shard, early-terminating once upper-bound scores guarantee no unseen document can enter the local top-K; stage 2 re-ranks the merged ~200 survivors using LTR (BM25, PageRank, de-biased CTR, freshness). Bound scatter-gather tail latency via hedged shard requests and partial-result deadlines (return best-known results if 198 of 200 shards reply within 40 ms). On the crawler side, enforce per-domain politeness, URL normalization, Bloom-filter/RocksDB seen-set dedup, and depth/pattern caps against infinite calendar/session-ID crawl traps.
 **Cross-questions to expect:** How do you prevent position bias when training a learned ranker on CTR? How do you invalidate a deleted or DMCA-removed URL immediately?
 **Trap:** Scoring all millions of intersected documents with an ML model instead of bounding stage 1 and re-ranking only the surviving top few hundred.
 

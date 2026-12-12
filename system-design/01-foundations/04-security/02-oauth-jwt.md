@@ -1,5 +1,5 @@
 ---
-module: "01-foundations/04-security"
+module: "System Design / Foundations"
 topic: "OAuth 2.0 and JWT"
 subtopic: "Sessions vs JWT, signing algorithms, refresh tokens, revocation, authorization code flow, PKCE, OIDC"
 prerequisites: ["01-security.md"]
@@ -76,6 +76,10 @@ Short access tokens (5 to 15 minutes, JWT, held in memory) limit the blast radiu
 Roles: **resource owner** (user), **client** (third-party app), **authorization server** (issues tokens), **resource server** (the API). The **Authorization Code flow** is the standard: the browser is redirected to the provider, the user authenticates and consents, and the provider redirects back with a short-lived `code`. The client then exchanges the code for tokens in a back-channel request. The two-step design exists because the front channel (URL) is visible to the browser and history, while the token exchange happens server-to-server with the client secret.
 
 **PKCE** serves public clients (mobile, SPA) that cannot hold a secret: the app generates a random `code_verifier`, sends `code_challenge = SHA256(code_verifier)` in the authorization request, then sends the verifier in the token request; the server checks the hash matches, so an intercepted code is useless. Also pass and verify a `state` parameter against CSRF.
+
+Which grant to use follows from who the client is. **Authorization Code** suits server-side web apps; **Authorization Code + PKCE** suits mobile and SPAs; **Client Credentials** suits machine-to-machine calls with no user; the **Implicit** grant is deprecated because it returns tokens in the URL, so use PKCE instead. Access tokens carry **scopes** (for example `read:email`, `write:posts`) that bound what a third party may do. An HS256 token is signed as `HMACSHA256(base64(header) + "." + base64(payload), secret)`, so every verifier must hold the same secret and any verifier could also forge tokens. That is why multi-service setups prefer asymmetric RS256 or ES256: the issuer keeps the private key and publishes the public keys as a JWKS, with a `kid` header selecting the key so rotation never breaks in-flight tokens.
+
+Three hardening rules are worth stating in an interview. The authorization code must be single-use and short-lived (about 60 seconds), and the redirect URI must match a registered value exactly, not by prefix. Resource servers that cannot validate JWTs locally can call the issuer's introspection endpoint (RFC 7662) on opaque tokens, trading a network hop for instant revocation. Where stolen bearer tokens are a concern, sender-constrained tokens (mTLS-bound or DPoP) tie the token to a client key so a leaked token alone is useless.
 
 | | OAuth 2.0 | OpenID Connect |
 |---|---|---|

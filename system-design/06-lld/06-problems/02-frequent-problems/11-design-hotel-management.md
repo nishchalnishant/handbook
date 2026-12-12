@@ -61,6 +61,8 @@ classDiagram
 
 ## 1. The Problem & Intuition
 
+A [State machine](../../03-design-patterns/03-behavioral/state-pattern.md) guards what a booking may do next, but the harder question in a hotel is inventory over time: a room is not simply free or taken, it is free or taken for a date range. That shifts the core of the design from status flags to interval arithmetic.
+
 **Prompt:** Design a Hotel Management System where guests search available rooms by type and date range, create reservations, check in, check out with an itemized bill, and cancel reservations.
 
 **Clarifying dialogue:**
@@ -275,6 +277,7 @@ class Hotel:
         self.name = name
         self.rooms: List[Room] = []
         self.reservations: Dict[str, Reservation] = {}
+        self._by_room: Dict[str, List[Reservation]] = {}  # per-room index, so scans are O(R_room), not O(R_all)
         self.billing = billing or BillingService()
 
     def add_room(self, room: Room) -> None:
@@ -285,9 +288,7 @@ class Hotel:
         return a_start < b_end and a_end > b_start
 
     def _has_conflict(self, room: Room, check_in: date, check_out: date) -> bool:
-        for res in self.reservations.values():
-            if res.room.room_id != room.room_id:
-                continue
+        for res in list(self._by_room.get(room.room_id, ())):
             if res.status in (ReservationStatus.CANCELLED, ReservationStatus.CHECKED_OUT):
                 continue
             if self.overlaps(res.check_in, res.check_out, check_in, check_out):
@@ -313,6 +314,7 @@ class Hotel:
                 raise ValueError(f"Room {room.room_number} unavailable for {check_in}..{check_out}")
             res = Reservation(str(uuid.uuid4()), guest, room, check_in, check_out)
             self.reservations[res.reservation_id] = res
+            self._by_room.setdefault(room.room_id, []).append(res)
             return res
 
     def check_in(self, reservation_id: str) -> None:
@@ -345,7 +347,8 @@ class Hotel:
 | `Room.status` desync | Room marked `RESERVED` blocks bookings for next month | Using physical `RoomStatus` instead of reservation intervals | Reserve `RoomStatus` strictly for physical state (`AVAILABLE`/`OCCUPIED`/`MAINTENANCE`); query reservations for dates |
 | Back-to-back check-in blocked | June 4 checkout prevents June 4 check-in | Inclusive overlap `<=` instead of strict `<` | Treat stays as half-open `[check_in, check_out)` (`a_start < b_end AND a_end > b_start`) |
 | Zero/negative night stay | Free bill or negative refund on bad dates | Missing `check_in < check_out` validation | Validate `check_in < check_out` at both search and `Reservation` creation |
-| Slow `O(R)` reservation scans | Search degrades as historical bookings accumulate | Scanning all past `CHECKED_OUT`/`CANCELLED` rows | Index active bookings by `(room_id, check_in, check_out)` or per-day/interval tree |
+| Slow `O(R)` reservation scans | Search degrades as historical bookings accumulate | Scanning all past `CHECKED_OUT`/`CANCELLED` rows | The code keeps a per-room index (`_by_room`); at scale index active bookings by `(room_id, check_in, check_out)` or an interval tree, and archive finished stays |
+| Iterating a shared dict during writes | `RuntimeError: dictionary changed size during iteration` under concurrent bookings of different rooms | A global `reservations` dict scanned by one thread while another inserts under a different room's lock | Scan a per-room list copy (as `_has_conflict` does) so per-room locks are sufficient |
 
 **What breaks first in practice:** **concurrent reservation races on the last room** and **stale physical-vs-future status desync** if `Room.status` is overloaded to represent future bookings instead of querying active reservation date ranges.
 
@@ -373,4 +376,5 @@ At database scale, enforce mutual exclusion atomically in SQL—either via `SELE
 - Keep pricing (`PricingStrategy`) and room creation (`Factory`) extensible without editing `Hotel` or `Reservation`.
 - Related patterns: [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md).
 - SOLID & method: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- HLD counterpart (multi-hotel scale, inventory counters, payments): [Booking System](../../../05-hld-problems/01-easy/booking-system.md).
 - Practice next: [Design BookMyShow](06-design-bookmyshow.md), [Design Library Management](../03-domain-specific/20-design-library-management.md).

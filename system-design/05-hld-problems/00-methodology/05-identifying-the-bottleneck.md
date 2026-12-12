@@ -42,7 +42,7 @@ Not re-explaining the component. In order:
 3. **The quantified tradeoff**: a cost the mechanism introduces, with a number or concrete consequence.
 4. **The rejected alternative and the condition that would flip your choice.**
 
-This is the shape defined in the [staff signal convention](../../07-interview-templates/01-frameworks/05-staff-signal-convention.md). A deep dive also ties its tradeoff back to a Step 1 requirement, which turns it from a guess into a judgment call.
+The queueing arithmetic behind the sizing below is covered in [queueing and tail latency](../../03-scaling/05-queueing-and-tail-latency.md), and the protective timeouts and load shedding in [overload control and timeouts](../../03-scaling/06-overload-control-and-timeouts.md). This is the shape defined in the [staff signal convention](../../07-interview-templates/01-frameworks/05-staff-signal-convention.md). A deep dive also ties its tradeoff back to a Step 1 requirement, which turns it from a guess into a judgment call.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -135,5 +135,6 @@ Model answer: the cost is queuing delay for that domain only, bounded by cap and
 - One deep dive beats five shallow ones; protect its time.
 - Four ingredients: mechanism, failure mode, quantified tradeoff, rejected alternative, tied to a requirement.
 - State your selection reasoning and volunteer the weakness before being asked.
-- Previous: [04-deriving-the-architecture.md](04-deriving-the-architecture.md). Next: [06-worked-example-end-to-end.md](06-worked-example-end-to-end.md).
+- Previous: [04-deriving-the-architecture.md](04-deriving-the-architecture.md) (the queue and worker pool drawn there are the target). Next: [06-worked-example-end-to-end.md](06-worked-example-end-to-end.md), which replays Steps 1-5 as one chain.
+- Background: [queueing and tail latency](../../03-scaling/05-queueing-and-tail-latency.md), [overload control and timeouts](../../03-scaling/06-overload-control-and-timeouts.md), [bulkhead pattern](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md).
 - Convention: [staff signal](../../07-interview-templates/01-frameworks/05-staff-signal-convention.md).

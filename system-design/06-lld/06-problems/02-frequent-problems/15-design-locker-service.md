@@ -3,7 +3,7 @@ module: "System Design / Low-Level Design"
 topic: "Design Locker Service"
 subtopic: "Best-fit O(1) size allocation, collision-free PINs, 3-day expiry sweeps, and geohash lookup"
 prerequisites: ["../../03-design-patterns/03-behavioral/strategy-pattern.md", "../../04-concurrency/concurrency-patterns.md"]
-difficulty: "medium"
+difficulty: "intermediate"
 tags: ["06-lld", "lld", "locker-service", "strategy", "geohash", "concurrency"]
 status: "unread"
 ---
@@ -166,8 +166,11 @@ class BestFitStrategy(LockerAssignmentStrategy):
             if size < pkg.size:
                 continue
             locker = station.pop_available(size)
-            if locker is not None and locker.try_assign(pkg):
+            if locker is None:
+                continue
+            if locker.try_assign(pkg):
                 return locker
+            station.add_locker(locker)  # never leak a popped locker
         return None
 
 
@@ -239,7 +242,8 @@ class LockerStationIndex:
     def find_nearest(self, lat: float, lon: float, k: int = 3) -> List[LockerStation]:
         gh = encode_geohash(lat, lon, self._precision)
         candidates = list(self._buckets.get(gh, []))
-        # Fallback to wider prefix / full set if cell is sparse
+        # Sparse cell: fall back to the full list. Production would also scan the
+        # 8 neighbouring cells before falling back (see Failure Modes).
         if len(candidates) < k:
             candidates = list(self._all)
         candidates.sort(key=lambda s: haversine_km(lat, lon, s.lat, s.lon))
@@ -296,12 +300,14 @@ class LockerService:
             assignment = self._assignments.get(pin)
             if assignment is None or assignment.retrieved:
                 raise KeyError("Invalid or already-used PIN")
-            if now > assignment.expires_at:
-                self._release_assignment_locked(pin, assignment)
-                raise TimeoutError("PIN has expired")
-            assignment.retrieved = True
             del self._assignments[pin]
+            expired = now > assignment.expires_at
+            assignment.retrieved = not expired
             pkg = assignment.package
+        if expired:
+            # Free the slot now; the package goes through return-to-sender.
+            self._stations[assignment.station_id].return_locker(assignment.locker)
+            raise TimeoutError("PIN has expired")
         self._stations[assignment.station_id].return_locker(assignment.locker)
         return pkg
 
@@ -381,5 +387,6 @@ Keep the core `LockerService` strictly responsible for **physical slot inventory
 - **Allocation invariant:** Best-fit over `SMALL -> MEDIUM -> LARGE` backed by per-size `deque`s gives $O(1)$ assignment without wasting large compartments.
 - **Concurrency & expiry:** Guard physical slot claims atomically (lock or DB CAS) and run idempotent TTL sweeps to reclaim 3-day-old lockers.
 - **Geospatial scaling:** Encode station coordinates into geohash buckets + 8 neighbors, then rank candidates by exact Haversine distance.
+- SOLID: [Open/Closed](../../02-solid-principles/02-open-closed.md) is why new allocation rules arrive as strategies, and [Single Responsibility](../../02-solid-principles/01-single-responsibility.md) keeps PIN generation out of `LockerService`.
 - Patterns & concurrency: [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
 - Companion lessons & problems: [API Design for LLD](../../05-architecture-and-data/02-api-design-for-lld.md), [Design Elevator System](09-design-elevator-system.md), [Design Hotel Management](11-design-hotel-management.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

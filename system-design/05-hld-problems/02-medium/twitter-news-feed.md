@@ -29,7 +29,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Users post short tweets (280 chars plus media), follow other accounts, and read a home timeline of tweets from those they follow. The hard part is that reads outnumber writes about 100:1 while a single write (a celebrity tweet) can need to reach 100M readers.
+The caching and sharding lessons gave us the primitives (a fast sorted-set cache and a partitioned store); this problem is about deciding what to precompute with them. Users post short tweets (280 chars plus media), follow other accounts, and read a home timeline of tweets from those they follow. The hard part is that reads outnumber writes about 100:1 while a single write (a celebrity tweet) can need to reach 100M readers.
 
 ### Requirements
 
@@ -56,6 +56,8 @@ The obvious query is `SELECT tweets WHERE user_id IN (my follows) ORDER BY creat
 
 The merge needs its own index. At follow time, if the followee is a celebrity, add them to a small Redis set `celebrity_follows:{user_id}`. On read, the timeline service fetches the precomputed sorted set, then does N direct fetches (capped around the top 10 celebrities) from the tweet store, and merges. Without that set it would scan all follows to find the celebrities, making reads O(follows) again.
 
+**Where to put the threshold.** The break-even is per account: push costs `followers` writes per tweet, pull adds one extra tweet-store fetch for every read by every follower. A normal account with 200 followers tweeting 3 times a day causes 600 timeline writes/day, which is nothing. An account with 5M followers tweeting 20 times a day causes 100M writes/day. For a 100M-follower account the single burst is what hurts: 100M writes at the fleet-wide 1.16M/s rate take about 86 s while every other user's fan-out queues behind it. Pulling that account instead costs each of its followers one cached fetch per timeline load, and the celebrity's latest 20 tweets sit in one hot, replicated cache entry. So the threshold should be set on `followers x tweets_per_day` (write amplification), not on followers alone; accounts above it flip to pull, and accounts that cross it later are migrated lazily (stop fanning out new tweets, keep old pushed IDs until they age out).
+
 A cheap trick for the active-user problem: only fan out to followers who have been active recently; inactive users rebuild their timeline on next login.
 
 ### Timeline storage
@@ -64,13 +66,13 @@ Redis sorted set `timeline:{user_id}` with member = tweet_id, score = timestamp 
 
 ### Tweet IDs and storage
 
-Snowflake IDs are 64-bit: 41-bit timestamp, 10-bit machine ID, 12-bit sequence (4,096 IDs per millisecond per machine). They are roughly time-sorted, need no coordination, and double as identity, sort key, and pagination cursor, so there is no secondary index on `created_at`. Cost: dependence on clock sanity and a 41-bit timestamp that lasts about 69 years.
+Snowflake IDs (see the [ID generation lab](../../labs/09_id_generation.py)) are 64-bit: 41-bit timestamp, 10-bit machine ID, 12-bit sequence (4,096 IDs per millisecond per machine). They are roughly time-sorted, need no coordination, and double as identity, sort key, and pagination cursor, so there is no secondary index on `created_at`. Cost: dependence on clock sanity and a 41-bit timestamp that lasts about 69 years.
 
 Shard tweets by `user_id` so profile reads hit one partition. The consequence is that a home timeline would require scatter-gather across shards, which is exactly why timelines are precomputed. Cassandra fits this append-only shape: partition key `user_id`, clustering key `tweet_id DESC`. See [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md).
 
 ### Trending
 
-Trending is about velocity, not volume. A tag moving 100 to 10,000 in 5 minutes outranks one sitting at 5,000. Kafka feeds a Flink job that counts hashtags in 5-minute sliding windows (sliding, because tumbling windows split a spike across a boundary), per region, with unique-author counting and log-scaling to resist bot bursts. Top-50 per region is cached in Redis and refreshed each minute. Search is a separate Elasticsearch index fed from Kafka (searchable in under 10 s).
+Trending is about velocity, not volume (the counting side, including Count-Min Sketch and Space-Saving for exact-enough top-K over a stream, is worked through in [Top-K Heavy Hitters](top-k-heavy-hitters.md)). A tag moving 100 to 10,000 in 5 minutes outranks one sitting at 5,000. Kafka feeds a Flink job that counts hashtags in 5-minute sliding windows (sliding, because tumbling windows split a spike across a boundary), per region, with unique-author counting and log-scaling to resist bot bursts. Top-50 per region is cached in Redis and refreshed each minute. Search is a separate Elasticsearch index fed from Kafka (searchable in under 10 s).
 
 | Strategy | Read cost | Write cost | Breaks when |
 |---|---|---|---|
@@ -203,4 +205,4 @@ Stream tweets through Kafka to Flink, extract hashtags, count per region in 5-mi
 - Timelines hold IDs only; hydrate and filter deletions at read.
 - Trending is a rate problem; windowing, Flink, and regional counts all follow from that.
 
-Related: [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [Redis Internals](../../04-advanced-topics/03-internals/04-redis-internals.md), [Global Distribution](../../03-scaling/04-global-distribution.md), [Instagram](instagram.md), [Chat System](../03-hard/chat-system.md), [Search System](../03-hard/search-system.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).
+Related: [Top-K Heavy Hitters](top-k-heavy-hitters.md), [News Feed Ranking (ML)](../04-ml-systems/03-news-feed-ranking.md) for the ranked rather than chronological variant, [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [Redis Internals](../../04-advanced-topics/03-internals/04-redis-internals.md), [Global Distribution](../../03-scaling/04-global-distribution.md), [Instagram](instagram.md), [Chat System](../03-hard/chat-system.md), [Search System](../03-hard/search-system.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

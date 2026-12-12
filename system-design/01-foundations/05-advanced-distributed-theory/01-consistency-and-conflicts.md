@@ -28,6 +28,7 @@ A user posts a comment, refreshes, and the comment is gone. Another user sees a 
 - **Causal.** If A happened-before B, every process sees A before B; concurrent events may appear in any order. Alice asks "lunch?", Bob replies "sure": nobody sees the reply without the question. Implemented with vector clocks. Used by collaborative tools, comment threads, MongoDB causal sessions.
 - **Read-your-writes (RYW).** After you write, your own reads reflect it, even if others still see the old value. Achieved by reading from the primary for a window after a write, or by attaching a write token (LSN/version) that replicas must have reached before serving.
 - **Monotonic reads.** Once you read version V you never see an older one; prevents a post disappearing on refresh. Achieved by pinning a user to one replica (sticky session or consistent hashing on user id).
+- **Session guarantees (Terry et al.).** The four client-centric promises are read-your-writes, monotonic reads, monotonic writes (your writes apply in the order you issued them) and writes-follow-reads (a write is ordered after the reads that informed it). Together they give causal consistency for one session, and they are what users actually perceive.
 - **Eventual.** Replicas with no new writes converge eventually; no bound on when, stale reads indefinitely. Fast and available (AP). Used for DNS, CDN invalidation, view and like counts.
 
 ### Linearizability vs serializability
@@ -54,6 +55,12 @@ A user posts a comment, refreshes, and the comment is gone. Another user sees a 
 | PN-Counter | Likes (up and down) | Two G-Counters, increments and decrements |
 | LWW-Register | A field | Higher timestamp wins |
 | OR-Set | Shopping cart | Add with unique tag; remove tombstones observed tags; union |
+
+### Clocks: physical, logical and hybrid
+
+Ordering needs a clock you can trust. **Lamport clocks** keep one counter per node, increment it on each event and set it to `max(local, received) + 1` on receipt; if A happened before B then `L(A) < L(B)`, but the converse does not hold, so they cannot detect concurrency (vector clocks can). **Hybrid logical clocks** pair a physical timestamp with a logical counter so values stay close to wall time yet respect causality; CockroachDB and MongoDB use them. **TrueTime** in Spanner exposes the clock error as an interval `[earliest, latest]` (a few ms, from GPS and atomic clocks), and a transaction waits out the uncertainty before committing, which is how it gets external consistency without a single sequencer.
+
+Snapshot isolation and write skew, the single-node cousins of these anomalies, are covered in [Databases](../03-database-foundations/01-databases.md).
 
 CRDTs suit Figma/Notion-style editing, offline-first apps, geo-distributed counters (Redis Enterprise active-active). Limit: they cannot express cross-item invariants ("cannot remove an item already shipped"); use a serializable transaction for those.
 
@@ -200,5 +207,6 @@ CRDTs fit when merge semantics are well defined (counters, sets), updates are ge
 - Prefer logical clocks, vector clocks or CRDTs to wall-clock LWW for anything that matters.
 - Majority quorums plus fencing tokens prevent split-brain; the protocols are in [consensus algorithms](02-consensus-algorithms.md).
 - PACELC is the everyday lens: latency vs consistency when nothing is broken.
+- Runnable companion: the [CRDT and vector clock lab](../../labs/08_crdt_and_vector_clocks.py).
 
 Related: [Change data capture](03-change-data-capture.md), [Distributed locks](../../02-building-blocks/04-coordination/02-distributed-locks.md), [Key-value store](../../05-hld-problems/01-easy/key-value-store.md), [WhatsApp](../../05-hld-problems/02-medium/whatsapp.md), [Chat system](../../05-hld-problems/03-hard/chat-system.md), [Distributed cache](../../05-hld-problems/03-hard/distributed-cache.md), [Distributed message queue](../../05-hld-problems/03-hard/distributed-message-queue.md), [Dropbox sync](../../05-hld-problems/03-hard/dropbox-sync.md), [Google Drive](../../05-hld-problems/03-hard/google-drive.md).

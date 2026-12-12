@@ -45,6 +45,18 @@ Pick the wrong one and the app is either painfully slow or silently loses data, 
 
 The real reason to reach for NoSQL is rarely "flexibility"; it is **query-first modeling for horizontal scale**. In SQL you model entities and join at read time, and a cross-partition join is a scatter-gather. In NoSQL you denormalize and duplicate so each query touches one partition, designing the table around the query (DynamoDB single-table design, Cassandra's table-per-query). The partition key decides everything: it must spread load evenly and colocate data read together. A key like `country` for a US-heavy app creates a hot partition no hardware fixes. For selection guidance see [Database selection tree](../../07-interview-templates/02-cheat-sheets/03-database-selection-tree.md).
 
+### Modeling workflow: entities, relationships, access patterns
+
+Pick the schema in four moves. List the entities (Twitter: users, tweets, follows, likes). Mark relationships as one-to-one (user to profile), one-to-many (user to tweets) or many-to-many (follows, which becomes a join table with a composite primary key). Write down the access patterns and read/write ratios, since these decide everything after. Only then choose storage and shape the schema around your top three queries. Typical relational shapes: e-commerce `users`, `products`, `orders`, `order_items(order_id, product_id, quantity, price)`; chat `users`, `conversations(type 1:1 or group)`, `participants`, `messages(conversation_id, sender_id, ts)`.
+
+**Normalize** (each fact once, foreign keys, joins at read time) when writes dominate, integrity matters and data changes often. **Denormalize** (duplicate or embed) when reads vastly outnumber writes, latency is tight, data rarely changes and brief staleness is acceptable. In a document store that becomes three patterns: *embed* data read together with a small bounded fan-out (a user with a few addresses), *reference* when the child grows unbounded, changes independently or is many-to-many, and *hybrid*, embedding a small summary such as the author's name on each post while keeping `user_id` as a reference to the full profile. Time-series data is append-heavy and queried by time range, so prefer a wide-column or time-series store, partition by day or week, and use TTLs to expire old rows.
+
+Beyond the four NoSQL families, specialized engines fit specific needs: Elasticsearch for full-text search and log analytics, InfluxDB or TimescaleDB for metrics, DynamoDB for serverless key-value at predictable scale, and CockroachDB or Spanner for globally distributed ACID SQL. Redis doubles as cache, session store and sub-millisecond real-time store.
+
+### CAP, ACID and BASE side by side
+
+CAP says that when a network partition happens, a distributed system must choose between consistency (every read sees the latest write) and availability (every request gets an answer, possibly stale). Partitions are unavoidable, so the real choice is CP or AP, made per operation rather than per product: ZooKeeper and HBase lean CP (error or wait during a partition), Cassandra, DynamoDB and CouchDB lean AP (answer with possibly stale data), and a single-node PostgreSQL is "CA" only because it has no partition to tolerate. ACID databases are pessimistic (lock first, strong consistency, harder to scale); BASE systems are optimistic (resolve conflicts later, simple and highly scalable).
+
 ### ACID and how it is enforced
 
 - **Atomicity**: all or nothing, like a vending machine that returns your coins if power dies mid-vend.
@@ -71,6 +83,8 @@ Atomicity and durability come from the **write-ahead log**: the change is append
 - **Lost update**: two read-modify-write cycles overwrite each other (the double-spend above at Read Committed).
 - **Write skew**: two transactions read overlapping data and write disjoint rows that jointly break an invariant (two doctors both go off-call, each having seen the other on call). Only Serializable (or explicit locks/constraints) prevents it.
 
+**Snapshot isolation is not Serializable.** Postgres Repeatable Read is really snapshot isolation: every statement in the transaction reads one consistent snapshot, so phantoms and non-repeatable reads cannot occur, yet write skew still can. MySQL InnoDB Repeatable Read reads from a snapshot but takes next-key locks on locking reads and writes, which is why it blocks phantoms differently and deadlocks more readily. Postgres Serializable uses SSI (serializable snapshot isolation): it runs on snapshots, tracks read-write dependencies, and aborts one transaction when it detects a dangerous cycle, so callers must retry on serialization failures (SQLSTATE `40001`). The same retry rule applies to deadlock victims at any level.
+
 Implementations: **2PL (pessimistic locking)** holds locks to commit and can deadlock; **MVCC** gives each transaction a snapshot by keeping row versions, so readers do not block writers. MVCC (Postgres, Oracle, InnoDB) pays in version bloat, cleaned by VACUUM or the undo log.
 
 ### Indexes: B+Tree vs LSM-Tree
@@ -87,9 +101,15 @@ Without an index, finding one username among 1 billion rows is a full table scan
 
 LSM converts random writes into sequential ones, which is why write-heavy stores use it; the price is read amplification and compaction I/O that can spike latency. B+Tree pays on every write to keep reads cheap. Choose by read:write ratio. Internals continue in [Database internals](../../03-scaling/02-database-internals.md); probabilistic filters in [Bloom filter](../../02-building-blocks/02-performance/04-bloom-filter.md).
 
+### Query optimization: execution order and scaling levers
+
+Write order is not execution order. The engine runs `FROM`/`JOIN`, then `WHERE`, `GROUP BY`, `HAVING`, `SELECT`, `DISTINCT`, `ORDER BY`, and finally `LIMIT`. Consequences: `WHERE` cannot reference a `SELECT` alias; `WHERE` filters rows before grouping while `HAVING` filters groups after; and `ORDER BY` runs near last, so sorting a huge unfiltered result is expensive. Practical rules: read `EXPLAIN ANALYZE`, select only the columns you need, never wrap an indexed column in a function in the `WHERE` clause, kill N+1 query loops with joins or batch loading, paginate, use covering indexes (the index holds every needed column), and respect the leftmost-prefix rule for composite indexes, where `(user_id, ts)` is not `(ts, user_id)`. Do not index low-cardinality columns such as booleans or few-valued statuses.
+
+When one query is no longer the problem, scale in this order: indexing (B-Tree for ranges and ordering, hash for exact match), caching hot results (cache-aside with Redis or Memcached), connection pooling (PgBouncer, HikariCP) because connection setup and exhaustion hit before CPU does, materialized views for expensive aggregations (refreshed periodically or on change), vertical partitioning (hot columns together, BLOBs in object storage), read replicas, and finally sharding. Time-based table partitioning keeps time-series tables manageable.
+
 ### Scaling: replication vs sharding
 
-**Replication** copies the primary to replicas. Replicas serve reads (scaling read throughput) and one can be promoted if the primary dies (availability). Writes still go to one primary, and asynchronous replicas lag. **Sharding** splits data across machines when it no longer fits or the write rate exceeds one node. It buys capacity but costs cross-shard queries, transactions, and rebalancing, so exhaust indexing, caching, and replicas first. Details: [Replication](../../02-building-blocks/03-data-partitioning/02-replication.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Consistent hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Database scaling](../../03-scaling/03-database-scaling.md).
+**Replication** copies the primary to replicas. Replicas serve reads (scaling read throughput) and one can be promoted if the primary dies (availability). Writes still go to one primary, and asynchronous replicas lag. Three topologies exist: single-leader (above), multi-leader (a primary per datacenter, needing conflict resolution such as last-write-wins or merge), and leaderless (Cassandra, DynamoDB, Riak: write to N nodes and read from several, consistent when `R + W > N`). Reading from replicas raises three guarantees to design for: read-after-write (a user sees their own write), monotonic reads (never see older data after newer), and bounded staleness; the usual fixes are sticky sessions and routing recent writers to the primary. **Sharding** splits data across machines when it no longer fits or the write rate exceeds one node. It buys capacity but costs cross-shard queries, transactions, and rebalancing, so exhaust indexing, caching, and replicas first. Details: [Replication](../../02-building-blocks/03-data-partitioning/02-replication.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Consistent hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md), [Database scaling](../../03-scaling/03-database-scaling.md).
 
 ## 3. Worked Numerical / Trace Example
 
@@ -235,10 +255,16 @@ Write skew: two transactions read overlapping rows and write different rows that
 **Cross-questions to expect:** How does Postgres SSI detect it? Cost of Serializable under contention (aborts and retries)?
 **Trap:** Believing MVCC snapshots equal serializability.
 
+**[Medium] CP or AP: which is your database?**
+Neither as a product label. During a partition each operation chooses: a quorum read in Cassandra leans CP, a `ONE` read leans AP; ZooKeeper refuses stale reads, DynamoDB's default eventually consistent read serves them. Partitions are not optional, so the question is what the operation does when one occurs.
+**Cross-questions to expect:** Why is a single-node RDBMS not a counterexample? How does CAP-C differ from ACID-C? What does PACELC add when there is no partition?
+**Trap:** Picking "CA" for a distributed system.
+
 ## 7. Takeaways & Connections
 
 - Choose the data model by access pattern: SQL for integrity and ad hoc queries, NoSQL for query-first horizontal scale.
 - ACID is enforced by the WAL plus isolation (locks or MVCC); isolation is a menu of anomalies, not a switch.
 - A billion-row B+Tree is four levels deep, so an index turns minutes into milliseconds; LSM trades read cost for sequential writes.
 - Scale in order: index, cache, replicas, then shard.
+- Data structures recur everywhere: hash map plus doubly linked list for an LRU cache, B+Tree or hash index for databases, queue or ring buffer for brokers, sliding-window queue and map for rate limiters, trie for autocomplete, adjacency-list graph for social graphs, consistent hash ring for load balancing, Bloom filter or hash set for duplicate detection, heap for top-K and scheduling.
 - Next: [Security](../04-security/01-security.md), [Consensus algorithms](../05-advanced-distributed-theory/02-consensus-algorithms.md), [Change data capture](../05-advanced-distributed-theory/03-change-data-capture.md), [Database internals](../../03-scaling/02-database-internals.md), [Database scaling](../../03-scaling/03-database-scaling.md), [Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md), [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md).

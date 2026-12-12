@@ -1,251 +1,245 @@
 ---
-module: Reinforcement Learning
-topic: RL Foundations
-subtopic: ""
-status: unread
-tags: [rl, mdp, bellman, value-functions]
-prerequisites: [probability, expectation, dynamic-programming]
+module: "09 — Reinforcement Learning"
+topic: "RL Foundations"
+subtopic: "MDPs, Returns & Discounting, Bellman Expectation vs Optimality, Value/Policy Iteration & RL Taxonomy"
+prerequisites: ["../01-math-foundations/02-probability-and-distributions.md", "../01-math-foundations/04-optimization-and-loss-landscapes.md"]
 difficulty: "intermediate"
+tags: ["rl", "mdp", "bellman", "value-iteration", "policy-iteration", "markov-property"]
+status: "unread"
 ---
 
-# RL Foundations — MDPs, Returns, and the Bellman Equations
+# RL Foundations — MDPs, Returns & the Bellman Equations
+
+```mermaid
+flowchart LR
+    AGENT["Agent (Policy pi(a | s))"] -->|"Action a_t"| ENV["Environment P(s' | s, a)"]
+    ENV -->|"Next State s_{t+1}"| AGENT
+    ENV -->|"Scalar Reward r_{t+1}"| AGENT
+```
 
 ## 1. The Problem & Intuition
 
----
+Supervised learning assumes a fixed dataset of i.i.d. `(input, label)` pairs where an oracle tells you the right answer at every step. Sequential decision problems—playing chess, controlling a robot arm, pacing ad budgets across a day, or steering an LLM's multi-step reasoning chain—break both assumptions simultaneously:
 
-### The Problem It Solves
+1. **Delayed credit assignment:** A move on turn 14 may lose the game on turn 35. No immediate label says whether turn 14 was good or bad; you only receive sparse, delayed scalar **rewards** $r_t$ long after the causative decision.
+2. **Policy-dependent, non-i.i.d. data:** In supervised learning your dataset sits still. In reinforcement learning (RL), the policy's actions determine which future states you visit and what data you observe next. A weak policy collects narrow, poor trajectories that reinforce weak behavior unless exploration intervenes.
 
-Supervised learning needs labels: for every input, someone tells you the right answer. An enormous class of problems has no such labels. What is the "correct" move in chess at turn 14? The correct action for a game's matchmaking system? Nobody can label these, because the quality of a decision depends on everything that happens *afterward*.
-
-Reinforcement learning replaces the label with a **reward signal** and asks a different question: not "what is the right answer here?" but "what sequence of decisions maximizes total reward over time?"
-
-Two properties make this genuinely harder than supervised learning, and interviewers probe both:
-
-1. **Delayed consequence.** A move that looks bad now may win the game twenty turns later. The learning signal arrives long after the decision that caused it — the *credit assignment problem*.
-2. **The data depends on the policy.** In supervised learning your dataset is fixed. In RL, the actions you take determine what you observe next. A bad policy collects bad data, which teaches a bad policy. The i.i.d. assumption underpinning most of ML is gone.
-
----
-
-### Intuition
-
-Think of training a dog with treats. You never explain the desired behavior — you only reward outcomes. The dog explores, occasionally does the right thing, gets a treat, and gradually shifts toward behaviors that historically produced treats.
-
-Two things make this hard, and they map exactly onto the technical problems:
-
-- The dog must figure out *which* of its recent actions earned the treat (credit assignment).
-- The dog must occasionally try something new, or it will lock onto the first mediocre behavior that ever worked (exploration vs. exploitation).
+Think of training an agent like navigating a city without a map using only arrival-time penalties: you can't ask an oracle for the optimal turn at every intersection, so you propagate future expected costs backward from destinations to earlier intersections. Every core RL algorithm—from tabular Value Iteration to PPO—rests on this recursive backward propagation formalized by Markov Decision Processes and the Bellman equations.
 
 ---
 
 ## 2. First-Principles Mechanics
 
+### The Markov Decision Process (MDP) & State Representation
 
-### The Markov Decision Process
-
-An MDP is the formal container for an RL problem — the tuple $(\mathcal{S}, \mathcal{A}, P, R, \gamma)$:
+An MDP formalizes sequential decision making as a 5-tuple $(\mathcal{S}, \mathcal{A}, P, R, \gamma)$:
 
 | Symbol | Name | Meaning |
 | :--- | :--- | :--- |
-| $\mathcal{S}$ | State space | The situations the agent can be in |
-| $\mathcal{A}$ | Action space | The choices available |
-| $P(s' \mid s, a)$ | Transition dynamics | Probability of landing in $s'$ after taking $a$ in $s$ |
-| $R(s, a)$ | Reward function | Immediate scalar feedback |
-| $\gamma \in [0, 1]$ | Discount factor | How much future reward is worth relative to now |
+| $\mathcal{S}$ | State space | Complete description of the agent's situation |
+| $\mathcal{A}$ | Action space | Feasible decisions (discrete or continuous) |
+| $P(s' \mid s, a)$ | Transition kernel | Probability of landing in $s'$ after taking $a$ in $s$ |
+| $R(s, a)$ | Reward function | Expected scalar feedback after $(s, a)$ |
+| $\gamma \in [0, 1]$ | Discount factor | Relative weight of future vs. immediate reward |
 
-**The Markov property** is the load-bearing assumption: the future depends only on the current state, not the history. $P(s_{t+1} \mid s_t, a_t) = P(s_{t+1} \mid s_1, a_1, \ldots, s_t, a_t)$.
+The **Markov property** requires the future to be conditionally independent of the past given the present state: $P(s_{t+1} \mid s_t, a_t) = P(s_{t+1} \mid s_1, a_1, \dots, s_t, a_t)$. Crucially, this is a constraint on your **state representation**, not an immutable law of the world. A single Atari frame omits ball velocity and violates Markovianity; stacking four consecutive frames restores velocity and makes the state Markovian. When observations omit hidden state (turning the environment into a **POMDP**), practitioners either stack history or use recurrent/transformer belief states.
 
-This is an assumption about your *state representation*, not about the world — and that distinction is where practitioners get burned. If your state is a single video frame, velocity is unobservable and the problem is non-Markovian. Stack four frames and it becomes Markovian again. When someone says "the Markov assumption doesn't hold here," the real question is usually "what's missing from your state?"
+### Returns, Discounting & Value Functions
 
-### Return: what we actually maximize
-
-The **return** is cumulative discounted future reward from time $t$:
+The agent seeks a policy $\pi(a \mid s)$ maximizing expected discounted **return** $G_t$:
 
 $$G_t = R_{t+1} + \gamma R_{t+2} + \gamma^2 R_{t+3} + \cdots = \sum_{k=0}^{\infty} \gamma^k R_{t+k+1}$$
 
-$\gamma$ does three jobs at once, which is worth being able to state cleanly:
+The discount factor $\gamma$ performs three distinct jobs simultaneously:
+1. **Convergence:** Guarantees $G_t \le \frac{R_{\max}}{1 - \gamma} < \infty$ in continuing (infinite-horizon) tasks when $\gamma < 1$.
+2. **Time preference:** Encodes preference for sooner rewards over distant rewards.
+3. **Effective horizon & variance:** Limits lookahead to roughly $\frac{1}{1-\gamma}$ steps ($\approx 100$ steps at $\gamma = 0.99$; $\approx 10$ at $\gamma = 0.9$), trading bias against return variance.
 
-1. **Mathematical:** guarantees the infinite sum converges (for bounded rewards, $\gamma < 1$).
-2. **Modeling:** encodes genuine preference for sooner reward — money now beats money later.
-3. **Practical:** limits the effective planning horizon to roughly $1/(1-\gamma)$ steps, which controls variance.
+Two value functions evaluate a fixed policy $\pi$, and their difference defines **Advantage**:
 
-At $\gamma = 0.99$ the horizon is ~100 steps; at $\gamma = 0.9$ it is ~10. Tuning $\gamma$ is tuning how far ahead the agent bothers to look.
+$$V^\pi(s) = \mathbb{E}_\pi[G_t \mid s_t = s], \qquad Q^\pi(s, a) = \mathbb{E}_\pi[G_t \mid s_t = s, a_t = a], \qquad A^\pi(s, a) = Q^\pi(s, a) - V^\pi(s)$$
 
-### Policies and value functions
+Notice why $Q$ and $V$ serve different masters: with $Q^*(s, a)$, you can select the optimal action greedily via $\arg\max_a Q^*(s, a)$ **without knowing** $P(s' \mid s, a)$ (model-free control). With only $V^*(s)$, choosing an action still requires simulating where each action leads via $P(s' \mid s, a)$. Meanwhile, $A^\pi(s, a)$ centers action quality around the state's baseline $V^\pi(s)$, slashing gradient variance in actor-critic algorithms.
 
-A **policy** $\pi(a \mid s)$ maps states to action probabilities. It is the thing we are learning.
+### Bellman Expectation vs. Bellman Optimality
 
-Two value functions measure how good things are under a policy:
+Unrolling $G_t = R_{t+1} + \gamma G_{t+1}$ gives the linear **Bellman Expectation Equations** for evaluating a fixed policy $\pi$:
 
-$$V^\pi(s) = \mathbb{E}_\pi[G_t \mid s_t = s] \qquad Q^\pi(s,a) = \mathbb{E}_\pi[G_t \mid s_t = s, a_t = a]$$
+$$V^\pi(s) = \sum_{a} \pi(a \mid s) \sum_{s'} P(s' \mid s, a)\big[R(s, a, s') + \gamma V^\pi(s')\big]$$
 
-$V$ answers "how good is this state?"; $Q$ answers "how good is this action in this state?" Their difference is the **advantage**, $A^\pi(s,a) = Q^\pi(s,a) - V^\pi(s)$ — how much better an action is than the policy's average behavior in that state. Advantage is central to policy gradient methods, and the reason is variance: it subtracts off the part of the return that has nothing to do with the action chosen.
+$$Q^\pi(s, a) = \sum_{s'} P(s' \mid s, a)\left[R(s, a, s') + \gamma \sum_{a'} \pi(a' \mid s') Q^\pi(s', a')\right]$$
 
-**Why $Q$ is often more useful than $V$:** if you have $Q$, you can act greedily without knowing the transition dynamics — just take $\arg\max_a Q(s,a)$. With only $V$, choosing an action requires knowing where each action leads, i.e. a model of $P$. This is precisely why Q-learning is model-free and can be run on a system whose dynamics you never write down.
+Replacing the policy expectation with a $\max$ over actions yields the nonlinear **Bellman Optimality Equations** satisfied by every optimal policy $\pi^*$:
 
-### The Bellman equations
+$$V^*(s) = \max_{a} \sum_{s'} P(s' \mid s, a)\big[R(s, a, s') + \gamma V^*(s')\big]$$
 
-The recursive structure that makes everything computable — the value of a state is the immediate reward plus the discounted value of where you land:
+$$Q^*(s, a) = \sum_{s'} P(s' \mid s, a)\left[R(s, a, s') + \gamma \max_{a'} Q^*(s', a')\right]$$
 
-$$V^\pi(s) = \sum_a \pi(a \mid s) \sum_{s'} P(s' \mid s,a)\left[R(s,a) + \gamma V^\pi(s')\right]$$
+Because the Bellman optimality operator $\mathcal{T}^*$ is a **$\gamma$-contraction** in $\ell_\infty$ norm ($\|\mathcal{T}^* U - \mathcal{T}^* V\|_\infty \le \gamma \|U - V\|_\infty$), repeated synchronous application from *any* initialization converges uniquely to $V^*$.
 
-The **Bellman optimality equation** replaces the policy average with a max:
+### Policy Iteration vs. Value Iteration & RL Taxonomy
 
-$$Q^*(s,a) = \sum_{s'} P(s' \mid s,a)\left[R(s,a) + \gamma \max_{a'} Q^*(s',a')\right]$$
+When dynamics $(P, R)$ are known, two exact dynamic-programming algorithms solve for $\pi^*$:
+- **Policy Iteration:** Alternates (1) **Policy Evaluation** (iteratively solving linear Bellman expectation equations until $V \approx V^\pi$) and (2) **Policy Improvement** ($\pi'(s) = \arg\max_a Q^\pi(s, a)$). Converges in very few outer iterations, though each full evaluation step is expensive.
+- **Value Iteration:** Fuses evaluation and improvement into one sweep using the Bellman optimality operator: $V_{k+1}(s) \leftarrow \max_a \sum_{s'} P(s' \mid s, a)[R + \gamma V_k(s')]$. Cheaper per sweep; takes more sweeps when $\gamma$ is close to $1$.
 
-That $\max$ is the entire difference between evaluating a policy and finding the best one — and it is also what makes the optimality equation nonlinear and thus not directly solvable by linear algebra.
+When $(P, R)$ are unknown, algorithms branch along three axes:
+
+| Axis | Option A | Option B | Practical Consequence |
+| :--- | :--- | :--- | :--- |
+| **Dynamics** | **Model-free** (learn $Q$ or $\pi$ from samples) | **Model-based** (learn $\hat{P}, \hat{R}$ & plan) | Model-based uses far fewer real steps, yet suffers model compounding error |
+| **Target** | **Value-based** (learn $Q$, greedy $\arg\max$) | **Policy-gradient** (parameterize $\pi_\theta$ directly) | Value-based needs discrete actions; policy gradients handle continuous/stochastic actions |
+| **Data reuse** | **On-policy** (learn from current $\pi$, e.g., PPO/SARSA) | **Off-policy** (learn from replay/logs, e.g., DQN/SAC) | Off-policy enables replay buffers and sample efficiency, yet risks Deadly Triad divergence |
 
 ---
 
 ## 3. Worked Numerical / Trace Example
 
-### Worked Example
+Consider a 3-state chain MDP:
+- States: $S_1$, $S_2$, and terminal state $S_3$ ($V(S_3) = 0$ always).
+- From $S_1$, action `right` transitions deterministically to $S_2$ with reward $R = 0$; action `stay` loops back to $S_1$ with reward $R = 1$.
+- From $S_2$, the sole action `finish` transitions deterministically to $S_3$ with reward $R = 10$.
 
-A three-state chain. $\gamma = 0.9$. From $S_1$ you may go **right** (reward 0, to $S_2$) or **stay** (reward 1, to $S_1$). $S_2$ transitions to terminal $S_3$ with reward 10.
+Initialize $V_0 = [0.0,\; 0.0,\; 0.0]$ and run synchronous **Value Iteration** under two discount factors:
 
-Work backward — the only reliable way to do these by hand.
+**Case 1: Patient agent ($\gamma = 0.9$)**
+- **Sweep 1:**
+  - $V_1(S_2) = 10 + 0.9(0) = \mathbf{10.0}$
+  - $V_1(S_1) = \max\big(\text{right}: 0 + 0.9(0) = 0.0,\;\; \text{stay}: 1 + 0.9(0) = 1.0\big) = \mathbf{1.0}$ (`stay`)
+- **Sweep 2:**
+  - $V_2(S_2) = 10.0$
+  - $V_2(S_1) = \max\big(\text{right}: 0 + 0.9(10.0) = \mathbf{9.0},\;\; \text{stay}: 1 + 0.9(1.0) = 1.9\big) = \mathbf{9.0}$ (policy temporarily flips to `right`!)
+- **Sweep 3:**
+  - $V_3(S_1) = \max\big(\text{right}: 9.0,\;\; \text{stay}: 1 + 0.9(9.0) = \mathbf{9.1}\big) = \mathbf{9.1}$ (`stay` overtakes `right`)
+- **Sweep 4:**
+  - $V_4(S_1) = \max\big(\text{right}: 9.0,\;\; \text{stay}: 1 + 0.9(9.1) = \mathbf{9.19}\big) = \mathbf{9.19}$
+- **Analytical fixed point:** Solving $V^*(S_1) = 1 + 0.9 V^*(S_1)$ yields $V^*(S_1) = \frac{1}{0.1} = \mathbf{10.0} > 9.0$. So the optimal policy at $\gamma = 0.9$ is **`stay` forever**.
 
-**Terminal:** $V(S_3) = 0$
+**Case 2: Impatient agent ($\gamma = 0.5$)**
+- **Sweep 1:** $V_1(S_2) = 10.0$, $V_1(S_1) = \max(0.0, 1.0) = \mathbf{1.0}$
+- **Sweep 2:** $V_2(S_1) = \max(\text{right}: 0 + 0.5(10.0) = \mathbf{5.0},\;\; \text{stay}: 1 + 0.5(1.0) = 1.5) = \mathbf{5.0}$
+- **Sweep 3:** $V_3(S_1) = \max(\text{right}: 5.0,\;\; \text{stay}: 1 + 0.5(5.0) = 3.5) = \mathbf{5.0}$ (converged identically!)
+- Fixed point check: staying forever pays only $\frac{1}{1 - 0.5} = 2.0 < 5.0$, so the optimal policy **flips to `right`**.
 
-**State $S_2$:** one action, reward 10, into terminal.
-$$V(S_2) = 10 + 0.9 \times 0 = 10$$
-
-**State $S_1$:** compare the two actions.
-$$Q(S_1, \text{right}) = 0 + 0.9 \times V(S_2) = 0 + 0.9 \times 10 = 9$$
-
-For **stay**, the agent loops on itself forever, so $V$ appears on both sides:
-$$Q(S_1, \text{stay}) = 1 + 0.9 \times V(S_1)$$
-
-If staying were optimal, $V(S_1) = 1 + 0.9V(S_1)$, giving $V(S_1) = 1/0.1 = 10$.
-
-So staying forever is worth **10**, and going right is worth **9**. Greedy short-horizon intuition says "reward 1 beats reward 0," and here that intuition happens to be right — but only because $\gamma$ is high enough to make an infinite trickle of 1s outweigh a single 10.
-
-**Now set $\gamma = 0.5$ and redo it:**
-- $Q(S_1, \text{right}) = 0 + 0.5 \times 10 = 5$
-- Staying: $V = 1 + 0.5V \Rightarrow V = 2$
-
-The optimal policy **flips to "right"**. Same MDP, same rewards, different discount factor, opposite behavior.
-
-This is the example worth remembering: $\gamma$ is not a minor hyperparameter that trades off convergence speed. It changes which policy is optimal.
+Notice the structural takeaway: $\gamma$ is not a minor training hyperparameter—changing $\gamma$ changes the definition of optimality itself.
 
 ---
 
-## 4. Minimal Code / Config / Execution Pattern
+## 4. Minimal Production / Reference Pattern
 
 ```python
-import math
+from __future__ import annotations
 
-def log_loss(y: int, p: float) -> float:
-    p = min(max(p, 1e-8), 1 - 1e-8)
-    return -(y * math.log(p) + (1 - y) * math.log(1 - p))
 
-print(round(log_loss(1, 0.8), 4))
+def value_iteration(
+    transitions: dict[str, dict[str, list[tuple[float, str, float]]]],
+    gamma: float = 0.9,
+    tol: float = 1e-8,
+    max_iters: int = 1000,
+) -> tuple[dict[str, float], dict[str, str | None]]:
+    """Exact synchronous Value Iteration for finite tabular MDPs."""
+    states = list(transitions.keys())
+    values: dict[str, float] = {s: 0.0 for s in states}
+
+    for _ in range(max_iters):
+        delta = 0.0
+        next_values: dict[str, float] = {}
+        for s in states:
+            actions = transitions[s]
+            if not actions:
+                next_values[s] = 0.0
+                continue
+            q_vals = [
+                sum(prob * (reward + gamma * values[next_s]) for prob, next_s, reward in outcomes)
+                for outcomes in actions.values()
+            ]
+            best_v = max(q_vals)
+            next_values[s] = best_v
+            delta = max(delta, abs(best_v - values[s]))
+        values = next_values
+        if delta < tol:
+            break
+
+    policy: dict[str, str | None] = {}
+    for s in states:
+        actions = transitions[s]
+        if not actions:
+            policy[s] = None
+            continue
+        policy[s] = max(
+            actions.keys(),
+            key=lambda a: sum(p * (r + gamma * values[ns]) for p, ns, r in actions[a]),
+        )
+    return values, policy
+
+
+if __name__ == "__main__":
+    chain_mdp = {
+        "S1": {"right": [(1.0, "S2", 0.0)], "stay": [(1.0, "S1", 1.0)]},
+        "S2": {"finish": [(1.0, "S3", 10.0)]},
+        "S3": {},
+    }
+    v_09, pi_09 = value_iteration(chain_mdp, gamma=0.9)
+    v_05, pi_05 = value_iteration(chain_mdp, gamma=0.5)
+    assert abs(v_09["S1"] - 10.0) < 1e-5 and pi_09["S1"] == "stay"
+    assert abs(v_05["S1"] - 5.0) < 1e-5 and pi_05["S1"] == "right"
 ```
-
-## 5. Failure Modes, Edge Cases & Reality
-
-### When It Breaks
-
-| Failure | Mechanism | What you see |
-| :--- | :--- | :--- |
-| **Non-Markovian state** | State omits information needed to predict the future | Agent plateaus well below achievable performance; behavior looks "confused" in specific situations |
-| **Reward hacking** | Agent maximizes the literal reward, not your intent | High reward, useless or absurd behavior — the boat that spins collecting powerups instead of finishing the race |
-| **Sparse reward** | Reward only at the end; random exploration never reaches it | No learning at all — flat curve from step zero |
-| **Discount mis-set** | Horizon too short to see the real payoff | Myopic policy; agent takes small immediate gains |
-| **Poor exploration** | Locks onto first adequate behavior | Premature convergence to a mediocre policy |
-
-**Reward specification is the hardest unsolved part in practice.** Anything you fail to penalize, the optimizer is free to exploit. In production this is why RL systems ship with heavy guardrails and constraint penalties rather than a single clean objective.
 
 ---
 
-### Production Notes
+## 5. Failure Modes, Tradeoffs & Reality
 
-- **Sample efficiency is the binding constraint.** RL routinely needs 10⁶–10⁸ environment interactions. Viable when interaction is cheap (a simulator); often prohibitive when it is not (real users, physical robots).
-- **Simulator fidelity determines transfer.** A policy trained in simulation inherits every inaccuracy in that simulation. Domain randomization — training across randomized simulator parameters — is the standard mitigation.
-- **Offline RL when you cannot explore.** If you have logged data but cannot let a learning agent loose on live users, offline RL (CQL, IQL) learns from the fixed dataset. The core difficulty is *distribution shift*: the learned policy wants to take actions your logs never recorded, so its value estimates there are unconstrained fantasy.
-- **Prefer bandits when there is no state.** If the action does not change the next situation, you have a bandit problem, not a full RL problem — and bandits are dramatically cheaper and safer. See [02-bandits-and-exploration.md](02-bandits-and-exploration.md).
-- **RL is rarely the first tool.** Most problems posed as RL are better served by supervised learning or a bandit. Reaching for RL when a simpler method suffices is itself an interview red flag.
+| Failure Mode | Symptom | Root Cause | Fix |
+| :--- | :--- | :--- | :--- |
+| **Non-Markovian State** | Agent oscillates or plateaus despite big networks | Observation omits hidden velocity, inventory, or history | Stack frames, add time-delta/velocity features, or use RNN/Transformer state |
+| **Reward Hacking** | High episodic return paired with absurd behavior | Proxy reward misses constraints (e.g., boat spinning on bonus loops) | Add terminal penalties, potential-based shaping, and holdout business metrics |
+| **Sparse Reward Stagnation** | Flat reward curve from step 0 | Random exploration never reaches rare terminal goal | Dense potential-based shaping $F(s,s') = \gamma \Phi(s') - \Phi(s)$, curriculum, or demos |
+| **Wrong Problem Framing (RL vs. Bandit)** | Millions of samples spent learning unstable dynamics | Actions don't actually affect future states | Replace full RL with a **contextual bandit** (orders of magnitude simpler & safer) |
+| **Mis-Set $\gamma$ Horizon** | Agent grabs tiny short-term rewards and fails long goals | $\frac{1}{1-\gamma}$ shorter than true delay between action and outcome | Match $\gamma$ to payoff timescale (e.g., $\gamma=0.99$ for ~100-step delay) |
+
+**What breaks first in practice:** Reaching for full RL when supervised learning or a contextual bandit would solve 90% of the business value is the #1 real-world engineering mistake. Full online RL demands $10^6\text{–}10^8$ environment interactions, breaks silently whenever simulator dynamics diverge from reality (sim-to-real gap), and hurts live users during exploration. Always ask three gating questions before writing an RL loop: *(1) Do actions causally alter future states? (2) Can we afford exploratory mistakes? (3) Is our reward immune to literal optimization?*
 
 ---
 
 ## 6. Interview Angles
 
-
-### Q: What is the Markov property, and why does it matter? [Easy]
-
-The future depends only on the present state, not the path taken to reach it. It matters because every RL algorithm's correctness rests on it — value functions are defined on states, so if the state doesn't capture what's needed to predict the future, the value function is learning something incoherent.
+### Q1 [Easy]: What is the Markov property, and what do you do when an environment violates it?
+The Markov property states that the transition and reward distribution of the next step depends solely on the current state and action, not earlier history: $P(s_{t+1} \mid s_t, a_t) = P(s_{t+1} \mid s_{1:t}, a_{1:t})$. Crucially, Markovianity is a property of your **state representation**, not an immutable property of the universe. When raw observations omit needed state (a single Pong frame lacks velocity; a patient snapshot lacks medication history), the problem becomes a **POMDP**, causing value functions to average conflicting situations. You restore Markovianity by enriching the state: stacking consecutive frames, adding rolling window/EMA features, or using a recurrent/Transformer encoder to maintain an internal belief state.
 
 **Cross-questions to expect:**
-- *"Give me a case where it fails."* → A single frame of Pong: you can see the ball's position but not its velocity, so you cannot predict the next state. Fixed by stacking consecutive frames.
-- *"So is it a property of the world or the representation?"* → The representation. Almost any process can be made Markovian by enriching the state — in the limit, include the whole history. The engineering question is how much history you actually need.
-- *"What if you can't observe the full state?"* → That's a POMDP. Standard responses: stack frames, or use a recurrent policy that maintains a belief state internally.
+- *"Can any sequential problem be made Markovian?"* — Yes, in the theoretical limit by setting $s_t = (o_1, a_1, \dots, o_t)$; the practical engineering art is finding the minimal sufficient summary.
+- *"Why does a non-Markovian state break Q-learning?"* — Bellman updates assume $V(s')$ and $Q(s, a)$ have well-defined expected returns given $s$ alone; if $s$ aliases two distinct hidden states, Bellman targets contradict each other.
 
-**Trap:** Calling a problem "non-Markovian" as though it were a fixed property of the environment. It's almost always a statement about an inadequate state representation.
+**Trap:** Declaring "this problem is non-Markovian so RL cannot work." That almost always means your feature engineering left out a state variable.
 
----
+### Q2 [Medium]: Compare $V^\pi(s)$, $Q^\pi(s, a)$, and $A^\pi(s, a)$. Why do actor-critic algorithms learn $V$ instead of $Q$ when $Q$ allows model-free action selection?
+$V^\pi(s)$ evaluates expected return from state $s$ following $\pi$; $Q^\pi(s, a)$ conditions additionally on taking action $a$ first; and $A^\pi(s, a) = Q^\pi(s, a) - V^\pi(s)$ measures how much better $a$ is than $\pi$'s average choice in $s$.
 
-### Q: Why discount future rewards? [Easy]
-
-Three reasons, and a strong answer gives more than one: it makes infinite-horizon sums converge; it encodes real preference for sooner reward; and it bounds the effective planning horizon to about $1/(1-\gamma)$ steps, which controls variance in the return estimates.
+In pure value-based methods (DQN), learning $Q$ is mandatory because $\arg\max_a Q(s, a)$ chooses actions without needing transition dynamics $P(s' \mid s, a)$. However, in **actor-critic** methods, a separate actor network $\pi_\theta(a \mid s)$ already handles action selection! Learning $V_\phi(s)$ as the critic requires only $|\mathcal{S}|$ targets instead of $|\mathcal{S}| \times |\mathcal{A}|$, handles continuous/huge action spaces (like LLM vocabularies) cleanly, and lets you estimate advantage via low-variance 1-step TD error $\delta_t = r_{t+1} + \gamma V_\phi(s_{t+1}) - V_\phi(s_t)$.
 
 **Cross-questions to expect:**
-- *"What happens at γ = 0? At γ = 1?"* → At 0, purely myopic — maximize immediate reward only. At 1, all future reward counts equally; only valid for guaranteed-terminating episodes, otherwise the sum diverges.
-- *"How would you choose γ for a specific problem?"* → From the timescale on which the real payoff arrives. If reward lands ~100 steps after the decision causing it, γ ≈ 0.99. Too low and the agent literally cannot see the consequence.
-- *"Can a lower γ ever perform better?"* → Yes. Lower γ means lower-variance returns and easier credit assignment. It's a bias–variance trade — a common practical trick is to train with a lower γ than the one you actually care about.
+- *"Does subtracting $V(s)$ inside the policy gradient introduce bias?"* — No, because any state-only baseline $b(s)$ satisfies $\mathbb{E}_{a \sim \pi}[\nabla_\theta \log \pi(a \mid s)\, b(s)] = b(s) \nabla_\theta \sum_a \pi(a \mid s) = 0$.
+- *"When do actor-critic methods still learn $Q$ instead of $V$?"* — Off-policy continuous control (TD3, SAC), where learning $Q_\phi(s, a)$ allows training from an off-policy replay buffer without importance sampling.
 
-**Trap:** Treating γ as purely a convergence device. The worked example above flips the optimal policy from "stay" to "right" purely by changing γ — it is part of the problem definition, not a training detail.
+**Trap:** Saying $V$ is just a smaller version of $Q$ with no functional trade-off—losing $Q$ forces you either to have a transition model $P$ or to learn an explicit actor $\pi_\theta$.
 
----
-
-### Q: What's the difference between V(s) and Q(s,a), and when would you want each? [Medium]
-
-$V$ is the expected return from a state under the policy; $Q$ conditions additionally on the first action. The practical difference: $Q$ lets you act greedily without a model of the environment, because $\arg\max_a Q(s,a)$ needs no knowledge of where actions lead. With only $V$, action selection requires the transition dynamics.
+### Q3 [Hard]: Your team has 6 months of logged user interaction trajectories from a heuristic policy. Can you just train supervised learning to predict the action, or do you need full RL?
+Start by checking two things before touching RL:
+1. **Supervised Learning / Behavioral Cloning fails to exceed the logger:** Training $\arg\max_\theta \log \pi_\theta(a \mid s)$ on logged `(state, action)` pairs only imitates the existing heuristic—including its mistakes—and cannot improve beyond it. Even if you filter to "high-reward" trajectories, you ignore counterfactual outcomes of unchosen actions and suffer covariate shift when deployed.
+2. **Bandit vs. Full RL check:** If the logged action affects immediate reward (click/conversion) without causally altering future user states, model it as an **offline contextual bandit** with inverse propensity scoring (IPS) / doubly robust off-policy evaluation. Only if actions alter future states (e.g., retention trajectories, curriculum progression) should you step up to **Offline RL** (CQL / IQL) paired with strict off-policy evaluation—never naive online Q-learning, which blows up on out-of-distribution logged actions.
 
 **Cross-questions to expect:**
-- *"Then why does anything use V?"* → $V$ has $|\mathcal{S}|$ values against $Q$'s $|\mathcal{S}| \times |\mathcal{A}|$ — far cheaper for large action spaces, and a much easier regression target. Actor-critic methods learn $V$ as a baseline and get action selection from the separate policy network.
-- *"What's the advantage function and why does it help?"* → $A(s,a) = Q(s,a) - V(s)$. Subtracting $V$ removes the state's baseline value, which is the same for every action and therefore pure noise in the gradient. Big variance reduction, no bias introduced.
-- *"How do you get Q from V?"* → $Q(s,a) = \mathbb{E}_{s'}[R + \gamma V(s')]$ — which requires the model. That requirement is exactly why model-free control learns $Q$ directly.
+- *"What happens if the heuristic policy was deterministic (zero logging propensity on alternative actions)?"* — Zero overlap (positivity violation) makes unbiased off-policy evaluation impossible for unexplored actions; you need an exploratory $\epsilon$-greedy slice or conservative offline RL bounded to the logged support.
+- *"How do you prevent reward hacking if you do launch an RL policy?"* — Pair the scalar reward with constraint penalties, evaluate against holdout business KPIs the policy cannot game, and ship via a small randomized A/B test.
 
----
-
-### Q: Why can't you just use supervised learning if you have logged data from a deployed policy? [Hard]
-
-Because supervised learning on logged actions reproduces the *logging policy*, including its mistakes — it's imitation, not improvement. It can never exceed the behavior that generated the data. Worse, the log is biased: it only contains outcomes for actions the old policy chose, so you have no counterfactual evidence about the actions it avoided.
-
-**Cross-questions to expect:**
-- *"So how do you evaluate a new policy offline?"* → Off-policy evaluation: importance sampling reweights logged outcomes by the ratio $\pi_{\text{new}}(a|s) / \pi_{\text{old}}(a|s)$. Variance explodes when the policies disagree, so doubly-robust estimators are usually preferred.
-- *"What breaks in offline RL specifically?"* → Distributional shift. The learned policy assigns high value to out-of-distribution actions precisely because nothing in the data contradicts it. CQL and IQL exist to penalize exactly this over-optimism.
-- *"When is imitation actually the right call?"* → When you have expert demonstrations and the goal is to match, not exceed, them. Behavioral cloning is far simpler and safer; RLHF's supervised fine-tuning stage is exactly this.
-
-**Trap:** Claiming logged data makes it "just a supervised problem." The interviewer is testing whether you see the counterfactual gap — you only observe the reward for the action that was actually taken.
-
----
-
-### Q: A game team wants RL for difficulty balancing. Talk me through whether that's the right tool. [Hard]
-
-Start by interrogating the framing rather than accepting it — that is what's being tested.
-
-**Does the action change the next state?** If difficulty adjustment affects the player's future engagement trajectory, it's sequential and RL applies. If you're just picking a difficulty per session and observing an immediate outcome, it's a **contextual bandit** — vastly cheaper, safer, and more sample-efficient.
-
-**What's the reward?** This is where these systems fail. "Engagement" naively defined produces an agent that makes the game frustrating-but-addictive, because frustration drives retries and retries look like engagement. Reward specification is the real design work.
-
-**Can you afford exploration?** RL learns by trying suboptimal actions. On live players that means deliberately degrading some players' experience. This is the constraint that usually decides the answer.
-
-**Cross-questions to expect:**
-- *"How would you handle the exploration cost?"* → Train in simulation against player models first; deploy with constrained exploration on a small traffic slice; use offline RL on historical logs before any live interaction.
-- *"What reward would you actually use?"* → A composite with explicit guardrails — long-horizon retention as the primary term, penalties for rage-quit and for difficulty variance. Then verify against holdout metrics the agent cannot optimize.
-- *"How do you know it's working?"* → A/B test against the existing heuristic on business metrics, not on RL return. Return is measured against your possibly-wrong reward function; it is not evidence of success.
-
-**Trap:** Jumping straight to algorithm choice (PPO vs. DQN). The senior answer establishes whether RL is warranted at all, and most interviewers are specifically checking whether you reach for a bandit first.
+**Trap:** Immediately proposing PPO or DQN on logged data. PPO is on-policy (cannot ingest static logs directly without off-policy correction) and naive DQN diverges on out-of-distribution actions.
 
 ---
 
 ## 7. Takeaways & Connections
 
-### Connections
-
-- **Next:** [02-bandits-and-exploration.md](02-bandits-and-exploration.md) — the stateless special case, and the one you should usually try first
-- **Value methods:** [03-value-based-methods.md](03-value-based-methods.md) — Q-learning, DQN, and the deadly triad
-- **Policy methods:** [04-policy-gradient-methods.md](04-policy-gradient-methods.md) — REINFORCE, actor-critic, PPO
-- **RLHF:** [../10-llms/](../10-llms/README.md) — where these ideas meet language models
-- **Probability background:** [../01-foundations/02-math-and-theory-foundations.md](../01-math-foundations/01-math-and-theory-foundations.md)
+- MDPs formalize delayed credit assignment and policy-dependent data via $(\mathcal{S}, \mathcal{A}, P, R, \gamma)$; the **Markov property** is a state-design obligation.
+- **Bellman Expectation** equations evaluate a fixed policy linearly; **Bellman Optimality** equations insert a $\max$ operator and yield a $\gamma$-contraction solved by Value Iteration.
+- Choosing $\gamma$ changes which policy is optimal, not merely convergence speed.
+- **Next:** [02 — Bandits & Exploration](02-bandits-and-exploration.md) (the stateless special case you should deploy first whenever actions don't alter future states).
+- **Adjacent Modules:** [03 — Value-Based Methods](03-value-based-methods.md) · [04 — Policy Gradient Methods](04-policy-gradient-methods.md) · [05 — Advanced & Deep RL](05-advanced-and-deep-rl.md) · [Probability & Distributions](../01-math-foundations/02-probability-and-distributions.md).

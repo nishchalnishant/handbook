@@ -22,6 +22,8 @@ flowchart TD
 
 ## 1. The Problem & Intuition
 
+The [database foundations](../../01-foundations/03-database-foundations/01-databases.md) lesson established that a database is mostly a storage engine plus a query planner; this lesson opens the storage engine and shows what the index structures inside it actually look like.
+
 A table of one billion rows with no index answers `WHERE id = 450` by reading every row. At 100 bytes per row that is 100 GB; even at 1 GB/s of sequential disk bandwidth the **full table scan** takes about 100 seconds for a query that should take a millisecond. An index trades extra storage and slower writes for the ability to jump straight to the answer, like a library catalogue that says "Harry Potter, shelf 4, row 2" instead of making you walk every shelf.
 
 The catch is that no single index structure serves every query shape. Exact-match lookups, range scans, sorted output, full-text search, and write-heavy ingest each pull the design in a different direction, so the senior question is never "do we have an index?" but "which structure matches this access pattern, and what does it cost on the write path?"
@@ -47,6 +49,8 @@ An LSM-tree (Cassandra, RocksDB, LevelDB) appends each write to a write-ahead lo
 | Read path | One root-to-leaf traversal | Memtable plus several SSTables, Bloom filters mitigate |
 | Space | Fragmentation after splits | Temporary space amplification during compaction |
 | Best for | Read-heavy, range-heavy OLTP | Write-heavy ingest, time-series |
+
+Rough numbers make the tradeoff concrete. With leveled compaction and a size ratio of 10 between levels, each byte is rewritten about 10 times per level it descends, so write amplification of 10 to 30x is normal for RocksDB-style leveled LSM, while size-tiered compaction (Cassandra's default) writes less (around 4 to 8x) but probes more SSTables per read. A B-tree rewrites a whole 8 KB or 16 KB page to change one 100-byte row, which is also roughly 80 to 160x on paper, partly absorbed by the buffer pool coalescing several changes before the page is flushed. Random keys (UUIDv4) make B-tree inserts hit arbitrary leaves, evicting hot pages and splitting at roughly 50% fill, while monotonic keys (auto-increment, UUIDv7, ULID) append to the right-most leaf and stay cache-friendly.
 
 The one-liner: B-trees optimise reads with in-place random writes; LSM-trees optimise writes by making them sequential and pay the bill at read and compaction time.
 

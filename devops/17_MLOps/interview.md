@@ -135,7 +135,7 @@ Frequent checkpointing (`every 500 steps` to S3/GCS) makes training fault-tolera
 
 **26. Walk through all stages of a production RAG pipeline.**
 
-Ingestion & chunking $\to$ embedding vectors $\to$ vector database approximate nearest neighbor (`ANN`) search (`pgvector`, `Qdrant`, `Pinecone`, `Weaviate`) $\to$ optional cross-encoder **reranker** $\to$ prompt assembly (`query + retrieved context + citation constraints`) $\to$ LLM generation. See [09 — LLMOps & GenAI](09_llmops-and-genai.md) and [RAG Systems](../../ai-engineering/07-rag-systems/01-rag-architecture-and-when-to-use-it.md).
+Ingestion & chunking $\to$ embedding vectors $\to$ vector database approximate nearest neighbor (`ANN`) search (`pgvector`, `Qdrant`, `Pinecone`, `Weaviate`) $\to$ optional cross-encoder **reranker** $\to$ prompt assembly (`query + retrieved context + citation constraints`) $\to$ LLM generation. See [09 — LLMOps & GenAI](09_llmops-and-genai.md) and [RAG Systems](../../ai-engineering/05-rag-systems/01-rag-architecture-and-when-to-use-it.md).
 
 **27. What are RAGAS metrics, and why do traditional accuracy metrics fail for LLMs?**
 
@@ -180,4 +180,4 @@ Measure RAGAS components separately instead of guessing: confirm high `context_r
 
 **35. Design a CI/CD evaluation gate before promoting a new LLM system prompt to production.**
 
-Evaluate every prompt PR against a curated golden dataset (plus adversarial prompt-injection cases) computing baseline-vs-candidate deltas on `faithfulness`, `answer relevancy`, `structured JSON validity`, `p95 latency`, and `mean output tokens` (`cost regression guard`). Block merge automatically if quality or cost violates thresholds, then promote via progressive traffic splitting (`Shadow -> 5% Canary`) watching live user thumbs-down and guardrail triggers. See [AI Eval-Driven Development](../../ai-engineering/13-evaluation-and-error-analysis/01-eval-driven-development.md).
+Evaluate every prompt PR against a curated golden dataset (plus adversarial prompt-injection cases) computing baseline-vs-candidate deltas on `faithfulness`, `answer relevancy`, `structured JSON validity`, `p95 latency`, and `mean output tokens` (`cost regression guard`). Block merge automatically if quality or cost violates thresholds, then promote via progressive traffic splitting (`Shadow -> 5% Canary`) watching live user thumbs-down and guardrail triggers. See [AI Eval-Driven Development](../../ai-engineering/14-evaluation-and-error-analysis/01-eval-driven-development.md).

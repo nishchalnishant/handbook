@@ -24,7 +24,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Asked at Dropbox, Box, Google, and Apple. A cloud file-sync client watches local directories, uploads only changed file segments, propagates updates to every linked device within seconds, works offline, and preserves concurrent edits without corrupting arbitrary binary formats.
+Asked at Dropbox, Box, Google, and Apple. This lesson is the client-side sync engine: chunking, delta transfer, offline queues, and conflict copies. Its sibling [Google Drive](google-drive.md) covers the server-side concerns Dropbox treats lightly here (inherited permissions, link sharing, real-time co-editing), and the blob tier underneath both is described in [Object Storage](object-storage.md). Starting from the storage model in [Storage Fundamentals](../../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md), a cloud file-sync client watches local directories, uploads only changed file segments, propagates updates to every linked device within seconds, works offline, and preserves concurrent edits without corrupting arbitrary binary formats.
 
 **Clarifying scope and functional requirements:** bi-directional multi-device sync, delta sync (upload only modified bytes), conflict preservation for concurrent offline edits, offline local queue with automatic reconnect replay, shared folders (read/write ACLs), and 30-day version history.
 
@@ -73,11 +73,11 @@ WHERE file_id = :file_id AND version = :parent_version
 RETURNING version;
 ```
 
-If two offline devices edit `report.docx` from `version = 4`, the first commit bumps `version` to `5`; the second sees `0 rows updated`, detects a conflict, and saves its payload as `report (Alice's conflicted copy 2026-06-29).docx`. By contrast, Google Docs auto-merges via Operational Transformation (OT) or CRDTs because it restricts the data model to structured text/document operations—paying format rigidity for seamless collaborative merge.
+If two offline devices edit `report.docx` from `version = 4`, the first commit bumps `version` to `5`; the second sees `0 rows updated`, detects a conflict, and saves its payload as `report (Alice's conflicted copy 2026-06-29).docx`. By contrast, Google Docs auto-merges via Operational Transformation (OT) or CRDTs because it restricts the data model to structured text/document operations—paying format rigidity for deterministic collaborative merge (the design Drive adds on top of file sync is in [Google Drive](google-drive.md)).
 
 ### Separating block streams from metadata and sync cursors
 
-Keep the 1.15 GB/s write-once/read-many block plane in S3 completely separate from the sharded PostgreSQL metadata plane (file tree, ACLs, versions) and Redis block-existence Bloom/hash cache. Each device tracks a monotonic `sync_cursor` (stored in Cassandra/metadata DB); on commit, Kafka `sync-events` (partitioned by `user_id`) wakes connected peer devices via long-poll or SSE so they fetch `/files/delta?cursor=...` and download only missing blocks. Offline edits queue in a local SQLite database and replay sequentially once connectivity returns.
+Keep the 1.15 GB/s write-once/read-many block plane in S3 completely separate from the sharded PostgreSQL metadata plane (file tree, ACLs, versions) and Redis block-existence Bloom/hash cache. Each device tracks a monotonic `sync_cursor` (stored in Cassandra/metadata DB); on commit, Kafka `sync-events` (partitioned by `user_id`) wakes connected peer devices via long-poll or SSE so they fetch `/files/delta?cursor=...` and download only missing blocks. Renames and moves are pure metadata operations: the file keeps its block list and only its path changes, which is why moving a 50 GB folder is instant and why the client must recognize a delete-plus-create with identical hashes as a move rather than a re-upload. Offline edits queue in a local SQLite database and replay sequentially once connectivity returns.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -88,7 +88,7 @@ Upload ingest:     10M uploads/day = ~115/s avg, 1,150/s peak -> 1.15 GB/s raw p
 Delta sync win:    Re-uploading only changed ~4 MB chunks cuts peak ingest ~60% -> ~460 MB/s
 Metadata sizing:   1B files x 500 B + 2B chunk refs x 60 B = ~620 GB -> 10 PostgreSQL shards (~62 GB each)
 Sync fan-out:      50M DAU x 5 edits/day = 2,900 events/s x 2 devices = ~5,800 notifications/s
-Cost impact:       Saving 400 TB on S3 Standard (~USD 23/TB/mo) saves ~USD 9.2K/month per PB
+Cost impact:       Saving 400 TB on S3 Standard (~USD 23/TB/mo) saves ~USD 9.2K/month
 ```
 
 **Step-by-step delta sync & conflict trace:**
@@ -212,4 +212,4 @@ Slide a 64-byte Rabin window and cut when `(hash & mask) == 0` within `[min_chun
 - Use optimistic `parent_version` CAS and preserve conflicted copies for format-agnostic files; reserve OT/CRDT for constrained collaborative editors.
 - Isolate bulk S3 block traffic completely from ACID PostgreSQL metadata shards.
 
-Related: [Storage Fundamentals](../../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md), [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Google Drive](google-drive.md), [GitHub Code Repo](github-code-repo.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).
+Related: [Storage Fundamentals](../../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md), [Consistency & Conflicts](../../01-foundations/05-advanced-distributed-theory/01-consistency-and-conflicts.md), [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [Distributed Message Queue](distributed-message-queue.md), [Object Storage](object-storage.md), [WebSockets & SSE](../../02-building-blocks/01-networking/06-websockets-sse.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Google Drive](google-drive.md), [GitHub Code Repo](github-code-repo.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

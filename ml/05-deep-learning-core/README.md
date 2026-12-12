@@ -1,102 +1,56 @@
 ---
-module: Deep Learning Core
-topic: Deep Learning
-subtopic: ""
-status: unread
-tags: [deeplearning, ml, deep-learning]
+module: "05 — Deep Learning Core"
+topic: "Module Overview"
+subtopic: "10 Foundational Lessons, Cross-Module Links, and Study Aids"
+prerequisites: ["../01-math-foundations/README.md"]
+difficulty: "intermediate"
+tags: ["deep-learning", "pytorch", "backpropagation", "optimizers", "normalization"]
+status: "unread"
 ---
-# Deep Learning
 
-This folder is the deep-learning version of a good Azure DevOps project:
+# Deep Learning Core
 
-- clear building blocks
-- reusable components
-- strong deployment instincts
-- fewer mysterious things happening in production
+This module covers the fundamental training mechanics and building blocks from which every modern deep-learning architecture is assembled: reverse-mode autodiff, activations, variance-preserving initialization, residual skip connections, loss objectives, adaptive optimizers and mixed precision, normalization, regularization, PyTorch internals, and transfer learning.
 
-If you already come from **Azure + DevOps**, here is the easiest bridge:
-
-- **model architecture** = service design
-- **training loop** = build pipeline
-- **validation** = release gates
-- **inference** = deployed runtime
-- **monitoring** = observability plus business outcomes
-
-Deep learning is just software delivery with:
-
-- tensors
-- gradients
-- GPUs
-- and a little more emotional volatility
+Sequence and vision architectures live in [06 — Architectures](../06-architectures/README.md), distributed scale and quantization live in [10 — Systems and Scale](../10-systems-and-scale/README.md), and production LLM/RAG/Agent/vLLM systems live in [`ai-engineering/`](../../ai-engineering/README.md).
 
 ---
 
-## Navigation
+## Lessons (`01`–`10`)
 
-Building blocks that every architecture is assembled from — activations, loss, backprop, optimizers, normalization, regularization, PyTorch mechanics, transfer learning. Attention, RNN/LSTM/GRU, and Transformers live in [06-architectures/](../06-architectures/); application areas (NLP, CV, time series) live in [07-domains/](../07-domains/).
-
-| File | What it covers |
+| Lesson | Core Mechanisms Covered |
 | :--- | :--- |
-| [01-backpropagation.md](01-backpropagation.md) | Chain rule, gradient flow, vanishing/exploding gradients |
-| [02-activation-functions.md](02-activation-functions.md) | ReLU, sigmoid, tanh, GELU, swish — when and why |
-| [03-weight-initialization.md](03-weight-initialization.md) | Xavier, He, why bad init breaks deep nets |
-| [04-hidden-layers.md](04-hidden-layers.md) | Layer types, depth vs width tradeoffs, residual connections |
-| [05-loss-functions.md](05-loss-functions.md) | MSE, cross-entropy, focal loss, contrastive |
-| [06-optimisers.md](06-optimisers.md) | SGD, Adam, AdaGrad, learning rate schedules |
-| [07-normalization.md](07-normalization.md) | BatchNorm, LayerNorm, RMSNorm |
-| [08-regularization.md](08-regularization.md) | Dropout, weight decay, early stopping |
-| [09-pytorch-fundamentals.md](09-pytorch-fundamentals.md) | Dense practical reference: tensors, autograd, training loop, debugging |
-| [10-transfer-learning.md](10-transfer-learning.md) | Fine-tuning, DANN, few-shot, MAML, zero-shot |
-| [11-deep-learning-fundamentals.md](11-deep-learning-fundamentals.md) | Synthesis/overview tying the above together |
-
-**Elsewhere but closely related:**
-
-| File | What it covers |
-| :--- | :--- |
-| [../06-architectures/01-rnn-lstm-gru.md](../06-architectures/01-rnn-lstm-gru.md) | Recurrent architectures, gating, when they still matter |
-| [../06-architectures/02-attention.md](../06-architectures/02-attention.md) | Scaled dot-product attention, multi-head attention |
-| [../06-architectures/03-transformers.md](../06-architectures/03-transformers.md) | Transformer architecture end to end, incl. MoE FFN |
-| [../08-generative/01-autoencoders.md](../08-generative/01-autoencoders.md) | Encoder-decoder structure, latent space, VAEs |
-| [../12-systems-and-scale/01-model-compression.md](../12-systems-and-scale/01-model-compression.md) | Compression overview: pruning, quantization, distillation — start here |
-| [../12-systems-and-scale/02-quantization-pruning.md](../12-systems-and-scale/02-quantization-pruning.md) | Math/code deep-dive on quantization and pruning internals |
-| [../12-systems-and-scale/03-llm-serving.md](../12-systems-and-scale/03-llm-serving.md) | LLM inference serving, batching, KV cache |
-| [../07-domains/04-computer-vision.md](../07-domains/04-computer-vision.md) | CNNs, ViTs, object detection |
-| [../07-domains/01-nlp-fundamentals.md](../07-domains/01-nlp-fundamentals.md) | Bag-of-Words through Transformers |
-| [../07-domains/06-time-series.md](../07-domains/06-time-series.md) | Forecasting through the deep-learning lens |
-
-**Modalities:** [_cheatsheet.md](_cheatsheet.md) · [_flashcards.md](_flashcards.md) · [_comparison.md](_comparison.md) · [_interview-questions.md](_interview-questions.md)
+| [01-backpropagation.md](01-backpropagation.md) | Computational graphs, reverse-mode VJPs, activation memory vs. gradient checkpointing, vanishing/exploding gradients |
+| [02-activation-functions.md](02-activation-functions.md) | Sigmoid/Tanh saturation ($\le 0.25$), dying ReLU, LeakyReLU/ELU, GELU, SiLU, SwiGLU ($\frac{8}{3}d$), Log-Sum-Exp Softmax |
+| [03-weight-initialization.md](03-weight-initialization.md) | Forward/backward variance propagation proof, Xavier/Glorot vs. Kaiming/He ($\sqrt{2/n}$), orthogonal init, GPT-2 $1/\sqrt{2N}$ residual scaling |
+| [04-hidden-layers-and-skip-connections.md](04-hidden-layers-and-skip-connections.md) | Universal Approximation vs. depth efficiency, parameter sharing, residual identity highway (`y = x + F(x)`), bottlenecks |
+| [05-loss-functions.md](05-loss-functions.md) | Log-Sum-Exp cross-entropy, `KL(p||q) = H(p, q) - H(p)`, label smoothing, focal loss, Huber/Smooth L1, InfoNCE |
+| [06-optimisers.md](06-optimisers.md) | SGD+Momentum, Nesterov, RMSProp, Adam bias correction, AdamW decoupled decay, cosine warmup, norm clipping, `torch.amp` (`fp16` vs `bf16`) |
+| [07-normalization.md](07-normalization.md) | BatchNorm train/eval skew, LayerNorm vs. RMSNorm, GroupNorm, InstanceNorm, Pre-LN vs. Post-LN, QK-Norm |
+| [08-regularization.md](08-regularization.md) | Inverted dropout, border-corrected `DropBlock2D`, `DropPath`, L1/L2 weight decay, MixUp/CutMix, early stopping |
+| [09-pytorch-fundamentals.md](09-pytorch-fundamentals.md) | Tensor strides/views/`contiguous()`, autograd `_version` & `inference_mode()`, `DataLoader` throughput, `torch.compile`, DDP |
+| [10-transfer-learning.md](10-transfer-learning.md) | Linear probing vs. full fine-tuning, discriminative LR, LoRA intuition, covariate/label/concept shift, SimCLR vs. MAE SSL |
 
 ---
 
-## Start Here
+## Companion Study Aids & Cross-Module Links
 
-If you want the highest-value path first:
-
-1. [02-activation-functions.md](02-activation-functions.md)
-2. [01-backpropagation.md](01-backpropagation.md)
-3. [06-optimisers.md](06-optimisers.md)
-4. [08-regularization.md](08-regularization.md)
-5. [../06-architectures/02-attention.md](../06-architectures/02-attention.md)
-6. [../06-architectures/03-transformers.md](../06-architectures/03-transformers.md)
-7. [09-pytorch-fundamentals.md](09-pytorch-fundamentals.md)
-
-That gives you the fundamentals before the fancier methods.
+- **Module Study Aids:** [_cheatsheet.md](_cheatsheet.md) · [_comparison.md](_comparison.md) · [_interview-questions.md](_interview-questions.md)
+- **Next in `ml/`:**
+  - [06 — Architectures](../06-architectures/README.md) (RNN/LSTM/GRU, Attention, Transformers, CNNs, GNNs)
+  - [07 — Domains](../07-domains/README.md) (NLP, Computer Vision, Time Series)
+  - [08 — Generative](../08-generative/README.md) (Autoencoders/VAEs, GANs, Diffusion, Flows)
+  - [10 — Systems and Scale](../10-systems-and-scale/README.md) (Quantization, Pruning, Distributed Training)
+- **Modern LLM Deep-Dives (`ai-engineering/`):**
+  - [Transformer Block Internals](../../ai-engineering/08-transformer-and-nlp-foundations/04-transformer-block-internals.md)
+  - [Scaling Laws & Training Stability](../../ai-engineering/10-pretraining-alignment-and-reasoning/02-scaling-laws-and-training-stability.md)
+  - [LoRA, QLoRA, and PEFT Mechanics](../../ai-engineering/11-fine-tuning-and-adaptation/03-lora-qlora-and-peft-mechanics.md)
+  - [Inference Serving & AI Infra](../../ai-engineering/12-inference-serving-and-ai-infra/README.md)
 
 ---
 
-## Quick Thought Experiment
+## Recommended Reading Path
 
-If a deep model performs beautifully in training but fails in deployment, what do you inspect first?
-
-- the architecture?
-- the optimizer?
-- the data path?
-- the serving mismatch?
-
-If your DevOps brain answered:
-
-> "data path and serving mismatch first"
-
-excellent.
-
-That instinct will save you a lot of drama.
+1. Start with gradient flow and nonlinearities: [01-backpropagation.md](01-backpropagation.md) $\to$ [02-activation-functions.md](02-activation-functions.md) $\to$ [03-weight-initialization.md](03-weight-initialization.md).
+2. Add architectural highways and training objectives: [04-hidden-layers-and-skip-connections.md](04-hidden-layers-and-skip-connections.md) $\to$ [05-loss-functions.md](05-loss-functions.md) $\to$ [06-optimisers.md](06-optimisers.md).
+3. Stabilize, regularize, and scale in PyTorch: [07-normalization.md](07-normalization.md) $\to$ [08-regularization.md](08-regularization.md) $\to$ [09-pytorch-fundamentals.md](09-pytorch-fundamentals.md) $\to$ [10-transfer-learning.md](10-transfer-learning.md).

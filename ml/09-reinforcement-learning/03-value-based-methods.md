@@ -1,242 +1,241 @@
 ---
-module: Reinforcement Learning
-topic: Value-Based Methods
-subtopic: ""
-status: unread
-tags: [rl, q-learning, dqn, td-learning, deadly-triad]
-prerequisites: [rl-foundations, bellman-equations, neural-networks]
+module: "09 — Reinforcement Learning"
+topic: "Value-Based Methods"
+subtopic: "Monte Carlo vs TD(0), SARSA vs Q-Learning, Max-Bias Overestimation, Deadly Triad, DQN, Double & Dueling DQN"
+prerequisites: ["01-rl-foundations.md", "02-bandits-and-exploration.md", "../05-deep-learning-core/05-loss-functions.md"]
 difficulty: "intermediate"
+tags: ["rl", "td-learning", "q-learning", "sarsa", "dqn", "double-dqn", "dueling-dqn", "deadly-triad"]
+status: "unread"
 ---
 
-# Value-Based Methods — TD Learning, Q-Learning, and DQN
+# Value-Based Methods — TD Learning, Q-Learning & DQN
+
+```mermaid
+flowchart LR
+    ENV["Environment Transition (s, a, r, s', done)"] --> RB["Experience Replay Buffer (Decorrelates Samples)"]
+    RB -->|"Minibatch"| QNET["Online Q-Network Q_theta(s, a)"]
+    RB -->|"s' for Target"| TARG["Target Q-Network Q_theta_minus(s', a')"]
+    QNET -->|"Double DQN: argmax_a' Q_theta(s', a')"| TARG
+    TARG -->|"Target y = r + gamma * Q_target"| LOSS["Huber Loss L(Q_theta(s, a), y)"]
+    QNET --> LOSS
+    LOSS -->|"Polyak / Periodic Sync"| TARG
+```
 
 ## 1. The Problem & Intuition
 
----
+Value Iteration requires knowing the full transition table $P(s' \mid s, a)$ and enumerating every state—impossible in real systems where dynamics are unknown and observations are high-dimensional images or sensor vectors. How do you learn optimal values $Q^*(s, a)$ strictly from sampled interaction?
 
-### The Problem It Solves
+Imagine learning commute times across a city. Under **Monte Carlo (MC)** learning, you drive the entire 45-minute route, record the final arrival time, and update every intersection afterward—unbiased, yet slow and impossibly noisy because every random traffic light along the full trip corrupts the update. Under **Temporal-Difference (TD)** learning, you update after crossing just *one* block: *"I expected 30 minutes total; 10 minutes in, my new remaining estimate is 25 minutes, so my original estimate was 5 minutes too optimistic."* You learn a guess from a guess (**bootstrapping**) without waiting for the trip to finish.
 
-The Bellman optimality equation tells you what $Q^*$ satisfies, but not how to compute it when you don't know the transition dynamics $P(s' \mid s, a)$ — which is nearly always. Value-based methods learn $Q$ directly from experience, without ever building a model of the environment.
-
-The central trick is **bootstrapping**: instead of waiting for an episode to finish to learn the true return, update your current estimate using your *own* estimate of the next state's value. You learn a guess from a guess — which sounds unstable, and under specific conditions genuinely is. Understanding when it works and when it fails is what this file is about.
-
----
-
-### Intuition
-
-You're learning a city's commute times. After driving one route, you could wait until you arrive to learn anything (Monte Carlo), or you could update as you go: "I expected 30 minutes total; I'm 10 minutes in and my remaining-time estimate now says 25, so my original estimate was 5 minutes optimistic." You correct immediately, using your own estimate of what remains.
-
-That's temporal-difference learning. You don't need the trip to end to learn from it, and that's why TD methods work on continuing tasks where Monte Carlo cannot.
+Bootstrapping makes model-free control fast and applicable to continuing tasks, yet combining it with neural networks and off-policy replay triggers two classic instabilities: **maximization overestimation bias** and **Deadly Triad divergence**. Everything in Deep Q-Networks (DQN) exists to tame those two failures.
 
 ---
 
 ## 2. First-Principles Mechanics
 
+### Monte Carlo vs. TD(0) & Bias–Variance Tradeoff
 
-### TD learning and the TD error
+- **Monte Carlo:** Updates toward the full realized episodic return $G_t$:
+  $$V(s_t) \leftarrow V(s_t) + \alpha\big(G_t - V(s_t)\big)$$
+  Because $G_t$ is a true sample of $\mathbb{E}[G_t \mid s_t]$, MC targets are **unbiased**, yet suffer **high variance** (summing noise over long horizons) and require episodes to terminate.
+- **TD(0):** Replaces $G_t$ with a 1-step bootstrapped estimate $r_{t+1} + \gamma V(s_{t+1})$:
+  $$V(s_t) \leftarrow V(s_t) + \alpha \underbrace{\big[r_{t+1} + \gamma V(s_{t+1}) - V(s_t)\big]}_{\text{TD error } \delta_t}$$
+  TD(0) has **low variance** (only one transition of randomness) and works online step-by-step, at the cost of **bootstrapping bias** while $V(s_{t+1})$ is inaccurate. **$n$-step returns** and **TD($\lambda$)** interpolate smoothly between TD(0) ($\lambda=0$) and MC ($\lambda=1$).
 
-The core update. Compare what you predicted against a one-step-better prediction:
+### SARSA (On-Policy) vs. Q-Learning (Off-Policy)
 
-$$V(s_t) \leftarrow V(s_t) + \alpha\underbrace{\left[r_{t+1} + \gamma V(s_{t+1}) - V(s_t)\right]}_{\text{TD error } \delta_t}$$
+Extending TD(0) to state-action values $Q(s, a)$ splits into two fundamental algorithms depending on how the next action value is chosen:
 
-The **TD error** $\delta_t$ is the surprise: how much better or worse things turned out than expected. It appears throughout RL — in actor-critic as the advantage estimate, and (notably) as a documented signal in dopamine neuron activity.
+- **SARSA (On-Policy):** Uses the action $a_{t+1}$ *actually sampled* by the current behavior policy (e.g., $\varepsilon$-greedy):
+  $$Q(s_t, a_t) \leftarrow Q(s_t, a_t) + \alpha\big[r_{t+1} + \gamma Q(s_{t+1}, a_{t+1}) - Q(s_t, a_t)\big]$$
+  Because SARSA's target prices in future exploratory mistakes, on a cliff-walking grid it learns a **safe path away from the cliff edge**.
+- **Q-Learning (Off-Policy):** Targets the greedy optimal policy regardless of which exploratory action was taken:
+  $$Q(s_t, a_t) \leftarrow Q(s_t, a_t) + \alpha\big[r_{t+1} + \gamma \max_{a'} Q(s_{t+1}, a') - Q(s_t, a_t)\big]$$
+  Q-learning converges directly to $Q^*$ (the shortest path right along the cliff edge) and—critically—can learn from **off-policy replay buffers** collected by older policies.
 
-**TD vs. Monte Carlo** is a bias–variance trade:
+### Max-Bias Overestimation & Double Q-Learning
 
-| | Monte Carlo | TD |
-| :--- | :--- | :--- |
-| Target | Actual return $G_t$ | $r + \gamma V(s')$ |
-| Bias | Unbiased | Biased (bootstraps an imperfect estimate) |
-| Variance | High (whole trajectory of randomness) | Low (one transition) |
-| Needs episode end | Yes | No |
+Q-learning's $\max_{a'} Q(s', a')$ introduces a systematic **positive overestimation bias**. By Jensen's inequality, for noisy estimates $\hat{Q}(s', a) = Q^*(s', a) + \epsilon_a$ with zero-mean noise $\mathbb{E}[\epsilon_a] = 0$:
 
-TD's lower variance usually wins in practice. $n$-step returns and TD($\lambda$) interpolate between the extremes.
+$$\mathbb{E}\!\left[\max_{a'} \hat{Q}(s', a')\right] \ge \max_{a'} \mathbb{E}\!\left[\hat{Q}(s', a')\right] = \max_{a'} Q^*(s', a')$$
 
-### Q-learning
+Whichever action happens to draw the largest positive noise $\epsilon_a$ wins the $\arg\max$, pushing the target upward—and bootstrapping feeds that inflated target into upstream states repeatedly. **Double DQN** breaks this correlation by decoupling action **selection** (using online weights $\theta$) from action **evaluation** (using target weights $\theta^-$):
 
-Apply the same idea to $Q$, with a $\max$ over next actions to target the *optimal* policy:
+$$y_t^{\text{DDQN}} = r_{t+1} + \gamma (1 - \text{done})\; Q_{\theta^-}\!\left(s_{t+1},\; \arg\max_{a'} Q_\theta(s_{t+1}, a')\right)$$
 
-$$Q(s_t,a_t) \leftarrow Q(s_t,a_t) + \alpha\left[r_{t+1} + \gamma \max_{a'} Q(s_{t+1},a') - Q(s_t,a_t)\right]$$
+### The Deadly Triad & DQN Stabilization
 
-Q-learning is **off-policy**: the $\max$ means it learns about the greedy policy regardless of the policy actually generating behavior. You can explore randomly and still converge to optimal $Q$ — which is what makes replay buffers and learning from logged data possible.
+Replacing tabular $Q$ with a deep neural network $Q_\theta(s, a)$ hits Sutton & Barto's **Deadly Triad**: whenever **Function Approximation** + **Bootstrapping** + **Off-Policy Learning** coexist, updates to $(s, a)$ generalize across shared weights to $s'$, pushing the bootstrap target in the same direction as the update—creating positive feedback divergence where Q-values explode to $\infty$.
 
-**SARSA** is the on-policy sibling, using the action actually taken instead of the max:
+**DQN** stabilizes (though does not provably eliminate) the triad with three mechanisms:
+1. **Experience Replay Buffer:** Stores transitions `(s, a, r, s', done)` and samples random minibatches, breaking temporal correlation between sequential frames and reusing each transition across multiple updates. **Prioritized Experience Replay (PER)** weights sampling by $|\delta_t|^\alpha$ with importance-sampling weights to focus compute on surprising transitions.
+2. **Target Network ($\theta^-$):** Freezes the bootstrap target $y_t$ via periodic hard copies (every $C$ steps) or smooth **Polyak averaging** ($\theta^- \leftarrow \tau \theta + (1 - \tau)\theta^-$, $\tau \approx 0.005$), turning each update window into stationary supervised regression.
+3. **Huber Loss & Reward Clipping:** Replaces MSE with Huber (`smooth_l1_loss`) so huge outlier TD errors produce linear rather than quadratic gradients.
 
-$$Q(s_t,a_t) \leftarrow Q(s_t,a_t) + \alpha\left[r_{t+1} + \gamma Q(s_{t+1},a_{t+1}) - Q(s_t,a_t)\right]$$
+**Dueling DQN** further improves sample efficiency by splitting the network head into a state-value stream $V_\theta(s)$ and advantage stream $A_\theta(s, a)$, centered for identifiability:
 
-The difference is not academic. On the classic cliff-walking task, Q-learning learns the optimal path along the cliff edge; SARSA learns a safer path further back — because SARSA's target accounts for the fact that an ε-greedy policy will *sometimes step off the cliff*. When exploration is costly and happening in the real world, SARSA's conservatism is often what you want.
+$$Q_\theta(s, a) = V_\theta(s) + \left(A_\theta(s, a) - \frac{1}{|\mathcal{A}|}\sum_{a'} A_\theta(s, a')\right)$$
 
-### DQN: Q-learning with a neural network
+That lets the network learn $V(s)$ from *every* action update in states where individual action choices barely matter.
 
-Tabular Q-learning needs one entry per state-action pair, impossible for images. DQN replaces the table with a network $Q_\theta(s,a)$ — and naively doing so diverges. Three fixes made it work:
-
-**1. Experience replay.** Store transitions in a buffer; sample minibatches uniformly. This breaks the temporal correlation between consecutive samples (restoring something closer to i.i.d.) and reuses each transition many times, which matters enormously for sample efficiency.
-
-**2. Target network.** The bootstrap target $r + \gamma\max_{a'}Q_\theta(s',a')$ depends on the same parameters being updated, so the target moves every step — chasing a moving goal. DQN keeps a frozen copy $\theta^-$, updated every $C$ steps:
-
-$$\mathcal{L}(\theta) = \mathbb{E}\left[\left(r + \gamma \max_{a'} Q_{\theta^-}(s',a') - Q_\theta(s,a)\right)^2\right]$$
-
-**3. Reward clipping / normalization.** Keeps gradient magnitudes comparable across environments with wildly different reward scales.
-
-
-The runnable pattern is in section 4.
-
-
-### The improvements worth naming
-
-| Variant | Fixes | Mechanism |
-| :--- | :--- | :--- |
-| **Double DQN** | Overestimation bias | Select action with online net, evaluate with target net |
-| **Dueling DQN** | Wasted capacity | Separate $V(s)$ and $A(s,a)$ streams; most states don't need per-action detail |
-| **Prioritized replay** | Uniform sampling wastes compute | Sample in proportion to TD error — learn more from surprising transitions |
-| **Rainbow** | — | Combines six improvements; the standard strong baseline |
-
-**Overestimation bias** is the one to understand rather than memorize. $\max_{a'} Q(s',a')$ over noisy estimates is biased upward: the max of noisy values exceeds the true max in expectation, because whichever action happens to be *overestimated* is the one selected. The error compounds through bootstrapping. Double DQN decouples selection from evaluation, so an action overestimated by the online network gets evaluated by an independent one.
+| Method | Policy Type | Bootstrap Target | Key Fix / Strength |
+| :--- | :--- | :--- | :--- |
+| **Monte Carlo** | Either | Realized return $G_t$ | Unbiased; high variance, episodic only |
+| **SARSA** | On-policy | $r + \gamma Q(s', a')$ | Safer online learning under $\varepsilon$-greedy exploration |
+| **DQN** | Off-policy | $r + \gamma \max_{a'} Q_{\theta^-}(s', a')$ | Replay + Target Net tame deep Q-learning |
+| **Double DQN** | Off-policy | $r + \gamma Q_{\theta^-}(s', \arg\max_{a'} Q_\theta(s', a'))$ | Eliminates max-operator overestimation bias |
+| **Dueling DQN** | Off-policy | Same as DQN/DDQN | Separates $V(s)$ from $A(s, a)$ for faster state-value learning |
 
 ---
 
 ## 3. Worked Numerical / Trace Example
 
-### Worked Example
+### Part A — Geometric Convergence of Tabular Q-Learning
 
-Two states, two actions, $\alpha = 0.5$, $\gamma = 0.9$. All $Q$ initialized to 0.
+Let $\alpha = 0.5$, $\gamma = 0.9$, and initialize $Q(s_1, a_1) = 0$. Suppose we repeatedly observe transition $(s_1, a_1) \xrightarrow{r=5} s_2$ where $Q(s_2, \cdot) = [0.0,\; 3.0]$:
+- Fixed target: $y = 5 + 0.9 \max(0.0, 3.0) = 5 + 2.7 = \mathbf{7.7}$.
+- **Update 1:** $Q \leftarrow 0 + 0.5(7.7 - 0) = \mathbf{3.85}$
+- **Update 2:** $Q \leftarrow 3.85 + 0.5(7.7 - 3.85) = 3.85 + 1.925 = \mathbf{5.775}$
+- **Update 3:** $Q \leftarrow 5.775 + 0.5(7.7 - 5.775) = 5.775 + 0.9625 = \mathbf{6.7375}$
 
-Transition observed: $(s_1, a_1) \to r = 5, s_2$, and currently $Q(s_2, \cdot) = [0, 3]$.
+Because $\alpha = 0.5$, each update halves the gap toward $7.7$. Notice why a target network is essential in deep RL: if $Q(s_2, \cdot)$ shifts upward at the same step due to shared weights, the target $7.7$ runs away as fast as $Q(s_1, a_1)$ chases it.
 
-$$Q(s_1,a_1) \leftarrow 0 + 0.5\left[5 + 0.9 \times \max(0,3) - 0\right] = 0.5\left[5 + 2.7\right] = 3.85$$
+### Part B — Max-Bias Overestimation vs. Double Q-Learning
 
-Same transition again, now from $Q(s_1,a_1) = 3.85$:
-
-$$Q(s_1,a_1) \leftarrow 3.85 + 0.5\left[5 + 2.7 - 3.85\right] = 3.85 + 0.5(3.85) = 5.775$$
-
-And a third time:
-
-$$Q(s_1,a_1) \leftarrow 5.775 + 0.5[7.7 - 5.775] = 6.7375$$
-
-The estimate converges geometrically toward the fixed point $r + \gamma\max_{a'}Q(s_2,a') = 7.7$, closing half the remaining gap each update because $\alpha = 0.5$.
-
-**What this shows:** the learning rate controls how fast you close the gap to the current target — but the target itself moves as $Q(s_2, \cdot)$ updates. In deep RL both are changing simultaneously, which is precisely why the target network exists.
+Suppose in state $s_2$ there are $4$ actions whose *true* optimal value is identical: $Q^*(s_2, a) = 0.0$ for all $a \in \{1, 2, 3, 4\}$ (so true $\max_a Q^*(s_2, a) = \mathbf{0.0}$).
+- **Standard Q-learning:** Independent estimation noise corrupts the 4 actions to $\hat{Q}(s_2, \cdot) = [-0.8,\; -0.2,\; +0.3,\; +1.1]$ (sample mean $= +0.10$). Taking the max selects $a_4$ and bootstraps $\max_{a'} \hat{Q}(s_2, a') = \mathbf{+1.10}$—an upward overestimation error of **$+1.10$**!
+- **Double Q-learning / Double DQN:** Online network $\theta$ estimates $Q_\theta(s_2, \cdot) = [-0.8,\; -0.2,\; +0.3,\; +1.1]$ and selects $a^* = \arg\max = a_4$. Meanwhile, the independent target network $\theta^-$ estimates $Q_{\theta^-}(s_2, \cdot) = [+0.5,\; +0.1,\; -0.4,\; -0.3]$. Evaluating $a_4$ on $\theta^-$ gives $Q_{\theta^-}(s_2, a_4) = \mathbf{-0.30}$—whose expected noise conditioned on selection is **zero**, eliminating systematic upward bias.
 
 ---
 
-## 4. Minimal Code / Config / Execution Pattern
+## 4. Minimal Production / Reference Pattern
 
 ```python
-def dqn_loss(batch, q_net, target_net, gamma=0.99):
-    s, a, r, s_next, done = batch
-    q_pred = q_net(s).gather(1, a.unsqueeze(1)).squeeze(1)
-    with torch.no_grad():                                    # target is not differentiated
-        q_next = target_net(s_next).max(dim=1).values
-        target = r + gamma * q_next * (1 - done)             # no bootstrap past terminal
-    return F.smooth_l1_loss(q_pred, target)                  # Huber: robust to outliers
+from __future__ import annotations
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class DuelingQNetwork(nn.Module):
+    """Dueling architecture separating state value V(s) and mean-centered advantages A(s, a)."""
+
+    def __init__(self, obs_dim: int, n_actions: int, hidden_dim: int = 64) -> None:
+        super().__init__()
+        self.trunk = nn.Sequential(nn.Linear(obs_dim, hidden_dim), nn.ReLU())
+        self.val_head = nn.Sequential(nn.Linear(hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, 1))
+        self.adv_head = nn.Sequential(nn.Linear(hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, n_actions))
+
+    def forward(self, obs: torch.Tensor) -> torch.Tensor:
+        feat = self.trunk(obs)
+        v = self.val_head(feat)
+        a = self.adv_head(feat)
+        return v + (a - a.mean(dim=-1, keepdim=True))
+
+
+def double_dqn_loss(
+    online_net: nn.Module,
+    target_net: nn.Module,
+    states: torch.Tensor,
+    actions: torch.Tensor,
+    rewards: torch.Tensor,
+    next_states: torch.Tensor,
+    dones: torch.Tensor,
+    gamma: float = 0.99,
+) -> torch.Tensor:
+    """Compute Double DQN Huber loss without gradient flow through the target."""
+    q_pred = online_net(states).gather(1, actions.unsqueeze(1)).squeeze(1)
+    with torch.no_grad():
+        best_next_actions = online_net(next_states).argmax(dim=1, keepdim=True)
+        q_next = target_net(next_states).gather(1, best_next_actions).squeeze(1)
+        targets = rewards + gamma * q_next * (1.0 - dones)
+    return F.smooth_l1_loss(q_pred, targets)
+
+
+@torch.no_grad()
+def polyak_update(online_net: nn.Module, target_net: nn.Module, tau: float = 0.005) -> None:
+    """Smooth exponential moving average update for target network weights."""
+    for p, p_targ in zip(online_net.parameters(), target_net.parameters()):
+        p_targ.data.mul_(1.0 - tau).add_(tau * p.data)
+
+
+if __name__ == "__main__":
+    online = DuelingQNetwork(obs_dim=8, n_actions=4)
+    target = DuelingQNetwork(obs_dim=8, n_actions=4)
+    target.load_state_dict(online.state_dict())
+    s = torch.randn(16, 8)
+    ns = torch.randn(16, 8)
+    a = torch.randint(0, 4, (16,))
+    r = torch.randn(16)
+    done = torch.zeros(16)
+    loss = double_dqn_loss(online, target, s, a, r, ns, done)
+    loss.backward()
+    polyak_update(online, target, tau=0.005)
+    assert loss.item() >= 0.0
 ```
-
-## 5. Failure Modes, Edge Cases & Reality
-
-
-### The deadly triad
-
-Divergence is guaranteed possible when all three of these are present:
-
-1. **Function approximation** (a neural network rather than a table)
-2. **Bootstrapping** (targets built from your own estimates)
-3. **Off-policy learning** (training data from a different policy than the one being evaluated)
-
-Any two are safe. All three — which is exactly DQN — can diverge. This is Sutton & Barto's framing and a frequent senior-level interview question.
-
-The mechanism: with a table, updating $Q(s,a)$ touches only that entry. With a network, it shifts *all* states sharing features. If that shift changes the bootstrap target in the same direction as the update, you get positive feedback and the values blow up. Off-policy data makes this worse, because the states whose values are being inflated may never be visited to provide a correction.
-
-DQN's target network and replay buffer are mitigations, not solutions — they slow the feedback loop enough that training usually works in practice.
-
-| Symptom | Likely cause | Fix |
-| :--- | :--- | :--- |
-| Q-values grow without bound | Deadly triad feedback | Slower target updates, lower LR, Double DQN |
-| Learns then collapses | Replay buffer full of stale off-policy data | Smaller buffer, or prioritized replay |
-| Systematic overestimation | Max over noisy estimates | Double DQN |
-| No learning on sparse reward | Random exploration never finds reward | Reward shaping, curiosity bonus, demonstrations |
-| Unstable with large rewards | Gradient scale varies wildly | Reward clipping, Huber loss |
 
 ---
 
-### Production Notes
+## 5. Failure Modes, Tradeoffs & Reality
 
-- **Discrete actions only.** The $\max_{a'}$ requires enumerating actions. Continuous control needs policy gradients or DDPG/SAC — see [04-policy-gradient-methods.md](04-policy-gradient-methods.md).
-- **Replay buffer is a memory decision.** A million Atari frames is ~7 GB uncompressed. Store `uint8` and convert on sample; don't store float32 observations.
-- **Target-update cadence is a real hyperparameter.** Too frequent reintroduces instability; too infrequent slows learning. Soft updates ($\theta^- \leftarrow \tau\theta + (1-\tau)\theta^-$, $\tau \approx 0.005$) are often more stable than hard periodic copies.
-- **Evaluate with a separate greedy policy.** Training-time returns are contaminated by ε-greedy exploration and will understate true performance.
-- **Sample efficiency remains the constraint.** DQN needed ~200M frames for human-level Atari. If environment interaction is expensive, look at model-based RL or offline RL before committing.
+| Failure Mode | Symptom | Root Cause | Fix |
+| :--- | :--- | :--- | :--- |
+| **Deadly Triad Divergence** | Predicted $Q$-values explode to $10^6$ while true return stagnates | Positive feedback loop across shared features, bootstrapping, & off-policy data | Double DQN + slower Polyak target ($\tau \le 0.005$) + Huber loss + lower LR |
+| **Max-Bias Overestimation** | Evaluation return collapses once agent picks inflated bogus actions | $\mathbb{E}[\max \hat{Q}] \ge \max \mathbb{E}[\hat{Q}]$ compounds across bootstraps | Double DQN (or twin clipped Q-networks as in TD3/SAC) |
+| **Replay Buffer RAM OOM** | Training crashes on image observations | Storing `float32` tensors for $10^6$ frames (~30+ GB) | Store `uint8` frames in circular buffer; cast `/ 255.0` on minibatch sample |
+| **Stale Off-Policy Distribution** | Agent learns early then collapses midway through training | Huge replay buffer keeps ancient transitions contradicting current states | Tune buffer capacity, or use Prioritized Replay + higher replay ratio control |
+| **Continuous Action Wall** | $\arg\max_a Q(s, a)$ intractable in robotics/pricing | Enumerating actions only works for small discrete sets | Switch to Policy Gradients / Actor-Critic (PPO or SAC) |
+
+**What breaks first in practice:** Two traps hit almost every first DQN deployment: (1) forgetting to multiply the bootstrap term by `(1 - done)` on terminal transitions (causing Q-values at terminal states to bootstrap phantom future rewards and diverge), and (2) measuring training return rather than greedy evaluation return (training logs stay depressed by $\varepsilon$-greedy exploration noise). Moreover, remember DQN's sample budget: classic Atari DQN required ~200M frames; when environment steps cost real money or robot hardware wear, model-based or offline methods beat vanilla DQN dramatically.
 
 ---
 
 ## 6. Interview Angles
 
+### Q1 [Easy]: Contrast Q-learning and SARSA. When is SARSA actually preferable in deployment?
+Q-learning is **off-policy**: its TD target $r + \gamma \max_{a'} Q(s', a')$ evaluates the greedy optimal action regardless of the behavior policy, learning $Q^*$. SARSA is **on-policy**: its target $r + \gamma Q(s', a')$ uses the action $a'$ actually executed by the current exploratory policy.
 
-### Q: What's the difference between Q-learning and SARSA? [Medium]
-
-Q-learning's target uses $\max_{a'} Q(s',a')$ — the best available next action. SARSA uses $Q(s',a')$ for the action actually taken by the current policy. That makes Q-learning **off-policy** (learns the optimal policy regardless of behavior) and SARSA **on-policy** (learns the value of the policy it's actually running, exploration included).
-
-**Cross-questions to expect:**
-- *"Which gives a better policy?"* → Q-learning converges to optimal $Q^*$. But SARSA often produces better *online* performance during learning, because it accounts for exploration cost.
-- *"Concrete example where they differ?"* → Cliff walking. Q-learning takes the optimal path along the cliff edge; SARSA takes a safer route because its target incorporates the ε-greedy chance of stepping off. If exploration happens on real hardware or real users, SARSA's conservatism is usually preferable.
-- *"Why does off-policy matter practically?"* → It's what permits replay buffers and learning from logged data. On-policy methods must discard data after the policy updates.
-
----
-
-### Q: Why does DQN need a target network? [Medium]
-
-Without it, the regression target $r + \gamma\max_{a'}Q_\theta(s',a')$ depends on the very parameters being updated. Every gradient step moves the target, so the network chases a goal that shifts with it — the errors correlate and can amplify rather than cancel. Freezing a copy for $C$ steps gives a stationary target, turning each interval into an ordinary supervised regression problem.
+On the classic cliff-walking grid, Q-learning walks right along the cliff edge (optimal if exploration is turned off), whereas SARSA learns a safer inland path because it accounts for the $\varepsilon$-greedy risk of accidentally stepping off the cliff during training. Whenever exploration happens live on physical hardware, financial accounts, or real users where exploratory mistakes carry real cost, SARSA's conservatism protects online performance.
 
 **Cross-questions to expect:**
-- *"What if you update the target too often?"* → It approaches no target network at all — instability returns. Too rarely, and you're regressing toward stale values, which slows learning.
-- *"Alternative to periodic hard copies?"* → Polyak averaging: $\theta^- \leftarrow \tau\theta + (1-\tau)\theta^-$ with small $\tau$. Smoother, often more stable, and standard in SAC and DDPG.
-- *"Does the replay buffer solve the same problem?"* → No — different problem. Replay breaks *temporal correlation between samples*; the target network fixes *target non-stationarity*. Both are needed.
+- *"Why can't SARSA cleanly use a huge multi-million-step replay buffer like DQN?"* — Because old transitions came from stale behavior policies; SARSA's on-policy target becomes invalid once $\pi$ changes unless corrected via importance sampling.
+- *"What happens to SARSA if you decay $\varepsilon \to 0$ cleanly over time (GLIE)?"* — As $\varepsilon \to 0$, SARSA converges to the exact same $Q^*$ as Q-learning.
 
-**Trap:** Saying the target network "prevents overfitting." It addresses non-stationary targets, not overfitting.
+**Trap:** Claiming Q-learning is strictly better than SARSA. Q-learning optimizes *asymptotic* greedy return; SARSA optimizes *actual* return accumulated while learning.
 
----
-
-### Q: What is the deadly triad? [Hard]
-
-Function approximation, bootstrapping, and off-policy learning. Any two together are safe; all three can diverge — and DQN has all three, which is why it needed the target network and replay buffer to work at all.
-
-The mechanism is worth being able to explain: with a table, an update touches one entry. With a network, it moves every state sharing features. If that generalization shifts the bootstrap target in the same direction as the update, the error feeds back on itself. Off-policy data compounds it, because the inflated states may never be visited to generate a corrective signal.
+### Q2 [Medium]: Explain the distinct roles of DQN's Experience Replay Buffer and Target Network. Would removing just one break training?
+Yes—they solve **two completely separate pathologies**:
+1. **Experience Replay Buffer** fixes **temporal correlation and sample inefficiency**: consecutive transitions $(s_t, a_t, s_{t+1})$ are strongly correlated, violating SGD's i.i.d. assumption and causing the network to overfit the current room/level while forgetting earlier ones. Random minibatches decorrelate updates.
+2. **Target Network** fixes **moving-target non-stationarity**: without $\theta^-$, $y_t = r + \gamma \max_{a'} Q_\theta(s', a')$ shifts every single gradient step as $\theta$ moves, causing runaway oscillations. Freezing $\theta^-$ (or Polyak averaging) holds the target steady over a window so optimization resembles stable regression.
 
 **Cross-questions to expect:**
-- *"Which component would you drop?"* → Depends on the constraint. Dropping off-policy (use on-policy PPO) is most common and is largely why PPO is the default for hard problems. Dropping bootstrapping means Monte Carlo — unbiased but high variance. Dropping function approximation isn't an option at scale.
-- *"So how does DQN survive it?"* → It doesn't eliminate the problem; it slows the feedback loop. The target network delays propagation and replay decorrelates samples. Divergence is still possible, and in practice people still see Q-values explode.
-- *"Anything with actual convergence guarantees?"* → Gradient-TD methods (GTD, TDC) are provably convergent under function approximation and off-policy sampling. They're rarely used in practice because they're slower and empirically weaker than DQN variants.
+- *"Does the target network prevent overfitting?"* — No. It stabilizes bootstrapping by decoupling target estimation from parameter updates.
+- *"What's the trade-off in choosing target update cadence $C$ (or Polyak $\tau$)?"* — Too frequent ($\tau \to 1$) brings back moving-target instability; too slow ($\tau \to 0$) forces the network to regress toward stale outdated values, slowing convergence.
 
----
+**Trap:** Conflating the two mechanisms (saying replay fixes moving targets or target nets fix correlated samples).
 
-### Q: Your DQN's Q-values grow to 10⁶ while episode reward stays flat. Diagnose it. [Hard]
+### Q3 [Hard]: Your DQN agent's predicted Q-values explode to $10^5$ while episode return stays flat near random. Walk through the root cause (Deadly Triad) and how you fix it systematically.
+Exploding Q-values paired with flat return is the textbook signature of **Deadly Triad divergence** amplified by **max-operator overestimation bias**. The Deadly Triad occurs whenever **(1) Function Approximation**, **(2) Bootstrapping**, and **(3) Off-Policy Learning** operate together: updating $Q_\theta(s, a)$ shifts shared hidden features at $s'$, pushing $\max_{a'} Q(s', a')$ upward in a self-reinforcing positive feedback loop, while off-policy sampling fails to visit those inflated $(s', a')$ pairs often enough to pull them back down.
 
-Values diverging while performance doesn't improve is the signature of the deadly triad producing a positive feedback loop, likely compounded by max-operator overestimation.
-
-**How I'd work it:**
-1. **Log the TD error distribution**, not just the loss. Systematically positive TD errors mean targets consistently exceed predictions — the hallmark of runaway bootstrapping.
-2. **Compare predicted Q against actual discounted return** from evaluation episodes. A large gap quantifies the overestimation directly.
-3. **Check the target-update period.** Too-frequent updates are among the most common causes.
-4. **Check reward scale.** Unclipped large rewards produce large targets and large gradients.
-
-**Fixes, in order of what I'd try first:**
-- **Double DQN** — directly addresses max-operator bias, and is close to free to implement
-- Lengthen the target-update interval, or switch to Polyak averaging with small $\tau$
-- **Huber loss** instead of MSE — bounds gradient magnitude from large TD errors
-- Reward clipping to $[-1, 1]$
-- Lower the learning rate
+**Diagnostic & remediation order:**
+1. **Log TD error distribution & compare predicted $Q$ vs. actual discounted Monte Carlo return** on evaluation episodes to confirm overestimation vs. dead exploration.
+2. **Enable Double DQN** (decouples $\arg\max$ selection from evaluation) — almost zero compute cost, cuts max-bias dramatically.
+3. **Slow target updates & use Huber loss:** Switch to Polyak $\tau = 0.001\text{–}0.005$ (or increase $C$), replace MSE with `smooth_l1_loss`, and verify `(1 - done)` terminal masking and reward scaling/clipping.
+4. **If divergence persists:** Lower learning rate, check gradient norms, or switch to an **on-policy algorithm (PPO)** which drops the off-policy leg of the Deadly Triad altogether.
 
 **Cross-questions to expect:**
-- *"Why does the max operator overestimate?"* → $\mathbb{E}[\max_a \hat{Q}] \geq \max_a \mathbb{E}[\hat{Q}]$ by Jensen's inequality. With noisy estimates, whichever action is overestimated gets selected, so the bias is systematically upward and compounds through bootstrapping.
-- *"How exactly does Double DQN fix it?"* → Decouples selection from evaluation: $r + \gamma Q_{\theta^-}(s', \arg\max_{a'} Q_\theta(s',a'))$. The online net picks the action, the target net scores it, so an action overestimated by one is unlikely to be equally overestimated by the other.
-- *"Could flat reward have a different cause entirely?"* → Yes — check exploration first. If ε decayed too fast the agent may simply never have found reward, and the diverging values would be a separate issue.
+- *"Why does dropping any single leg of the Deadly Triad restore stability?"* — Dropping function approximation (tabular Q) isolates every state update; dropping bootstrapping (Monte Carlo) fixes non-moving ground-truth targets; dropping off-policy (SARSA/PPO) keeps data aligned with the value updates, giving provable semi-gradient convergence guarantees under linear approximation.
+- *"Why is flat return sometimes unrelated to the exploding Q-values?"* — If $\varepsilon$ decayed too fast on a sparse-reward task, the agent never found positive reward, leaving exploration broken independently.
+
+**Trap:** Trying to "fix" Deadly Triad divergence by shrinking the replay buffer alone or adding dropout—neither stops positive bootstrap feedback unless you curb overestimation and target coupling.
 
 ---
 
 ## 7. Takeaways & Connections
 
-### Connections
-
-- **Foundations:** [01-rl-foundations.md](01-rl-foundations.md) — Bellman equations these methods approximate
-- **Continuous actions:** [04-policy-gradient-methods.md](04-policy-gradient-methods.md)
-- **The stateless case:** [02-bandits-and-exploration.md](02-bandits-and-exploration.md)
-- **Bias–variance:** [../07-interview-prep/ml/08-algorithms.md](../03-classical-ml/03-algorithms.md)
+- **TD(0)** trades small bootstrapping bias for drastically lower variance than Monte Carlo, enabling online step-by-step learning.
+- **Q-learning** is off-policy ($\max_{a'} Q$) while **SARSA** is on-policy ($Q(s', a')$); off-policy replay unlocks sample reuse at the cost of triggering the **Deadly Triad**.
+- **DQN** stabilizes deep Q-learning via **Experience Replay**, **Target Networks**, **Huber loss**, **Double DQN** (fixing max-bias overestimation), and **Dueling heads** ($V + A$).
+- **Next:** [04 — Policy Gradient Methods](04-policy-gradient-methods.md) (dropping the discrete $\arg\max$ bottleneck for continuous actions, stochastic policies, PPO, and RLHF).
+- **Adjacent Modules:** [01 — RL Foundations](01-rl-foundations.md) · [02 — Bandits & Exploration](02-bandits-and-exploration.md) · [Loss Functions](../05-deep-learning-core/05-loss-functions.md).

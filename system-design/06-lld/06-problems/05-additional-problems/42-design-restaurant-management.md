@@ -21,6 +21,8 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
+The State and Observer lessons meet here: each order item moves through a strict lifecycle, and every transition must be pushed to the kitchen without the order knowing who is listening.
+
 **Prompt:** Design a restaurant management system covering table reservations and walk-in seating, categorized menus, placing orders that route live tickets to a Kitchen Display System (KDS), enforcing per-item preparation states (`PLACED -> IN_KITCHEN -> READY -> SERVED -> PAID`), handling mid-service out-of-stock items, and generating even or itemized split bills.
 
 ### Clarifying Questions & Scope
@@ -579,3 +581,4 @@ Model kitchen stations (grill, fryer, cold bar) with finite slot capacity and ex
 - **Exact arithmetic & concurrency:** Use per-table and per-item locks (or DB constraints) plus floor-plus-remainder `BigDecimal` splitting so cents never disappear.
 - Patterns & concurrency: [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Observer Pattern](../../03-design-patterns/03-behavioral/observer-pattern.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Concurrency Patterns](../../04-concurrency/concurrency-patterns.md).
 - Companion lessons & problems: [Design Hotel Management](../02-frequent-problems/11-design-hotel-management.md), [Design BookMyShow](../02-frequent-problems/06-design-bookmyshow.md), [Design Food Delivery](../02-frequent-problems/14-design-food-delivery.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+- HLD counterpart: [Booking System](../../../05-hld-problems/01-easy/booking-system.md) covers the table-reservation overlap problem at service scale, and [Notification Service](../../../05-hld-problems/02-medium/notification-service.md) the ticket fan-out.

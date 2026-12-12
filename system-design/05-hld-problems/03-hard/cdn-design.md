@@ -48,7 +48,7 @@ Every PoP announces the same prefix (for example `104.16.0.0/12`) over BGP, and 
 ### Cache hierarchy and keys
 
 - **L1 (per edge server):** RAM plus local SSD, LRU eviction, hottest objects.
-- **L2 (per-PoP or regional SSD cluster):** hash-sharded across nodes (consistent hashing, see [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md)), LRFU eviction so a periodically popular object survives a quiet spell. Different tiers see different access distributions, hence different policies.
+- **L2 (per-PoP or regional SSD cluster):** hash-sharded across nodes (consistent hashing, see [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md)), LRFU eviction so a periodically popular object survives a quiet spell. Different tiers see different access distributions, hence different policies. Sharding L2 by consistent hash of the cache key means each object lives on one node per PoP instead of being copied on every server, which multiplies effective capacity by the node count at the price of one intra-PoP hop.
 - **Cache key:** `hash(URL + sorted(selected Vary headers))`. `Vary: Accept-Encoding` caches gzip and identity separately; `Vary: Cookie` would shatter the cache, so CDNs strip cookies from cacheable requests.
 - **TTL strategy:** static assets with content-hashed URLs get a 1-year TTL; HTML gets about 5 minutes or none; `/api/*` rules set `ttl: 0`.
 
@@ -58,12 +58,14 @@ The dangerous moment is a miss on a hot object: one expired 4K segment can trigg
 
 ### Purge propagation: soft vs hard
 
-A purge request goes to a coordinator, which publishes to a Kafka topic (see [Kafka Internals](../../04-advanced-topics/03-internals/03-kafka-internals.md)) consumed by an agent in every PoP. Each agent deletes from L1/L2 and ACKs; the coordinator marks the purge complete when all ACK. Typical latency is under 1 s (about 100 ms global replication plus about 50 ms PoP processing), with a 5-10 s tail. Wildcard purges (`/images/*`) use a URL-prefix trie per PoP and are rate-limited (10/min per customer) because they are expensive.
+A purge request goes to a coordinator, which publishes to a Kafka topic (see [Kafka Internals](../../04-advanced-topics/03-internals/03-kafka-internals.md)) consumed by an agent in every PoP. Each agent deletes from L1/L2 and ACKs; the coordinator marks the purge complete when all ACK. Typical latency is under 1 s (about 100 ms global replication plus about 50 ms PoP processing), with a 5-10 s tail. Surrogate keys (tags such as `product-42` attached via a response header) let one purge call invalidate every URL that embeds that product without enumerating URLs, which is how Fastly and Cloudflare handle catalog changes. Wildcard purges (`/images/*`) use a URL-prefix trie per PoP and are rate-limited (10/min per customer) because they are expensive.
 
 | Purge | Behavior | Risk |
 |---|---|---|
 | Hard | Delete immediately | Hot object then misses everywhere: herd on origin |
 | Soft | Mark stale, serve old bytes, revalidate async with `If-None-Match` (304 refreshes TTL, 200 replaces) | Brief stale serving |
+
+The same machinery gives `stale-if-error`: if origin returns 5xx or times out, keep serving the stale copy for a bounded period (say 24 h) instead of propagating the outage. For many sites this is the single biggest availability win the CDN provides.
 
 Purge is best-effort eventual consistency; synchronous global invalidation would block a deploy on the slowest PoP on earth. The primary invalidation mechanism should be content-addressed URLs (`app.a1b2c3.js`): new deploy, new key, old entries age out. Purge is the escape hatch.
 
@@ -141,11 +143,13 @@ class EdgeCache:
             if leader:
                 ev = self.inflight[key] = threading.Event()
         if leader:
-            body = self.fetch_origin(key)          # one fetch for all waiters
-            self.store[key] = (body, time.time() + ttl, False)
-            with self.lock:
-                del self.inflight[key]
-            ev.set()
+            try:
+                body = self.fetch_origin(key)      # one fetch for all waiters
+                self.store[key] = (body, time.time() + ttl, False)
+            finally:                               # never leave waiters hanging on origin error
+                with self.lock:
+                    del self.inflight[key]
+                ev.set()
         elif wait:
             ev.wait()
         return self.store.get(key, (None,))[0]
@@ -199,4 +203,4 @@ With P PoPs missing the same object, no shield yields P origin fetches; one shie
 - Version URLs instead of purging; purge is eventual, fan-out with ACK tracking.
 - Size the cache to the regional Zipf working set; returns diminish after about 99.9%.
 
-Related: [CDN basics](../../02-building-blocks/01-networking/05-cdn.md) · [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md) · [Global Distribution](../../03-scaling/04-global-distribution.md) · [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md) · [Distributed Cache](distributed-cache.md) · [YouTube](../02-medium/youtube.md) · [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)
+Related: [Overload Control](../../03-scaling/06-overload-control-and-timeouts.md) · [Cache stampede lab](../../labs/03_cache_policies_and_stampede.py) · [CDN basics](../../02-building-blocks/01-networking/05-cdn.md) · [Caching Layer](../../02-building-blocks/02-performance/01-caching-layer.md) · [Global Distribution](../../03-scaling/04-global-distribution.md) · [Consistent Hashing](../../02-building-blocks/03-data-partitioning/03-consistent-hashing.md) · [Distributed Cache](distributed-cache.md) · [YouTube](../02-medium/youtube.md) · [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md) · [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md)

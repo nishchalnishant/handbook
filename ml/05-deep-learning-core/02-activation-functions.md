@@ -1,280 +1,204 @@
 ---
-module: Deep Learning Core
-topic: Components
-subtopic: Activation Functions
-status: unread
-tags: [deeplearning, ml, components-activation-function]
-difficulty: "intermediate"
+module: "05 — Deep Learning Core"
+topic: "Activation Functions"
+subtopic: "Saturation, Dying ReLU, GELU/SiLU Variance & Smoothness, and SwiGLU Gating"
+prerequisites: ["01-backpropagation.md"]
+difficulty: "beginner"
+tags: ["activation-functions", "relu", "gelu", "swiglu", "sigmoid", "softmax"]
+status: "unread"
 ---
 
 # Activation Functions
 
+```mermaid
+flowchart TD
+    Z["Pre-activation z = Wx + b"] --> Q{"Hidden Layer or Output?"}
+    Q -->|"Hidden: CNN / MLP"| R["ReLU / LeakyReLU<br/>(Cheap, Sparse, f'(z)=1 for z>0)"]
+    Q -->|"Hidden: Transformer"| G{"Standard or LLM FFN?"}
+    G -->|"Encoder / ViT"| GE["GELU: z * Phi(z)<br/>(Smooth Gaussian Gate)"]
+    G -->|"Modern LLM (LLaMA/Qwen)"| SW["SwiGLU: SiLU(xW_g) * (xW_u)<br/>(Multiplicative Gate, 8/3 d)"]
+    Q -->|"Output Layer"| O["Binary: Sigmoid<br/>Multiclass: Softmax (Log-Sum-Exp)"]
+```
+
 ## 1. The Problem & Intuition
-The failure mode comes first. Mechanism, a numeric trace, code, breakdowns, and interview questions follow.
+
+Stacking $50$ linear layers without nonlinearities buys zero expressive power: $W_L \cdots W_2 W_1 \mathbf{x} = W_{\text{eff}} \mathbf{x}$ collapses algebraically into a single matrix multiply capable of only linear hyperplanes. To learn curved decision boundaries and hierarchical features, every layer needs a nonlinear activation function $f(z)$.
+
+Historically, early networks used smooth biological "soft switches" like **Sigmoid** and **Tanh**. They failed as soon as networks grew deeper than $4$–$5$ layers because their derivatives vanish toward zero at large $|z|$ — and for Sigmoid, the derivative never exceeds $0.25$ anywhere. Modern deep learning succeeded by replacing saturating squashing functions with **unbounded positive-regime activations** (`ReLU`, `GELU`, `SiLU`) and **multiplicative gates** (`SwiGLU`), reserving Sigmoid and Softmax strictly for output probabilities and gating masks.
 
 ---
 
 ## 2. First-Principles Mechanics
 
-### Sigmoid
+### Saturating Activations: Sigmoid & Tanh
 
-**The problem**: a neural network without any non-linearity is just matrix multiplication. No matter how many layers you stack, $W_2(W_1 x) = (W_2 W_1)x$ — the whole thing collapses into a single linear transformation. You need something that bends the function space, not just rotates it.
+- **Sigmoid:** $\sigma(z) = \frac{1}{1 + e^{-z}} \in (0, 1)$, with derivative $\sigma'(z) = \sigma(z)(1 - \sigma(z))$. Notice two fatal flaws in hidden layers:
+  1. **Maximum derivative is $0.25$** (achieved only at $z = 0$); even for moderate $z = 4$, $\sigma'(4) \approx 0.0177$. Across $L$ layers, gradients decay faster than $0.25^L$.
+  2. **Non-zero-centered outputs:** Since $\sigma(z) > 0$ always, every input to the next layer has the same sign, forcing weights in the next layer to update in inefficient zig-zag steps.
+  Use Sigmoid only for **binary classification outputs**, **multi-label independent probabilities**, and **bounded $[0,1]$ gates** (LSTM/GRU).
 
-**The core insight**: squash the output into a bounded range so the neuron behaves like a "soft switch" — values near zero pass little signal, values near one pass a lot.
+- **Tanh:** $\tanh(z) = \frac{e^z - e^{-z}}{e^z + e^{-z}} = 2\sigma(2z) - 1 \in (-1, 1)$, with $\tanh'(z) = 1 - \tanh^2(z)$. Tanh fixes zero-centering and raises peak derivative to $1.0$ at $z = 0$, making it strictly better than Sigmoid for RNN hidden states. However, it still **saturates** ($\tanh'(z) \to 0$ as $|z| > 3$), so deep feedforward stacks still suffer vanishing gradients.
 
-**The mechanics**:
+### Piecewise-Linear Activations: ReLU, LeakyReLU, ELU
 
-$$\sigma(z) = \frac{1}{1 + e^{-z}}, \quad \text{range } (0,1)$$
+- **ReLU:** $\operatorname{ReLU}(z) = \max(0, z)$. Its derivative is $1$ for all $z > 0$ and $0$ for $z < 0$. No saturation on the positive side meant gradients could suddenly cross $20+$ layers intact. Because it zeroes roughly half of zero-mean inputs, it introduces cheap **dynamic sparsity** and halves forward variance (requiring [He initialization](03-weight-initialization.md)).
+  - **What breaks (Dying ReLU):** If a large learning rate or negative bias pushes a neuron's pre-activations $z < 0$ across *every* training sample, its derivative is permanently $0$. It never receives a gradient update again and stays dead forever.
+- **LeakyReLU & PReLU:** $\operatorname{LeakyReLU}(z) = \max(\alpha z, z)$ with fixed $\alpha \approx 0.01$ (or learned per-channel $\alpha$ in PReLU). Keeping a small slope $\alpha$ in the negative tail guarantees non-zero gradients so neurons can recover.
+- **ELU:** $\operatorname{ELU}(z) = z$ for $z > 0$ and $\alpha(e^z - 1)$ for $z \le 0$. Smooth at zero and pushes negative activations toward $-\alpha$ so mean activations sit closer to zero (reducing bias shift), at the cost of computing `exp(z)`.
 
-$$\sigma'(z) = \sigma(z)(1 - \sigma(z)), \quad \text{max value } 0.25$$
+### Smooth Self-Gated Activations: GELU, SiLU (Swish), and SwiGLU
 
-**What breaks**: every layer multiplies the gradient by at most 0.25. In a 10-layer network: $0.25^{10} \approx 10^{-6}$. Early layers receive a gradient of essentially zero and stop learning — the vanishing gradient problem. Additionally, outputs are not zero-centered (always positive), which slows convergence in subsequent layers.
+ReLU's derivative jumps discontinuously at $z = 0$, and hard-zeroing negative values removes small informative signals near zero. Modern Transformers replace ReLU with smooth, slightly non-monotonic curves:
 
-Use sigmoid only in the output layer of a binary classifier. Never in hidden layers of deep networks.
+- **GELU (Gaussian Error Linear Unit):**
+  $$\operatorname{GELU}(z) = z \cdot \Phi(z) \approx 0.5\,z\left(1 + \tanh\!\left[\sqrt{\frac{2}{\pi}}\left(z + 0.044715\,z^3\right)\right]\right)$$
+  where $\Phi(z)$ is the standard normal CDF. Conceptually, GELU multiplies $z$ by the probability that a random draw $\epsilon \sim \mathcal{N}(0, 1)$ is smaller than $z$ — a smooth deterministic expectation of stochastic dropout-gating.
+- **SiLU / Swish:** $\operatorname{SiLU}(z) = z \cdot \sigma(z)$. Nearly identical shape to GELU (dipping slightly to $\approx -0.278$ near $z \approx -1.28$ before approaching $0$), computed directly via Sigmoid without error functions.
+- **SwiGLU (Swish-Gated Linear Unit):** Used in LLaMA, Qwen, Mistral, and Gemma FFNs. Instead of applying one activation after one up-projection, SwiGLU uses **multiplicative gating** between two parallel projections:
+  $$\operatorname{SwiGLU}(\mathbf{x}) = \big(\operatorname{SiLU}(\mathbf{x} W_{\text{gate}}) \odot (\mathbf{x} W_{\text{up}})\big) W_{\text{down}}$$
+  Because there are **three** weight matrices ($W_{\text{gate}}, W_{\text{up}}, W_{\text{down}}$) instead of two ($W_1, W_2$ with width $4d$), keeping the parameter and FLOP budget equal to $8d^2$ requires setting the intermediate dimension to:
+  $$3 \cdot d \cdot d_{\text{ff}} = 2 \cdot d \cdot (4d) \implies d_{\text{ff}} = \frac{8}{3} d \approx 2.67 d$$
 
----
+### Softmax & Output Activations
 
-### Tanh
+$$\operatorname{softmax}(z_i) = \frac{e^{z_i - m}}{\sum_j e^{z_j - m}}, \qquad m = \max_j z_j$$
 
-**The problem**: sigmoid is not zero-centered — all outputs are positive. When gradients flow back through a sigmoid layer, they are all the same sign, causing zig-zag weight updates and slower convergence.
+Subtracting $m = \max_j z_j$ leaves the probabilities mathematically unchanged while guaranteeing every exponent is $\le 0$ ($e^{z_i - m} \in (0, 1]$), eliminating `float32`/`float16` overflow (`inf / inf = NaN`).
 
-**The core insight**: rescale and shift sigmoid to be symmetric around zero so positive and negative activations balance out.
-
-**The mechanics**:
-
-$$\tanh(z) = \frac{e^z - e^{-z}}{e^z + e^{-z}}, \quad \text{range } (-1, 1)$$
-
-$$\tanh'(z) = 1 - \tanh^2(z), \quad \text{max value } 1.0$$
-
-Zero-centered outputs. Strictly preferred over sigmoid in hidden layers when you must use a saturating activation.
-
-**What breaks**: still saturates. For large $|z|$, the derivative $\approx 0$ and gradients vanish through deep stacks. Practically the same problem as sigmoid, just less severe.
-
----
-
-### ReLU
-
-**The problem**: sigmoid and tanh squash large inputs into a tiny range. In a 10-layer network with sigmoid activations, gradients shrink by at most $0.25$ at each step — by the time the signal reaches the first layer, it has essentially vanished.
-
-**The core insight**: use an activation that does not saturate for positive values. If the gradient does not shrink, it can travel through arbitrarily many layers.
-
-**The mechanics**:
-
-$$\text{ReLU}(z) = \max(0, z)$$
-
-Derivative is exactly 1 for $z > 0$ — no shrinkage. Derivative is exactly 0 for $z < 0$ — that neuron contributes nothing this pass.
-
-**What breaks**: the dying ReLU problem. If a neuron receives a large negative pre-activation (e.g., due to a large negative bias or a bad gradient update), its derivative is 0 and no gradient flows back through it. It cannot update its weights and remains dead permanently. A network with many dead neurons has less capacity and trains poorly.
-
----
-
-### Leaky ReLU
-
-**The problem**: a dead ReLU cannot recover — its gradient is identically zero for all negative inputs, so no update ever pushes the bias back into the positive regime.
-
-**The core insight**: keep a tiny gradient for negative inputs so a dead neuron can, in principle, receive signal and revive.
-
-**The mechanics**:
-
-$$\text{LeakyReLU}(z) = \begin{cases} z & z > 0 \\ \alpha z & z \leq 0 \end{cases}, \quad \alpha = 0.01 \text{ typical}$$
-
-Gradient is $\alpha$ for negative inputs instead of zero. Neurons can revive.
-
-**What breaks**: $\alpha$ is a fixed hyperparameter — it does not adapt to the data. Parametric ReLU (PReLU) learns $\alpha$ per neuron, but adds parameters and overfitting risk.
-
----
-
-### ELU
-
-**The problem**: ReLU activations are non-negative on average — the mean activation is positive, creating a bias shift. Each layer's output has a non-zero mean, which must be compensated by biases downstream and slows convergence.
-
-**The core insight**: let the negative regime produce smoothly negative values so the mean activation over a batch is closer to zero.
-
-**The mechanics**:
-
-$$\text{ELU}(z) = \begin{cases} z & z > 0 \\ \alpha(e^z - 1) & z \leq 0 \end{cases}$$
-
-For $z \ll 0$, ELU saturates at $-\alpha$ (typically $-1$), giving a mean activation near zero. The smooth negative regime avoids the sharp discontinuity at zero.
-
-**What breaks**: the exponential is more expensive to compute than a max operation. Saturates for very negative inputs (though at a constant, not at zero), so neurons that consistently see very negative inputs do not learn much.
-
----
-
-### GELU
-
-**The problem**: ReLU is a hard gate — a neuron is either fully on or fully off. This discontinuity at zero can cause instability and sharp loss landscapes, and the all-or-nothing behavior may not be ideal when inputs cluster near zero.
-
-**The core insight**: gate the input by the probability it would be kept under a standard Gaussian — a soft, probabilistic masking that smoothly transitions between zero and full pass-through.
-
-**The mechanics**:
-
-$$\text{GELU}(z) = z \cdot \Phi(z) \approx 0.5z\left(1 + \tanh\left[\sqrt{2/\pi}(z + 0.044715z^3)\right]\right)$$
-
-where $\Phi$ is the standard Gaussian CDF. Small positive inputs are passed through at partial strength; large positive inputs are passed through fully; negative inputs are nearly zeroed.
-
-**What breaks**: non-monotonic for small negative values — GELU can produce slightly negative outputs for inputs around $-0.17$. This is a feature (more expressive), but can occasionally cause unexpected behavior in networks that assume monotone activations.
-
-Default in GPT, BERT, ViT, and most modern Transformers.
-
----
-
-### Swish / SiLU
-
-**The problem**: GELU's Gaussian CDF approximation has a complex formula. Can we get the same smooth, self-gating behavior more cheaply?
-
-**The core insight**: replace the Gaussian CDF with sigmoid — which is already computed cheaply and has a similar shape.
-
-**The mechanics**:
-
-$$\text{Swish}(z) = z \cdot \sigma(z) = \frac{z}{1 + e^{-z}}$$
-
-Self-gated: the input modulates itself. Similar properties to GELU — smooth, non-monotonic near zero — but cheaper to compute.
-
-**What breaks**: still has the non-monotonic property near zero. Slightly more expensive than ReLU due to the sigmoid computation, though cheaper than GELU's full approximation.
-
-Used in EfficientNet family. Under the name SiLU in PyTorch.
-
----
-
-### SwiGLU
-
-**The problem**: the FFN sub-layer in Transformers uses ReLU between two linear projections. Better activations exist, but to use them with a gating mechanism — which empirically improves quality — requires a third projection, increasing parameter count.
-
-**The core insight**: use two separate linear projections: one goes through Swish (the gate), the other passes through directly. Multiply them element-wise. The gate dynamically controls how much of each dimension flows forward. Reduce the hidden dimension to $2/3$ of the standard $4d$ to keep parameter count equal.
-
-**The mechanics**:
-
-$$\text{SwiGLU}(x, W, V) = \text{Swish}(xW) \odot (xV)$$
-
-$$\text{FFN}(x) = \text{SwiGLU}(x, W_1, W_3) \cdot W_2$$
-
-Three projections ($W_1$, $W_2$, $W_3$), hidden dimension $\frac{8}{3}d$ instead of $4d$, keeping total parameters matched.
-
-**What breaks**: requires the third projection, which adds memory and compute overhead proportional to $d^2$. The parameter-count compensation (reducing hidden dim to $2/3$) means each projection is narrower — slightly less expressiveness per parameter than vanilla FFN, empirically compensated by the gating mechanism.
-
-Used in LLaMA, PaLM, Gemini.
-
----
-
-### Softmax
-
-**The problem**: for multiclass classification, the network outputs a vector of raw scores (logits). These scores have no natural probabilistic interpretation — they can be negative, arbitrarily large, and do not sum to one.
-
-**The core insight**: exponentiate to make all values positive, then normalize so they sum to one. The resulting values are a proper probability distribution over the classes.
-
-**The mechanics**:
-
-$$\text{softmax}(z_i) = \frac{e^{z_i}}{\sum_j e^{z_j}}$$
-
-Numerically stable form: subtract the max before exponentiating to prevent overflow. $\text{softmax}(z - \max(z))$ gives identical results.
-
-**What breaks**: softmax assumes mutual exclusivity — increasing one class's probability necessarily decreases the others. For multi-label tasks (multiple classes can be true simultaneously), use sigmoid per output instead. Softmax also amplifies the largest logit exponentially — at low temperatures it collapses to a one-hot vector; at high temperatures it approaches uniform.
-
----
-
-### Comparison Table
-
-| Activation | Range | Zero-centered | Gradient vanishes | Dead neurons | Use case |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Sigmoid** | $(0,1)$ | No | Yes | No | Binary output only |
-| **Tanh** | $(-1,1)$ | Yes | Yes | No | Rare; prefer ReLU family |
-| **ReLU** | $[0,\infty)$ | No | No (positive) | Yes | CNN hidden layers |
-| **Leaky ReLU** | $(-\infty,\infty)$ | No | No | No | Safe ReLU replacement |
-| **ELU** | $(-\alpha,\infty)$ | Near-zero mean | No | No | Hidden layers |
-| **GELU** | $\approx(-0.17,\infty)$ | No | No | No | Transformers, LLMs |
-| **Swish** | $\approx(-0.28,\infty)$ | No | No | No | EfficientNet, modern CNNs |
-| **SwiGLU** | — | — | No | No | Transformer FFN layers |
-| **Softmax** | $(0,1)$ | — | — | — | Multiclass output |
-
----
-
-### Output Layer Activation by Task
-
-| Task | Activation | Why |
-| :--- | :--- | :--- |
-| Regression | None | Unbounded output |
-| Binary classification | Sigmoid | Output in $(0,1)$ = probability |
-| Multi-class (exclusive) | Softmax | Outputs sum to 1 |
-| Multi-label | Sigmoid (per-class) | Each label independent |
-| Token generation | Softmax over vocabulary | Probability distribution |
+| Activation | Range | Derivative Behavior | Dead Neurons | Primary Role |
+| :--- | :--- | :--- | :--- | :--- |
+| **Sigmoid** | $(0, 1)$ | Peak $0.25$ at $0$; saturates fast | No | Binary / multi-label output, LSTM gates |
+| **Tanh** | $(-1, 1)$ | Peak $1.0$ at $0$; saturates at $|z|>3$ | No | RNN hidden states |
+| **ReLU** | $[0, \infty)$ | $1$ if $z > 0$, $0$ if $z < 0$ | Yes | CNNs, fast MLPs |
+| **LeakyReLU** | $(-\infty, \infty)$ | $1$ if $z > 0$, $\alpha$ if $z < 0$ | No | CNNs experiencing dying ReLU |
+| **GELU** | $[-0.17, \infty)$ | Smooth everywhere, slight dip $<0$ | Rare | BERT, ViT, GPT-2 |
+| **SiLU (Swish)** | $[-0.28, \infty)$ | Smooth self-gate $z\sigma(z)$ | No | Modern CNNs (EfficientNet), inside SwiGLU |
+| **SwiGLU** | Unbounded | Smooth multiplicative gate | No | Modern LLM FFNs ($d_{\text{ff}} \approx \frac{8}{3}d$) |
 
 ---
 
 ## 3. Worked Numerical / Trace Example
 
-At $z = 2$, sigmoid is $1/(1+e^{-2}) \approx 0.881$ and its derivative is $0.881 \times 0.119 \approx 0.105$. ReLU at the same input is $2$ with derivative $1$. A deep stack of sigmoids multiplies gradients near $0.1$; the same depth of ReLUs multiplies by $1$ on the active side.
+### Part A: 3-Layer Gradient Survival (Sigmoid vs. ReLU vs. SiLU)
 
-## 4. Minimal Code / Config / Execution Pattern
+Trace a 3-layer scalar chain with input $x = 2.0$, weights $w_1 = w_2 = w_3 = 1.0$, biases $0.0$, and upstream output gradient $\partial \mathcal{L} / \partial a_3 = 1.0$:
+
+1. **Sigmoid stack:**
+   - Layer 1: $z_1 = 2.0 \implies a_1 = \sigma(2.0) = 0.8808$, $\sigma'(z_1) = 0.8808(1 - 0.8808) = \mathbf{0.1050}$
+   - Layer 2: $z_2 = 0.8808 \implies a_2 = \sigma(0.8808) = 0.7070$, $\sigma'(z_2) = 0.7070(1 - 0.7070) = \mathbf{0.2072}$
+   - Layer 3: $z_3 = 0.7070 \implies a_3 = \sigma(0.7070) = 0.6697$, $\sigma'(z_3) = 0.6697(1 - 0.6697) = \mathbf{0.2212}$
+   - Total gradient reaching $z_1$: $1.0 \times 0.2212 \times 0.2072 \times 0.1050 = \mathbf{0.00481}$ (shrunk **$208\times$** in just 3 layers).
+
+2. **ReLU stack:**
+   - Active path ($x = 2.0$): $z_1 = z_2 = z_3 = 2.0$, $f'(z_k) = 1.0$ at every layer $\implies$ gradient at $z_1$ is $1.0 \times 1 \times 1 \times 1 = \mathbf{1.000}$ (zero attenuation).
+   - Dead path (if $w_1 = -1.0$): $z_1 = -2.0 \implies a_1 = 0.0, f'(z_1) = \mathbf{0.0}$ (gradient completely blocked).
+
+3. **SiLU behavior at negative pre-activation $z = -2.0$:**
+   - $\sigma(-2.0) = 0.1192 \implies \operatorname{SiLU}(-2.0) = -2.0 \times 0.1192 = \mathbf{-0.2384}$.
+   - Derivative: $\operatorname{SiLU}'(z) = \sigma(z)\big(1 + z(1 - \sigma(z))\big) = 0.1192 \times (1 - 2.0 \times 0.8808) = \mathbf{-0.0908}$ (small but nonzero gradient keeps recovery possible).
+
+### Part B: SwiGLU Dimension Parity ($d = 4096$)
+
+- Standard 2-matrix FFN ($4d = 16{,}384$): $2 \times 4096 \times 16{,}384 = \mathbf{134{,}217{,}728}$ params/layer.
+- SwiGLU 3-matrix FFN: $\frac{8}{3} \times 4096 = 10{,}922.7$, rounded up to a Tensor-Core multiple of $256 \to \mathbf{11{,}008}$ (Llama 2 7B's exact config): $3 \times 4096 \times 11{,}008 = \mathbf{135{,}266{,}304}$ params/layer ($0.78\%$ parity!).
+
+---
+
+## 4. Minimal Production / Reference Pattern
 
 ```python
-import math
+from __future__ import annotations
 
-def relu(z: float) -> float:
-    return z if z > 0 else 0.0
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
 
-def sigmoid(z: float) -> float:
-    return 1.0 / (1.0 + math.exp(-z))
 
-print(relu(-1.5), round(sigmoid(0.0), 4))
+def stable_softmax(logits: torch.Tensor, dim: int = -1) -> torch.Tensor:
+    """Numerically stable softmax via max-subtraction."""
+    shifted = logits - logits.max(dim=dim, keepdim=True).values
+    exp_scores = torch.exp(shifted)
+    return exp_scores / exp_scores.sum(dim=dim, keepdim=True)
+
+
+class SwiGLUFFN(nn.Module):
+    """Modern LLM feed-forward block matching 8*d^2 parameter budget."""
+
+    def __init__(self, d_model: int, multiple_of: int = 256) -> None:
+        super().__init__()
+        raw_hidden = int(8 * d_model / 3)
+        d_ff = multiple_of * ((raw_hidden + multiple_of - 1) // multiple_of)
+        self.w_gate = nn.Linear(d_model, d_ff, bias=False)
+        self.w_up = nn.Linear(d_model, d_ff, bias=False)
+        self.w_down = nn.Linear(d_ff, d_model, bias=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.w_down(F.silu(self.w_gate(x)) * self.w_up(x))
+
+
+def dead_relu_fraction(activations: torch.Tensor) -> float:
+    """Track fraction of units strictly zero across the whole batch."""
+    # activations shape: (batch, ..., features)
+    flat = activations.reshape(-1, activations.shape[-1])
+    always_zero = (flat <= 0).all(dim=0)
+    return float(always_zero.float().mean().item())
 ```
 
-## 5. Failure Modes, Edge Cases & Reality
+---
+
+## 5. Failure Modes, Tradeoffs & Reality
 
 | Failure Mode | Symptom | Root Cause | Fix |
-|---|---|---|---|
-| Leakage | Offline score far above production | A feature or preprocessing fit saw the label or the future | Fit encoders inside the training fold only |
-| Shift | Yesterday's threshold floods alerts | $p(x)$ or $p(y\mid x)$ moved | Monitor input stats and re-estimate the threshold |
-| Overconfidence | High accuracy, bad probabilities | The loss ranked well but was not calibrated | Calibrate on a fresh validation slice |
-| Silent cost | The metric you logged improved and users did not | The proxy diverged from the decision | Tie the offline metric to one online outcome |
+| :--- | :--- | :--- | :--- |
+| **Sigmoid in deep hidden layers** | Loss plateaus early; early-layer grad norms $\approx 10^{-8}$ | $\sigma'(z) \le 0.25$ compounds exponentially across depth | Replace hidden activations with `ReLU`, `GELU`, or `SiLU` |
+| **Dying ReLU collapse** | High fraction of neurons output `0` on every batch | Oversized LR or negative bias pushed $z < 0$ everywhere | Lower LR, add warmup, or switch to `LeakyReLU` / `GELU` |
+| **Softmax before `CrossEntropyLoss`** | Slow training, accuracy capped well below expected | `nn.CrossEntropyLoss` expects raw logits and applies `LogSoftmax` internally | Remove trailing `Softmax` from `model.forward()` |
+| **Softmax on multi-label tasks** | Model cannot predict two co-occurring labels together | Softmax enforces $\sum_c p_c = 1$, forcing false competition | Use independent per-class `Sigmoid` (`BCEWithLogitsLoss`) |
+| **Naive `exp(z)` overflow** | `NaN` probabilities when logits exceed $\sim 88.7$ (`fp32`) or $11.0$ (`fp16`) | Unshifted exponentiation overflows floating-point max | Always subtract `logits.max()` before `exp()` |
+
+### What Breaks First in Practice
+
+The two most frequent activation bugs in production codebases are **(1) passing Softmax probabilities into `nn.CrossEntropyLoss`** (which silently applies `log_softmax` a second time, squashing gradients without raising an exception) and **(2) assuming dying ReLUs need an activation swap** when the true culprit is an un-warmed learning rate spiking weights into the negative half-plane on step 1.
+
+---
 
 ## 6. Interview Angles
 
+### Q: Why did Sigmoid fail in deep hidden layers while ReLU succeeded, and why isn't ReLU free of failures? [Easy]
 
-### Q: Why did GELU replace ReLU in transformers, and what is GELU computing? [Medium]
-
-A: GELU (Gaussian Error Linear Unit) is defined as GELU(x) = x·Φ(x), where Φ(x) is the standard normal CDF. Intuitively: the input x is gated by the probability that a standard normal random variable is less than x — inputs far below zero are dropped (near-zero probability), inputs far above zero pass through almost entirely. Unlike ReLU which is a hard gate (0 or 1), GELU is smooth everywhere, including at zero. This matters because: (1) smooth gradients near zero avoid the "dead neuron" problem where ReLU neurons with x<0 get zero gradient permanently; (2) GELU has a small negative region below zero (unlike ReLU's strict non-negativity), giving the network more expressiveness; (3) empirically, BERT, GPT-2, and all subsequent transformers trained with GELU converge better than ReLU. The practical approximation used in code is GELU(x) ≈ 0.5x·(1 + tanh(√(2/π)·(x + 0.044715x³))), which avoids computing the true CDF.
+Sigmoid compresses inputs into $(0, 1)$ and has a maximum derivative of $0.25$ (dropping near $0$ whenever $|z| > 4$). Over $L$ layers, multiplying derivatives $\le 0.25$ shrinks gradients exponentially ($0.25^{10} \approx 10^{-6}$), while non-zero-centered outputs induce zig-zag updates. ReLU fixes saturation for $z > 0$ with exact derivative $1$, allowing gradients to traverse deep stacks, but introduces **dying ReLU**: any neuron pushed into $z < 0$ for all training inputs gets zero gradient permanently and can never recover.
 
 **Cross-questions to expect:**
-- *"Is the tanh approximation still needed?"* → Largely not. It existed because the exact erf-based CDF was slow; modern frameworks have fast exact GELU, and PyTorch offers both via `approximate='tanh'`. It survives mainly for bit-exact compatibility when reproducing BERT/GPT-2 checkpoints.
-- *"Is GELU actually better, or just what BERT happened to use?"* → Honest answer: the margin over ReLU is small and often within noise at small scale. GELU's adoption owes as much to BERT/GPT-2 lineage as to a decisive result — and SwiGLU has since displaced it in new models anyway. Claiming a large intrinsic advantage overstates the evidence.
-- *"Does GELU eliminate dead neurons?"* → It makes them far less likely, not impossible. The gradient is small but nonzero for negative inputs, so a unit driven far negative recovers very slowly rather than never.
-- *"Why does smoothness at zero actually matter?"* → ReLU's derivative is discontinuous at the origin. For adaptive optimizers tracking gradient second moments, a smooth activation gives better-behaved curvature estimates near the kink.
+- *"How do you distinguish healthy ReLU sparsity from dead neurons?"* — Healthy sparsity varies per input (different units fire for different samples); a dead neuron outputs `0` for *every* sample across an entire epoch.
+- *"Why is Tanh better than Sigmoid in RNNs yet still bad for 30-layer MLPs?"* — Tanh is zero-centered with peak derivative $1.0$, fixing zig-zag updates, but it still saturates toward $0$ derivative for large $|z|$.
 
-**Trap:** Explaining GELU as "ReLU but smooth." The defining idea is *stochastic gating* — $x \cdot \Phi(x)$ weights the input by the probability it would survive a random gate, which is where the paper's connection to dropout comes from. Smoothness is a consequence of that construction, not its purpose.
+**Trap:** Saying "use LeakyReLU to prevent dying ReLUs" without checking the learning rate. Dying ReLUs are usually a symptom of an oversized initial LR or missing normalization, not an activation defect.
+
+### Q: What is GELU actually computing, and why did Transformers adopt it over ReLU? [Medium]
+
+GELU computes $z \cdot \Phi(z)$, weighting the input $z$ by the probability that a standard normal variable is less than $z$. Unlike ReLU's discontinuous hard gate at $0$, GELU implements smooth stochastic-style gating that is infinitely differentiable everywhere and allows a small negative excursion around $z \approx -0.17$. Smooth derivatives stabilize second-moment curvature estimates in adaptive optimizers (`Adam`/`AdamW`), and near-zero negative signals avoid abrupt gradient cutoffs.
+
+**Cross-questions to expect:**
+- *"Is the `tanh` approximation in BERT/GPT-2 still necessary?"* — No; modern CUDA/PyTorch kernels compute exact `erf`-based GELU at full speed. `approximate="tanh"` remains mainly for bit-level checkpoint compatibility.
+- *"Does GELU completely eliminate dead neurons?"* — No; for $z \ll -3$, $\Phi(z)$ and its derivative are astronomically small, so recovery is extremely slow rather than impossible.
+
+**Trap:** Describing GELU merely as "a smooth ReLU." Its formulation comes from multiplying an input by a stochastic Bernoulli/Gaussian retention probability (bridging activations and dropout).
+
+### Q: Explain SwiGLU and derive why modern LLMs set $d_{\text{ff}} \approx \frac{8}{3} d$. [Hard]
+
+SwiGLU replaces the standard 2-matrix FFN ($\phi(x W_1) W_2$) with a 3-matrix gated block: $(\operatorname{SiLU}(x W_{\text{gate}}) \odot (x W_{\text{up}})) W_{\text{down}}$. Element-wise multiplication between two learned linear projections adds second-order multiplicative feature selection, which empirically improves perplexity at matched compute. Because a standard $4d$ FFN has $2 \cdot d \cdot (4d) = 8d^2$ parameters, matching that budget with three matrices requires $3 \cdot d \cdot d_{\text{ff}} = 8d^2 \implies d_{\text{ff}} = \frac{8}{3}d$ (typically rounded up to a multiple of $64$ or $256$ for Tensor Core alignment).
+
+**Cross-questions to expect:**
+- *"Does SwiGLU have zero inference overhead relative to GELU at matched parameter count?"* — Parameter count and FLOPs match, but executing three projections plus an element-wise gate increases memory-bandwidth traffic and limits certain kernel fusions unless explicitly fused.
+- *"Why round $\frac{8}{3}d$ to a multiple of $256$?"* — GPU Tensor Cores execute tiled matrix multiplications (e.g., $16\times 16$ or $128\times 256$ tiles); misaligned shapes leave cores idle and lose throughput.
+
+**Trap:** Claiming SwiGLU wins because "three matrices give it 50% more parameters." Shrinking $d_{\text{ff}}$ from $4d$ to $\frac{8}{3}d$ specifically holds total parameters constant so the improvement comes purely from gating.
 
 ---
-
-### Q: What is SwiGLU and why do all modern LLMs use it? [Hard]
-
-A: SwiGLU (Swish-Gated Linear Unit) replaces the standard FFN block FFN(x) = ReLU(xW_1)W_2 with a gated variant: SwiGLU(x) = (xW ⊙ SiLU(xV))W_2, where SiLU(x) = x·σ(x) (Swish activation). The key change is the multiplicative gate — the linear projection xW is element-wise multiplied by the activated projection SiLU(xV). This gating mechanism lets the network learn to selectively suppress or amplify feature dimensions. Because there are now 3 weight matrices (W, V, W_2) instead of 2, the intermediate hidden dimension is typically scaled to 2/3 of the standard 4d_model to keep total parameter count constant. Empirically, SwiGLU achieves the same validation loss as ReLU FFNs in ~15-20% fewer training steps (Noam Shazeer 2020). All Llama variants, Gemma, Mistral, and PaLM use SwiGLU. Interview answer: "it combines smooth gradients from Swish with the gating mechanism's selective feature control — empirically the best FFN activation at scale."
-
-**Cross-questions to expect:**
-- *"Why exactly 2/3 on the hidden dimension?"* → Three matrices instead of two. To hold parameters fixed you need $3 \cdot d \cdot d_{ff}' = 2 \cdot d \cdot 4d$, giving $d_{ff}' = \tfrac{8}{3}d$ — i.e. two-thirds of the usual $4d$. Being able to derive this on the spot is the point of the question.
-- *"Why does gating help, mechanistically?"* → The multiplicative interaction gives a second-order term a single linear-plus-activation path can't express. It's the same reason LSTM gates and Highway Networks worked.
-- *"Shazeer's own framing of the evidence?"* → Famously candid: the paper attributes the gains to "divine benevolence" — i.e. it works empirically and the theory is post-hoc. Knowing the result is empirical rather than derived is a genuine signal.
-- *"Does SwiGLU cost more at inference?"* → Slightly — three matmuls instead of two, and the gate blocks some kernel fusions. Parameter count is held constant but FLOPs and memory traffic are marginally higher, which matters in serving.
-
-**Trap:** Saying "three matrices means more parameters." The hidden dimension is deliberately shrunk to $\tfrac{8}{3}d$ precisely so the count matches. The gain comes from the gating structure, not extra capacity — that's the whole reason the comparison is fair.
-
----
-
-### Q: Why does the dying ReLU problem occur, and how do LeakyReLU and ELU address it differently? [Medium]
-
-A: ReLU(x) = max(0, x). For x < 0, the output is 0 and the gradient is exactly 0. If a neuron's pre-activation is negative for every sample in a batch, it receives zero gradient — the weights don't update, and the neuron is permanently "dead." This happens when: large learning rates push weights such that the neuron always produces negative pre-activations, or poor initialization creates systematic negative outputs. LeakyReLU: f(x) = x if x > 0, else αx (α ≈ 0.01). The small slope for x < 0 ensures gradient is never exactly zero — dead neurons can recover. ELU (Exponential Linear Unit): f(x) = x if x > 0, else α(e^x - 1). ELU has negative saturation (approaches -α asymptotically), which makes the mean activation closer to zero (like batch normalization's effect) — this accelerates learning. ELU also has smooth gradient everywhere including at x=0. Trade-off: LeakyReLU is faster to compute; ELU converges faster but costs an exp() per activation. In practice for transformers: both are superseded by GELU/SwiGLU. For lightweight CNNs where compute matters: LeakyReLU is standard.
-
-**Cross-questions to expect:**
-- *"How would you actually detect dead neurons in a running model?"* → Hook the activations and track the fraction of units that output zero for every sample across a full epoch. A persistently-zero unit is dead; a high but varying zero-rate is just normal ReLU sparsity and is fine.
-- *"Is sparsity from ReLU good or bad?"* → Both, and the distinction is the answer. Input-dependent sparsity (different units fire for different samples) is useful and cheap. Permanent sparsity (a unit that never fires) is lost capacity. Same zero, different meaning.
-- *"If LeakyReLU fixes it, why isn't it the default everywhere?"* → The gains are inconsistent — it helps when you actually have a dying-unit problem and does little otherwise, while adding a hyperparameter $\alpha$. ReLU's simplicity and speed usually win, and transformers moved to GELU/SwiGLU regardless.
-- *"What's PReLU?"* → LeakyReLU with $\alpha$ learned per channel rather than fixed. Recovers a little accuracy on CNNs, adds parameters and a small amount of training complexity.
-
-**Trap:** Treating dying ReLU as a routine hazard requiring a preventive activation swap. It's mostly a symptom of too high a learning rate or bad initialization — fix the cause. Reaching for LeakyReLU to paper over an LR problem leaves the real issue in place.
 
 ## 7. Takeaways & Connections
 
-- Activation Functions is a response to a concrete failure, not a catalog entry.
-- Compute one step by hand before comparing library defaults.
-- The first production break is usually leakage, shift, or a metric that is not the decision.
-- Neighboring lessons in this folder continue the same pipeline. LLM-specific follow-ons live in `../../ai-engineering/` when this topic touches generation, retrieval, or serving.
-
-Source file: `05-deep-learning-core/02-activation-functions.md`.
+- Nonlinearities exist to prevent linear layer collapse; hidden layers require non-saturating derivatives (`ReLU`, `GELU`, `SiLU`/`SwiGLU`), while `Sigmoid` and `Softmax` belong at output probabilities and gates.
+- Always pair `Softmax` / `CrossEntropyLoss` directly on raw logits so the log-sum-exp trick prevents overflow and double-squashing.
+- SwiGLU's $\frac{8}{3}d$ width preserves the $8d^2$ FFN parameter budget while adding multiplicative gating.
+- **Next:** See how activation variance determines initialization scaling in [03-weight-initialization.md](03-weight-initialization.md), how logits connect to loss objectives in [05-loss-functions.md](05-loss-functions.md), and how SwiGLU integrates into modern LLM blocks in [../../ai-engineering/08-transformer-and-nlp-foundations/04-transformer-block-internals.md](../../ai-engineering/08-transformer-and-nlp-foundations/04-transformer-block-internals.md).

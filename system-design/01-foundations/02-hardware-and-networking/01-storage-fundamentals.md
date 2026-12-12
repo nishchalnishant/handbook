@@ -59,6 +59,30 @@ SSDs have their own quirk, the **write cliff**. Flash cannot overwrite in place;
 | File | Hierarchical folders shared over a network (NFS/SMB) | AWS EFS, Google Filestore | Multiple servers reading the same files | Network and metadata overhead make it slower than block |
 | Object | Flat namespace of immutable objects behind a URL/API | Amazon S3, Google Cloud Storage | Images, video, backups, write-once-read-many | No partial update: changing one byte of a 1 GB object means re-uploading the object |
 
+Object storage is the layer system designs lean on most, so its working vocabulary matters. An **object** is data plus key-value metadata (content-type, custom tags) plus a key unique within a **bucket**; the bucket (globally unique name in S3) carries access policy and configuration. The API is HTTP: `PUT`, `GET`, `DELETE`, `HEAD` (metadata only) and `LIST` with prefix filtering; folders are an illusion built from `/` in keys. Compared with file storage (NFS/SMB) and block storage (iSCSI/FC), it has the highest latency (roughly 50-100 ms to first byte) and richest metadata, but effectively unlimited scale. S3 is designed for 11 nines of durability (data replicated across at least three Availability Zones) and about 99.99% availability. Typical fits: user-uploaded media, static assets behind a CDN, backups, data lakes (schema-on-read), append-style logs and ML datasets.
+
+| S3 class | Use | Retrieval | Cost shape |
+|---|---|---|---|
+| Standard | Frequently accessed | Instant | Highest storage |
+| Intelligent-Tiering | Unpredictable access | Instant | Auto-optimized |
+| Standard-IA | Infrequent access | Instant | Lower storage, retrieval fee |
+| Glacier | Archive | Minutes to hours | Very low |
+| Glacier Deep Archive | Long-term archive | 12-48 hours | Lowest |
+
+Four patterns recur in designs. **Pre-signed URLs:** the client asks the server for upload permission, the server returns a time-limited PUT URL scoped to one key and operation, the client uploads straight to the bucket, then tells the server it is done; the app server never carries the bytes. Browser uploads additionally need a CORS configuration. **CDN in front:** edge caches serve hot objects using `Cache-Control` expiry. **Event-driven processing:** an upload event triggers a worker or Lambda that generates thumbnails, transcodes video or extracts metadata, storing each variant as its own object. **Reference pattern (claim check):** never put large blobs in a queue or database row; store the object and pass its key or URL. Name keys like `videos/transcoded/2024/01/user_456/abc123_720p.mp4` but be careful with sequential prefixes (timestamps) at the start. S3 now scales request rates per prefix automatically (thousands of requests per second per prefix), so this is far milder than it once was, yet a hash early in the key is still a cheap guard against hot partitions on S3 and especially on GCS-style or self-hosted stores that range-partition by key. Control access with bucket policies (public-read for static sites), IAM policies for services, and pre-signed URLs for clients.
+
+Cost levers: lifecycle rules (for example Standard for days 0-30, Standard-IA to day 90, Glacier after that, delete at day 365), multipart upload for files over about 100 MB for reliability and parallelism, compression (gzip, zstd) before storing, and hash-based deduplication.
+
+### Memory and storage systems at a glance
+
+Add two tiers to the hierarchy: CPU registers (about 1 ns) at the top and tape (seconds) at the bottom for deep archive. In-memory databases sit in the RAM tier: Redis (rich data structures, optional persistence), Memcached (plain cache, no persistence) and VoltDB (in-memory relational). Distributed storage covers HDFS (batch processing), S3 (serverless, pay-per-use objects) and Ceph (block, file and object in one system). The database storage engine choice moves read and write performance dramatically: B-Tree engines (PostgreSQL, InnoDB) update in place and favor reads, LSM-Tree engines (Cassandra, RocksDB, LevelDB) append and compact in the background and favor writes; see [Databases](../03-database-foundations/01-databases.md).
+
+### Durability on a single box and across boxes
+
+A write is not durable when `write()` returns. The kernel holds it in the **page cache** and flushes later, so a power cut can lose it. Only `fsync` (or opening with `O_SYNC` or `O_DSYNC`) forces it to the device, and even then a drive with a volatile write cache can lie unless it has power-loss protection. Databases that manage their own buffer pool often use `O_DIRECT` to bypass the page cache and avoid caching the same page twice, at the cost of doing their own read-ahead.
+
+Across disks, **RAID** trades capacity for survival. RAID 1 mirrors (50% usable, survives one failure), RAID 5 stripes with one parity block (survives one failure, slow small writes because of read-modify-write), RAID 6 uses two parities, and RAID 10 stripes over mirrors for fast random writes. At data-center scale the same idea becomes **erasure coding**: an `(k, m)` scheme splits an object into `k` data and `m` parity chunks placed on different failure domains and survives any `m` losses. A `(10, 4)` code stores 1.4x the raw bytes and tolerates four lost chunks, against 3x for triple replication, which is how object stores reach 11 nines at a lower cost. The price is higher read and repair cost, since rebuilding one chunk reads `k` others.
+
 ### Tiered storage
 
 Match data temperature to hardware. **Hot** data (active sessions, home feed) lives in RAM or NVMe. **Warm** data (a two-week-old post) sits on cheaper SSD. **Cold** data (five-year-old chat logs, raw video) goes to HDD or object storage with archival classes. Caches and CDNs ([Caching layer](../../02-building-blocks/02-performance/01-caching-layer.md), [CDN](../../02-building-blocks/01-networking/05-cdn.md)) are the software that moves data between tiers.
@@ -169,6 +193,22 @@ fio --name=randread --rw=randread --bs=4k --iodepth=32 --size=1G --runtime=30 --
 fio --name=seqwrite --rw=write --bs=1m --size=2G --direct=1
 ```
 
+Pre-signed upload with `boto3`, so the app server never touches the bytes:
+
+```python
+import boto3
+
+s3 = boto3.client("s3")
+
+
+def presign_upload(bucket: str, key: str, content_type: str, ttl: int = 900) -> str:
+    return s3.generate_presigned_url(
+        "put_object",
+        Params={"Bucket": bucket, "Key": key, "ContentType": content_type},
+        ExpiresIn=ttl,  # 15 minutes, scoped to this key and operation
+    )
+```
+
 ## 5. Failure Modes, Tradeoffs & Reality
 
 | Failure Mode | Symptom | Root Cause | Fix |
@@ -203,6 +243,11 @@ Object storage with lifecycle rules: hot recent photos on standard class behind 
 Through the WAL: commits become one sequential append plus an `fsync`; random page writes are deferred and batched. Group commit amortizes the 1-10 ms `fsync` over many transactions. Recovery replays the log from the last checkpoint.
 **Cross-questions to expect:** What is the durability/latency tradeoff of relaxed `fsync`? What if the disk lies about `fsync` (volatile write cache)?
 **Trap:** Claiming the WAL makes writes free. It makes them sequential; the `fsync` still costs latency.
+
+**[Medium] Users upload 500 MB videos. How do you design the upload path?**
+Issue a pre-signed URL (or per-part URLs for multipart upload) so the client uploads straight to object storage; the server records the key on completion. An upload event triggers transcoding workers, which write variants back as separate objects, and a queue message carries only the key. Serve through a CDN.
+**Cross-questions to expect:** How do you resume a failed upload? How do you stop users from uploading arbitrary content types? What CORS settings are needed?
+**Trap:** Proxying the file through the application server or storing it in the database.
 
 ## 7. Takeaways & Connections
 

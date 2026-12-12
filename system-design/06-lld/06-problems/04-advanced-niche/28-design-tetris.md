@@ -12,16 +12,16 @@ status: "unread"
 
 ```mermaid
 classDiagram
-    class Game {
+    class TetrisGame {
         -board: Board
         -queue: SevenBagQueue
         -scoreTracker: ScoreTracker
-        -state: GameState
+        -state: TetrisState
         -currentPiece: Tetromino
         +start() void
         +tick() void
         +move(dx) void
-        +rotateCw() void
+        +rotateCw(useSrs) void
         +hardDrop() void
     }
     class Board {
@@ -29,6 +29,7 @@ classDiagram
         -cols: int
         -grid: String[][]
         +isValidPosition(piece, dx, dy) boolean
+        +isValidCells(cells) boolean
         +lockPiece(piece) void
         +clearLines() int
     }
@@ -39,8 +40,9 @@ classDiagram
         -x: int
         -y: int
         +cells() List
-        +rotateCw() void
-        +rotateCcw() void
+        +cellsAt(rot, dx, dy) List
+        +nextCwIndex() int
+        +nextCcwIndex() int
     }
     class SevenBagQueue {
         -factory: TetrominoFactory
@@ -55,17 +57,17 @@ classDiagram
         -level: int
         +addLines(lines) int
     }
-    Game *-- Board
-    Game *-- SevenBagQueue
-    Game *-- ScoreTracker
-    Game o-- Tetromino
+    TetrisGame *-- Board
+    TetrisGame *-- SevenBagQueue
+    TetrisGame *-- ScoreTracker
+    TetrisGame o-- Tetromino
     SevenBagQueue --> TetrominoFactory
     TetrominoFactory ..> Tetromino : creates
 ```
 
 ## 1. The Problem & Intuition
 
-Asked at Amazon and Intuit. Design a Tetris engine supporting all 7 standard tetrominoes (`I, O, T, S, Z, L, J`), 90-degree rotation (plus Super Rotation System wall kicks), non-mutating collision checks, hard/soft drops, line clearing, level-scaled gravity intervals, and a fair next-piece preview queue.
+This lesson builds on the [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md) for piece creation and the [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md) for the game lifecycle. Asked at Amazon and Intuit. Design a Tetris engine supporting all 7 standard tetrominoes (`I, O, T, S, Z, L, J`), 90-degree rotation (plus Super Rotation System wall kicks), non-mutating collision checks, hard/soft drops, line clearing, level-scaled gravity intervals, and a fair next-piece preview queue.
 
 **Clarifying Q&A and scope:**
 
@@ -92,7 +94,7 @@ Asked at Amazon and Intuit. Design a Tetris engine supporting all 7 standard tet
 1. **Hypothetical `isValidPosition(piece, dx, dy)`:** Evaluates `y + offsetRow + dy` and `x + offsetCol + dx` against `[0, rows) x [0, cols)` and `grid[r][c] == null` **without mutating `(x, y)`**. For rotation, test `newRot` plus SRS wall-kick `(dx, dy)` offsets first before committing.
 2. **Precomputed 4-state lookup tables vs matrix math:** Only 7 pieces x 4 states exist, so O(1) offset arrays avoid floating-point rounding bugs and make CCW rotation `(rotationIndex + 3) % 4` branch-free and non-negative in Java.
 3. **Line compaction (`clearLines`):** Collect full rows in one pass (`O(rows x cols)`), copy surviving rows downward into `newGrid` starting at row `fullCount`, and fill the top `fullCount` rows with empty arrays—handling multiple non-adjacent cleared rows cleanly in a single sweep.
-4. **Patterns:** `Factory` (`TetrominoFactory`), `Strategy` (swapping basic vs SRS rotation), and `Command` (`move`, `rotateCw`, `hardDrop` inputs dispatched cleanly in the game loop).
+4. **Patterns:** `Factory` (`TetrominoFactory`), a lightweight `State` guard (`IDLE / RUNNING / GAME_OVER` checked at the top of every input method), and the `useSrs` flag as the seam where a rotation `Strategy` would plug in. Wrapping `move`, `rotateCw`, and `hardDrop` as `Command` objects is the extension that enables replays and the lockstep design in the Hard question; the code below calls the methods directly to stay compact.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -476,6 +478,8 @@ public class TetrisDemo {
 | Java negative modulo crash | `ArrayIndexOutOfBoundsException: -1` on CCW rotate | `(rotationIndex - 1) % 4` returns `-1` in Java | Use `(rotationIndex + 3) % 4` |
 | Floating-point rotation drift | Cells drift 1 column off after repeated rotations | Applying runtime trig matrix `(cos 90, sin 90)` | Store exact precomputed 4-state integer offset tables |
 | 25-piece I-piece drought | Unfair RNG ruins game | Independent `nextInt(7)` per spawn | Use a shuffled `SevenBagQueue` |
+| SRS kicks go the wrong way | Wall kick pushes the piece down instead of up | Published SRS tables use y-up; this grid is y-down | Negate `dy` when applying the table to `(row, col)` coordinates, and add the separate `I`-piece table |
+| Input after game over | `hardDrop` or `move` runs on a dead board | Missing state guard | Every input method returns early unless `state == RUNNING` (already done above) |
 | Skipped line clears | Clearing two lines leaves one full row behind | Mutating/shifting `grid` mid-loop while scanning top-down | Collect all `fullRows` first, then compact into `newGrid` |
 
 **What breaks first in practice:** **mutate-before-validate rotation bugs** (wedging pieces into walls) and **naive `nextInt(7)` RNG droughts**.
@@ -502,5 +506,6 @@ Share a cryptographically seeded PRNG (`matchSeed`) so both clients derive ident
 - **Non-mutating `cellsAt(rot, dx, dy)`** lets collision checks and SRS wall kicks test hypothetical moves safely.
 - **Precomputed 4-state offset tables + `(idx + 3) % 4`** eliminate matrix rounding errors and Java negative modulo bugs.
 - **7-bag randomization + single-pass row compaction** give fair piece distribution and bug-free multi-line clears.
+- Run the demo with `java -ea`, otherwise the `assert` lines are skipped silently.
 
-Related: [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md), [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [Design Minesweeper](25-design-minesweeper.md), [Design Chess](../02-frequent-problems/07-design-chess.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
+Related: [Factory Pattern](../../03-design-patterns/01-creational/factory-pattern.md), [Command Pattern](../../03-design-patterns/03-behavioral/command-pattern.md), [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Open/Closed](../../02-solid-principles/02-open-closed.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Design Minesweeper](25-design-minesweeper.md), [Design Chess](../02-frequent-problems/07-design-chess.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

@@ -1,242 +1,58 @@
 ---
 module: "System Design / Reference"
 topic: "Book Summaries"
-subtopic: "Head First Java"
-tags: ["08-reference", "system-design", "book-notes"]
+subtopic: "Head First Java: Ch 10, Numbers Matter"
+difficulty: "beginner"
+tags: ["08-reference", "system-design", "book-notes", "java", "static", "autoboxing"]
 status: "unread"
 ---
 
-> [!NOTE]
-> **📋 5-Minute Summary**
->
-> **What this covers:** The `static` keyword, the `Math` library, and Wrapper classes (Autoboxing).
->
-> **Key concepts:**
-> - `static` methods: Methods that don't depend on an instance variable value. You call them using the Class name, not a reference variable (e.g., `Math.abs(-5)`). A static method cannot access a non-static (instance) variable.
-> - `static` variables: A variable shared by all instances of a class. There is only one copy of it, regardless of how many objects are instantiated.
-> - `final`: A `final` variable's value cannot be changed. A `final` method cannot be overridden. A `final` class cannot be extended. A `static final` variable is a constant.
-> - Wrapper Classes: Turning a primitive into an object (e.g., `int` -> `Integer`) so it can be used in an `ArrayList`. Autoboxing does this automatically in modern Java.
->
-> **Key takeaway:** Think of `static` as "belongs to the class, not the object." If a behavior shouldn't change depending on which object is executing it, it should probably be static.
-
 # Ch 10: Numbers Matter
 
-**Source**: Head First Java, Second Edition | **Pages**: 307-348
+The point: `static` means "belongs to the class, not to an instance", and most of the chapter is the consequences of that. The rest covers wrapper types, autoboxing, and formatting numbers. In interviews this chapter turns into questions about static state, `Integer` caching, and why money should never be a `double`.
 
-## 🎯 Learning Objectives
+## static methods and variables
 
-Static members and number handling
+A static method runs without an object, so it has no `this` and cannot touch instance fields. `Math.max(a, b)` is the model case: pure input to output, no state. If a method needs instance data, it cannot be static. If you find yourself making everything static to avoid `new`, you are writing procedural code in a class costume, and testing it will hurt because static calls cannot be swapped for fakes.
 
-## 📚 Key Concepts
-
-* Static methods
-* Static variables
-* Math class
-* Wrapper classes
-* Autoboxing and unboxing
-* Number formatting
-* Static initialization
-* Constants with static final
-
-***
-
-## 📖 Detailed Notes
-
-### 1. Static methods
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
+A static variable is one slot shared by every instance. Typical uses are counters and constants.
 
 ```java
-Methods in the Math class 
+class Ticket {
+    private static int issued = 0;      // one copy for the whole class
+    private final int id;
+    Ticket() { id = ++issued; }         // not thread-safe, see the concurrency notes
+}
 ```
 
-### 2. Static variables
+Constants are `static final`, named in `UPPER_SNAKE_CASE`, and must be assigned once, either inline or in a `static { }` initializer block that runs when the class loads. Classes with only static members (`Math`) get a private constructor so nobody instantiates them.
 
-_Essential concept for mastering Java and OOP._
+Mutable static state is global state. It shows up later as flaky tests and race conditions, which is why the LLD notes on [thread-safe singleton](../../../06-lld/04-concurrency/thread-safe-singleton.md) spend so long on it.
 
-**Example**:
+## Wrapper classes and autoboxing
 
-```java
-time. If you had 10,000 instances of class Math, and ran 
-```
+Primitives are not objects, so they cannot go in collections or be `null`. Each has a wrapper: `Integer`, `Double`, `Boolean`, `Character` and so on. Since Java 5 the compiler converts automatically (autoboxing and unboxing), so `list.add(5)` and `int x = list.get(0)` just work.
 
-### 3. Math class
+Three traps survive in modern Java:
 
-_Essential concept for mastering Java and OOP._
+- Unboxing a `null` throws `NullPointerException`. A `Map<String, Integer>` lookup that misses, assigned to an `int`, is the classic case.
+- `==` on wrappers compares references. `Integer` caches -128 to 127, so `==` works for small values and silently fails for larger ones. Use `equals`.
+- Boxing in a hot loop allocates. Prefer primitive streams (`IntStream`) or primitive arrays when it matters.
 
-**Example**:
+Handy statics: `Integer.parseInt("42")`, `Integer.toString(42)`, `Double.parseDouble`, `Integer.MAX_VALUE`. `parseInt` throws `NumberFormatException` on bad input, which is an unchecked exception (see [Ch 11](chapter-11-risky-behavior.md)).
 
-```java
-to make an instance of class Math simply to run the 
-```
+## Math
 
-### 4. Wrapper classes
+All static: `Math.abs`, `round`, `ceil`, `floor`, `min`, `max`, `sqrt`, `pow`, `random`. `Math.round` returns a `long` for a `double` argument, which surprises people assigning to `int`. Modern code prefers `ThreadLocalRandom` or `java.util.Random` over `Math.random()` for anything beyond a toy. `Math.addExact` and friends throw on overflow instead of wrapping, useful when silent overflow would corrupt a count.
 
-_Essential concept for mastering Java and OOP._
+## Formatting numbers
 
-**Example**:
+`String.format` (and `printf`) take a format string with specifiers: `%d` integer, `%f` float, `%s` string, `%x` hex, `%,d` with thousands separators, `%.2f` two decimals, `%08.3f` zero-padded width 8. Specifiers can be reordered with `%2$s`. Dates now go through `java.time` (`LocalDate`, `Instant`, `DateTimeFormatter`), which replaced the mutable, thread-unsafe `Calendar` and `SimpleDateFormat` the book uses.
 
-```java
-Math class doesn’t have any instance variables. So there’s 
-nothing to be gained by making an instance of class 
-```
+For currency, floating point is the wrong tool: `0.1 + 0.2 != 0.3`. Use `BigDecimal` or integer minor units (paise, cents). This comes up in payment-system designs.
 
-### 5. Autoboxing and unboxing
+## Where this shows up in the handbook
 
-_Essential concept for mastering Java and OOP._
-
-**Example**:
-
-```java
-Math class to make a new Math object.
-```
-
-### 6. Number formatting
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
-
-```java
-TestMath.java:3: Math() has private 
-```
-
-### 7. Static initialization
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
-
-```java
-     Math mathObject = new Math();
-```
-
-### 8. Constants with static final
-
-_Essential concept for mastering Java and OOP._
-
-**Example**:
-
-```java
-Math mathObject = new Math();
-```
-
-***
-
-## 💡 Important Points to Remember
-
-* things
-* one! And what about the Color
-* the ‘+’ operator is overloaded
-* that if you do put
-* the
-
-***
-
-## ✅ Self-Check Questions
-
-Test your understanding:
-
-1. Can you explain the main concepts covered in this chapter?
-2. Can you write code examples demonstrating these concepts?
-3. Do you understand when and why to use these features?
-4. Can you explain the benefits and tradeoffs?
-
-## 🔄 Quick Revision Points
-
-* [ ] Static methods
-* [ ] Static variables
-* [ ] Math class
-* [ ] Wrapper classes
-* [ ] Autoboxing and unboxing
-* [ ] Number formatting
-* [ ] Static initialization
-* [ ] Constants with static final
-
-***
-
-## 📝 Practice Exercises
-
-1. Write your own code examples for each key concept
-2. Modify existing examples to test edge cases
-3. Explain concepts to someone else
-4. Create a small project using these concepts
-
-## 🔗 Related Chapters
-
-Review related concepts from other chapters to build comprehensive understanding.
-
-***
-
-_For complete details, diagrams, and all examples, refer to Head First Java Second Edition, pages 307-348._
-
-
-
-## Chapter 10: Numbers Matter — Study Notes
-
-This chapter focuses on static variables and methods, which exist independently of any object instance. It also covers essential number formatting, parsing, and manipulation using the Java API.
-
-### 1. Static Methods
-
-A `static` method is a method that runs without an instance of the class. It is called on the class itself, not on an object.
-
-* Behavior: Static methods cannot access instance variables or non-static methods because they don't "know" about any specific object on the heap.
-* Usage: Use `static` methods for utility functions that don't depend on an object's state (e.g., `Math.round()`, `Integer.parseInt()`).
-* Syntax: `ClassName.methodName()` (e.g., `Math.random()`).
-* Restriction: A static method cannot use the `this` keyword.
-
-### 2. Static Variables
-
-A `static` variable is shared by all instances of a class. There is only one copy of the variable, regardless of how many objects are created.
-
-* Initialization: Static variables are initialized when the class is first loaded, before any objects are created.
-* Shared State: If one object changes a static variable, it changes for all other objects of that class (e.g., a `count` variable to track how many `Duck` objects exist).
-* Constants: `static final` variables are used as constants.
-  * Naming Convention: Constants should be in `ALL_CAPS_WITH_UNDERSCORES` (e.g., `public static final double PI = 3.14159;`).
-  * Final: The `final` keyword ensures the value cannot change once assigned.
-
-### 3. The Math Class
-
-The `java.lang.Math` class is full of static methods for common mathematical operations.
-
-* `Math.random()`: Returns a double between 0.0 and 1.0 (not inclusive of 1.0).
-* `Math.abs()`: Returns the absolute (positive) value of a number.
-* `Math.round()`: Rounds a floating-point number to the nearest integer.
-* `Math.min()` / `Math.max()`: Returns the smaller or larger of two numbers.
-
-### 4. Wrappers
-
-Wrapper classes allow you to treat primitive data types as objects. This is often necessary when working with collections like `ArrayList`, which can only hold objects.
-
-* Mapping:
-  * `int` → `Integer`
-  * `double` → `Double`
-  * `boolean` → `Boolean`
-* Autoboxing / Unboxing: Since Java 5.0, the compiler automatically converts between primitives and their wrapper objects.
-  * _Autoboxing_: `Integer i = 10;` (wraps `int` 10 into an `Integer` object).
-  * _Unboxing_: `int x = i;` (extracts the `int` value from the `Integer` object).
-* Parsing: Wrappers provide static utility methods to convert Strings to primitives (e.g., `Integer.parseInt("42")`).
-
-### 5. Number Formatting
-
-Java provides strong support for formatting numbers and dates.
-
-* `String.format()`: A static method that works like `printf` in C. It returns a formatted String.
-  * `String s = String.format("%,d", 1000000);` // returns "1,000,000"
-* Format Specifiers:
-  * `%d`: Decimal integer
-  * `%f`: Floating point
-  * `%x`: Hexadecimal
-  * `%c`: Character
-  * `%,d`: Insert commas
-  * `%.2f`: Limit to two decimal places
-* Date Formatting: Using `java.util.Date` and `java.util.Calendar` (or newer APIs) to represent and manipulate time.
-
-### 6. Revision Checklist
-
-* Static vs. Non-Static: Do you understand why `Math.random()` is static but `String.substring()` is not? (One performs a global utility; the other operates on specific data).
-* Wrapper utility: Can you use `Integer.parseInt()` to turn user text input into a number for math?
-* Constants: Are you declaring your global constants as `public static final`?
-* Final variables: Remember that a `final` variable cannot be changed. A `final` method cannot be overridden. A `final` class cannot be extended.
+- Static state and singletons: [thread-safe singleton](../../../06-lld/04-concurrency/thread-safe-singleton.md)
+- Java OOP refresher: [java-oops](../../../06-lld/01-oop-fundamentals/java-oops.md)
+- Previous: [Ch 9](chapter-09-life-and-death-of-an-object.md). Next: [Ch 11](chapter-11-risky-behavior.md)

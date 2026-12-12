@@ -46,7 +46,7 @@ Asked at Google, Netflix, TikTok, and Twitch. A global video platform has two ra
 
 Creators upload 50 GB files directly to S3 via **presigned multipart URLs** in chunks (e.g., 10–50 MB per part), bypassing app servers completely and resuming cleanly on mobile drops. Once S3 emits a `video-uploaded` event to Kafka, a DAG worker splits the video along **Group of Pictures (GOP) keyframe boundaries** into 2-minute chunks:
 
-- Why GOP boundaries matter: cutting mid-GOP breaks inter-frame compression references so a chunk cannot decode standalone. Splitting on keyframes makes every segment **independently decodable**, which unlocks three wins from one decomposition: embarrassingly parallel FFmpeg transcoding across stateless GPU/CPU workers, static CDN segment caching, and seamless mid-playback ABR quality switches.
+- Why GOP boundaries matter: cutting mid-GOP breaks inter-frame compression references so a chunk cannot decode standalone. Splitting on keyframes makes every segment **independently decodable**, which gives three wins from one decomposition: embarrassingly parallel FFmpeg transcoding across stateless GPU/CPU workers, static CDN segment caching, and mid-playback ABR quality switches without decoder glitches.
 - Queue-driven autoscaling: 1 hour of video becomes 30 segments x 5 resolutions = 150 stateless tasks in Kafka `transcode-jobs`. Fifty GPU workers (~10 s/task) finish a 1-hour video in ~30 seconds.
 
 ### Client-driven Adaptive Bitrate (ABR) over HLS/DASH
@@ -70,13 +70,17 @@ Serving 23 Tbps from a central origin is physically impossible. A three-tier hie
 |---|---|---|---|
 | Edge PoPs (200 sites) | ~10 TB NVMe/SSD each (2 PB total) | ~60% overall (top 0.2–1% hot videos) | Sub-10 ms local delivery; caps PoP egress |
 | Regional Mid-Tier Cache | Regional SSD/HDD clusters | ~90% of edge misses | Absorbs long-tail regional catalog |
-| Origin (S3) | ~950 PB/year across all renditions | Serves ~4% of total requests | Durable source of truth (~920 Gbps vs 23 Tbps) |
+| Origin (S3) | ~1-2.6 EB/year across all renditions | Serves ~4% of total requests | Durable source of truth (~920 Gbps vs 23 Tbps) |
+
+### Seeking, cold content, and live
+
+Seeking needs no server state: the playlist maps time to segment numbers, so a jump to minute 45 requests `seg1350.ts` (45 x 60 / 2) directly, which is a cache miss only if nobody has watched that part of the video recently, in which case the mid-tier fetches that one object from S3 and later seekers hit it. Long-tail videos therefore cost one origin fetch per segment per region, not per viewer. Live streaming keeps the same segment model but with 1-2 s segments (or chunked CMAF, or WebRTC below one second), a rolling playlist that the CDN must cache for under a segment duration, and a transcoder that runs in real time rather than in parallel over a finished file.
 
 ### Metadata, comments, search, and buffered counters
 
 Split storage by access pattern: PostgreSQL stores video metadata (`video_id`, `status`, `uploader_id`), Elasticsearch indexes titles/tags/descriptions, and Cassandra stores append-only comments (`PRIMARY KEY ((video_id), created_at)` descending).
 
-For viral engagement (`view_count`, `like_count`), recognize that display counters are **lossy-tolerant**: streaming `view-events` through Kafka into a 5-second Flink tumbling window (or Redis `INCR` with periodic flush) collapses 1M writes/s on one primary key into a single `SET view_count = view_count + 50000` every 5 seconds. Crucially, do **not** reuse this approximate path for creator monetization watch-time—ad payout pipelines run a separate exact, deduplicated, anti-fraud stream.
+For viral engagement (`view_count`, `like_count`), recognize that display counters are **lossy-tolerant**: streaming `view-events` through Kafka into a 5-second Flink tumbling window (or Redis `INCR` with periodic flush) collapses 1M writes/s on one primary key into a single `SET view_count = view_count + 50000` every 5 seconds. Do **not** reuse this approximate path for creator monetization watch-time—ad payout pipelines run a separate exact, deduplicated, anti-fraud stream.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -84,8 +88,9 @@ For viral engagement (`view_count`, `like_count`), recognize that display counte
 Upload volume:       500 h/min * 60 = 30,000 h/hour uploaded
                      Raw (50 GB/h): 1.5 PB/h | H.264 ingest (5 GB/h): 150 TB/h (~42 GB/s)
 Transcode compute:   30,000 h/h * 5 renditions = 150,000 CPU-h/h at 1x -> 15,000 cores at 10x
-Transcoded storage:  30,000 h/h * 10 GB (5 renditions) = 300 TB/h -> ~2.6 PB/day -> ~950 PB/year
-Global streaming:    1B h/day * 3,600 s * 2 Mbps = 7.2e15 bits/day (~83 Tbps aggregate)
+Transcoded storage:  30,000 h/h * 10 GB (full 5-rung ladder) = 300 TB/h -> ~7.2 PB/day -> ~2.6 EB/year
+                     (upper bound: most uploads are not 4K, so real ladders are smaller; assume 2-3x less)
+Global streaming:    1B h/day * 3,600 s * 2 Mbps = 7.2e18 bits/day / 86,400 s = ~83 Tbps aggregate
                      Peak serving tier constraint: 23 Tbps across 200 PoPs
                      -> 115 Gbps avg/PoP (345 Gbps peak at 3x -> multiple 100 GbE NICs/PoP)
 Tiered origin load:  23 Tbps * 0.40 (edge miss) * 0.10 (mid-tier miss) = ~920 Gbps at S3 origin
@@ -197,7 +202,7 @@ ABR dynamically matches video bitrate to the viewer's changing network speed by 
 **Trap:** Returning `PUBLISHED` synchronously from the upload endpoint before transcoding completes, or routing 50 GB uploads through backend app servers.
 
 **[Medium] How does `manifest.m3u8` enable client-side ABR, how do you scale 500 hours/minute of transcoding, and how do CDN tiers cooperate?**
-The manifest lists all available renditions and bitrates; the client measures recent segment throughput with EWMA, applies a 0.8 safety factor, and switches segment URLs seamlessly on the next 2-second boundary without server state. To keep up with 500 h/min, split uploads on GOP keyframes into stateless segment x resolution jobs consumed from Kafka by autoscaled GPU workers. Edge PoPs cache the hottest ~0.2–1% of videos (~60% hit rate), regional mid-tier caches absorb ~90% of edge misses, and S3 serves only ~4% of total traffic.
+The manifest lists all available renditions and bitrates; the client measures recent segment throughput with EWMA, applies a 0.8 safety factor, and switches segment URLs on the next 2-second boundary without server state. To keep up with 500 h/min, split uploads on GOP keyframes into stateless segment x resolution jobs consumed from Kafka by autoscaled GPU workers. Edge PoPs cache the hottest ~0.2–1% of videos (~60% hit rate), regional mid-tier caches absorb ~90% of edge misses, and S3 serves only ~4% of total traffic.
 **Cross-questions to expect:** Why must segment splits be GOP-aligned? How does the CDN cache behave when someone seeks to minute 45 of a popular video?
 **Trap:** Putting personalization tokens inside segment URLs, which fragments the CDN cache key and destroys edge hit rates.
 
@@ -213,4 +218,4 @@ Parallelizing a 1-hour video into 30 GOP-aligned 2-minute segments across 5 reso
 - Client-driven EWMA ABR keeps origins stateless and maximally cacheable.
 - Separate lossy-tolerant display counters (Kafka + Flink 5 s windows) from exact monetization/fraud pipelines.
 
-Related: [CDN](../../02-building-blocks/01-networking/05-cdn.md), [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [Storage Fundamentals](../../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Stream Processing](../../04-advanced-topics/01-distributed-architecture/05-stream-processing.md), [Elasticsearch Internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md), [Instagram](../02-medium/instagram.md), [CDN Design](../03-hard/cdn-design.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).
+Related: [CDN](../../02-building-blocks/01-networking/05-cdn.md), [Message Brokers](../../02-building-blocks/04-coordination/01-message-brokers.md), [Storage Fundamentals](../../01-foundations/02-hardware-and-networking/01-storage-fundamentals.md), [Sharding](../../02-building-blocks/03-data-partitioning/01-sharding.md), [Stream Processing](../../04-advanced-topics/01-distributed-architecture/05-stream-processing.md), [Elasticsearch Internals](../../04-advanced-topics/03-internals/09-elasticsearch-internals.md), [Instagram](instagram.md), [Top-K Heavy Hitters](top-k-heavy-hitters.md) for trending videos, [Cache policies and stampede lab](../../labs/03_cache_policies_and_stampede.py), [CDN Design](../03-hard/cdn-design.md). Frameworks: [HLD Template](../../07-interview-templates/01-frameworks/01-hld-template.md), [Capacity Estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md), [Trade-offs Cheat Sheet](../../07-interview-templates/02-cheat-sheets/01-trade-offs-cheat-sheet.md).

@@ -52,7 +52,7 @@ The invariant: each service owns its data exclusively; nobody else reads or writ
 
 ### Distributed transactions in one paragraph
 
-There is no ACID transaction across service databases. A **saga** chains local transactions, each followed by an event or command, and runs compensating actions (release stock, refund payment) if a later step fails. Choreography sagas are decoupled but their flow is implicit; orchestration sagas keep an explicit state machine at the price of a coordinator. Every step must be idempotent. Canonical treatment: [Saga Pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md); the heavyweight alternative is [Two-Phase Commit](../../09-patterns/01-data-consistency/02-two-phase-commit.md); making the "update DB and publish event" step atomic is the [Outbox Pattern](../../09-patterns/01-data-consistency/01-outbox-pattern.md); read/write separation is in [CQRS and Event Sourcing](../../09-patterns/02-architecture-and-scaling/01-cqrs-event-sourcing.md).
+There is no ACID transaction across service databases. A **saga** chains local transactions, each followed by an event or command, and runs compensating actions (release stock, refund payment) if a later step fails. Choreography sagas are decoupled but their flow is implicit; orchestration sagas keep an explicit state machine at the price of a coordinator. Every step must be idempotent. Design details that interviewers probe: order steps so the hardest-to-undo one (the **pivot**, usually the payment charge) comes after the steps that can be cheaply compensated, and put steps that cannot fail after it; use **semantic locks** (an order in `PENDING` state, a stock row marked `RESERVED`) so concurrent sagas do not trample each other, since sagas have no isolation; and persist the saga state so a crashed orchestrator resumes instead of leaving half-finished work. Canonical treatment: [Saga Pattern](../../09-patterns/01-data-consistency/03-saga-pattern.md); the heavyweight alternative is [Two-Phase Commit](../../09-patterns/01-data-consistency/02-two-phase-commit.md); making the "update DB and publish event" step atomic is the [Outbox Pattern](../../09-patterns/01-data-consistency/01-outbox-pattern.md); read/write separation is in [CQRS and Event Sourcing](../../09-patterns/02-architecture-and-scaling/01-cqrs-event-sourcing.md).
 
 ### Service discovery
 
@@ -85,6 +85,12 @@ CLOSED (normal) -> OPEN (fail fast) -> HALF-OPEN (probe) -> CLOSED
 ```
 
 Fallbacks when open: cached or default response, queue for later, or graceful degradation ("payment unavailable, try again shortly"). Pair it with [Bulkheads](../../09-patterns/02-architecture-and-scaling/02-bulkhead-pattern.md) so one dependency cannot consume all threads, and with [Retry and Idempotency](../../09-patterns/02-architecture-and-scaling/03-retry-and-idempotency.md).
+
+### Supporting patterns
+
+- **Ambassador (out-of-process proxy):** a helper proxy beside the service that owns retries, circuit breaking, logging, and metrics for outbound calls, so every language does not reimplement them. Envoy and service-mesh sidecars are the common form.
+- **Leader election:** when exactly one node must coordinate (a database primary, a scheduler), nodes elect a leader through a consensus system (Raft, Paxos, ZooKeeper) and followers take over on failure. See [Distributed Systems](01-distributed-systems.md).
+- **Event sourcing:** persist the sequence of state changes (`UserCreated`, `NameChanged`, `EmailVerified`) and derive current state by replay. You gain an audit trail, time travel, and replay for rebuilding read models. You pay in event-schema evolution and eventual consistency. It pairs naturally with CQRS (separate write and read models synced by events).
 
 ### Deployment patterns
 
@@ -208,6 +214,15 @@ spec:
 | Mesh overhead | Added latency and operational load | Sidecar per pod, control-plane complexity | Adopt only at scale (20+ services); measure added p99 |
 | Premature split | Slow delivery, constant cross-team calls | Boundaries drawn before the domain is understood | Modular monolith first; extract along proven seams |
 
+### Real-world architectures
+
+- **Amazon Prime Video (serverless back to monolith):** video-quality monitoring built on Step Functions and Lambda hit too many state transitions and per-transition cost, plus orchestration latency. Rewriting it as a single-process service on ECS cut cost by about 90% because in-process calls replaced network hops. Lesson: distributed overhead can outweigh its benefits for a tightly coupled, high-volume pipeline.
+- **Stack Overflow (monolith at scale):** about 9 web servers, one primary SQL Server with replicas, Redis (about 256 GB across two servers), Elasticsearch, and HAProxy serve roughly 6,000 requests per second. Aggressive caching, hand-tuned SQL, and a fast .NET monolith carry it. Lesson: optimization takes a monolith very far.
+- **Discord (message storage):** MongoDB, then Cassandra for distributed write throughput, then ScyllaDB, because Cassandra's JVM garbage-collection pauses caused tail-latency spikes while ScyllaDB (C++, shard-per-core) keeps the same data model with predictable latency. Messages are partitioned by `(channel_id, bucket)` where the bucket is a time window, which stops partitions from growing without bound; reads hit the newest bucket first.
+- **Netflix (API evolution):** a single monolithic API, then a Backend-for-Frontend layer per client type, then federated GraphQL where each team owns its domain schema behind an edge gateway (Zuul). Eureka handles discovery, Hystrix (now largely Resilience4j) circuit breaking, and Ribbon client-side load balancing.
+- **Disney Hotstar (emoji streams):** with 25+ million concurrent viewers, emoji events flow through Kafka into Spark Streaming and are aggregated in short windows (for example 5 seconds) and pushed over WebSocket. Individual events are never stored, clients batch before sending, and approximate counts are acceptable.
+- **Google (web-scale storage):** GFS/Colossus for distributed files, Bigtable for the web index, MapReduce and Spanner for processing and global transactions, and Protocol Buffers for compact serialization.
+
 **What breaks first in practice:** not the mesh or the saga but the boundaries. Teams split by technical layer or by guess, and then every feature touches five services and a shared schema. The first operational pain after that is cascading latency through synchronous call chains, which multiplies availability losses (five 99.9% services in series are about 99.5%).
 
 ## 6. Interview Angles
@@ -240,4 +255,5 @@ Use a saga: reserve inventory, charge payment, confirm order, each a local trans
 - Synchronous for answers, asynchronous for fan-out; use the mesh for uniform network policy and the gateway for the edge.
 - Circuit breakers, timeouts, and bulkheads are what keep one slow service from becoming an outage.
 - Cross-service consistency comes from sagas plus outbox plus idempotent consumers.
+- Back to theory: [Why Distribution Is Hard](01-distributed-systems.md), [Distributed Toolkit](02-distributed-concepts.md).
 - Next: [Event-Driven Architecture](04-event-driven-architecture.md), [gRPC vs REST vs GraphQL](08-grpc-rest-graphql.md), [Kubernetes and Containers](06-kubernetes-containers.md), [Observability](../02-system-reliability/01-observability.md), [Tracing](../02-system-reliability/03-telemetry-tracing.md).

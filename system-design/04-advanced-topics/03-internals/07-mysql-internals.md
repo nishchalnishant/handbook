@@ -43,7 +43,7 @@ Because the PK is copied into every secondary index entry, a fat PK (a 100-chara
 3. **Change buffer.** Secondary-index changes for pages not in the buffer pool are queued and merged later, avoiding a random read per insert.
 4. **Checkpoint.** Background threads flush dirty pages. The redo log is circular; if it fills before the checkpoint advances, commits stall. `innodb_redo_log_capacity` is a primary write-throughput lever.
 
-Commit durability comes from the redo fsync, not from writing the data page. After a crash, InnoDB replays the redo log from the last checkpoint.
+Commit durability comes from the redo fsync, not from writing the data page. After a crash, InnoDB replays the redo log from the last checkpoint. Because a 16 KB page is written as four 4 KB OS blocks, a power loss can leave a torn page that redo cannot repair (redo records are deltas against an intact page), so InnoDB first writes dirty pages to the **doublewrite buffer** and then to their home location; this is the InnoDB counterpart to PostgreSQL's full-page writes. The buffer pool itself is an LRU split into young and old sublists (the old sublist gets about 37%), so a single large table scan cannot flush the hot working set.
 
 ### Undo log, MVCC, and locking
 
@@ -59,7 +59,7 @@ Under `REPEATABLE READ`, locking reads and writes use **next-key locks** (a reco
 | Undo log | InnoDB engine | Rollback and MVCC | Old row versions, purged when unneeded |
 | Binlog | MySQL server | Replication, point-in-time recovery | Logical events, append-only, retained |
 
-Replicas apply the binlog in one of three formats. `STATEMENT` replays SQL and diverges on `NOW()`, `UUID()`, or `RAND()`. `ROW` ships row images, is deterministic, and is the default. `MIXED` uses statements when safe. Redo and binlog are kept consistent by an internal two-phase commit (prepare redo, write binlog, commit redo). Without it, a crash between the two writes would leave the primary and its replicas disagreeing. For the general replication tradeoffs see [replication](../../02-building-blocks/03-data-partitioning/02-replication.md).
+Replicas apply the binlog in one of three formats. `STATEMENT` replays SQL and diverges on `NOW()`, `UUID()`, or `RAND()`. `ROW` ships row images, is deterministic, and is the default. `MIXED` uses statements when safe. Redo and binlog are kept consistent by an internal two-phase commit (prepare redo, write binlog, commit redo). Without it, a crash between the two writes would leave the primary and its replicas disagreeing. With **GTIDs** each transaction carries a global id, which makes promoting a replica and re-pointing others routine, and `rpl_semi_sync` or Group Replication can require at least one replica to acknowledge before commit returns, closing most of the lost-write window of default asynchronous replication. Replicas apply events with parallel workers, but replica lag still appears when one big transaction or a single hot table serialises the apply thread. For the general replication tradeoffs see [replication](../../02-building-blocks/03-data-partitioning/02-replication.md).
 
 ## 3. Worked Numerical / Trace Example
 

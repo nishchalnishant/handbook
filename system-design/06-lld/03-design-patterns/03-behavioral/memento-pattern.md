@@ -281,6 +281,10 @@ print(editor.render())          # Hello World
 
 **What breaks first in practice:** **mutable aliasing** (copying object references instead of cloning mutable nested state) and **unbounded full-state snapshots** blowing out heap memory under long editing sessions.
 
+### When not to use it
+
+Do not snapshot when the state is large and changes are small: a 50 MB document with a 1-byte edit should log a [Command](command-pattern.md) with an inverse operation (or a delta) instead of 50 MB per undo step. Avoid it when the originator holds external resources (open sockets, DB transactions, file handles) that a snapshot cannot restore, and when persistence across process restarts is required, where an event log or a real serialization format is the honest tool. If undo history is unbounded and nobody caps it, the caretaker becomes a memory leak.
+
 ## 6. Interview Angles
 
 **[Easy] What is the Memento pattern and why does encapsulation matter here?**
@@ -306,3 +310,4 @@ Avoid cloning 50 MB on every edit. Use **immutable structural sharing (Copy-on-W
 - Sibling behavioral patterns: [Command](command-pattern.md), [State](state-pattern.md), [Strategy](strategy-pattern.md), [Observer](observer-pattern.md), [Mediator](mediator-pattern.md), [Chain of Responsibility](chain-of-responsibility.md), [Iterator](iterator-pattern.md), [Template Method](template-method-pattern.md), [Visitor](visitor-pattern.md), [Interpreter](interpreter-pattern.md).
 - Creational cousin: [Prototype](../01-creational/prototype-pattern.md); principles: [Single Responsibility](../../02-solid-principles/01-single-responsibility.md); framework: [LLD template](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Applied in: [Design a Text Editor](../../06-problems/04-advanced-niche/31-design-text-editor.md), [Design a Version Control System](../../06-problems/04-advanced-niche/29-design-version-control.md), [Design Chess](../../06-problems/02-frequent-problems/07-design-chess.md), [Design Tic-Tac-Toe](../../06-problems/01-core-problems/03-design-tic-tac-toe.md).
+- Condensed book notes: [Dive into Design Patterns, Memento](../../../08-reference/book-notes/dive-into-design-patterns/06-behavioral/05-memento.md).

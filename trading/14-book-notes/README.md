@@ -1,7 +1,7 @@
 ---
 module: "Trading / Book Notes"
 topic: "Book Notes Index"
-subtopic: "Chapter notes on 13 trading and investing books, plus an options reading list"
+subtopic: "Chapter notes on 18 trading and investing books, plus an options reading list"
 prerequisites: []
 difficulty: "beginner"
 tags: ["book-notes", "reading-list"]
@@ -39,6 +39,11 @@ The lessons in modules `01`–`13` are the canonical explanations. The files her
 |---|---|---|---|
 | [The Options Playbook](options/the-options-playbook.md) | Brian Overby | Beginner | [12 · Options](../12-options/README.md) |
 | [Trading Options Greeks](options/trading-options-greeks.md) | Dan Passarelli | Intermediate | [12 · Options](../12-options/README.md) |
+| [Options Made Easy](options/options-made-easy.md) | Guy Cohen | Beginner | [12 · Options](../12-options/README.md) |
+| [The Bible of Options Strategies](options/the-bible-of-options-strategies.md) | Guy Cohen | Beginner | [12 · Options](../12-options/README.md) |
+| [The Complete Guide to Option Strategies](options/the-complete-guide-to-option-strategies.md) | Michael Mullaney | Intermediate | [12 · Options](../12-options/README.md) |
+| [Options as a Strategic Investment](options/options-as-a-strategic-investment.md) | Lawrence G. McMillan | Intermediate | [12 · Options](../12-options/README.md) |
+| [Option Volatility and Pricing](options/option-volatility-and-pricing.md) | Sheldon Natenberg | Advanced | [12 · Options](../12-options/README.md) |
 | [Options Reading List](options/options-reading-list.md) | 8 books, in reading order | — | [12 · Options](../12-options/README.md) |
 
 That is 13 sets of chapter notes plus one reading list.

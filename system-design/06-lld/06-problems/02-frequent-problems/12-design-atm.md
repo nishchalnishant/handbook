@@ -11,21 +11,29 @@ status: "unread"
 # Design an ATM System
 
 ```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Authenticating : "insert_card"
+    Authenticating --> Selecting : "valid PIN"
+    Authenticating --> Idle : "3 wrong PINs (card retained)"
+    Authenticating --> Idle : "eject_card"
+    Selecting --> Dispensing : "withdraw / deposit"
+    Dispensing --> Selecting : "complete or rollback"
+    Selecting --> Idle : "eject_card"
+```
+
+```mermaid
 flowchart LR
-    Idle["IdleState"] -->|"insert_card(card)"| Auth["AuthenticatingState"]
-    Auth -->|"valid PIN"| Sel["SelectingState"]
-    Auth -->|"3 wrong PINs (retain card)"| Idle
-    Sel -->|"withdraw / deposit"| Disp["DispensingState"]
-    Disp -->|"complete or rollback"| Sel
-    Sel -->|"eject_card()"| Idle
-    Disp -->|"debit / credit"| Bank[("BankService")]
-    Disp -->|"dispense(amount)"| H100["Handler ($100)"]
-    H100 --> H50["Handler ($50)"]
-    H50 --> H20["Handler ($20)"]
-    H20 --> H10["Handler ($10)"]
+    Disp["DispensingState"] -->|"debit / credit"| Bank[("BankService")]
+    Disp -->|"dispense(amount)"| H100["Handler (100)"]
+    H100 --> H50["Handler (50)"]
+    H50 --> H20["Handler (20)"]
+    H20 --> H10["Handler (10)"]
 ```
 
 ## 1. The Problem & Intuition
+
+The [State pattern](../../03-design-patterns/03-behavioral/state-pattern.md) replaces status-flag branching with one object per phase, and an ATM is the canonical interview use of it because the legal operations change completely between phases. The second half of the problem, dispensing cash, adds a chain of handlers and a money-safety requirement that the pure State examples never face.
 
 **Prompt:** Design an ATM system where a user can insert a card, authenticate with a PIN, check their balance, withdraw cash (dispensed in bills), and deposit funds. The machine must enforce valid operation sequences and coordinate safely with a bank backend.
 
@@ -404,4 +412,5 @@ Use database-level atomic updates (`UPDATE accounts SET balance_cents = balance_
 - **Financial invariants:** Store balances in integer minor units (`cents`), validate `can_dispense()` before `debit()`, and always roll back `debit()` if hardware dispensing fails.
 - **Distributed reality:** Multi-ATM concurrency requires DB-level CAS or `SELECT FOR UPDATE`, idempotent transaction IDs, and Saga/WAL reconciliation.
 - Patterns & principles: [State Pattern](../../03-design-patterns/03-behavioral/state-pattern.md), [Chain of Responsibility](../../03-design-patterns/03-behavioral/chain-of-responsibility.md), [Strategy Pattern](../../03-design-patterns/03-behavioral/strategy-pattern.md), [Single Responsibility](../../02-solid-principles/01-single-responsibility.md), [Open/Closed](../../02-solid-principles/02-open-closed.md).
+- Extension follow-ups to be ready for: an `OutOfCashState` (a new State class, no edits to existing ones), receipts via Template Method, and a per-card PIN lockout that survives across ATMs.
 - Companion lessons & problems: [API Design for LLD](../../05-architecture-and-data/02-api-design-for-lld.md), [Database Schema Design](../../05-architecture-and-data/03-database-schema-design.md), [Design Vending Machine](../01-core-problems/04-design-vending-machine.md), [Design Logger Library](../03-domain-specific/19-design-logger-library.md), [LLD Template](../../../07-interview-templates/01-frameworks/02-lld-template.md).

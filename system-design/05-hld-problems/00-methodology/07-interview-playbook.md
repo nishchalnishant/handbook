@@ -22,7 +22,7 @@ flowchart LR
 
 Each of the five steps is manageable alone. The interview adds a constraint none of them addresses: a clock. The most common failure is not missing knowledge but spending so long getting the diagram right that the deep dive is rushed or skipped, which removes the part that produces the strongest signal. Requirements and API design overrun most often because they feel comfortable (you are asking and answering, not committing to hard tradeoffs), so they need the hardest discipline.
 
-This lesson adds pacing to the derivation process. The phase content itself lives in the [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md); read its timeline first.
+The [worked example](06-worked-example-end-to-end.md) showed the chain without a clock. This lesson adds pacing to the derivation process. The phase content itself lives in the [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md); read its timeline first.
 
 ## 2. First-Principles Mechanics
 
@@ -128,5 +128,5 @@ Model answer: follow immediately, state the two or three assumptions you have (s
 
 - Budget: 8 / 5 / 7 / 12 / 13 minutes; extra time goes to the deep dive.
 - Recovery cuts earlier phases, never Step 5; narrate the step you are in.
-- Practice with a visible timer: [08-practice-drills.md](08-practice-drills.md).
+- Hand-off: turn this budget into habit with the timed prompts in [08-practice-drills.md](08-practice-drills.md), which apply the same five artifacts at 25, 40 and 60 minutes.
 - Previous: [06-worked-example-end-to-end.md](06-worked-example-end-to-end.md). Framework: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md); also [45-minute walkthrough](../../07-interview-templates/04-practice-and-prep/06-45-minute-walkthrough.md).

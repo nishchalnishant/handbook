@@ -21,7 +21,7 @@ flowchart LR
 
 ## 1. The Problem & Intuition
 
-Cramming system design in one weekend fails because the material is a web of trade-offs, not a list of facts; the connections need time to settle. Memorizing diagrams fails differently: the first "why" from the interviewer exposes it. The toolkit gives a schedule that builds understanding in layers, a rubric that grades the behaviours interviewers score, and a few company-specific emphases.
+Cramming system design in one weekend fails because the material is a web of trade-offs, not a list of facts; the connections need time to settle. Memorizing diagrams fails differently: the first "why" from the interviewer exposes it. The [45-minute walkthrough](./06-45-minute-walkthrough.md) owns a minute-by-minute script; this toolkit gives a schedule that builds understanding in layers, a rubric that grades the behaviours interviewers score, and a few company-specific emphases.
 
 ## 2. First-Principles Mechanics
 
@@ -33,6 +33,22 @@ Cramming system design in one weekend fails because the material is a web of tra
 | 2. Scaling and async | Message queues (Kafka), microservices, API gateways, replication | Explain how to fix the app when it crashes or gets too busy |
 | 3. Deep dives | How Redis works internally, Cassandra vs PostgreSQL, multi-region scaling | Survive "what if we have 1 billion users?" |
 | 4. Practice | Nothing new | Explain aloud for 45 minutes; design Uber, Ticketmaster, YouTube against a timer |
+
+### What to study and in what order
+
+The topic checklist behind weeks 1 to 3: load balancing, caching (strategies and invalidation), databases (SQL vs NoSQL, indexing, replication, sharding), message queues, CDNs, object storage, API design (REST, GraphQL, pagination, rate limiting), consistent hashing, CAP, and microservice boundaries. Advanced extras once those are solid: Raft and Paxos, Bloom filters, Merkle trees, leader election, distributed locks, event sourcing and CQRS, service meshes. Practice problems climb a ladder so each one reuses earlier blocks:
+
+| Tier | Problems | Concepts they exercise |
+|---|---|---|
+| Easy | URL shortener, Pastebin, rate limiter | Base62 IDs, read-heavy caching, object storage and TTL, token bucket and sliding window |
+| Medium | News feed, Instagram, chat, notifications, autocomplete | Fan-out, media and CDN, WebSocket ordering and delivery guarantees, priorities, tries |
+| Hard | YouTube/Netflix, Maps, distributed file system, search engine, payments | Transcoding and adaptive streaming, graph routing and tiles, chunking and metadata service, inverted index, idempotency and exactly-once |
+
+### The five-step flow and its time budget
+
+A 45 to 60 minute interview follows five steps, and the budget is what keeps you from spending 30 minutes on one database schema. **Requirements (3-5 min):** functional scope, non-functional targets (scale, latency, consistency vs availability), constraints, and what is out of scope. **Estimation (2-3 min):** DAU/MAU, read/write ratio, QPS, storage, bandwidth; the full numbers and method are in [capacity estimation](../02-cheat-sheets/02-capacity-estimation.md); the short list is that 1 day is about $10^5$ seconds, a text message about 100 B, a compressed image about 200 KB, a minute of video about 50 MB, a metadata row about 1 KB ([numbers-to-know](../../08-reference/numbers-to-know.md)). **High-level design (10-15 min):** clients, load balancer, gateway, services, cache, database, object store, queue, CDN, and the data flow between them. **Deep dive (15-20 min):** follow the interviewer's lead into schema, caching, partitioning, queues, API design, or the scaling bottleneck, stating the trade-off at each choice. **Wrap-up (3-5 min):** name bottlenecks and single points of failure, monitoring and alerting, and what changes at 10x growth.
+
+Communication matters as much as content: think aloud, draw, offer "we could do X, but the trade-off is Y", ask clarifying questions, prioritize the important components, say "I'm not sure, but I would research Z" rather than bluff, and drive the conversation instead of waiting to be asked. Study real architectures through engineering blogs (Meta, Netflix, Uber, Stripe) so your building blocks have concrete numbers behind them.
 
 ### The self-grading rubric
 
@@ -78,7 +94,7 @@ Practice log template:
 
 ```text
 Date:            ____    Problem: ________    Timer: 45:00
-Phase times:     scope __/5  estimate __/5  HLD __/10  deep dive __/15  wrap __/10
+Phase times:     scope __/5  estimate __/3  HLD __/12  deep dive __/17  wrap __/5
 Rule 1 (asked first):   _/4   evidence: ________
 Rule 2 (explained why): _/4   evidence: ________
 Rule 3 (failure):       _/4   evidence: ________
@@ -96,6 +112,7 @@ Opening script:
 | Memorized diagrams | "Why" questions stall you | Studied outputs, not trade-offs | Grade yourself on rule 2 |
 | Reading only | Fluent on paper, silent on whiteboard | No spoken practice | Week 4 aloud against a timer |
 | Over-tuning to one company | Weak outside that style | Treating hints as a script | Use emphasis as seasoning on a solid base |
+| Red-flag habits | Interviewer disengages | The six behaviours catalogued in [interview anti-patterns](../03-pitfalls-and-recovery/01-interview-anti-patterns.md) | Run the five-step flow; state one trade-off per component; name failure of each box |
 | Skipping security | Fumble "how is it secure" | Treated as an afterthought | Memorize the three-point answer |
 
 What breaks first in practice: week 4 gets squeezed and spoken practice is skipped, which is the one activity that most correlates with interview performance.
@@ -112,6 +129,11 @@ TLS in transit, short-lived tokens via OAuth rather than stored passwords, encry
 **Cross-questions to expect:** How do you revoke a JWT? Where are keys stored and rotated?
 **Trap:** Saying "we use HTTPS" and stopping.
 
+**[Medium] You have 45 minutes. How do you split the time and what do you cut if you run late?**
+Roughly 5 minutes of requirements, 3 of estimation, 12 of high-level design, 17 of deep dive, and 5 of wrap-up. If running late, cut estimation precision (round numbers) and breadth in the deep dive, never the requirements or the failure discussion.
+**Cross-questions to expect:** What if the interviewer redirects mid-design? (Follow the hint and note where you will return.) Which numbers do you memorize?
+**Trap:** Spending the first 20 minutes on one component and never presenting an end-to-end design.
+
 **[Hard] How would you tailor the same design for Google versus Amazon?**
 Same core; for Google go one level deeper into storage internals and algorithms (B-tree vs LSM, consistent hashing), for Amazon emphasize operational ownership: alarms, SLOs, rollback, customer impact.
 **Cross-questions to expect:** What SLO would you set? Which metric pages someone?
@@ -122,4 +144,4 @@ Same core; for Google go one level deeper into storage internals and algorithms 
 - Layer the learning over four weeks; spend the last week speaking, not reading.
 - Grade behaviours (ask, justify, fail-test), not diagram beauty.
 - Company emphasis adjusts depth, not fundamentals.
-- Next: [Mock Interview Problems](./03-mock-interview-problems.md), [45-Minute Walkthrough](./06-45-minute-walkthrough.md), [HLD template](../01-frameworks/01-hld-template.md), [capacity estimation](../02-cheat-sheets/02-capacity-estimation.md).
+- Next: [Interview question bank](./02-interview-question-bank.md), [Mock Interview Problems](./03-mock-interview-problems.md), [45-Minute Walkthrough](./06-45-minute-walkthrough.md), [HLD template](../01-frameworks/01-hld-template.md), [capacity estimation](../02-cheat-sheets/02-capacity-estimation.md).

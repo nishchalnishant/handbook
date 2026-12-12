@@ -92,7 +92,7 @@ CAP only speaks about the rare partition. PACELC extends it to normal operation:
 | L1 cache reference | 0.5 ns | On-die SRAM |
 | Branch mispredict | 5 ns | Pipeline flush |
 | L2 cache reference | 7 ns | Still on-die |
-| Mutex lock/unlock | 25 ns | Uncontended |
+| Mutex acquire and release | 25 ns | Uncontended |
 | Main memory (RAM) | 100 ns | About 200x L1, so cache misses are expensive |
 | Compress 1 KB (Snappy) | 3 us | CPU-bound |
 | Send 1 KB over 1 Gbps | 10 us | Serialization delay |
@@ -153,6 +153,20 @@ P(at least one slow) = 1 - 0.99^100 = 1 - 0.366 = 0.634
 ```
 
 If a slow call takes 1 s, 63% of page loads take at least a second even though 99% of individual calls are fast. Hedging the slowest 5% of calls with a second replica adds about 5% load and removes most of that tail.
+
+### D. Back-of-envelope sizing
+
+Estimation exists to find the first resource that breaks, so keep it to one significant digit and powers of ten. Take a photo-sharing app with 10 M daily active users, each viewing 50 photos and uploading 0.5 per day.
+
+```text
+Read QPS  = 10M x 50 / 86,400 s ~= 5,800 /s average   (use 10^5 s/day: 5,000)
+Peak      = average x 2-3 (diurnal)               ~= 15,000 /s
+Write QPS = 10M x 0.5 / 86,400                    ~= 58 /s
+Storage   = 5M uploads/day x 2 MB x 365           ~= 3.6 PB/year
+Egress    = 15,000 reads/s x 200 KB thumbnail     ~= 3 GB/s = 24 Gbps at peak
+```
+
+Read the result, not the arithmetic. Reads outnumber writes 100 to 1, so caching and a CDN carry the design. Writes at about 60/s are trivial for one database, but 3.6 PB a year forces object storage, and 24 Gbps of egress forces a CDN. Useful anchors: one day is about 10^5 seconds, 1 M requests per day is about 12 QPS, and 2^10 is about 10^3, so 2^30 bytes is about 1 GB. You can run the same exercise in the [capacity estimator lab](../../labs/07_capacity_estimator.py).
 
 ## 4. Minimal Code / Config / Execution Pattern
 
@@ -249,4 +263,5 @@ When the system is small, state makes horizontal scaling expensive to retrofit, 
 - Optimize p99, not the mean, and remember that fan-out makes the tail typical.
 - Next: [Storage fundamentals](../02-hardware-and-networking/01-storage-fundamentals.md), [Networking](../02-hardware-and-networking/02-networking.md), [Databases](../03-database-foundations/01-databases.md).
 - Scaling this model out: [Scaling fundamentals](../../03-scaling/01-scaling-fundamentals.md); estimation method: [Capacity estimation](../../07-interview-templates/02-cheat-sheets/02-capacity-estimation.md); latency table: [Numbers to know](../../08-reference/numbers-to-know.md).
+- Why the tail appears under load: [Queueing and tail latency](../../03-scaling/05-queueing-and-tail-latency.md) and the [queueing lab](../../labs/04_queueing_tail_latency.py).
 - Interview structure: [HLD template](../../07-interview-templates/01-frameworks/01-hld-template.md).

@@ -297,6 +297,10 @@ Adding Slack is a new class plus one `register("SLACK", Slack)`; `create` never 
 
 **What breaks first in practice:** the simple factory's `switch`. It is fine at three types and painful at thirty, and the real damage is merge conflicts and a factory that has grown a dependency on every product's collaborators. The usual correction is a registry or an enum with a constructor reference per constant, not jumping straight to a class hierarchy of creators.
 
+### When not to use it
+
+Factory is overkill when there is exactly one concrete type and no realistic second one: a direct `new` is simpler to read and to debug. Avoid it when the choice is really behaviour swapped at runtime on an existing object (that is Strategy), or when long-lived collaborators are better wired once by a DI container. A factory that merely forwards to `new X()` with no selection logic adds an indirection that earns nothing.
+
 ## 6. Interview Angles
 
 **[Easy] What problem does the Factory pattern solve?**
@@ -333,3 +337,4 @@ Only where the variation is real and callers would otherwise branch. A `VehicleF
 - Principle backing: [02-open-closed.md](../../02-solid-principles/02-open-closed.md), [05-dependency-inversion.md](../../02-solid-principles/05-dependency-inversion.md).
 - Recognition and framing: [05-spotting-the-pattern.md](../../00-methodology/05-spotting-the-pattern.md), [02-lld-template.md](../../../07-interview-templates/01-frameworks/02-lld-template.md).
 - Applied in: [Design Chess](../../06-problems/02-frequent-problems/07-design-chess.md), [Snake and Ladder](../../06-problems/02-frequent-problems/08-design-snake-and-ladder.md), [Hotel Management](../../06-problems/02-frequent-problems/11-design-hotel-management.md), [Locker Service](../../06-problems/02-frequent-problems/15-design-locker-service.md), [Notification System](../../06-problems/02-frequent-problems/16-design-notification-system.md), [Library Management](../../06-problems/03-domain-specific/20-design-library-management.md), [Ride Sharing](../../06-problems/03-domain-specific/22-design-ride-sharing.md), [Minesweeper](../../06-problems/04-advanced-niche/25-design-minesweeper.md).
+- Condensed book notes: [Factory Method (Dive Into Design Patterns)](../../../08-reference/book-notes/dive-into-design-patterns/04-creational/01-factory-method.md).

@@ -29,7 +29,7 @@ flowchart TD
 
 The most common database mistake in interviews is choosing by familiarity or reputation ("MongoDB is fast") instead of by what the application does with its data. A database is a bundle of choices about layout on disk, index structure, consistency and what queries are cheap. If the bundle matches your reads and writes, everything is easy; if it does not, you rebuild the missing features in application code, badly.
 
-So the method is to start from the access pattern: what are the three or four queries the product runs most, how large is the write stream, and which invariants span multiple rows? The tree above encodes those questions in priority order. The first question is about correctness because a wrong store for money cannot be fixed with tuning; the later questions are about shape and scale. Most real systems end up polyglot: one system of record plus derived stores (cache, search index, analytics) fed from it.
+So the method is to start from the access pattern: what are the three or four queries the product runs most, how large is the write stream, and which invariants span multiple rows? The tree above encodes those questions in priority order. The first question is about correctness because a wrong store for money cannot be fixed with tuning; the later questions are about shape and scale. This sheet owns the store choice; scale-driven steps (replicas, sharding) live in [architecture by scale](04-architecture-by-scale.md). Most real systems end up polyglot: one system of record plus derived stores (cache, search index, analytics) fed from it.
 
 ## 2. First-Principles Mechanics
 
@@ -43,6 +43,8 @@ So the method is to start from the access pattern: what are the three or four qu
 | Key-value | DynamoDB, Redis | Hash by key | Single-key get/put at sub-millisecond to low-ms | Anything except exact-key (and limited range) lookup | Carts, sessions, counters, caches |
 | Search | Elasticsearch | Inverted index over analyzed text | Full-text, fuzzy, faceted filter | Being the sole source of truth; frequent in-place updates | Product and site search |
 | Graph | Neo4j | Nodes and edges with adjacency pointers | Multi-hop traversal ("friends of friends") | Bulk scans and aggregates | Recommendations, fraud rings |
+| NewSQL | Spanner, CockroachDB | Range-partitioned, consensus-replicated SQL | ACID transactions that span nodes and regions | Low write latency (each commit pays a consensus round trip) | Global ledgers and inventory that outgrew one primary |
+| Time series / OLAP | TimescaleDB, ClickHouse | Time-chunked or columnar storage | Rollups, scans over a few columns | Row-level updates, point lookups by id | Metrics, click analytics, reporting |
 
 Why write-heavy stores differ: an LSM tree (Cassandra) appends to a log and merges later, so writes are sequential and fast, but a read may touch several files. A B-tree (relational) updates pages in place, which makes point reads and range scans predictable but random writes costlier. This single difference explains why "millions of writes per second" points at LSM stores and "complex queries over consistent data" points at relational ones.
 
@@ -52,7 +54,7 @@ In Cassandra you design the table from the query. A table keyed by `user_id` ans
 
 ### 2.3 Search is a derived index
 
-Elasticsearch buffers documents and refreshes segments periodically, and replicas can lose acknowledged writes in some failure modes, so it is a secondary store. The primary database holds the truth; a pipeline (dual write with outbox, or [change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md)) keeps the index current, and you must be able to rebuild it.
+Elasticsearch buffers documents and refreshes segments periodically, and replicas can lose acknowledged writes in some failure modes, so it is a secondary store. (Document stores are not weak on correctness either: MongoDB has had multi-document transactions since 4.0 and Postgres has `JSONB`, so "relational versus document" is mostly about how often you join, not whether transactions exist.) The primary database holds the truth; a pipeline (dual write with outbox, or [change data capture](../../01-foundations/05-advanced-distributed-theory/03-change-data-capture.md)) keeps the index current, and you must be able to rebuild it.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -60,7 +62,7 @@ Elasticsearch buffers documents and refreshes segments periodically, and replica
 
 **Product catalog with search.** 20M products, 2 KB each: 40 GB, which fits on one Postgres primary. Reads: 5,000 QPS of search at peak. Choose Postgres as truth for products and prices (ACID for price changes), Elasticsearch for the search bar fed through CDC, and Redis for product-page cache at 10 KB per hot page: 100,000 hot pages = 1 GB.
 
-**Choosing in 30 seconds.** "Payments ledger" hits question 1: relational. "Shopping cart by user id" fails 1 to 5 and hits key-value. "Typing 'red shoes' with typos" hits search. "Who among my friends' friends works at X" hits graph.
+**Choosing in 30 seconds.** "Payments ledger" hits question 1: relational. "Shopping cart by user id" has no multi-row invariant, no traversal, no text search and no write firehose, so it falls through to key-value. "Typing 'red shoes' with typos" hits search. "Who among my friends' friends works at X" hits graph.
 
 ## 4. Minimal Code / Config / Execution Pattern
 

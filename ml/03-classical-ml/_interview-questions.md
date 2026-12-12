@@ -1,148 +1,91 @@
 ---
-module: Classical ML
-topic: Interview Questions
-subtopic: ""
-status: unread
-tags: [classicalml, ml, interview-questions]
+module: "03 — Classical ML"
+topic: "Classical ML Interview Questions"
+subtopic: "Tiered Easy, Medium, and Hard Q&A Across Supervised, Unsupervised, HPO, and Anomaly Detection"
+status: "unread"
+tags:
+  - "classical-ml"
+  - "ml"
+  - "interview-questions"
 ---
-
 # Classical ML — Interview Questions
 
-**For:** SDE-2 / AI Engineer interviews — calibrated to what's actually asked Round 1 and beyond.
-**Difficulty guide:**
-- **Easy** → Round 1 basics: definitions, intuition, "explain like you're talking to an engineer." Expect these cold in a first technical round.
-- **Medium** → Round 2 depth: connecting concepts, debugging scenarios, trade-off reasoning, applied system design.
+**For:** ML Engineer / Applied Scientist / SDE-2 AI interviews — calibrated to Round 1 fundamentals, Round 2 debugging & tradeoffs, and Round 3 system-level diagnostics.
+
+**Lesson References:** [01 Linear & Logistic](01-linear-and-logistic-regression.md) · [02 SVM, k-NN & NB](02-svm-knn-and-naive-bayes.md) · [03 Decision Trees](03-decision-trees.md) · [04 Ensembles](04-ensemble-methods.md) · [05 Clustering](05-clustering-and-unsupervised.md) · [06 Dimensionality Reduction](06-dimensionality-reduction.md) · [07 When Classical ML Wins](07-when-classical-ml-wins.md) · [08 HPO](08-hyperparameter-optimization.md) · [09 Anomaly Detection](09-anomaly-detection.md)
 
 ---
 
-## Easy
-
-> Round 1 fundamentals for Classical ML. Know these cold before any interview.
+## Easy (Round 1 Fundamentals)
 
 ### Q: How does a decision tree choose a split?
-At each node the tree evaluates candidate (feature, threshold) splits and picks the one that maximizes **impurity reduction** (information gain). Two impurity measures: **Gini** = 1 − Σp²_k (faster, no log, sklearn default), **Entropy** = −Σp_k log₂p_k (slightly more sensitive to class balance changes). Both are 0 for a pure node and maximal at uniform distribution. In practice they pick nearly identical splits — the bigger levers for controlling overfitting are `max_depth`, `min_samples_leaf`, and `min_samples_split`.
+At each node the tree evaluates candidate `(feature, threshold)` splits and picks the one maximizing **impurity reduction** (information gain). Two common criteria: **Gini** $= 1 - \sum p_k^2$ (faster, no logarithm, `scikit-learn` default) and **Entropy** $= -\sum p_k \log_2 p_k$. Both equal `0` for pure nodes and agree on `>95%` of splits—overfitting is controlled primarily by `max_depth`, `min_samples_leaf`, and `ccp_alpha` ([03-decision-trees.md](03-decision-trees.md)).
 
-### Q: What is the difference between supervised and unsupervised learning?
-Supervised learning trains on labeled examples (x_i, y_i) to learn a mapping f: X → Y — classification predicts discrete labels, regression predicts continuous values. Unsupervised learning works with unlabeled data X only, discovering structure — clustering (grouping similar points), dimensionality reduction (compressing while preserving structure), density estimation. Evaluation differs: supervised models use ground-truth labels (accuracy, RMSE); unsupervised models need internal metrics (silhouette score, reconstruction error) or external labels never used during training.
+### Q: Explain L1 vs. L2 regularization. Why does L1 induce exact sparsity?
+Both penalize weight magnitude to trade variance for bias. **L2 (Ridge)** adds $\lambda \sum w_j^2$, shrinking weights smoothly toward zero without zeroing them out and splitting credit across correlated features. **L1 (Lasso)** adds $\lambda \sum |w_j|$, whose diamond-shaped $L_1$ constraint ball has sharp corners directly on the coordinate axes—convex loss contours typically intersect a corner first, driving weak coefficients to exact zero. **ElasticNet** blends both for sparse selection under collinearity ([01-linear-and-logistic-regression.md](01-linear-and-logistic-regression.md)).
 
-### Q: Explain the difference between L1 and L2 regularization. Why does L1 induce sparsity?
-Both add a penalty term to the loss to discourage large weights. **L2 (Ridge)**: penalty = λΣw², shrinks weights smoothly toward zero but never to exactly zero. **L1 (Lasso)**: penalty = λΣ|w|, has a non-differentiable corner at zero; geometrically the diamond-shaped L1 constraint region has corners on the coordinate axes, so the loss contour is much more likely to first touch the constraint at a corner (a coordinate = 0) → exact sparsity. Bayesian view: L2 = Gaussian prior on weights, L1 = Laplace prior (sharp peak at zero). Use L1 for feature selection/interpretability; L2 when most features are weakly relevant; ElasticNet when features are correlated.
-
-### Q: What is the bias-variance tradeoff, and how does KNN illustrate it?
-Bias is error from overly simplistic assumptions (underfitting); variance is sensitivity to which training examples the model happened to see (overfitting). Total error = Bias² + Variance + Irreducible Noise. In KNN: k=1 has near-zero bias but very high variance (jagged, noise-memorizing decision boundary). As k increases, the boundary smooths (bias increases, variance decreases). At k=n the model always predicts the majority class (maximum bias, zero variance). Extra: KNN also degrades badly in high dimensions because all points become roughly equidistant (curse of dimensionality).
-
-### Q: What are the three broad families of feature selection methods?
-1. **Filter**: score features independent of any model (variance threshold, correlation, mutual information, chi-squared) — fast but ignores feature interactions.
-2. **Wrapper** (e.g., RFE): use the actual model's performance to greedily add/remove features — captures interactions but computationally expensive.
-3. **Embedded**: selection built into training itself (L1/Lasso zeroing coefficients, tree-based feature importances, `SelectFromModel`) — good middle ground, nearly as informative as wrapper but only one model fit.
-
-Practical: use filter to remove obvious junk (near-zero variance, highly correlated duplicates), then run wrapper or embedded on the reduced set.
+### Q: What is the bias-variance tradeoff, and how does k-NN illustrate it?
+Expected squared error decomposes into $\text{Bias}^2 + \text{Variance} + \sigma^2$. In **k-NN**, $k=1$ gives near-zero bias and extreme variance (memorizing every noisy label); increasing $k$ averages wider neighborhoods, smoothing the boundary (lowering variance, raising bias); at $k=n$, the model predicts a global constant (maximum bias, zero variance). Beyond $d > 20$, distance concentration breaks k-NN's neighborhood assumption regardless of $k$ ([02-svm-knn-and-naive-bayes.md](02-svm-knn-and-naive-bayes.md)).
 
 ### Q: What is the curse of dimensionality, and why does it break distance-based algorithms?
-As dimensionality grows, data becomes exponentially sparser for fixed sample size. A key consequence: the ratio (max distance − min distance) / min distance → 0 as dimensions increase — nearest and farthest points become almost equidistant, so "nearest neighbor" loses meaning. This breaks KNN, K-Means, and any kernel method relying on meaningful distances. Mitigations: dimensionality reduction (PCA, UMAP) before applying distance-based methods, using cosine similarity for high-dimensional sparse data, or switching to tree-based models that are invariant to feature scale.
+As feature count $d$ grows at fixed sample size $n$, volume expands exponentially ($n^d$ points needed for fixed density) and pairwise distances concentrate: $\frac{d_{\max} - d_{\min}}{d_{\min}} \to 0$. Nearest and farthest neighbors become nearly equidistant, breaking k-NN, K-Means, DBSCAN, and RBF kernels silently. Mitigate with standardization + **PCA/UMAP** compression, cosine similarity on normalized vectors, or scale-invariant tree ensembles ([06-dimensionality-reduction.md](06-dimensionality-reduction.md)).
 
-### Q: What is one-hot encoding and what problem does plain integer label encoding create?
-One-hot encoding represents a categorical with k categories as k binary columns. Plain integer encoding (red=0, green=1, blue=2) imposes a **false ordinal relationship** — a linear model treats "blue" as literally further from "red" than "green" is, which is wrong for nominal (unordered) categories. One-hot avoids this by treating each category as an independent dimension. Trade-off: one-hot explodes dimensionality for high-cardinality categoricals → use target encoding, hashing, or embeddings for hundreds/thousands of levels.
+### Q: Why can't accuracy evaluate imbalanced classification, and what replaces it?
+On a `99:1` fraud dataset, predicting all negatives hits `99%` accuracy with `0%` recall. Replace accuracy with **PR-AUC** (precision directly reflects false positives against rare positives, unlike ROC-AUC), **F1 / $F_\beta$**, **MCC** (uses all four confusion-matrix quadrants), and **Precision@k** when analysts work a capped daily review queue ([ML Evaluation Metrics](../04-evaluation/01-classification-regression-ranking-metrics.md), [09-anomaly-detection.md](09-anomaly-detection.md)).
 
-### Q: What is k-fold cross-validation, and why is it preferred over a single train/test split?
-K-fold CV splits data into k equally sized folds, trains on k−1 and validates on the remaining, repeating k times so every fold serves as validation once, then averages scores. A single split's score depends heavily on which rows happened to land in each set (high variance, especially with small datasets). K-fold averages over k different validation sets → lower-variance, more reliable estimate. Also uses data more efficiently — every row is used for both training and validation. Common choices: k=5 or k=10.
-
-### Q: Define precision, recall, and F1. When do you prioritize each?
-- **Precision** = TP/(TP+FP): of everything flagged positive, how much was actually positive?
-- **Recall** = TP/(TP+FN): of everything actually positive, how much did we catch?
-- **F1** = 2·P·R/(P+R): harmonic mean, penalizes a large gap between the two.
-
-Prioritize **precision** when false positives are costly (spam filter blocking legitimate email). Prioritize **recall** when false negatives are costly (cancer screening — missing a real case is far worse than a false alarm). Use F1 when you want a single balanced number.
-
-### Q: What is class imbalance, and what are the two broad families of techniques to address it?
-Class imbalance: one class vastly outnumbers another (e.g., 1% fraud vs 99% legitimate), causing models trained on overall error to favor the majority class. Two broad families:
-1. **Data-level**: resampling — oversample minority (SMOTE, ADASYN) or undersample majority (random removal, Tomek Links).
-2. **Algorithm-level**: change how the model weights errors — `class_weight='balanced'`, cost-sensitive loss, focal loss.
-
-A third, often-overlooked lever: **threshold moving** — leave training unchanged, move the classification threshold post-hoc to match the desired precision/recall tradeoff.
-
-### Q: Compare MAE, MSE, and Huber loss for regression.
-- **MAE** = (1/n)Σ|y−ŷ|: robust to outliers (linear penalty), but non-differentiable at zero and constant gradient magnitude slows convergence near the optimum.
-- **MSE** = (1/n)Σ(y−ŷ)²: smooth and differentiable everywhere, but highly sensitive to outliers (errors are squared).
-- **Huber loss**: quadratic for |error| < δ, linear for |error| ≥ δ — combines MSE's smooth gradient near zero with MAE's outlier robustness for large residuals.
-
-Use MSE as the default; switch to Huber when the target has occasional outliers you don't want to chase.
-
-### Q: What is a confusion matrix?
-A 2×2 table cross-tabulating predicted vs actual class: **TP** (predicted positive, actually positive), **FP** (false alarm / Type I error), **TN** (predicted negative, actually negative), **FN** (missed case / Type II error). Nearly every classification metric derives from these four counts. Generalizes to a k×k matrix for multi-class — diagonal = correct predictions, off-diagonal shows which classes get confused with which.
+### Q: Why does Random Search usually outperform Grid Search at the same budget?
+Most HPO objectives have **low effective dimensionality** (`1`–`2` dominant knobs like `learning_rate` and regularization). With budget $B$ over $K$ knobs, Grid tests only $B^{1/K}$ unique values per knob, wasting runs on redundant coordinates. Random Search tests **$B$ distinct values** along every axis independently (always sampling `lr`/`C` in log-uniform space), covering narrow high-performing bands with much higher probability ([08-hyperparameter-optimization.md](08-hyperparameter-optimization.md)).
 
 ---
 
-## Medium
+## Medium (Applied Tradeoffs & Debugging)
 
-> Round 2 depth — applied scenarios, trade-offs, and "how would you debug this?" questions.
+### Q: When do you pick SVM vs. Logistic Regression?
+Choose **Logistic Regression** when you need natively calibrated probabilities (`predict_proba` minimizes log-loss directly), linear interpretability via log-odds, or fast training at massive $n$. Choose **SVM** in high-dimensional moderate-$n$ regimes (`LinearSVC` on sparse TF-IDF) or when non-linear margins via an RBF kernel help at $n \lesssim 50\text{k}$—remembering to scale features and calibrate raw SVM margins via `CalibratedClassifierCV` before treating them as probabilities ([02-svm-knn-and-naive-bayes.md](02-svm-knn-and-naive-bayes.md)).
 
-### Q: When would you choose SVM over logistic regression, and vice versa?
-SVM maximizes margin and only cares about support vectors near the boundary — robust in high-dimensional, low-sample regimes (e.g., text with TF-IDF) and effective with the kernel trick for non-linear boundaries. Logistic regression gives calibrated probabilities directly, scales better to large datasets (convex, easy SGD), and is more interpretable via coefficients. Use SVM in limited-data, high-dimension settings; use logistic regression when you need probability estimates, fast training at scale, or interpretability. With a linear kernel both often perform similarly — SVM's edge shows up mainly with RBF/poly kernels on non-linear data.
+### Q: Compare Random Forest and Gradient Boosting (XGBoost / LightGBM / CatBoost).
+**Random Forest** bags deep, decorrelated (`max_features`) trees in parallel to cut variance ($\rho \sigma^2 + \frac{1-\rho}{B}\sigma^2$); it rarely overfits as $B$ grows and offers free OOB validation. **GBDTs** grow shallow trees sequentially via 2nd-order Newton descent on residuals to cut bias, winning ~`90%` of tabular benchmarks—at the cost of sequential training and overfitting risk without small `learning_rate` and early stopping. **XGBoost** grows level-wise; **LightGBM** grows leaf-wise with histogram binning + GOSS + EFB (fastest on large $n$, careful with `num_leaves` on small $n$); **CatBoost** uses symmetric oblivious trees + ordered target statistics for high-cardinality categoricals ([04-ensemble-methods.md](04-ensemble-methods.md)).
 
-### Q: Explain the kernel trick and why it avoids computing high-dimensional feature maps explicitly.
-The kernel trick replaces the dot product φ(x_i)ᵀφ(x_j) in the dual SVM with a kernel function K(x_i, x_j) that computes the same value without materializing φ. For RBF: K(x_i, x_j) = exp(−γ‖x_i − x_j‖²) implicitly corresponds to an infinite-dimensional feature space. Since the SVM dual objective and decision function only ever need inner products, you get the benefit of a non-linear, possibly infinite-dimensional mapping at the cost of an O(n²) Gram matrix instead of the (potentially infeasible) explicit transform. Gotcha: kernel methods scale poorly to large n because of the n×n Gram matrix — why SVMs fall out of favor for big datasets in favor of tree ensembles or neural nets.
+### Q: What is K-Means' core assumption, and why isn't DBSCAN a universal fix?
+K-Means draws Euclidean Voronoi boundaries, assuming convex spherical clusters of comparable size and variance. **DBSCAN** handles arbitrary non-convex shapes and isolates `-1` noise without pre-specifying $K$, **but trades $K$ for global (`eps`, `min_samples`)**—when a tight dense cluster sits next to a sparse loose cluster, no single `eps` recovers both. Use **HDBSCAN** for varying densities or **GMM** (`covariance_type="full"`, selected via BIC) for elliptical soft clusters ([05-clustering-and-unsupervised.md](05-clustering-and-unsupervised.md)).
 
-### Q: Compare Random Forest and Gradient Boosting — when would you pick one over the other?
-Random Forest: builds many deep trees independently on bootstrap samples + random feature subsets, averages them. Reduces variance. Naturally parallelizable, robust to noisy hyperparameters, hard to overfit by adding more trees. Gradient Boosting: builds shallow trees sequentially, each fitting the residual/negative gradient of the current ensemble. Reduces bias. Sequential (slower to train), more sensitive to hyperparameters (learning rate, depth, n_estimators), can overfit without early stopping. Rule of thumb: Random Forest for a fast, low-maintenance baseline; GBM (XGBoost/LightGBM/CatBoost) when squeezing maximum accuracy on tabular data. GBMs typically win Kaggle-style competitions.
+### Q: Why do GBDTs beat MLPs on tabular data, and how do you handle mixed tabular + text tables?
+Tabular features lack spatial/sequential locality, exhibit sharp threshold boundaries, and include uninformative columns—matching axis-aligned trees rather than rotation-invariant MLPs (`Grinsztajn et al.`). When a table also contains rich text or images, encode them with a frozen pretrained backbone, compress the `768`-dim embedding via fold-fit **PCA/SVD** down to `8`–`16` components (or an out-of-fold probability meta-feature) so it doesn't starve structured KPIs, and join into LightGBM/CatBoost ([07-when-classical-ml-wins.md](07-when-classical-ml-wins.md)).
 
-### Q: XGBoost, LightGBM, and CatBoost all implement gradient boosting — what actually differs?
-- **Tree growth**: XGBoost grows level-wise (breadth-first), LightGBM grows leaf-wise (best-first — faster convergence but more prone to overfitting on small data), CatBoost uses symmetric/oblivious trees (same split across an entire level — regularizing and fast at inference).
-- **Categorical handling**: XGBoost needs manual encoding, LightGBM supports categoricals natively, CatBoost uses ordered target statistics avoiding target leakage without manual encoding.
-- **Gradient computation**: all three use second-order (Newton) boosting with gradient + Hessian.
-- **Practical guidance**: LightGBM is fastest on large datasets; CatBoost often wins with heavy categorical features; XGBoost is the most portable/battle-tested default.
+### Q: Explain how Isolation Forest scores anomalies without computing distances, and the `contamination` trap.
+Isolation Forest recursively partitions random subsamples (`max_samples=256`) using random features and random thresholds. Anomalies are sparse and distinct, isolating in short paths $h(x)$ normalized by average unsuccessful BST depth $c(\psi)$ via $s(x,\psi) = 2^{-\mathbb{E}[h(x)]/c(\psi)} \to 1$. In `scikit-learn`, `contamination` does **not** alter tree learning—it merely sets a score quantile cutoff. Guessing `contamination=0.05` on `0.1%` fraud forces `49` false alarms per true hit; instead, rank `-score_samples(X)` and threshold by analyst **alert budget** ([09-anomaly-detection.md](09-anomaly-detection.md)).
 
-### Q: Your model gets 95% accuracy on a fraud dataset — is it good? Debug it.
-First check the base rate: if fraud is 2% of transactions, predicting "not fraud" always gets 98% accuracy. 95% could be *worse* than doing nothing. Steps: (1) check class distribution; (2) replace accuracy with PR-AUC, F1, recall at a fixed precision, or MCC; (3) inspect the confusion matrix — likely near-zero recall on fraud; (4) confirm the model isn't always predicting one class; (5) address imbalance via class weights, SMOTE, or threshold moving; (6) validate with stratified CV. Classic "your metric is lying to you" trap — fix the metric before touching the model.
-
-### Q: List the major types of data leakage and how to catch each one.
-1. **Target leakage**: a feature encodes information only available after/because of the outcome (e.g., "days since cancellation" for churn). Catch by checking whether a feature would exist at prediction time, and auditing suspiciously perfect predictors.
-2. **Train/test contamination**: fitting preprocessors (scalers, encoders) on full data before splitting. Fix by fitting only on the train fold inside a Pipeline.
-3. **Temporal leakage**: using future information to predict the past (random-split CV on time series). Fix with TimeSeriesSplit / walk-forward validation.
-4. **ID/proxy leakage**: a near-identifier correlates with the target by construction (e.g., row order). Audit feature-target correlations for implausibly high values. Signal: "too good to be true" validation performance that collapses in production.
-
-### Q: What is K-Means' core assumption, and when does it fail?
-K-Means implicitly assumes clusters are (1) convex/spherical, (2) similar size, (3) similar density, (4) separable via Euclidean distance. It fails on: elongated or non-convex clusters (use DBSCAN or spectral clustering), clusters of very different sizes/densities (larger cluster's points get stolen), and when true k is unknown. GMM generalizes K-Means by allowing elliptical clusters with soft assignment — K-Means is the special case of GMM with equal, spherical, isotropic covariances and hard assignment.
-
-### Q: How does DBSCAN define clusters, and what are its strengths vs K-Means?
-DBSCAN classifies points as **core** (≥ MinPts neighbors within eps), **border** (within eps of a core point but not itself core), or **noise** (neither). Clusters form by connecting density-reachable core points and absorbing their border points. Strengths: no need to specify k upfront, discovers arbitrarily shaped clusters, naturally identifies outliers as noise. Weaknesses: struggles with clusters of varying density (one global eps can't fit both dense and sparse clusters), sensitive to eps/MinPts choice, degrades in high dimensions. HDBSCAN addresses varying density by building a hierarchy over multiple density thresholds.
-
-### Q: How does target encoding work, and why is naive target encoding dangerous?
-Target encoding replaces a categorical value with the mean of the target for that category (μ_k). Naive implementation computed on the full training set: each row "sees" its own label contributing to its encoded value → severe overfitting, especially for rare categories. Fixes: (1) **out-of-fold computation** — encode each fold using only the other k−1 folds so no row contributes to its own encoding; (2) **additive smoothing toward the global mean**: μ̂_k = (n_k · ȳ_k + m · ȳ) / (n_k + m), where m controls shrinkage for low-count categories; (3) add small random noise. Naive target encoding is a classic leaderboard-vs-production gap in Kaggle workflows.
-
-### Q: What is Population Stability Index (PSI) and how do you use it to detect drift?
-PSI compares a feature's distribution between a baseline (training) and a current period by binning both into the same buckets: PSI = Σ (p_current − p_baseline) · ln(p_current / p_baseline). Thresholds: PSI < 0.1 = stable, 0.1–0.25 = moderate shift (investigate), > 0.25 = significant shift (likely requires retraining). PSI detects **covariate shift** (change in P(X)) but says nothing about **concept drift** (change in P(Y|X)) — for that you need label monitoring or a proxy like tracking live performance on labeled cohorts as labels arrive.
-
-### Q: Why is standard K-Fold CV invalid for time series? What's the correct alternative?
-Standard K-Fold shuffles randomly — some training folds will contain data from *after* the validation fold, leaking future information and inflating validation performance. Fix: `TimeSeriesSplit` (expanding window — train on all data up to time t, validate on the next window, then increase t). Add a `gap` parameter between train and validation to simulate realistic prediction lag and avoid leakage from features that need time to settle (e.g., a 7-day rolling average computed too close to the validation boundary).
-
-### Q: Why can't accuracy evaluate imbalanced classification? What should you use instead?
-With a 99:1 class ratio, a trivial always-predict-majority classifier scores 99% accuracy with zero recall on the class that matters. Better metrics: **PR-AUC** (most informative for rare positive class — precision's denominator is sensitive to false positives in absolute terms, unlike ROC-AUC); **F1/F-beta** (harmonic mean of precision/recall, F-beta lets you weight recall vs precision by domain cost); **MCC** (single balanced summary robust to imbalance, uses all four confusion-matrix cells). Always inspect the full confusion matrix alongside any single-number metric.
-
-### Q: What is SMOTE and what is its main failure mode?
-SMOTE (Synthetic Minority Oversampling Technique) generates synthetic minority-class samples by picking a minority point, finding its k nearest minority neighbors, and creating a new point along the line segment between them: x_new = x_i + δ·(x_nn − x_i). Better than naive duplication because it creates genuinely new points. **Failure mode**: SMOTE interpolates blindly without considering class boundaries — if minority points are near or inside majority-class regions, SMOTE can generate synthetic points that land inside the majority class, blurring the decision boundary and hurting precision. Fix: Borderline-SMOTE (oversamples only near-boundary minority points), ADASYN (weights generation toward harder-to-learn points), or combine with a cleaning step like Tomek Links (SMOTETomek).
-
-### Q: Compare ARIMA, Prophet, and gradient-boosted trees for time series forecasting.
-- **ARIMA/SARIMA**: well-suited for a single, short, well-behaved series with clear autocorrelation structure. Interpretable (AR/I/MA orders map to specific behaviors, diagnosed via ACF/PACF), but requires manual stationarity handling, doesn't scale to thousands of series or incorporate rich exogenous features.
-- **Prophet**: designed for business/human-scale time series with strong seasonality (daily/weekly/yearly) and holiday effects. Robust to missing data and outliers, additive decomposition, little tuning needed. Good default for business dashboards.
-- **GBM (XGBoost/LightGBM)**: reframes forecasting as supervised regression using lag features, rolling statistics, calendar features, and exogenous variables. Shines when you have rich covariates, many related series at once (global models), or complex non-linear interactions. Needs careful walk-forward validation and feature engineering; doesn't extrapolate trends as gracefully as explicit trend models.
+### Q: List the major types of data leakage and how Nested CV prevents HPO leakage.
+1. **Target leakage:** Features recorded after the outcome (`days_since_cancellation`).
+2. **Preprocessing leakage:** Fitting scalers, target encoders, or PCA on full data before splitting—fix inside `Pipeline`.
+3. **Temporal / Group leakage:** Random K-fold on time series or multi-row users—use `TimeSeriesSplit(gap=...)` or `GroupKFold`.
+4. **HPO meta-overfitting:** Reporting inner CV `best_score_` after `200` Optuna trials leaks validation-noise selection; wrap HPO inside an **outer CV loop (Nested CV)** to measure unbiased pipeline generalization ([08-hyperparameter-optimization.md](08-hyperparameter-optimization.md), [Cross-Validation](../04-evaluation/03-cross-validation.md)).
 
 ---
 
-## Summary Table — Quick Reference
+## Hard (Production Diagnostics & Math Traps)
 
-| Concept | Key fact |
-|---|---|
-| Decision tree split | Maximize information gain (Gini/Entropy) |
-| L1 sparsity | Diamond constraint hits coordinate-axis corners |
-| Bias-Variance | Error = Bias² + Variance + σ² |
-| Cross-validation | k-fold averages over k validation sets; TimeSeriesSplit for time series |
-| SMOTE | Synthetic interpolation along minority-class line segments |
-| Precision/Recall | TP/(TP+FP) / TP/(TP+FN); F1 = harmonic mean |
-| PR-AUC vs ROC-AUC | PR-AUC more informative for rare positive class |
-| Kernel trick | K(x_i,x_j) computes φ(x_i)ᵀφ(x_j) without materializing φ |
-| PSI thresholds | <0.1 stable, 0.1–0.25 monitor, >0.25 retrain |
-| SHAP axioms | Efficiency, Symmetry, Dummy player, Linearity |
-| t-SNE Student-t | Solves crowding problem — heavier tails allow farther embedding |
-| AdaBoost weight | α_m = (1/2)ln((1−ε_m)/ε_m) |
-| PCA | Eigenvectors of covariance matrix, eigenvalues = variance captured |
+### Q: Why must a Stacking meta-learner train on out-of-fold (OOF) predictions, and what breaks in soft voting without calibration?
+If a deep Random Forest or tuned GBDT generates predictions on its own training fold, in-sample scores reflect memorization (`~0.99` AUC), so the Level-1 meta-learner assigns near-`1.0` weight to the hardest overfitter and collapses on test data. Always feed `cross_val_predict` OOF probabilities into a simple regularized Level-1 model (`LogisticRegression`/`Ridge`). Similarly, averaging raw `predict_proba` from Logistic Regression (natively calibrated), Random Forest (S-shaped miscalibration), and SVM (uncalibrated margins) combines incompatible scales—apply `CalibratedClassifierCV` per base model first ([04-ensemble-methods.md](04-ensemble-methods.md)).
+
+### Q: A colleague presents a t-SNE plot with three wide-apart blobs and trains a classifier on those 2D coordinates. What do you push back on?
+Three defects: (1) **Distance and size distortion:** adaptive per-point $\sigma_i$ and Cauchy repulsion normalize local density and manufacture gaps, so inter-cluster spacing and blob area carry zero metric meaning; (2) **Perplexity sensitivity:** changing `perplexity` can split or merge blobs; (3) **No out-of-sample `transform()`:** vanilla t-SNE cannot embed live test rows without refitting and shifting all coordinates. Validate real separability in original space and use **PCA** or **LDA** (noting LDA's $C-1$ rank cap and $d > n$ singularity fix) for downstream preprocessing ([06-dimensionality-reduction.md](06-dimensionality-reduction.md)).
+
+### Q: Your Isolation Forest worked for 6 months, then confirmed fraud hits dropped to zero while daily alert volume stayed flat. Diagnose it.
+Fixed `contamination` keeps alert volume constant by construction regardless of true fraud rate. Top causes: (1) **Contaminated retraining** on unflagged live traffic absorbed the new attack into "normal"; (2) **Adversarial pacing** shifted attack features below split thresholds; (3) **Silent feature nulling/breakage**; (4) **Normal covariate drift** pushing legitimate spikes ahead of attacks in the fixed top-$k$ quota. Score a frozen 6-month-old labeled audit set first to separate model degradation (`1, 3`) from traffic/adversarial shift (`2, 4`) ([09-anomaly-detection.md](09-anomaly-detection.md)).
+
+---
+
+## Summary Quick Reference
+
+| Concept | Key Invariant / Formula | Canonical Lesson |
+|---|---|---|
+| Ridge vs. Lasso | $L_2$ shrinks collinear weights; $L_1$ hits axis corners $\implies$ exact `0` | [01-linear-and-logistic-regression.md](01-linear-and-logistic-regression.md) |
+| RBF Kernel & SVM `C` | $K(x,z)=\exp(-\gamma\|x-z\|^2)$; larger `C` = weaker regularization | [02-svm-knn-and-naive-bayes.md](02-svm-knn-and-naive-bayes.md) |
+| Post-pruning (`ccp_alpha`) | $R_\alpha(T)=R(T)+\alpha\|T\|$ avoids greedy XOR horizon effect | [03-decision-trees.md](03-decision-trees.md) |
+| Bagging vs. Boosting | Bagging cuts $\frac{1-\rho}{B}\sigma^2$ down to $\rho\sigma^2$; GBDT fits Newton $g_i, h_i$ | [04-ensemble-methods.md](04-ensemble-methods.md) |
+| K-Means vs. HDBSCAN | Lloyd's hits local min; HDBSCAN handles varying density via MST | [05-clustering-and-unsupervised.md](05-clustering-and-unsupervised.md) |
+| PCA vs. LDA | SVD avoids $O(d^3)$ $\kappa^2$; LDA produces $\le C-1$ supervised axes | [06-dimensionality-reduction.md](06-dimensionality-reduction.md) |
+| Tabular vs. Neural | GBDT wins ~`90%` tabular + exact TreeSHAP; compress embeddings for hybrids | [07-when-classical-ml-wins.md](07-when-classical-ml-wins.md) |
+| Random / TPE / Nested CV | Log-uniform priors; TPE maximizes $l(\lambda)/g(\lambda)$; outer CV stops leakage | [08-hyperparameter-optimization.md](08-hyperparameter-optimization.md) |
+| Isolation Forest | $s(x,\psi) = 2^{-\mathbb{E}[h(x)]/c(\psi)}$; threshold by alert budget, evaluate Precision@k | [09-anomaly-detection.md](09-anomaly-detection.md) |
