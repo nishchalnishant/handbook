@@ -38,11 +38,11 @@ In classical ML (`Lesson 01`), your team owns training runs over compact tabular
 
 | Dimension | Classical MLOps | LLMOps | Deep Dive in AI Engineering |
 |---|---|---|---|
-| **Primary Mutable Artifact** | Model weights (`v3`) | **Prompts + Retrieval Index + Model Version** | [Prompt Versioning & Pipelines](../../ai-engineering/05-prompt-and-context-engineering/04-prompt-versioning-and-pipelines.md) |
-| **Knowledge Injection** | Retrain weights on new dataset | **RAG** (chunk $\to$ embed $\to$ vector ANN $\to$ rerank) | [RAG Architecture](../../ai-engineering/07-rag-systems/01-rag-architecture-and-when-to-use-it.md) |
-| **Regression Gate** | Champion vs Challenger AUC / F1 | **RAGAS** (Faithfulness, Relevancy, Context Precision/Recall) + LLM-as-Judge | [Evaluating & Debugging RAG](../../ai-engineering/07-rag-systems/08-evaluating-and-debugging-rag.md) |
-| **Serving Bottleneck** | CPU tree traversal / fixed tensor shape | **GPU HBM bandwidth & KV-Cache fragmentation** (`vLLM PagedAttention`) | [Serving Engines & Batching](../../ai-engineering/11-inference-serving-and-ai-infra/02-serving-engines-paged-attention-and-batching.md) |
-| **Cost Control Levers** | Spot training + CPU right-sizing | **Model Routing / Cascades + Semantic Caching + Quantization** | [AI Cost Modeling & Caching](../../ai-engineering/12-ai-architecture-and-llmops/02-caching-strategies-for-llms.md) |
+| **Primary Mutable Artifact** | Model weights (`v3`) | **Prompts + Retrieval Index + Model Version** | [Prompt Versioning & Pipelines](../../ai-engineering/03-prompt-and-context-engineering/04-prompt-versioning-and-pipelines.md) |
+| **Knowledge Injection** | Retrain weights on new dataset | **RAG** (chunk $\to$ embed $\to$ vector ANN $\to$ rerank) | [RAG Architecture](../../ai-engineering/05-rag-systems/01-rag-architecture-and-when-to-use-it.md) |
+| **Regression Gate** | Champion vs Challenger AUC / F1 | **RAGAS** (Faithfulness, Relevancy, Context Precision/Recall) + LLM-as-Judge | [Evaluating & Debugging RAG](../../ai-engineering/05-rag-systems/08-evaluating-and-debugging-rag.md) |
+| **Serving Bottleneck** | CPU tree traversal / fixed tensor shape | **GPU HBM bandwidth & KV-Cache fragmentation** (`vLLM PagedAttention`) | [Serving Engines & Batching](../../ai-engineering/12-inference-serving-and-ai-infra/02-serving-engines-paged-attention-and-batching.md) |
+| **Cost Control Levers** | Spot training + CPU right-sizing | **Model Routing / Cascades + Semantic Caching + Quantization** | [AI Cost Modeling & Caching](../../ai-engineering/13-ai-architecture-and-llmops/02-caching-strategies-for-llms.md) |
 
 ### Why vLLM (`PagedAttention` + Continuous Batching) Changed Self-Hosting
 
@@ -114,5 +114,5 @@ def prompt_gate_passes(
 
 - Treat **prompts and retrieval indexes** as versioned artifacts subject to automated evaluation gates (`RAGAS`: faithfulness, relevancy, context precision/recall).
 - Self-host open LLMs via **vLLM** (`PagedAttention` + continuous batching) and cut inference spend with **tenant-scoped semantic caching** + **complexity model routing**.
-- **Deep Dive in AI Engineering:** Continue directly to [AI System Architecture & Gateway](../../ai-engineering/12-ai-architecture-and-llmops/01-ai-application-architecture-and-gateway.md), [Prompt Pipelines](../../ai-engineering/05-prompt-and-context-engineering/04-prompt-versioning-and-pipelines.md), [RAG Evaluation](../../ai-engineering/07-rag-systems/08-evaluating-and-debugging-rag.md), and [Inference Serving & Capacity](../../ai-engineering/11-inference-serving-and-ai-infra/01-inference-physics-prefill-decode-and-roofline.md).
+- **Deep Dive in AI Engineering:** Continue directly to [AI System Architecture & Gateway](../../ai-engineering/13-ai-architecture-and-llmops/01-ai-application-architecture-and-gateway.md), [Prompt Pipelines](../../ai-engineering/03-prompt-and-context-engineering/04-prompt-versioning-and-pipelines.md), [RAG Evaluation](../../ai-engineering/05-rag-systems/08-evaluating-and-debugging-rag.md), and [Inference Serving & Capacity](../../ai-engineering/12-inference-serving-and-ai-infra/01-inference-physics-prefill-decode-and-roofline.md).
 - **Next:** Drill every concept under interview conditions in [MLOps Interview Q&A](interview.md) or step forward to [18 — Helm Package Management](../18_Helm/README.md).

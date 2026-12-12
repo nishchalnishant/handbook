@@ -43,7 +43,7 @@ Unconstrained Kubernetes clusters treat expensive GPU VMs like ordinary CPU capa
 
 When models or batches exceed single-GPU HBM (`80 GB` H100/A100), clusters combine:
 - **Data Parallelism (DDP):** Each GPU holds a full model replica on a shard of the batch and synchronizes gradients over NVLink/InfiniBand.
-- **Model / Tensor Parallelism & FSDP / DeepSpeed ZeRO:** Shards model parameters, gradients, and optimizer states across GPUs when weights alone exceed one device's VRAM. Standard `10 Gbps` Ethernet bottlenecks gradient `all-reduce`; clusters above single-node scale rely on **NVLink** intra-node and **InfiniBand / RoCE** inter-node (`400+ Gbps`). See [GPU Hardware & Parallelism](../../ai-engineering/11-inference-serving-and-ai-infra/05-gpu-hardware-interconnects-and-parallelism.md) for full interconnect physics.
+- **Model / Tensor Parallelism & FSDP / DeepSpeed ZeRO:** Shards model parameters, gradients, and optimizer states across GPUs when weights alone exceed one device's VRAM. Standard `10 Gbps` Ethernet bottlenecks gradient `all-reduce`; clusters above single-node scale rely on **NVLink** intra-node and **InfiniBand / RoCE** inter-node (`400+ Gbps`). See [GPU Hardware & Parallelism](../../ai-engineering/12-inference-serving-and-ai-infra/05-gpu-hardware-interconnects-and-parallelism.md) for full interconnect physics.
 
 ## 3. Worked Numerical / Trace Example
 
@@ -121,4 +121,4 @@ def train_with_checkpoints(loader, model, save_fn, resume_step: int = 0) -> None
 
 - Protect GPU pools with **taints**, expose GPUs with the **NVIDIA Device Plugin**, and pair **Karpenter scale-to-zero** with **idle culling** so unused GPUs cost zero.
 - Use **Spot + frequent S3/GCS checkpoints** for fault-tolerant training; reserve **MIG** for isolated multi-tenant small-model serving.
-- **Next:** Extend this operational toolkit into generative AI in [09 — LLMOps & GenAI](09_llmops-and-genai.md), and inspect deeper serving physics in [AI Engineering Serving Economics](../../ai-engineering/11-inference-serving-and-ai-infra/07-serving-economics-and-capacity-planning.md).
+- **Next:** Extend this operational toolkit into generative AI in [09 — LLMOps & GenAI](09_llmops-and-genai.md), and inspect deeper serving physics in [AI Engineering Serving Economics](../../ai-engineering/12-inference-serving-and-ai-infra/07-serving-economics-and-capacity-planning.md).
