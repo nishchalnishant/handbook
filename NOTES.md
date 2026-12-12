@@ -6,6 +6,10 @@
   - Everything else in the old trees is already covered by modules 01, 08, 10 and 13.
 - Next: delete the 5 old trees (waiting on the user's OK; they stay in git history), then run `python3 scripts/audit_handbook.py trading --strict` to 0.
 
+## 2026-12-12: merged origin/main PR #3 (Claude)
+- PR #3 lessons were written against old module numbers; moved to ai-engineering/13-…/07, 18-interview-prep/06-07, ml/08-generative/06 and remapped links. ai-engineering, ml, system-design strict audits pass.
+- Still open: delete old trading trees (docs, fundamental-analysis, general-trading, options-trading, technical-analysis) once Nis approves; trading audit fails only on those.
+
 ## 2026-12-12: Completed ml/ Option 1 full redesign & sequential flow overhaul
 - Changed: Pruned abandoned duplicates/bloat (`22-ai-engineering/`, `everything-ml/`, `00-meta/`, `10-llms/`, `11-llm-applications/`, `18-resources/`, `19-revision-guide/`, `20-ai-infrastructure/`, `CHANGELOG.md`, `COVERAGE_AUDIT.md`, `MIND-MAP.md`, `ea/system-design-playbook/`, `17-projects/06-mcp-agent-system/`, `practical/{templates,notebooks,practice,ai.py}`), restored & wired `02-rag-pipeline`, `03-llm-finetuning`, `04-multi-agent-a2a-mcp` into `14-projects/` and `go-inference/` into `15-interview-prep/practice/`, and renumbered `ml/` sequentially into `00`–`15` + `practical/`.
 - Rewrote & consolidated: Built `00-overview/01..03`; merged/rewrote `01-math-foundations` (`01..06`), `02-data` (`01..07`), `03-classical-ml` (`01..09`), `04-evaluation` (`01..07`), `05-deep-learning-core` (`01..10`), `06-architectures` (`01..04`), `07-domains` (`01..06`), `08-generative` (`01..04`), `09-reinforcement-learning` (`01..05`), `10-systems-and-scale` (`01..04`), `11-production-ml` (`01..09`), `12-responsible-ai` (`01..03`), `13-system-design` (`01..02` + `cases/01..12`), `14-projects` (`01..05`), `15-interview-prep` (`01..12`, companions, `ea/`, `study-plans/`, `inference-data-plane/`, `llm-interview-notes/`, `practice/`), and root study aids (`README.md`, `SUMMARY.md`, `CHEATSHEET.md`, `FLOWCHARTS.md`, `FLASHCARDS.md`, `GLOSSARY.md`).
