@@ -159,6 +159,16 @@
 * [Pre-Interview Checklist](17-interview-prep/05-pre-interview-checklist.md)
 * [Hiring-Manager Round & Resume Defense](17-interview-prep/06-hiring-manager-round-and-resume-defense.md)
 * [Senior AI Engineer Coverage Map](17-interview-prep/07-senior-ai-engineer-coverage-map.md)
+* [Revision Question Bank](17-interview-prep/question-bank/README.md)
+  * [1. DSA & Coding](17-interview-prep/question-bank/01-dsa-and-coding.md)
+  * [2. Python & Backend](17-interview-prep/question-bank/02-python-and-backend.md)
+  * [3. ML Fundamentals](17-interview-prep/question-bank/03-ml-fundamentals.md)
+  * [4. Deep Learning](17-interview-prep/question-bank/04-deep-learning.md)
+  * [5. LLMs](17-interview-prep/question-bank/05-llms.md)
+  * [6. RAG & Agents](17-interview-prep/question-bank/06-rag-and-agents.md)
+  * [7. MLOps & LLMOps](17-interview-prep/question-bank/07-mlops-and-llmops.md)
+  * [8. ML & LLM System Design](17-interview-prep/question-bank/08-system-design.md)
+  * [9. Behavioural](17-interview-prep/question-bank/09-behavioural.md)
 
 ## 18 — How LLMs Are Trained
 

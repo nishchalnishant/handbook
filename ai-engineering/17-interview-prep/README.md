@@ -32,6 +32,7 @@ Use this module after you have worked through the lessons it points to, not befo
 | [05-pre-interview-checklist.md](05-pre-interview-checklist.md) | One-week, one-day and one-hour checklists, the 20 numbers to memorize, whiteboard templates | beginner |
 | [06-hiring-manager-round-and-resume-defense.md](06-hiring-manager-round-and-resume-defense.md) | The deep-dive ladder, honest ownership verbs, numbers that survive cross-examination | intermediate |
 | [07-senior-ai-engineer-coverage-map.md](07-senior-ai-engineer-coverage-map.md) | What senior AI engineer postings ask for, mapped to handbook files, plus an 11-week plan and remaining gaps | intermediate |
+| [question-bank/README.md](question-bank/README.md) | 239 short-answer revision questions in 9 areas (DSA, Python and backend, ML, deep learning, LLMs, RAG and agents, MLOps, system design, behavioural), ★ for the most asked | beginner to advanced |
 
 ## Suggested order
 
