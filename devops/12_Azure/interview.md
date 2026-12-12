@@ -1962,7 +1962,6 @@ Based on the job description, this guide prioritizes the topics you need to mast
 
 - [Terraform Fundamentals](../10_Terraform/README.md)
 - [Advanced Terraform Patterns](../10_Terraform/notes/terraform-backends-and-state.md)
-- [Terraform Interview Questions PDF](./terraform%20interview%20questions.pdf)
 
 ***
 
@@ -1993,7 +1992,7 @@ Based on the job description, this guide prioritizes the topics you need to mast
 - [Docker & Runtimes Security](../04_Docker/notes/container-runtimes-and-security.md)
 - [Enterprise K8s Architecture](../05_Kubernetes/notes/enterprise-kubernetes-architecture.md)
 - [Kubernetes Runbook](../05_Kubernetes/troubleshooting.md)
-- PDFs: [Docker](./docker%20interview%20questions.pdf) | [Kubernetes](./kubernetes%20interview%20questions.pdf) | [K8s Scenarios](./kubernetes%20scenario%20based%20questions.pdf)
+- [Docker interview Q&A](../04_Docker/interview.md) | [Kubernetes interview Q&A](../05_Kubernetes/interview.md)
 
 ***
 

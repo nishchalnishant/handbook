@@ -25,7 +25,7 @@ status: "unread"
 > **Do these first:** [Plus One](#plus-one--t1) · [Add Binary](#add-binary--t1) · [Pow(x, n)](#powx-n--t1) · [Multiply Strings](#multiply-strings--t1) · [Detect Squares](#detect-squares--t1)
 > **Template:** fast power `while n: if n & 1: r *= x; x *= x; n >>= 1` · sieve inner loop starts at `i*i` · `gcd(a, b)` is `math.gcd`; `lcm = a // g * b` · modular inverse of `b` mod prime `p` is `pow(b, p-2, p)` (or `pow(b, -1, p)` on 3.8+).
 > **Gotchas:** Python never overflows, so "32-bit" checks are explicit and post-hoc · `int / int` is float — use `//` and `divmod` · normalize (sign, gcd) before using a pair as a dict key · base-26 Excel titles are **bijective** (no zero digit) → subtract 1 before each `% 26`.
-> **Lecture refs:** [Digit tricks](../../03-algorithms/14-math-and-number-theory.md#1-integer--digit-tricks) · [GCD/LCM](../../03-algorithms/14-math-and-number-theory.md#3-gcd-lcm-and-euclidean-algorithm) · [Sieve](../../03-algorithms/14-math-and-number-theory.md#4-prime-testing--sieve) · [Fast power](../../03-algorithms/14-math-and-number-theory.md#5-fast-power-modular-exponentiation) · [Modular arithmetic](../../03-algorithms/14-math-and-number-theory.md#6-modular-arithmetic) · [Overflow in Python](../../03-algorithms/14-math-and-number-theory.md#9-overflow--edge-cases-in-python)
+> **Lecture refs:** [Digit tricks](../../03-algorithms/14-math-and-number-theory.md#digit-arithmetic-cycle-detection--cross-language-nuances) · [GCD/LCM](../../03-algorithms/14-math-and-number-theory.md#euclidean-gcd-lcm--extended-gcd) · [Sieve](../../03-algorithms/14-math-and-number-theory.md#primality-testing--sieve-of-eratosthenes) · [Fast power](../../03-algorithms/14-math-and-number-theory.md#binary-exponentiation--modular-inverse-fermats-little-theorem) · [Modular arithmetic](../../03-algorithms/14-math-and-number-theory.md#binary-exponentiation--modular-inverse-fermats-little-theorem) · [Overflow in Python](../../03-algorithms/14-math-and-number-theory.md#5-failure-modes-edge-cases--complexity-traps)
 
 ---
 
@@ -43,7 +43,7 @@ Example: `-123` → `-321`; `1534236469` → `0`.
 **Approach**
 
 **Key insight:** peel digits with `x % 10` / `x // 10` on `abs(x)`; before appending digit `d`, detect overflow: `r > MAX//10` or (`r == MAX//10` and `d` exceeds the last digit of the bound — 7 for positive, 8 for negative). Re-apply sign at the end.
-Python shortcut: reverse freely (no overflow), then range-check once at the end. Interviewers want the pre-check to show you understand fixed-width ints. See [lecture](../../03-algorithms/14-math-and-number-theory.md#1-integer--digit-tricks).
+Python shortcut: reverse freely (no overflow), then range-check once at the end. Interviewers want the pre-check to show you understand fixed-width ints. See [lecture](../../03-algorithms/14-math-and-number-theory.md#digit-arithmetic-cycle-detection--cross-language-nuances).
 
 <details>
 <summary>Python Solution</summary>
@@ -240,7 +240,7 @@ Example: `n = 10` → `4` (2, 3, 5, 7).
 
 **Approach**
 
-**Key insight:** for each prime `i ≤ √n`, every multiple below `i*i` was already crossed out by a smaller prime, so start at `i*i` and step by `i`. Use a `bytearray` and slice assignment so the inner loop is C-speed. See [lecture](../../03-algorithms/14-math-and-number-theory.md#4-prime-testing--sieve).
+**Key insight:** for each prime `i ≤ √n`, every multiple below `i*i` was already crossed out by a smaller prime, so start at `i*i` and step by `i`. Use a `bytearray` and slice assignment so the inner loop is C-speed. See [lecture](../../03-algorithms/14-math-and-number-theory.md#primality-testing--sieve-of-eratosthenes).
 
 <details>
 <summary>Python Solution</summary>
@@ -319,7 +319,7 @@ Examples: `1/2` → `"0.5"`; `4/333` → `"0.(012)"`; `1/6` → `"0.1(6)"`.
 **Approach**
 
 **Key insight:** long division; the state after each step is the **remainder**. If a remainder repeats, the digits between its first occurrence and now repeat forever (at most `den - 1` distinct remainders, so termination is guaranteed).
-Store `remainder → index in output list`; on repeat, insert `"("` at that index and append `")"`. Handle sign separately and work with absolute values. See [lecture GCD](../../03-algorithms/14-math-and-number-theory.md#3-gcd-lcm-and-euclidean-algorithm).
+Store `remainder → index in output list`; on repeat, insert `"("` at that index and append `")"`. Handle sign separately and work with absolute values. See [lecture GCD](../../03-algorithms/14-math-and-number-theory.md#euclidean-gcd-lcm--extended-gcd).
 
 <details>
 <summary>Python Solution</summary>
@@ -377,7 +377,7 @@ Example: `2.0^10` → `1024.0`; `2.0^-2` → `0.25`.
 
 **Approach**
 
-**Key insight:** write `n` in binary; `x^n` is the product of `x^(2^k)` for each set bit `k`. Iterate: if low bit set, `res *= x`; always `x *= x`; `n >>= 1`. For negative `n` invert `x` and negate `n` first. See [lecture](../../03-algorithms/14-math-and-number-theory.md#5-fast-power-modular-exponentiation).
+**Key insight:** write `n` in binary; `x^n` is the product of `x^(2^k)` for each set bit `k`. Iterate: if low bit set, `res *= x`; always `x *= x`; `n >>= 1`. For negative `n` invert `x` and negate `n` first. See [lecture](../../03-algorithms/14-math-and-number-theory.md#binary-exponentiation--modular-inverse-fermats-little-theorem).
 
 <details>
 <summary>Python Solution</summary>
@@ -416,7 +416,7 @@ Compute `b^e mod m` quickly, and answer many queries `nCr mod p` for prime `p = 
 
 **Mod-pow:** same square-and-halve, reducing `% m` after every multiply. Python built-in: `pow(b, e, m)`.
 **Inverse:** for prime `p`, Fermat gives `a^(p-1) ≡ 1`, so `a^-1 ≡ a^(p-2) (mod p)` (also `pow(a, -1, p)` on 3.8+).
-**nCr:** precompute `fact[i]`, then `inv_fact[n] = pow(fact[n], p-2, p)` **once** and walk down `inv_fact[i-1] = inv_fact[i] * i` — O(n) preprocessing, O(1) per query: `fact[n] * inv_fact[r] * inv_fact[n-r]`. See [lecture modular](../../03-algorithms/14-math-and-number-theory.md#6-modular-arithmetic) and [combinatorics](../../03-algorithms/14-math-and-number-theory.md#7-factorial--combinatorics).
+**nCr:** precompute `fact[i]`, then `inv_fact[n] = pow(fact[n], p-2, p)` **once** and walk down `inv_fact[i-1] = inv_fact[i] * i` — O(n) preprocessing, O(1) per query: `fact[n] * inv_fact[r] * inv_fact[n-r]`. See [lecture modular](../../03-algorithms/14-math-and-number-theory.md#binary-exponentiation--modular-inverse-fermats-little-theorem) and [combinatorics](../../03-algorithms/14-math-and-number-theory.md#6-interview-angles).
 
 <details>
 <summary>Python Solution</summary>

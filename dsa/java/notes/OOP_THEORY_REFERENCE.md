@@ -17,59 +17,59 @@ status: "unread"
 
 ## Table of Contents
 
-- [📖 Foundations of Object-Oriented Programming & Software Design](#foundations-of-object-oriented-programming-software-design)
-  - [🗺️ Quick Reference Concepts Summary](#quick-reference-concepts-summary)
-  - [🏗️ The Core Building Blocks: Classes vs. Objects](#the-core-building-blocks-classes-vs-objects)
-  - [🏛️ The 4 Pillars of OOP](#the-4-pillars-of-oop)
-  - [🛠️ Fundamental Design Pragmatics: DRY & YAGNI](#fundamental-design-pragmatics-dry-yagni)
-- [📝 Master Notes: Object-Oriented Programming (OOP) Relationships](#master-notes-object-oriented-programming-oop-relationships)
-  - [🗺️ Quick Reference Summary Table (Sorted by Coupling Strength)](#quick-reference-summary-table-sorted-by-coupling-strength)
-  - [💻 Code Implementations & Rules](#code-implementations-rules)
-  - [✈️ The Real-World Analogy (Putting it all together)](#the-real-world-analogy-putting-it-all-together)
-- [📝 Master Notes: SOLID Design Principles](#master-notes-solid-design-principles)
-  - [🗺️ Quick Reference Summary Table](#quick-reference-summary-table)
-  - [💻 Code Implementations & Rules](#code-implementations-rules-1)
-  - [🧭 The five smells, as one checklist](#the-five-smells-as-one-checklist)
-  - [✈️ The Real-World Analogy (Putting it all together)](#the-real-world-analogy-putting-it-all-together-1)
-- [📝 Master Notes: Creational Design Patterns](#master-notes-creational-design-patterns)
-  - [🗺️ Quick Reference Summary Table](#quick-reference-summary-table-1)
-  - [💻 Code Implementations & Rules](#code-implementations-rules-2)
-  - [✈️ The Real-World Analogy (Putting it all together)](#the-real-world-analogy-putting-it-all-together-2)
-- [📝 Master Notes: Behavioral Design Patterns](#master-notes-behavioral-design-patterns)
-  - [🗺️ Quick Reference Summary Table](#quick-reference-summary-table-2)
-  - [💻 Code Implementations & Rules](#code-implementations-rules-3)
-  - [✈️ The Real-World Analogy (Putting it all together)](#the-real-world-analogy-putting-it-all-together-3)
-- [📝 Master Notes: Structural Design Patterns](#master-notes-structural-design-patterns)
-  - [🗺️ Quick Reference Summary Table (Ordered as Requested)](#quick-reference-summary-table-ordered-as-requested)
-  - [💻 Code Implementations & Rules](#code-implementations-rules-4)
-  - [✈️ The Real-World Analogy (Putting it all together)](#the-real-world-analogy-putting-it-all-together-4)
-- [📝 Master Notes: Advanced Theoretical Underpinnings of OOP](#master-notes-advanced-theoretical-underpinnings-of-oop)
-  - [🗺️ Quick Reference Summary Table](#quick-reference-summary-table-3)
-  - [💻 Technical Explanations & Rules](#technical-explanations-rules)
-  - [✈️ The Real-World Analogy (Putting it all together)](#the-real-world-analogy-putting-it-all-together-5)
-- [📝 Master Notes: Object Contracts (`equals`, `hashCode`, `toString`, ordering)](#master-notes-object-contracts-equals-hashcode-tostring-ordering)
-  - [🗺️ Quick Reference Summary Table](#quick-reference-summary-table-4)
-- [📝 Master Notes: Immutability and `record`](#master-notes-immutability-and-record)
-  - [🗺️ Why immutability wins](#why-immutability-wins)
-- [📝 Master Notes: Concurrency and Thread Safety](#master-notes-concurrency-and-thread-safety)
-  - [🗺️ Quick Reference Summary Table](#quick-reference-summary-table-5)
-- [📝 Master Notes: Exception Design](#master-notes-exception-design)
-  - [🗺️ Quick Reference Summary Table](#quick-reference-summary-table-6)
-- [📝 Master Notes: Interface Evolution (`default`, `static`, `sealed`)](#master-notes-interface-evolution-default-static-sealed)
-  - [🗺️ Quick Reference Summary Table](#quick-reference-summary-table-7)
-- [📝 Master Notes: Object Construction](#master-notes-object-construction)
-  - [🗺️ Quick Reference Summary Table](#quick-reference-summary-table-8)
-- [📝 Master Notes: Generics and Variance](#master-notes-generics-and-variance)
-  - [🗺️ Quick Reference Summary Table](#quick-reference-summary-table-9)
-- [📝 Master Notes: Inheritance Hazards and Design Judgement](#master-notes-inheritance-hazards-and-design-judgement)
+- [📖 Foundations of Object-Oriented Programming & Software Design](#-foundations-of-object-oriented-programming--software-design)
+  - [🗺️ Quick Reference Concepts Summary](#-quick-reference-concepts-summary)
+  - [🏗️ The Core Building Blocks: Classes vs. Objects](#-the-core-building-blocks-classes-vs-objects)
+  - [🏛️ The 4 Pillars of OOP](#-the-4-pillars-of-oop)
+  - [🛠️ Fundamental Design Pragmatics: DRY & YAGNI](#-fundamental-design-pragmatics-dry--yagni)
+- [📝 Master Notes: Object-Oriented Programming (OOP) Relationships](#-master-notes-object-oriented-programming-oop-relationships)
+  - [🗺️ Quick Reference Summary Table (Sorted by Coupling Strength)](#-quick-reference-summary-table-sorted-by-coupling-strength)
+  - [💻 Code Implementations & Rules](#-code-implementations--rules)
+  - [✈️ The Real-World Analogy (Putting it all together)](#-the-real-world-analogy-putting-it-all-together)
+- [📝 Master Notes: SOLID Design Principles](#-master-notes-solid-design-principles)
+  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table)
+  - [💻 Code Implementations & Rules](#-code-implementations--rules-1)
+  - [🧭 The five smells, as one checklist](#-the-five-smells-as-one-checklist)
+  - [✈️ The Real-World Analogy (Putting it all together)](#-the-real-world-analogy-putting-it-all-together-1)
+- [📝 Master Notes: Creational Design Patterns](#-master-notes-creational-design-patterns)
+  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-1)
+  - [💻 Code Implementations & Rules](#-code-implementations--rules-2)
+  - [✈️ The Real-World Analogy (Putting it all together)](#-the-real-world-analogy-putting-it-all-together-2)
+- [📝 Master Notes: Behavioral Design Patterns](#-master-notes-behavioral-design-patterns)
+  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-2)
+  - [💻 Code Implementations & Rules](#-code-implementations--rules-3)
+  - [✈️ The Real-World Analogy (Putting it all together)](#-the-real-world-analogy-putting-it-all-together-3)
+- [📝 Master Notes: Structural Design Patterns](#-master-notes-structural-design-patterns)
+  - [🗺️ Quick Reference Summary Table (Ordered as Requested)](#-quick-reference-summary-table-ordered-as-requested)
+  - [💻 Code Implementations & Rules](#-code-implementations--rules-4)
+  - [✈️ The Real-World Analogy (Putting it all together)](#-the-real-world-analogy-putting-it-all-together-4)
+- [📝 Master Notes: Advanced Theoretical Underpinnings of OOP](#-master-notes-advanced-theoretical-underpinnings-of-oop)
+  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-3)
+  - [💻 Technical Explanations & Rules](#-technical-explanations--rules)
+  - [✈️ The Real-World Analogy (Putting it all together)](#-the-real-world-analogy-putting-it-all-together-5)
+- [📝 Master Notes: Object Contracts (`equals`, `hashCode`, `toString`, ordering)](#-master-notes-object-contracts-equals-hashcode-tostring-ordering)
+  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-4)
+- [📝 Master Notes: Immutability and `record`](#-master-notes-immutability-and-record)
+  - [🗺️ Why immutability wins](#-why-immutability-wins)
+- [📝 Master Notes: Concurrency and Thread Safety](#-master-notes-concurrency-and-thread-safety)
+  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-5)
+- [📝 Master Notes: Exception Design](#-master-notes-exception-design)
+  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-6)
+- [📝 Master Notes: Interface Evolution (`default`, `static`, `sealed`)](#-master-notes-interface-evolution-default-static-sealed)
+  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-7)
+- [📝 Master Notes: Object Construction](#-master-notes-object-construction)
+  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-8)
+- [📝 Master Notes: Generics and Variance](#-master-notes-generics-and-variance)
+  - [🗺️ Quick Reference Summary Table](#-quick-reference-summary-table-9)
+- [📝 Master Notes: Inheritance Hazards and Design Judgement](#-master-notes-inheritance-hazards-and-design-judgement)
   - [1. The Fragile Base Class Problem](#1-the-fragile-base-class-problem)
   - [2. Prefer derived state over stored state](#2-prefer-derived-state-over-stored-state)
   - [3. The Rule of Three](#3-the-rule-of-three)
   - [4. Testability is a design property](#4-testability-is-a-design-property)
-- [📝 Master Notes: Reading a UML Class Diagram](#master-notes-reading-a-uml-class-diagram)
-  - [🗺️ Relationship arrows, by strength](#relationship-arrows-by-strength)
+- [📝 Master Notes: Reading a UML Class Diagram](#-master-notes-reading-a-uml-class-diagram)
+  - [🗺️ Relationship arrows, by strength](#-relationship-arrows-by-strength)
   - [Box notation and multiplicity](#box-notation-and-multiplicity)
-- [🧭 Final self-check before an LLD round](#final-self-check-before-an-lld-round)
+- [🧭 Final self-check before an LLD round](#-final-self-check-before-an-lld-round)
 
 ---
 
@@ -200,10 +200,72 @@ Beyond theoretical structure, senior architecture relies heavily on these two co
 - **The Rule:** Every piece of knowledge or functionality within a system must have a single, unambiguous, authoritative representation. Avoid copying and pasting calculation code blocks across separate locations.
 - **Why it matters:** If an engineering equation blocks or logic rules change later, you only have to fix it in one location instead of hunting down duplicate code lines scattered throughout the repository.
 
+- **Code Example:**
+
+```java
+import java.util.*;
+
+// ❌ Violating DRY — the 18% tax rule is duplicated in three places.
+class BadInvoice {
+    double invoiceTotal(double net) { return net + net * 0.18; }
+    double quoteTotal(double net)   { return net + net * 0.18; }
+    double refundTotal(double net)  { return net + net * 0.18; }
+}
+
+// ✅ Honouring DRY — one authoritative representation of the rule.
+class TaxPolicy {
+    static final double GST = 0.18;
+    static double withTax(double net) { return net + net * GST; }
+}
+
+class GoodInvoice {
+    double invoiceTotal(double net) { return TaxPolicy.withTax(net); }
+    double quoteTotal(double net)   { return TaxPolicy.withTax(net); }
+    double refundTotal(double net)  { return TaxPolicy.withTax(net); }
+}
+// Payoff: when GST moves to 20%, you edit one constant, not three methods
+// that a grep might not even find.
+```
+
+
 #### 2. YAGNI: You Ain't Gonna Need It
 
 - **The Rule:** Never build functionality or insert highly flexible code components under the assumption that "we might need this speculative capability down the road at some point." Only program features when they are explicitly requested.
 - **Why it matters:** Over-engineering speculative infrastructure wastes time, adds unnecessary interface layers, introduces untested bug paths, and bloats the codebase with dead code that future developers are afraid to delete.
+
+- **Code Example:**
+
+```java
+import java.util.*;
+
+// ❌ Violating YAGNI — the spec said "email the user". This builds a plugin
+// architecture for channels nobody has asked for.
+interface Channel { void send(String to, String msg); }
+interface ChannelFactory { Channel create(String kind); }
+interface RetryPolicy { int attempts(); }
+
+class OverEngineeredNotifier {
+    private final ChannelFactory factory;
+    private final RetryPolicy retry;
+    OverEngineeredNotifier(ChannelFactory factory, RetryPolicy retry) {
+        this.factory = factory; this.retry = retry;
+    }
+    void notify(String kind, String to, String msg) {
+        for (int i = 0; i < retry.attempts(); i++) factory.create(kind).send(to, msg);
+    }
+}
+
+// ✅ Honouring YAGNI — build exactly the requested feature.
+class EmailNotifier {
+    void notify(String to, String msg) {
+        System.out.println("mail -> " + to + ": " + msg);
+    }
+}
+// Payoff: three interfaces and a factory never got written, tested, or
+// maintained. When SMS is actually requested, extract the interface then —
+// with a real second case to shape it, instead of a guessed one.
+```
+
 
 ---
 
@@ -1489,6 +1551,47 @@ Alongside DRY and YAGNI, add these two standard operational guardrails to your d
 - **KISS (Keep It Simple, Stupid):** Avoid nesting systems inside loops inside design patterns unless absolutely necessary. If a basic loop can clearly solve a problem, do not engineer a recursive Visitor pattern to handle it.
 - **Law of Demeter (Principle of Least Knowledge):** A method of an object should only call methods of its immediate neighbors. It should never navigate through long reference chains (e.g., avoid customer.getWallet().getCard().charge()).
 - **The Fix:** Delegate inside the neighbor instead: customer.chargePayment().
+
+- **Code Example:**
+
+```java
+import java.util.*;
+
+class Card     { void charge(double amt) { System.out.println("charged " + amt); } }
+class Wallet   { private Card card = new Card();
+                 Card getCard() { return card; }
+                 void pay(double amt) { card.charge(amt); } }        // delegates
+class Customer { private Wallet wallet = new Wallet();
+                 Wallet getWallet() { return wallet; }
+                 void chargePayment(double amt) { wallet.pay(amt); } } // delegates
+
+class Checkout {
+    // ❌ Violating the Law of Demeter — a train wreck. Checkout now knows the
+    // internal shape of Wallet AND Card. Either one changing breaks this line.
+    void badPay(Customer c, double amt) {
+        c.getWallet().getCard().charge(amt);
+    }
+
+    // ✅ Talk only to your immediate neighbour; let it delegate inward.
+    void goodPay(Customer c, double amt) {
+        c.chargePayment(amt);
+    }
+}
+
+// KISS in the same spirit: if a loop reads clearly, do not reach for a pattern.
+class Kiss {
+    // ❌ Over-built: a Strategy interface to add up a list of ints.
+    interface SumStrategy { int apply(List<Integer> xs); }
+
+    // ✅ Simple: the obvious code is the maintainable code.
+    static int total(List<Integer> xs) {
+        int sum = 0;
+        for (int x : xs) sum += x;
+        return sum;
+    }
+}
+```
+
 
 ### ✈️ The Real-World Analogy (Putting it all together)
 

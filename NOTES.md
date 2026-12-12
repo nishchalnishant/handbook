@@ -1,3 +1,10 @@
+## 2026-12-12: repo-wide audit & fixes (Claude)
+- Strict audit passes (0 issues) on all 6 domains. Ran an additional repo-wide check for anchors, %20 links, junk files and py syntax; all are now 0.
+- Fixed: 4 dead PDF links in `devops/12_Azure/interview.md` (the PDFs never existed in git), 3 stale `ml/10-llms` links in the RAG project (they now point to `ai-engineering/05-rag-systems`), and 26 stale anchors in dsa practice/review/ml checklist files.
+- `dsa/java/notes/OOP_THEORY_REFERENCE.md`: regenerated the TOC anchors to GitHub slugs (emoji headings get a leading `-`). Merged the unique DRY/YAGNI/Demeter code examples from the near-duplicate `validating .md`, then removed that file.
+- `CLAUDE.md` repo map now shows every domain as complete.
+- Next: `audit_handbook.py` doesn't check anchors; consider adding the anchor check to it.
+
 ## 2026-12-12: trading/ continuation after Gemini stopped (Claude)
 - Gemini built the new `trading/00-overview`…`14-book-notes` tree, SUMMARY and study aids, but stopped before removing the old trees: `docs/`, `fundamental-analysis/`, `general-trading/`, `options-trading/`, `technical-analysis/` (55 files). Those old trees account for every `--strict` failure (245 hard issues + 10 style gaps).
 - Content that existed only in the old trees, now merged into the new tree:

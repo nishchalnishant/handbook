@@ -31,7 +31,7 @@ open-ended research. Common shapes at game companies:
 
 All of these reduce to the same pipeline: tabular or sequential telemetry features → DL model
 (MLP / RNN-LSTM / Transformer over event sequences) → binary or regression target. Prepare the
-**one end-to-end story** you know cold — see [PRE-INTERVIEW-CHECKLIST.md](../03-pre-interview-checklist.md#system-design---know-one-end-to-end-example-cold).
+**one end-to-end story** you know cold — see [PRE-INTERVIEW-CHECKLIST.md](../03-pre-interview-checklist.md#system-design--know-one-end-to-end-example-cold).
 Churn or LTV is the safest choice since it maps directly to existing content:
 [02-customer-ltv-prediction.md](../../13-system-design/cases/02-customer-ltv-prediction.md).
 
