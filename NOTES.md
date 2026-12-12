@@ -8,7 +8,7 @@
 
 ## 2026-12-12: merged origin/main PR #3 (Claude)
 - PR #3 lessons were written against old module numbers; moved to ai-engineering/13-…/07, 18-interview-prep/06-07, ml/08-generative/06 and remapped links. ai-engineering, ml, system-design strict audits pass.
-- Still open: delete old trading trees (docs, fundamental-analysis, general-trading, options-trading, technical-analysis) once Nis approves; trading audit fails only on those.
+- Deleted old trading trees (docs, fundamental-analysis, general-trading, options-trading, technical-analysis) with Nis's OK; trading strict audit now passes (0 issues).
 
 ## 2026-12-12: Completed ml/ Option 1 full redesign & sequential flow overhaul
 - Changed: Pruned abandoned duplicates/bloat (`22-ai-engineering/`, `everything-ml/`, `00-meta/`, `10-llms/`, `11-llm-applications/`, `18-resources/`, `19-revision-guide/`, `20-ai-infrastructure/`, `CHANGELOG.md`, `COVERAGE_AUDIT.md`, `MIND-MAP.md`, `ea/system-design-playbook/`, `17-projects/06-mcp-agent-system/`, `practical/{templates,notebooks,practice,ai.py}`), restored & wired `02-rag-pipeline`, `03-llm-finetuning`, `04-multi-agent-a2a-mcp` into `14-projects/` and `go-inference/` into `15-interview-prep/practice/`, and renumbered `ml/` sequentially into `00`–`15` + `practical/`.
